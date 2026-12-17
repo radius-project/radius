@@ -262,63 +262,63 @@ func TestStart_MaxDequeueCount(t *testing.T) {
 	require.Equal(t, expectedDequeueCount+2, testMessage.DequeueCount)
 }
 
-// TestStart_MaxDequeueCount_AlreadyTerminal verifies that when the retry count is exceeded but the
-// operation was already completed on a prior attempt (terminal status), the worker just finishes the
-// message and does NOT overwrite the recorded status with a generic "exceeded max retry count" error.
-func TestStart_MaxDequeueCount_AlreadyTerminal(t *testing.T) {
-	tCtx, mctrl := newTestContext(t, 1*time.Minute)
-	defer mctrl.Finish()
+func TestStart_StaleDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status *manager.Status
+		err    error
+		count  int
+	}{
+		{"already terminal", &manager.Status{Status: v1.ProvisioningStateFailed}, nil, 3},
+		{"expired", nil, &database.ErrNotFound{}, 0},
+		{"expired beyond retry limit", nil, &database.ErrNotFound{}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tCtx, mctrl := newTestContext(t, 100*time.Millisecond)
+			defer mctrl.Finish()
 
-	tCtx.mockSC.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(ctx context.Context, id string, _ ...database.GetOptions) (*database.Object, error) {
-			return newTestResourceObject(), nil
-		}).AnyTimes()
-	// The operation is already terminal (Failed) from a prior attempt.
-	tCtx.mockSM.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&manager.Status{
-			Status: v1.ProvisioningStateFailed,
-		}, nil).AnyTimes()
-	// No Update must happen: the recorded terminal status must not be overwritten.
-	tCtx.mockSM.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			if tc.count > 2 {
+				// An unavailable store is not evidence that the operation has expired.
+				tCtx.mockSM.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).
+					Return(nil, errors.New("store unavailable"))
+			}
+			tCtx.mockSM.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(tc.status, tc.err)
 
-	expectedDequeueCount := 2
+			expectedDequeueCount := 2
 
-	registry := NewControllerRegistry()
-	worker := New(Options{MaxOperationRetryCount: expectedDequeueCount, DequeueIntervalDuration: defaultTestDequeueInterval}, tCtx.mockSM, tCtx.testQueue, registry)
+			registry := NewControllerRegistry()
+			worker := New(Options{MaxOperationRetryCount: expectedDequeueCount, DequeueIntervalDuration: defaultTestDequeueInterval}, tCtx.mockSM, tCtx.testQueue, registry)
 
-	testCtrl := &testAsyncController{
-		BaseController: ctrl.NewBaseAsyncController(ctrl.Options{DatabaseClient: tCtx.mockSC}),
-		fn: func(ctx context.Context) (ctrl.Result, error) {
-			return ctrl.Result{}, nil
-		},
+			testCtrl := &testAsyncController{
+				BaseController: ctrl.NewBaseAsyncController(ctrl.Options{DatabaseClient: tCtx.mockSC}),
+				fn: func(ctx context.Context) (ctrl.Result, error) {
+					return ctrl.Result{}, nil
+				},
+			}
+
+			ctx, cancel := tCtx.cancellable(0)
+			err := registry.Register(
+				testResourceType, v1.OperationPut,
+				func(opts ctrl.Options) (ctrl.Controller, error) {
+					return testCtrl, nil
+				}, ctrl.Options{DatabaseClient: tCtx.mockSC})
+			require.NoError(t, err)
+
+			testMessage := genTestMessage(uuid.New(), ctrl.DefaultAsyncOperationTimeout)
+			err = tCtx.testQueue.Enqueue(ctx, testMessage)
+			require.NoError(t, err)
+			testMessage.DequeueCount = tc.count
+
+			done := make(chan error, 1)
+			go func() { done <- worker.Start(ctx) }()
+			defer func() {
+				cancel()
+				require.NoError(t, <-done)
+			}()
+			require.Eventually(t, func() bool { return tCtx.internalQ.Len() == 0 }, 5*time.Second, time.Millisecond)
+		})
 	}
-
-	ctx, cancel := tCtx.cancellable(0)
-	err := registry.Register(
-		testResourceType, v1.OperationPut,
-		func(opts ctrl.Options) (ctrl.Controller, error) {
-			return testCtrl, nil
-		}, ctrl.Options{DatabaseClient: tCtx.mockSC})
-	require.NoError(t, err)
-
-	testMessage := genTestMessage(uuid.New(), ctrl.DefaultAsyncOperationTimeout)
-	err = tCtx.testQueue.Enqueue(ctx, testMessage)
-	require.NoError(t, err)
-	testMessage.DequeueCount = expectedDequeueCount + 1
-
-	done := make(chan struct{}, 1)
-	go func() {
-		err = worker.Start(ctx)
-		require.NoError(t, err)
-		close(done)
-	}()
-
-	tCtx.drainQueueOrAssert(t)
-
-	cancel()
-	<-done
-
-	require.Equal(t, 0, tCtx.internalQ.Len(), "message should be finished without overwriting the terminal status")
 }
 
 func TestStart_MaxConcurrency(t *testing.T) {
@@ -344,18 +344,26 @@ func TestStart_MaxConcurrency(t *testing.T) {
 		},
 	}
 
-	// register test controller.
+	// register test controller. Each operation blocks until release is closed, so the peak
+	// doesn't depend on how fast the worker dequeues messages.
 	cnt := &atomic.Int32{}
 	maxConcurrency := &atomic.Int32{}
+	release := make(chan struct{})
 	testCtrl := &testAsyncController{
 		BaseController: ctrl.NewBaseAsyncController(opts),
 		fn: func(ctx context.Context) (ctrl.Result, error) {
-			cnt.Add(1)
-			if maxConcurrency.Load() < cnt.Load() {
-				maxConcurrency.Store(cnt.Load())
+			current := cnt.Add(1)
+			defer cnt.Add(-1)
+			for {
+				peak := maxConcurrency.Load()
+				if current <= peak || maxConcurrency.CompareAndSwap(peak, current) {
+					break
+				}
 			}
-			time.Sleep(100 * time.Millisecond)
-			cnt.Add(-1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
 			return ctrl.Result{}, nil
 		},
 	}
@@ -384,6 +392,11 @@ func TestStart_MaxConcurrency(t *testing.T) {
 		err = tCtx.testQueue.Enqueue(ctx, testMessage)
 		require.NoError(t, err)
 	}
+
+	require.Eventually(t, func() bool {
+		return cnt.Load() == int32(defaultMaxOperationConcurrency)
+	}, 20*time.Second, time.Millisecond, "all operations should run at the same time")
+	close(release)
 
 	tCtx.drainQueueOrAssert(t)
 

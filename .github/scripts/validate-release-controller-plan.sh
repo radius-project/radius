@@ -381,7 +381,7 @@ validate_frozen_source() {
     [[ "$(git rev-parse "${RELEASE_COMMIT}^{tree}")" == "${RELEASE_TREE}" ]] ||
         fail "frozen release tree differs from the approved three-file overlay"
     git show -s --format=%B "${RELEASE_COMMIT}" |
-        grep -Fxq "(cherry picked from commit ${SOURCE_PR_COMMIT})" ||
+        grep -Fx "(cherry picked from commit ${SOURCE_PR_COMMIT})" > /dev/null ||
         fail "frozen release commit does not identify the approved metadata PR"
 }
 

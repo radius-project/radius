@@ -29,13 +29,14 @@ import (
 )
 
 // Test_ChangeNoReadShows checks that each change a read never shows fails with an unknown outcome that says to deploy
-// again, rather than reporting success, both when reads keep returning the earlier value and when they fail. A create
-// keeps its identifier, so UCP keeps the record.
+// again, rather than reporting success, both when reads keep returning the earlier value and when AWS throttles them.
+// A throttled last read makes the failure Throttled, which UCP answers with 429. A create keeps its identifier, so UCP
+// keeps the record.
 func Test_ChangeNoReadShows(t *testing.T) {
 	ctx := t.Context()
 	reads := map[string]func(api *fakeAPI){
 		"reads return the earlier value": func(api *fakeAPI) { api.staleReads = confirmReads + 1 },
-		"reads fail": func(api *fakeAPI) {
+		"reads are throttled": func(api *fakeAPI) {
 			api.errs["GetEmailIdentityPolicies"] = v2Error(http.StatusTooManyRequests, "TooManyRequestsException", "Too many requests")
 			api.errs["GetDedicatedIp"] = v2Error(http.StatusTooManyRequests, "TooManyRequestsException", "Too many requests")
 			api.errs["GetIdentityNotificationAttributes"] = unmodeled("Throttling", "Too many requests")
@@ -90,6 +91,9 @@ func Test_ChangeNoReadShows(t *testing.T) {
 			t.Run(changeName+", "+readName, func(t *testing.T) {
 				identifier, err := change(t, ctx, awsfake.NewCloudControl(), broken)
 				requireUnknown(t, err, "no read showed it")
+				var failure *native.Failure
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, readName == "reads are throttled", failure.Throttled)
 				if changeName == "policy create" {
 					require.Equal(t, testIdentity+"|p1", identifier)
 				}

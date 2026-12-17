@@ -64,6 +64,10 @@ func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error)
 		services = append(services, execution.NewCleanupService(options.DatabaseProvider))
 	}
 
+	if options.Controller != nil {
+		services = append(services, options.Controller)
+	}
+
 	if options.UserAuthorization != nil {
 		services = append(services, options.UserAuthorization)
 	}

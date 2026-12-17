@@ -588,18 +588,38 @@ func Test_Settle(t *testing.T) {
 
 	t.Run("a change no list shows", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		message := requireFailure(t, h.settle(t.Context(), region, testVC, never), native.OutcomeUnknown, false)
+		err := h.settle(t.Context(), region, testVC, never)
+		message := requireFailure(t, err, native.OutcomeUnknown, false)
 		require.Contains(t, message, "Deploy again")
 		require.Len(t, h.api.calls, confirmReads)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.False(t, failure.Throttled)
+	})
+
+	t.Run("lists AWS throttles", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
+		err := h.settle(t.Context(), region, testVC, func([]string) bool { return true })
+		message := requireFailure(t, err, native.OutcomeUnknown, false)
+		require.Contains(t, message, "ThrottledClientException")
+		require.Len(t, h.api.calls, confirmReads)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled, "UCP answers a throttled last list with 429")
 	})
 
 	t.Run("lists that keep failing", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusServiceUnavailable, "ServiceUnavailableException", "down")
-		message := requireFailure(t, h.settle(t.Context(), region, testVC, func([]string) bool { return true }), native.OutcomeUnknown, false)
+		err := h.settle(t.Context(), region, testVC, func([]string) bool { return true })
+		message := requireFailure(t, err, native.OutcomeUnknown, false)
 		require.Contains(t, message, "The last list failed")
 		require.Contains(t, message, "ServiceUnavailableException")
 		require.Len(t, h.api.calls, confirmReads)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.False(t, failure.Throttled)
 	})
 
 	t.Run("a Voice Connector AWS no longer has lists no usernames", func(t *testing.T) {

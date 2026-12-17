@@ -416,7 +416,7 @@ installCompleted() {
     echo ""
 
     # Check if the install dir is in PATH
-    if ! echo "${PATH}" | tr ':' '\n' | grep -Fqx "${INSTALL_DIR}"; then
+    if ! echo "${PATH}" | tr ':' '\n' | grep -Fx "${INSTALL_DIR}" > /dev/null; then
         echo "============================================================================"
         echo "NOTE: ${INSTALL_DIR} is not in your \$PATH."
         echo ""

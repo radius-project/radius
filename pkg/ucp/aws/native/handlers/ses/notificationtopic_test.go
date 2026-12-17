@@ -17,8 +17,11 @@ limitations under the License.
 package ses
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/service/ses"
 
 	"github.com/aws/aws-sdk-go-v2/service/ses/types"
 	"github.com/stretchr/testify/require"
@@ -169,6 +172,49 @@ func Test_IdentityNotificationTopic_FailureAfterAChange(t *testing.T) {
 		err = h.Update(ctx, update(t, identifier, current, notificationTopic("Bounce", topicB, true)))
 		requirePartial(t, err, false)
 	})
+}
+
+// headersThenReads is a fake whose headers call runs then, instead of acting, and leaves later reads to the fake.
+type headersThenReads struct {
+	*fakeAPI
+	then func(f *fakeAPI)
+}
+
+func (r *headersThenReads) SetIdentityHeadersInNotificationsEnabled(ctx context.Context, in *ses.SetIdentityHeadersInNotificationsEnabledInput, opts ...func(*ses.Options)) (*ses.SetIdentityHeadersInNotificationsEnabledOutput, error) {
+	r.then(r.fakeAPI)
+	return &ses.SetIdentityHeadersInNotificationsEnabledOutput{}, nil
+}
+
+// Test_IdentityNotificationTopic_HeadersUnconfirmedAfterTopic checks an update that sets the topic, which a read
+// shows, then the headers setting, which no read shows. It is partly applied, and throttled only when AWS throttled
+// the last read, so UCP answers 429 rather than 500.
+func Test_IdentityNotificationTopic_HeadersUnconfirmedAfterTopic(t *testing.T) {
+	tests := []struct {
+		name      string
+		then      func(f *fakeAPI)
+		throttled bool
+	}{
+		{name: "reads are throttled", then: func(f *fakeAPI) {
+			f.errs["GetIdentityNotificationAttributes"] = unmodeled("Throttling", "Rate exceeded")
+		}, throttled: true},
+		{name: "reads never show the headers", then: func(*fakeAPI) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, api := newTopicHandler()
+			current := notificationTopic("Bounce", topicA, false)
+			identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: current})
+			require.NoError(t, err)
+			current[headersProperty] = false
+			h.api = &headersThenReads{fakeAPI: api, then: tt.then}
+			err = h.Update(t.Context(), update(t, identifier, current, notificationTopic("Bounce", topicB, true)))
+			requirePartial(t, err, false)
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tt.throttled, failure.Throttled, failure.Message)
+			require.Contains(t, failure.Message, "no read showed it")
+		})
+	}
 }
 
 // update returns the update of the resource with identifier from current to desired, with the patch UCP computes.

@@ -35,7 +35,7 @@ const (
 	editionDoc   = "https://docs.aws.amazon.com/quicksight/latest/user/editions.html"
 
 	// addNote and removeNote are what the docs leave unclear about when a read shows a change.
-	addNote    = " The docs don't say how soon a read shows a new member or alias: the fake hides it for two reads."
+	addNote    = " The docs don't say how soon a read shows a new member or alias: the fake hides it for two reads or five seconds, whichever comes first."
 	removeNote = " The docs don't say how soon a read shows a removal: the fake lists the member for two more reads."
 
 	// folderBusyNote is what the docs leave unclear about a folder that is changing.

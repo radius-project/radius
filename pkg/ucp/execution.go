@@ -17,6 +17,7 @@ limitations under the License.
 package ucp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -38,6 +39,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/dependency"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
 
 // ExecutionRuntimeOrFallback returns the installed runtime or a fail-closed
@@ -63,8 +65,9 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 // is set and a radius plane names a Microsoft.Resources endpoint, matched by its lowercased
 // canonical key. The same resolver resolves callbacks and child operations from persisted record state, so
 // with it configured those APIs report no missing adapters.
-// Isolation readiness is left unset until backend-access verification is
-// available, so even with every adapter present no execution API can activate or reuse an enforce epoch.
+// It sets no isolation readiness check, so even with every adapter present no execution API can
+// activate or reuse an enforce epoch; UCP's production construction, newExecutionServices, supplies
+// the provider revocation gate as that check.
 //
 // User authorization is an optional overlay, not an adapter. policy is nil unless
 // userAuthorization.enabled is set; then no user check runs. Otherwise execution.CheckUser reads
@@ -72,12 +75,21 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 //
 // azure reads the Azure metadata a deployment's preflight needs; nil denies
 // every deployment that names an Azure resource group.
-func NewExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata) (*execution.Runtime, error) {
+//
+// controller enables controller source records (see controllerSources). Its
+// zero value leaves them disabled, so a controller deployment fails closed.
+func NewExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata, controller ControllerSource) (*execution.Runtime, error) {
+	return newExecutionRuntime(config, db, policy, azure, controller, nil)
+}
+
+// newExecutionRuntime is NewExecutionRuntime with readiness as the runtime's isolation readiness
+// check. A nil readiness fails every enforce execution mutation closed.
+func newExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata, controller ControllerSource, readiness func(context.Context) error) (*execution.Runtime, error) {
 	mode := config.Authorization.EffectiveMode()
 	if mode == authz.ModeOff {
 		return nil, nil
 	}
-	catalog, err := authorization.NewCatalog(nil)
+	catalog, err := executionCatalog(config)
 	if err != nil {
 		return nil, fmt.Errorf("create execution catalog: %w", err)
 	}
@@ -87,7 +99,22 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 		Dependencies:  dependency.NewResolver(),
 		Submitter:     authz.Identity{Component: "bicep-de", Namespace: config.Authorization.Namespace}.String(),
 		Now:           time.Now,
+
+		IsolationReadiness: readiness,
 	}
+	// An earlier UCP does not know provider-request records, so they are not
+	// issued while one runs. Outside a cluster there is no other release.
+	if cluster := hashmigration.ClusterClient(); cluster != nil {
+		options.ReleaseGate = hashmigration.NewReleaseGate(cluster, cmp.Or(config.Authorization.Namespace, hashmigration.DefaultNamespace), hashmigration.AppUCP)
+	}
+	sources, err := controllerSources(config, controller)
+	if err != nil {
+		return nil, err
+	}
+	if err := sources.Validate(options.Submitter); err != nil {
+		return nil, fmt.Errorf("configure controller sources: %w", err)
+	}
+	options.Controller = sources
 	// An invalid ownership table leaves the router missing, so the APIs that route fail closed
 	// without changing whether UCP starts.
 	if router, err := NewComponentRouter(config); err == nil {
@@ -103,25 +130,49 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 			}
 		}
 	}
-	// Avoid a typed-nil interface, so an unconfigured policy runtime means no overlay.
-	if policy != nil {
-		options.Policy = policy
-	}
+	options.DefaultKubernetesNamespace = defaultKubernetesNamespace(config)
+	options.Policy = userPolicy(policy)
 	// Like the router, an unusable engine configuration leaves the work adapter missing.
 	if work, err := newPreflightResolver(config, catalog); err == nil && work != nil {
 		options.Work = work.WithAzureMetadata(azure)
 	}
-	if issuer := kubernetesIssuer(config); issuer != "" {
-		subjects, err := execution.NewKubernetesSubjectResolver(issuer)
-		if err != nil {
-			return nil, fmt.Errorf("create execution subject resolver: %w", err)
-		}
-		options.Subjects = subjects
+	subjects, err := executionSubjects(config, options.Controller != nil)
+	if err != nil {
+		return nil, err
 	}
+	options.Subjects = subjects
 	// Without a usable key, runtime slots that read secret outputs fail closed; nothing else
 	// changes. NewOptions logs why.
 	options.SlotKey, _ = LoadExecutionSlotKey(config.ExecutionSlotKeyFile)
 	return execution.NewRuntime(options), nil
+}
+
+// executionSubjects resolves the principals execution records carry: callers'
+// Kubernetes service accounts when the installation has an issuer and, with a
+// controller, the namespace principals of its source records, which the
+// Kubernetes resolver rejects.
+func executionSubjects(config *Config, controller bool) (execution.SubjectResolver, error) {
+	var subjects execution.SubjectResolver
+	if issuer := kubernetesIssuer(config); issuer != "" {
+		kubernetes, err := execution.NewKubernetesSubjectResolver(issuer)
+		if err != nil {
+			return nil, fmt.Errorf("create execution subject resolver: %w", err)
+		}
+		subjects = kubernetes
+	}
+	if controller {
+		subjects = execution.ControllerSubjects(subjects)
+	}
+	return subjects, nil
+}
+
+// userPolicy avoids a typed-nil interface, so an unconfigured policy runtime
+// means no user overlay.
+func userPolicy(policy *authorization.PolicyRuntime) execution.PolicyEvaluator {
+	if policy == nil {
+		return nil
+	}
+	return policy
 }
 
 const (
@@ -149,6 +200,33 @@ func LoadExecutionSlotKey(path string) ([]byte, error) {
 			ExecutionSlotKeySecretName, path, len(key), execution.MinSlotKeyBytes)
 	}
 	return key, nil
+}
+
+// ControllerSource holds what UCP needs to accept controller source records
+// beyond its own configuration: the trusted cluster ID that records pin, and
+// the live check of a record's source. UCP has neither today; the controller
+// integration supplies them.
+type ControllerSource struct {
+	ClusterID string
+	Verifier  model.SourceVerifier
+}
+
+// controllerSources returns the controller allowed to submit source records,
+// or nil when source is unset. The component is the controller's workload
+// identity in the authorization namespace, like the deployment engine's.
+// Setting only one of source's fields is an error, not a silent disable.
+func controllerSources(config *Config, source ControllerSource) (*execution.ControllerSources, error) {
+	if source.ClusterID == "" && source.Verifier == nil {
+		return nil, nil
+	}
+	if source.ClusterID == "" || source.Verifier == nil {
+		return nil, fmt.Errorf("controller sources require both a cluster ID and a source verifier")
+	}
+	return &execution.ControllerSources{
+		Component: authz.Identity{Component: "controller", Namespace: config.Authorization.Namespace}.String(),
+		ClusterID: source.ClusterID,
+		Verifier:  source.Verifier,
+	}, nil
 }
 
 // PublishExecutionModeFence latches in the mode fence that this UCP serves outside component

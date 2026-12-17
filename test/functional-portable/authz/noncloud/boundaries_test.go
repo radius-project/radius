@@ -54,42 +54,55 @@ func Test_Boundary_WrongServerSPIFFEID(t *testing.T) {
 // Expected: a request to UCP carrying a forged x-remote-user header, without a verified
 // Kubernetes proxy certificate, is rejected with InvalidAuthenticationInfo (401).
 func Test_Boundary_ForgedRemoteUserHeader(t *testing.T) {
-	t.Skip("enabled by A6")
+	testForgedRemoteUserHeader(t)
 }
 
 // Expected: a deployment engine request for a resource outside the execution record's
 // actions or targets is rejected by UCP with GrantScopeExceeded (403).
 func Test_Boundary_RecordScopeExceeded(t *testing.T) {
-	t.Skip("enabled by B3")
+	t.Skip("not yet runnable in Enforce: needs a live deployment engine execution grant to replay out of scope, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); GrantScopeExceeded is covered by the UCP broker and ARM-RPC handler unit tests")
 }
 
 // Expected: a resource provider or worker receiving inputs that do not hash to the
 // operation's inputHash rejects the work with OperationInputMismatch (409).
 func Test_Boundary_OperationInputMismatch(t *testing.T) {
-	t.Skip("enabled by B5")
+	t.Skip("not yet runnable in Enforce: needs a live operation assigned to a provider so the test can resend it with mismatched inputs, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); OperationInputMismatch is covered by the data-access controller unit tests")
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
-// group or environment is rejected with AuthorizationFailed (403) before any change starts.
+// group is rejected with AuthorizationFailed (403) before any operation starts, or logged as a
+// would-deny in dryRun. Requires a global.rbac.namespaceMappings entry for mappedNamespace.
 func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
-	t.Skip("enabled by C3")
+	testControllerNamespaceMapping(t)
+}
+
+// Expected, in enforce with user RBAC off: deleting a DeploymentTemplate keeps its
+// finalizer with DeletionAuthorized=True/CleanupInProgress while UCP revokes its work and
+// deletes only the outputs UCP recorded for that template UID, then releases it. A
+// recreated template or namespace, or a non-terminating template, is refused with
+// ExecutionRecordNotActive (403) and keeps its finalizer and outputs.
+func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
+	t.Skip("not yet runnable in Enforce: the cluster-backed cases (exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, finalizer release only after durable receipts) need a DeploymentTemplate deployed through the engine in enforce, blocked by radius-project/deployment-engine#764 (R12/R14), and a UCP fault-injection hook the functional harness lacks; the lifecycle is covered by pkg/ucp/internal/execution controller deletion unit and envtest suites")
 }
 
 // Expected: a provider writing to the data-access service for an operation it is not
 // assigned to is rejected with OperationNotAssigned (403).
 func Test_Boundary_UnassignedDataAccessWrite(t *testing.T) {
-	t.Skip("enabled by D2")
+	testUnassignedDataAccessWrite(t)
 }
 
-// Expected: an application template that creates a ClusterRole is denied by the
-// namespace-limited template identity with AuthorizationFailed (403).
+// Expected: a namespace-limited, broker-issued per-environment template identity cannot create a
+// ClusterRole (Kubernetes Forbidden, 403), no ClusterRoleBinding grants the template ClusterRole
+// or template service accounts, and the approved recipe identity can create one. The test acts as both
+// identities directly; deploying a template through the engine with them needs the
+// deployment engine to request broker tokens.
 func Test_Boundary_TemplateClusterRoleDenied(t *testing.T) {
-	t.Skip("enabled by D7")
+	testTemplateClusterRoleDenied(t)
 }
 
 // Expected: with --tls-provider external, a ServiceAccount token issued for one receiver
 // and replayed to another component is rejected with InvalidAuthenticationInfo (401)
 // because the audience does not match.
 func Test_Boundary_ExternalModeTokenReplay(t *testing.T) {
-	t.Skip("enabled by A11")
+	testExternalModeTokenReplay(t)
 }

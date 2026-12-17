@@ -354,7 +354,7 @@ cli_artifact_matches() {
         return 1
     fi
     if find "${pull_dir}" -mindepth 1 -type f \
-        ! -path "${pull_dir}/${artifact_name}" | grep -q .; then
+        ! -path "${pull_dir}/${artifact_name}" | grep . > /dev/null; then
         rm -rf "${pull_dir}"
         return 1
     fi

@@ -289,7 +289,7 @@ func Test_ChangeMembers(t *testing.T) {
 					return nil
 				}
 			}
-			err := ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins",
+			err := ChangeMembers(m, owned, nil, "admins",
 				MemberCall{Removes: []any{"ANA"}, Call: call(0)},
 				MemberCall{Adds: []any{"cy"}, Call: call(1)},
 				MemberCall{Adds: []any{"di"}, Call: call(2)},
@@ -312,7 +312,7 @@ func Test_ChangeMembers(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
+	require.NoError(t, ChangeMembers(m, owned, nil, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
 	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "BO"}}}, owned, "the members owned before stay as they are")
 }
 
@@ -332,15 +332,15 @@ func Test_ChangeMembers_Checkpoint(t *testing.T) {
 	}
 	run := func(failAt int) ([][]string, []int, error) {
 		saved, made := [][]string{}, []int{}
-		request := native.UpdateRequest{Owned: owned, Checkpoint: func(sets []map[string]any) error {
+		save := func(sets []map[string]any) error {
 			if len(saved) == failAt {
 				return errors.New("the record changed")
 			}
 			saved = append(saved, members(sets))
 			return nil
-		}}
+		}
 		call := func(i int) func() error { return func() error { made = append(made, i); return nil } }
-		err := ChangeMembers(m, request, "admins",
+		err := ChangeMembers(m, owned, save, "admins",
 			MemberCall{Removes: []any{"ana"}, Call: call(0)},
 			MemberCall{Adds: []any{"cy"}, Call: call(1)},
 			MemberCall{Adds: []any{"di"}, Call: call(2)},
@@ -369,7 +369,7 @@ func Test_ChangeMembers_Checkpoint(t *testing.T) {
 	require.Equal(t, []string{"bo"}, members(failure.Owned))
 
 	made = nil
-	err = ChangeMembers(m, native.UpdateRequest{Owned: owned, Checkpoint: func([]map[string]any) error { return errors.New("the record changed") }}, "admins",
+	err = ChangeMembers(m, owned, func([]map[string]any) error { return errors.New("the record changed") }, "admins",
 		MemberCall{Adds: []any{"cy"}, Call: func() error { made = append(made, 9); return nil }})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome, "nothing was sent")
@@ -608,6 +608,48 @@ func Test_RejectedRead(t *testing.T) {
 
 	for _, kept := range []error{nil, unavailable, attempts(denied, unavailable), NotFound(attempts(unavailable, denied), "AccessDenied")} {
 		require.Equal(t, kept, RejectedRead(kept), "%v", kept)
+	}
+}
+
+// Test_Unconfirmed checks that a retried change whose confirming read failed has an unknown outcome, even when the read
+// failed with a 4xx, which alone reads as a client fault, and that it is throttled only when AWS throttled the read.
+func Test_Unconfirmed(t *testing.T) {
+	change := attempts(response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"}), response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidDBClusterStateFault"}))
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"})
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+
+	for read, throttled := range map[error]bool{denied: false, throttling: true} {
+		var failure *native.Failure
+		require.ErrorAs(t, Unconfirmed("delete", change, read), &failure)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.Equal(t, throttled, failure.Throttled)
+		require.Contains(t, failure.Message, "AWS answered a retry of the delete with")
+		require.Contains(t, failure.Message, "whether an earlier attempt started the delete failed")
+	}
+}
+
+// Test_Throttled checks that a throttle is told from AWS's error or from a failure that says so, such as one Rejected
+// made, so a handler that builds its own failure from either keeps the 429.
+func Test_Throttled(t *testing.T) {
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied"})
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"AWS's throttle", throttling, true},
+		{"a wrapped throttle", fmt.Errorf("read: %w", throttling), true},
+		{"a throttled failure", Rejected(throttling), true},
+		{"a failure that isn't throttled", Rejected(denied), false},
+		{"another AWS error", denied, false},
+		{"no error", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, Throttled(tt.err))
+		})
 	}
 }
 

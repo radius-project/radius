@@ -22,9 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch/types"
 	"github.com/stretchr/testify/require"
@@ -33,136 +31,64 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
-// Test_Package_ListLag checks that a create, and a DELETE after a lost create, find a package AWS doesn't list for a
-// few reads after it made it.
-func Test_Package_ListLag(t *testing.T) {
-	t.Run("create", func(t *testing.T) {
+// Test_Package_LooksOnce checks that a create's Progress of a package or association, and Find, read AWS once when
+// AWS doesn't list the resource yet: Progress returns ErrNotFound and Find returns none, and UCP looks again. A read
+// that fails, even with an error that wraps ErrNotFound, returns its error.
+func Test_Package_LooksOnce(t *testing.T) {
+	findRequest := native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})}
+	t.Run("package", func(t *testing.T) {
 		h, api := newPackageHandler()
 		api.listLag = 3
 		id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
 		require.NoError(t, err)
-		require.Nil(t, pkgWait(t, h, id, native.OperationCreate).Failure)
-	})
-	t.Run("delete after a lost create", func(t *testing.T) {
-		h, api := newPackageHandler()
-		api.listLag = 3
-		out, err := api.CreatePackage(t.Context(), &opensearch.CreatePackageInput{
-			PackageName: aws.String("dictionary"), PackageType: types.PackageTypeTxtDictionary,
-			PackageSource: &types.PackageSource{S3BucketName: aws.String(pkgBucket), S3Key: aws.String("synonyms.txt")},
-		})
-		require.NoError(t, err)
-		template := withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: template})
-		require.NoError(t, err)
-		require.Equal(t, aws.ToString(out.PackageDetails.PackageID), found, "a DELETE must not take the lost create as never made")
-	})
-}
 
-// Test_PackageAssociation_ListLag checks that a create, and a DELETE after a lost create, which UCP reads with the
-// create's Progress, find an association AWS doesn't list for a few reads after it made it.
-func Test_PackageAssociation_ListLag(t *testing.T) {
-	h, api := newAssociationHandler()
-	api.listLag = 3
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: pluginTemplate})
-	require.NoError(t, err)
-	require.Nil(t, pkgWait(t, h, id, native.OperationCreate).Failure)
-
-	_, err = api.AssociatePackage(t.Context(), &opensearch.AssociatePackageInput{DomainName: aws.String("logs"), PackageID: aws.String(license),
-		PrerequisitePackageIDList: []string{plugin}})
-	require.NoError(t, err)
-	p, err := h.Progress(t.Context(), pkgRegion, "logs|"+license, native.OperationCreate)
-	require.NoError(t, err, "a DELETE must not take the lost create as never made")
-	require.False(t, p.Done)
-}
-
-// pkgWithoutWait returns h, which waits with noWait.
-func pkgWithoutWait[H interface{ setWait(pause) }](h H) H {
-	h.setWait(noWait)
-	return h
-}
-
-func (h *Package) setWait(p pause)            { h.wait = p }
-func (h *PackageAssociation) setWait(p pause) { h.wait = p }
-
-// pkgPauses records the pauses of a handler, so a test can check how long it waited without waiting.
-type pkgPauses []time.Duration
-
-func (p *pkgPauses) wait(_ context.Context, d time.Duration) { *p = append(*p, d) }
-
-// Test_ListLag_NeverListed checks that a create's Progress, and Find, stop after 10 reads, 2 seconds apart, when AWS
-// never lists the resource: Progress returns ErrNotFound, so UCP sends the create again or a DELETE removes the record,
-// and Find returns none. A read that fails, even with an error that wraps ErrNotFound, or a context that ends, stops
-// them at once.
-func Test_ListLag_NeverListed(t *testing.T) {
-	requireBound := func(t *testing.T, pauses pkgPauses, reads int) {
-		t.Helper()
-		require.Equal(t, 10, reads)
-		require.Equal(t, pkgPauses(slices.Repeat([]time.Duration{2 * time.Second}, 9)), pauses)
-	}
-	t.Run("package", func(t *testing.T) {
-		h, api := newPackageHandler()
-		var pauses pkgPauses
-		h.wait = pauses.wait
-		_, err := h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationCreate)
+		api.calls = map[string]int{}
+		_, err = h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		requireBound(t, pauses, api.calls["DescribePackages"])
-
-		pauses, api.calls = nil, map[string]int{}
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
-		require.NoError(t, err)
-		require.Empty(t, found)
-		requireBound(t, pauses, api.calls["DescribePackages"])
-
-		pauses, api.calls = nil, map[string]int{}
-		_, err = h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationDelete)
-		require.ErrorIs(t, err, native.ErrNotFound)
-		require.Equal(t, 1, api.calls["DescribePackages"], "a delete is done once AWS no longer lists the package")
-		require.Empty(t, pauses)
-	})
-	t.Run("association", func(t *testing.T) {
-		h, api := newAssociationHandler()
-		var pauses pkgPauses
-		h.wait = pauses.wait
-		_, err := h.Progress(t.Context(), pkgRegion, "logs|F999999999", native.OperationCreate)
-		require.ErrorIs(t, err, native.ErrNotFound)
-		requireBound(t, pauses, api.calls["ListPackagesForDomain"])
-
-		pauses, api.calls = nil, map[string]int{}
-		_, err = h.Progress(t.Context(), pkgRegion, "logs|F999999999", native.OperationDelete)
-		require.ErrorIs(t, err, native.ErrNotFound)
-		require.Equal(t, 1, api.calls["ListPackagesForDomain"])
-		require.Empty(t, pauses)
-	})
-	t.Run("stops", func(t *testing.T) {
-		h, api := newPackageHandler()
-		ctx, cancel := context.WithCancel(t.Context())
-		h.wait = func(context.Context, time.Duration) { cancel() }
-		_, err := h.Progress(ctx, pkgRegion, "F999999999", native.OperationCreate)
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, 1, api.calls["DescribePackages"], "no read after the context ends")
-
-		h, api = newPackageHandler()
-		api.errs["DescribePackages"] = errors.New("describe down")
-		_, err = h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationCreate)
-		require.ErrorContains(t, err, "describe down")
 		require.Equal(t, 1, api.calls["DescribePackages"])
 
 		api.calls = map[string]int{}
-		_, err = h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
+		found, err := h.Find(t.Context(), findRequest)
+		require.NoError(t, err)
+		require.Empty(t, found)
+		require.Equal(t, 1, api.calls["DescribePackages"])
+	})
+	t.Run("association", func(t *testing.T) {
+		h, api := newAssociationHandler()
+		api.listLag = 3
+		id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: pluginTemplate})
+		require.NoError(t, err)
+
+		api.calls = map[string]int{}
+		_, err = h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, 1, api.calls["ListPackagesForDomain"])
+	})
+	t.Run("read fails", func(t *testing.T) {
+		h, api := newPackageHandler()
+		api.errs["DescribePackages"] = errors.New("describe down")
+		_, err := h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationCreate)
 		require.ErrorContains(t, err, "describe down")
 		require.NotErrorIs(t, err, native.ErrNotFound)
-		require.Equal(t, 1, api.calls["DescribePackages"])
+
+		found, err := h.Find(t.Context(), findRequest)
+		require.ErrorContains(t, err, "describe down")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		require.Empty(t, found)
+
+		a, assocAPI := newAssociationHandler()
+		assocAPI.errs["ListPackagesForDomain"] = errors.New("list down")
+		_, err = a.Progress(t.Context(), pkgRegion, "logs|F999999999", native.OperationCreate)
+		require.ErrorContains(t, err, "list down")
+		require.NotErrorIs(t, err, native.ErrNotFound)
 
 		h, api = newPackageHandler()
 		createPackage(t, h, dictionaryTemplate())
 		stsNotFound := fmt.Errorf("%w: sts lost the account", native.ErrNotFound)
 		api.errs["GetCallerIdentity"] = stsNotFound
-		api.calls = map[string]int{}
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
+		found, err = h.Find(t.Context(), findRequest)
 		require.ErrorIs(t, err, stsNotFound, "an error that wraps ErrNotFound isn't taken as no package")
 		require.Empty(t, found)
-		require.Equal(t, 1, api.calls["DescribePackages"])
-		require.Equal(t, 1, api.calls["GetCallerIdentity"])
 	})
 }
 
@@ -209,8 +135,8 @@ func Test_Package_OmittedFields(t *testing.T) {
 	} {
 		t.Run("Find without "+name, func(t *testing.T) {
 			api := newPkgFake(awsfake.NewCloudControl())
-			createPackage(t, pkgWithoutWait(NewPackage(api, api)), plugin)
-			h := pkgWithoutWait(NewPackage(pkgOmit{pkgFake: api, pkg: omit}, api))
+			createPackage(t, NewPackage(api, api), plugin)
+			h := NewPackage(pkgOmit{pkgFake: api, pkg: omit}, api)
 			found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(plugin, map[string]any{"PackageSource": nil})})
 			require.ErrorContains(t, err, "can't tell")
 			require.NotErrorIs(t, err, native.ErrNotFound)
@@ -220,8 +146,8 @@ func Test_Package_OmittedFields(t *testing.T) {
 
 	t.Run("read without PackageID", func(t *testing.T) {
 		api := newPkgFake(awsfake.NewCloudControl())
-		id := createPackage(t, pkgWithoutWait(NewPackage(api, api)), dictionaryTemplate())
-		h := pkgWithoutWait(NewPackage(pkgOmit{pkgFake: api, pkg: func(p *types.PackageDetails) { p.PackageID = nil }}, api))
+		id := createPackage(t, NewPackage(api, api), dictionaryTemplate())
+		h := NewPackage(pkgOmit{pkgFake: api, pkg: func(p *types.PackageDetails) { p.PackageID = nil }}, api)
 		_, err := h.Read(t.Context(), pkgRegion, id)
 		require.ErrorContains(t, err, "PackageID")
 		require.NotErrorIs(t, err, native.ErrNotFound)
@@ -231,8 +157,8 @@ func Test_Package_OmittedFields(t *testing.T) {
 
 	t.Run("association without PackageID", func(t *testing.T) {
 		api := newPkgFake(awsfake.NewCloudControl())
-		id := createAssociation(t, pkgWithoutWait(NewPackageAssociation(api)), pluginTemplate)
-		h := pkgWithoutWait(NewPackageAssociation(pkgOmit{pkgFake: api, assoc: func(d *types.DomainPackageDetails) { d.PackageID = nil }}))
+		id := createAssociation(t, NewPackageAssociation(api), pluginTemplate)
+		h := NewPackageAssociation(pkgOmit{pkgFake: api, assoc: func(d *types.DomainPackageDetails) { d.PackageID = nil }})
 		_, err := h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
 		require.ErrorContains(t, err, "PackageID")
 		require.NotErrorIs(t, err, native.ErrNotFound)

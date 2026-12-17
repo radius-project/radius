@@ -22,7 +22,20 @@ function fixture() {
     DE_DIGEST: ""
   };
   const outputs = {};
-  const state = { ref: undefined, content: undefined };
+  const state = {
+    ref: undefined,
+    content: undefined,
+    writes: 0,
+    sleeps: [],
+    // Reads of the branch that still see the value from before a write.
+    lag: { create: 0, write: 0 },
+    staleReads: 0,
+    staleRef: undefined
+  };
+  const lagBehind = (reads) => {
+    state.staleReads = reads;
+    state.staleRef = state.ref;
+  };
   const github = {
     graphql: async (_query, { sha }) => {
       assert.equal(sha, state.ref.object.sha);
@@ -44,12 +57,18 @@ function fixture() {
           if (ref.startsWith("tags/")) {
             return { data: { object: { type: "commit", sha: releaseSource } } };
           }
-          if (!state.ref) {
+          let observed = state.ref;
+          if (state.staleReads > 0) {
+            state.staleReads--;
+            observed = state.staleRef;
+          }
+          if (!observed) {
             throw Object.assign(new Error("not found"), { status: 404 });
           }
-          return { data: state.ref };
+          return { data: observed };
         },
         createRef: async ({ sha }) => {
+          lagBehind(state.lag.create);
           state.ref = { object: { sha } };
         }
       },
@@ -64,8 +83,11 @@ function fixture() {
           return { data: state.content };
         },
         createOrUpdateFileContents: async ({ content }) => {
+          state.writes++;
+          lagBehind(state.lag.write);
           state.ref = { object: { sha: "d".repeat(40) } };
           state.content = { type: "file", content };
+          return { data: { commit: { sha: "d".repeat(40) } } };
         },
         getCommit: async () => ({
           data: {
@@ -79,6 +101,7 @@ function fixture() {
     }
   };
   const core = {
+    info: () => {},
     getInput: (name) => inputs[name] ?? "",
     setOutput: (name, value) => {
       outputs[name] = value;
@@ -88,6 +111,7 @@ function fixture() {
     github,
     context: { repo: { owner: "radius-project", repo: "radius" } },
     core,
+    sleep: async (milliseconds) => state.sleeps.push(milliseconds),
     inputs,
     outputs,
     state
@@ -100,20 +124,98 @@ test("reports a missing release lock", async () => {
   assert.equal(state.outputs.exists, "false");
 });
 
-test("a stale post-write ref cannot complete lock creation", async () => {
-  const ctx = fixture();
+function createMode(ctx) {
   ctx.inputs.MODE = "create";
   ctx.inputs.DE_DIGEST = digest;
-  const getRef = ctx.github.rest.git.getRef;
-  ctx.github.rest.git.getRef = async (args) =>
-    ctx.state.content ?
-      { data: { object: { sha: releaseSource } } }
-    : getRef(args);
-  await assert.rejects(reconcileLock(ctx), /Created lock is not visible/);
-  assert.deepEqual(ctx.outputs, {});
-  ctx.github.rest.git.getRef = getRef;
+  return ctx;
+}
+
+test("waits for stale reads after creating the branch and the lock", async () => {
+  const ctx = createMode(fixture());
+  ctx.state.lag = { create: 1, write: 2 };
   await reconcileLock(ctx);
   assert.equal(ctx.outputs.digest, digest);
+  assert.equal(ctx.outputs.commit, "d".repeat(40));
+  assert.deepEqual(ctx.state.sleeps, [1000, 1000, 2000]);
+  assert.equal(ctx.state.writes, 1);
+});
+
+test("a lock that never becomes visible fails without output; resume adopts it", async () => {
+  const ctx = createMode(fixture());
+  ctx.state.lag.write = Infinity;
+  await assert.rejects(
+    reconcileLock(ctx),
+    /Deployment Engine lock on automation\/release-state-0\.61\.0-rc\.1 was not visible after 5 attempts/
+  );
+  assert.deepEqual(ctx.outputs, {});
+  assert.deepEqual(ctx.state.sleeps, [1000, 2000, 4000, 8000]);
+  ctx.state.staleReads = 0;
+  await reconcileLock(ctx);
+  assert.equal(ctx.outputs.digest, digest);
+  assert.equal(ctx.state.writes, 1);
+});
+
+for (const status of [409, 422, 502]) {
+  test(`adopts a release state branch created despite an HTTP ${status} response`, async () => {
+    const ctx = createMode(fixture());
+    ctx.state.lag.create = 1;
+    const create = ctx.github.rest.git.createRef;
+    ctx.github.rest.git.createRef = async (args) => {
+      await create(args);
+      throw Object.assign(new Error("create response"), { status });
+    };
+    await reconcileLock(ctx);
+    assert.equal(ctx.outputs.digest, digest);
+    assert.deepEqual(ctx.state.sleeps, [1000]);
+  });
+}
+
+for (const status of [409, 422, 502]) {
+  test(`adopts a lock that landed despite an HTTP ${status} write response`, async () => {
+    const ctx = createMode(fixture());
+    ctx.state.lag.write = 1;
+    const write = ctx.github.rest.repos.createOrUpdateFileContents;
+    ctx.github.rest.repos.createOrUpdateFileContents = async (args) => {
+      await write(args);
+      throw Object.assign(new Error("write response"), { status });
+    };
+    await reconcileLock(ctx);
+    assert.equal(ctx.outputs.digest, digest);
+    assert.deepEqual(ctx.state.sleeps, [1000]);
+  });
+}
+
+for (const status of [401, 403]) {
+  test(`rethrows an HTTP ${status} branch or lock write without reading back`, async () => {
+    for (const write of ["createRef", "createOrUpdateFileContents"]) {
+      const ctx = createMode(fixture());
+      const denied = Object.assign(new Error("denied"), { status });
+      const api =
+        write === "createRef" ? ctx.github.rest.git : ctx.github.rest.repos;
+      api[write] = async () => {
+        throw denied;
+      };
+      await assert.rejects(reconcileLock(ctx), (error) => error === denied);
+      assert.deepEqual(ctx.outputs, {});
+      assert.deepEqual(ctx.state.sleeps, []);
+    }
+  });
+}
+
+test("rejects a branch that shows a different commit than the created lock", async () => {
+  const ctx = createMode(fixture());
+  const write = ctx.github.rest.repos.createOrUpdateFileContents;
+  ctx.github.rest.repos.createOrUpdateFileContents = async (args) => {
+    await write(args);
+    return { data: { commit: { sha: "e".repeat(40) } } };
+  };
+  await assert.rejects(
+    reconcileLock(ctx),
+    new RegExp(
+      `points to ${"d".repeat(40)}, not the created lock commit ${"e".repeat(40)}`
+    )
+  );
+  assert.deepEqual(ctx.outputs, {});
 });
 
 test("creates and reuses an immutable release lock", async () => {

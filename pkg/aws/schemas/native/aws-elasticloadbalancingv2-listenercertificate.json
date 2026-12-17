@@ -36,7 +36,10 @@
   "readOnlyProperties": ["/properties/Id"],
   "handlers": {
     "create": {
-      "permissions": ["elasticloadbalancing:AddListenerCertificates"]
+      "permissions": [
+        "elasticloadbalancing:AddListenerCertificates",
+        "elasticloadbalancing:DescribeListenerCertificates"
+      ]
     },
     "read": {
       "permissions": ["elasticloadbalancing:DescribeListenerCertificates"]

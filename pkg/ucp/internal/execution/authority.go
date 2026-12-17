@@ -71,8 +71,13 @@ type Route struct {
 // input, so a change that only the expansion reveals (for example a secure
 // parameter value) is not the same approved work.
 type WorkBounds struct {
+	// Application and Environment are set only when the work names exactly
+	// one of each. Applications and Environments list every application and
+	// environment the work names, which may be none or several.
 	Application     string
 	Environment     string
+	Applications    []string
+	Environments    []string
 	TemplateDigest  string
 	ExpansionDigest string
 	// PropertyReferences are body-derived resource IDs the expansion contains.
@@ -95,9 +100,9 @@ type DeploymentPlan struct {
 	// and action that carries one, as the deployment engine reported it.
 	Bodies    []model.ApprovedBody
 	ExpiresAt time.Time
-	// EnvironmentScope is the cloud scope the expansion's own write of its
-	// environment declares, or nil when the expansion does not write its
-	// environment. It, or else the scope the existing environment declares,
+	// EnvironmentScope is the cloud scope the expansion's own write of its one
+	// environment declares, or nil when the expansion does not write it or
+	// names no single environment. It, or else the scope the existing environment declares,
 	// must declare the cloud of every cloud route.
 	EnvironmentScope *CloudScope
 	// AzureScope is the lowercased UCP ID of the Azure resource group the
@@ -105,6 +110,33 @@ type DeploymentPlan struct {
 	// The environment must declare Azure even when no route targets it,
 	// because the engine deploys into it.
 	AzureScope string
+	// AWSScope is the lowercased UCP scope the deployment's AWS provider
+	// configuration names, or empty when it names none.
+	AWSScope string
+	// EnvironmentScopes are the cloud scopes the expansion's own environment
+	// writes declare, keyed by lowercased environment ID. A plan with several
+	// environments and cloud work selects its cloud environment among them.
+	EnvironmentScopes map[string]CloudScope
+	// ExistingApplications are the applications the expansion references but
+	// does not write. A root record also names the environment each one's
+	// stored record names, never a claim the template makes.
+	ExistingApplications []string
+	// Kubernetes are the expansion's Kubernetes extension operations. Each
+	// must be in the Kubernetes namespace of an environment the plan binds.
+	Kubernetes []KubernetesOperation
+	// EnvironmentNamespaces are the Kubernetes namespaces the expansion's own
+	// environment writes name, keyed by lowercased environment ID, when the
+	// plan has Kubernetes operations.
+	EnvironmentNamespaces map[string]EnvironmentNamespace
+}
+
+// EnvironmentNamespace is the Kubernetes namespace an environment write names
+// (see EnvironmentKubernetesNamespace). Defaulted is a write the resource
+// provider gives the deployment target's default namespace; otherwise an
+// empty Name binds no namespace.
+type EnvironmentNamespace struct {
+	Name      string
+	Defaulted bool
 }
 
 // WorkResolver is a trusted engine/route adapter, not an HTTP body decoder that
@@ -151,6 +183,7 @@ type recordStore interface {
 	PolicyGeneration(context.Context) (uint64, error)
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
+	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -177,6 +210,11 @@ type AuthorityOptions struct {
 	// plan with cloud routes whose expansion does not write its environment
 	// is denied as unavailable.
 	Environments EnvironmentScopes
+	// DefaultKubernetesNamespace is the deployment target's default
+	// namespace, which an environment written without a namespace is given.
+	// When empty, a plan with Kubernetes extension operations that writes
+	// such an environment is denied as unavailable.
+	DefaultKubernetesNamespace string
 }
 
 // Authority implements admission-time approval decisions only. It installs no
@@ -205,8 +243,8 @@ var pinnedDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // equal them exactly, including both digests.
 func approvedBounds(a model.Approval) WorkBounds {
 	return WorkBounds{
-		Application: a.Application, Environment: a.Environment, TemplateDigest: a.TemplateDigest,
-		ExpansionDigest: a.ExpansionDigest, PropertyReferences: a.PropertyReferences, Recipe: a.Recipe,
+		Application: a.Application, Environment: a.Environment, Applications: a.Applications, Environments: a.Environments,
+		TemplateDigest: a.TemplateDigest, ExpansionDigest: a.ExpansionDigest, PropertyReferences: a.PropertyReferences, Recipe: a.Recipe,
 	}
 }
 
@@ -292,10 +330,24 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 	if admit == nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, invalid("source-bound execution records require an admission check"))
 	}
+	// A deployment PUT pins its canonical input, so the controller's later PUT
+	// under this record (see Runtime.bindSourceRecord) must send exactly the
+	// input that was planned and admitted.
+	var rootInput string
+	if deploymentCandidate(req, req.URL.EscapedPath()) {
+		input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
+		if err == nil {
+			rootInput, err = input.Hash()
+		}
+		if err != nil {
+			return nil, denial(v1.CodeOperationInputMismatch, req, err)
+		}
+	}
 	approval, expiresAt, _, err := a.plan(ctx, req, controller.Component, &prov)
 	if err != nil {
 		return nil, err
 	}
+	approval.RootInputHash = rootInput
 	var sourceErr error
 	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, generation, expiresAt, func(ctx context.Context, current model.Approval) error {
 		if err := admit(ctx, current); err != nil {
@@ -344,6 +396,9 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, expandError(req, err)
 	}
+	if err := a.bindApplicationEnvironments(ctx, req, &plan); err != nil {
+		return model.Approval{}, time.Time{}, user, err
+	}
 	if !validBounds(plan.Bounds) || len(plan.Requests)+len(plan.Reads) == 0 {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
@@ -355,14 +410,21 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	if err := a.checkCloudScope(ctx, req, plan, checks); err != nil {
+	cloudEnvironment, err := a.checkCloudScope(ctx, req, plan, checks)
+	if err != nil {
+		return model.Approval{}, time.Time{}, user, err
+	}
+	kubernetesNamespaces, err := a.checkKubernetesNamespaces(ctx, req, plan)
+	if err != nil {
 		return model.Approval{}, time.Time{}, user, err
 	}
 	approval := model.Approval{
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
-		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
+		Environment: plan.Bounds.Environment, Applications: plan.Bounds.Applications,
+		Environments: plan.Bounds.Environments, TemplateDigest: plan.Bounds.TemplateDigest,
 		ExpansionDigest: plan.Bounds.ExpansionDigest, PropertyReferences: plan.Bounds.PropertyReferences,
-		Bodies: plan.Bodies, Recipe: plan.Bounds.Recipe,
+		Bodies: plan.Bodies, Recipe: plan.Bounds.Recipe, CloudEnvironment: cloudEnvironment,
+		KubernetesNamespaces: kubernetesNamespaces,
 	}
 	for _, check := range checks {
 		if err := validCheck(a.options.Catalog, check); err != nil {
@@ -426,7 +488,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 // as malformed is an invalidRequestError; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req *http.Request) (*model.Record, error) {
-	return a.issueNested(ctx, parentRecordID, req, "")
+	return a.issueNested(ctx, parentRecordID, req, "", "")
 }
 
 // issueNested is IssueNested. A non-empty nestedDeployment is the planned
@@ -434,7 +496,11 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 // the nested record then keeps its own pinned digests and property
 // references, which must be a subset of the parent's, instead of the
 // parent's, and still only parent pairs and routes.
-func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req *http.Request, nestedDeployment string) (*model.Record, error) {
+// executor is the component that may request the child: the parent's
+// submitter when empty, or the holder of the parent's anchor, which differs
+// only for the deployment engine on a controller source root (see
+// Authority.sourceRoot).
+func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req *http.Request, nestedDeployment, executor string) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
@@ -449,12 +515,18 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if parent == nil {
 		return nil, denial(v1.CodeAuthorizationUnavailable, req, nil)
 	}
+	if parent.Approval.Direct {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
 	now := a.options.Now()
 	if !parent.Active(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
 	p := parent.Approval
-	if component != p.Submitter {
+	if executor == "" {
+		executor = p.Submitter
+	}
+	if component != executor {
 		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
 	}
 	if len(p.Bounds) == 0 {
@@ -481,9 +553,27 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if err != nil {
 		return nil, expandError(req, err)
 	}
+	// A provider-requested recipe's nested deployments keep its pinned
+	// recipe, which the engine's preflight cannot report.
+	providerRequest := p.ProviderRequest != nil
+	if providerRequest && plan.Bounds.Recipe == nil {
+		plan.Bounds.Recipe = p.Recipe
+	}
+	// A nested record keeps its parent's applications and environments, and
+	// may name only those. An application the parent names may not exist yet
+	// while the parent deploys it, so a child's existing applications are
+	// never read.
 	if !validBounds(plan.Bounds) || !nestedBounds(p, plan.Bounds, nestedDeployment != "") || len(plan.Requests)+len(plan.Reads) == 0 ||
 		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	// The parent's expansion includes its nested deployments', so each
+	// Kubernetes operation is in a namespace UCP approved for the parent,
+	// including a provider-requested recipe's (see recipeNamespaces).
+	for _, op := range plan.Kubernetes {
+		if !slices.Contains(p.KubernetesNamespaces, op.Namespace) {
+			return nil, denial(v1.CodeGrantScopeExceeded, req, ErrKubernetesNamespaceUnbound)
+		}
 	}
 	// Every cloud pair must be an exact parent pair, whose cloud the parent's
 	// issuance already required the environment to declare.
@@ -493,10 +583,11 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	}
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
-		TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
+		Applications: p.Applications, Environments: p.Environments, CloudEnvironment: p.CloudEnvironment, TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
 		PropertyReferences: p.PropertyReferences, Bodies: p.Bodies, Recipe: p.Recipe,
 		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
-		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly,
+		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly, KubernetesNamespaces: p.KubernetesNamespaces,
+		ProviderRequest: p.ProviderRequest,
 	}
 	if nestedDeployment != "" {
 		approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest
@@ -513,16 +604,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
-		if slices.Contains(approval.Bounds, bound) {
-			continue
-		}
-		approval.Bounds = append(approval.Bounds, bound)
-		if !slices.Contains(approval.Actions, bound.Action) {
-			approval.Actions = append(approval.Actions, bound.Action)
-		}
-		if !slices.Contains(approval.Targets, bound.Target) {
-			approval.Targets = append(approval.Targets, bound.Target)
-		}
+		addBound(&approval, bound)
 	}
 	// A child's routes are parent routes: a parent's semantic check never
 	// becomes a request the child may make.
@@ -531,24 +613,24 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
-		if !slices.Contains(approval.Routes, bound) {
-			approval.Routes = append(approval.Routes, bound)
-		}
+		addRoute(&approval, bound)
 	}
 	if err := checkDeleteOnly(ctx, a.options.Store, p, checks, req.Method, req.URL.Path); err != nil {
 		return nil, err
 	}
-	expiresAt := parent.ExpiresAt
-	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(expiresAt) {
-		expiresAt = plan.ExpiresAt
-	}
+	expiresAt := nestedExpiry(parent, plan)
 	if !expiresAt.After(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
-		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
-	}, userChecks(checks), req.Method, req.URL.Path); err != nil {
-		return nil, err
+	// A provider-requested record's work is the environment's registered
+	// recipe or the operation's managed secret, which the environment's
+	// scope, not the user's rights, limits.
+	if !providerRequest {
+		if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
+		}, userChecks(checks), req.Method, req.URL.Path); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
 		return nil, err
@@ -559,28 +641,65 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	// The store rechecks the parent ETag and every ancestor before and after
 	// the write, so a parent revoked during the user-policy check is not missed.
 	record, _, err := a.options.Store.CreateNestedRecord(ctx, parent.ID, parentETag, approval, expiresAt)
+	if err != nil {
+		return nil, denial(createNestedCode(err), req, err)
+	}
+	return record, nil
+}
+
+// createNestedCode maps a CreateNestedRecord error to its denial code.
+func createNestedCode(err error) string {
 	switch {
-	case err == nil:
-		return record, nil
 	case errors.Is(err, ErrNotActive), errors.Is(err, &database.ErrConcurrency{}), errors.Is(err, &database.ErrNotFound{}):
-		return nil, denial(v1.CodeExecutionRecordNotActive, req, err)
+		return v1.CodeExecutionRecordNotActive
 	case errors.Is(err, &database.ErrInvalid{}):
-		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+		return v1.CodeGrantScopeExceeded
 	default:
-		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+		return v1.CodeAuthorizationUnavailable
 	}
 }
 
-// nestedBounds reports whether a nested record's resolved bounds fit its
-// parent p. A nested record for the parent's own work must have p's exact
-// bounds. A nested deployment keeps p's application, environment and recipe,
-// and must pin its own expansion and reference only p's property references.
-func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
-	if !deployment {
-		return reflect.DeepEqual(bounds, approvedBounds(p))
+// nestedExpiry is a nested record's expiry: its parent's, or its plan's when
+// that is earlier.
+func nestedExpiry(parent *model.Record, plan DeploymentPlan) time.Time {
+	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(parent.ExpiresAt) {
+		return plan.ExpiresAt
 	}
-	if !model.SameID(bounds.Application, p.Application) || !model.SameID(bounds.Environment, p.Environment) ||
-		!reflect.DeepEqual(bounds.Recipe, p.Recipe) || !pinnedDigest.MatchString(bounds.ExpansionDigest) {
+	return parent.ExpiresAt
+}
+
+// withinParentScope reports whether bounds name only applications and
+// environments p names, compared as canonical IDs.
+func withinParentScope(p model.Approval, bounds WorkBounds) bool {
+	for _, id := range scopeIDs(bounds.Application, bounds.Applications) {
+		if !model.ContainsID(p.ApplicationIDs(), id) {
+			return false
+		}
+	}
+	for _, id := range scopeIDs(bounds.Environment, bounds.Environments) {
+		if !model.ContainsID(p.EnvironmentIDs(), id) {
+			return false
+		}
+	}
+	return true
+}
+
+// nestedBounds reports whether a nested record's resolved bounds fit its
+// parent p. Its applications and environments must each be one of p's,
+// compared as canonical IDs. A nested record for the parent's own work must
+// otherwise have p's exact bounds. A nested deployment keeps p's recipe, and
+// must pin its own expansion and reference only p's property references.
+func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
+	if !withinParentScope(p, bounds) {
+		return false
+	}
+	if !deployment {
+		expected := approvedBounds(p)
+		bounds.Application, bounds.Environment = expected.Application, expected.Environment
+		bounds.Applications, bounds.Environments = expected.Applications, expected.Environments
+		return reflect.DeepEqual(bounds, expected)
+	}
+	if !reflect.DeepEqual(bounds.Recipe, p.Recipe) || !pinnedDigest.MatchString(bounds.ExpansionDigest) {
 		return false
 	}
 	for _, ref := range bounds.PropertyReferences {
@@ -636,7 +755,7 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	return a.issueNested(ctx, held.Record.ID, preflight, bound.Target)
+	return a.issueNested(ctx, held.Record.ID, preflight, bound.Target, a.executor(held.Record, held.Operation))
 }
 
 // nestedPreflightRequest returns the request UCP preflights for a nested
@@ -930,10 +1049,10 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	// Application and environment compare as canonical IDs; every other
 	// bound is exact.
 	expected := approvedBounds(approval)
-	sameScope := validBounds(bounds) && model.SameID(bounds.Application, expected.Application) &&
-		model.SameID(bounds.Environment, expected.Environment)
+	same := validBounds(bounds) && sameScope(bounds, expected)
 	bounds.Application, bounds.Environment = expected.Application, expected.Environment
-	if !sameScope || !reflect.DeepEqual(bounds, expected) {
+	bounds.Applications, bounds.Environments = expected.Applications, expected.Environments
+	if !same || !reflect.DeepEqual(bounds, expected) {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	checks, err := mapCallback(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
@@ -957,10 +1076,12 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, req.Method, req.URL.Path); err != nil {
 		return err
 	}
-	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
-		return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
-	}, checks, req.Method, req.URL.Path); err != nil {
-		return err
+	if approval.ProviderRequest == nil {
+		if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
+		}, checks, req.Method, req.URL.Path); err != nil {
+			return err
+		}
 	}
 	// Read last after potentially slow identity/policy resolution. A
 	// revocation or lost lease after this check applies at the next request.
@@ -1034,8 +1155,12 @@ func (a *Authority) recheckAnchor(ctx context.Context, anchor CallbackAnchor, re
 }
 
 // anchor reads anchor's operation and record and requires the record to be
-// active and component to be its submitter, holding the lease of the
-// record's root operation that UCP assigned to the submitter.
+// active and component to be its executor, holding the lease of the record's
+// root operation that UCP assigned to the executor. The executor is the
+// record's submitter, except for the deployment root operation of a
+// controller source record (see Authority.sourceRoot): the controller submits
+// that record but the deployment engine runs it, so only the deployment
+// engine may anchor callbacks on that one operation.
 func (a *Authority) anchor(ctx context.Context, component string, anchor CallbackAnchor, req *http.Request) (*model.OperationRead, error) {
 	read, err := a.options.Store.GetOperation(ctx, anchor.Envelope.RecordID, anchor.Envelope.OperationID)
 	switch {
@@ -1048,18 +1173,47 @@ func (a *Authority) anchor(ctx context.Context, component string, anchor Callbac
 	}
 	now := a.options.Now()
 	record, op := read.Record, read.Operation
+	// A direct record approves one provider write and anchors no callbacks.
+	if record.Approval.Direct {
+		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
+	}
 	if !record.Active(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	if component != record.Approval.Submitter {
+	executor := a.executor(record, op)
+	if component != executor {
 		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
 	}
 	if record.ID != anchor.Envelope.RecordID || op.ID != anchor.Envelope.OperationID || op.RecordID != record.ID ||
-		op.ParentOperationID != "" || op.Approval.AssignedComponent != record.Approval.Submitter ||
+		op.ParentOperationID != "" || op.Approval.AssignedComponent != executor ||
 		op.Status != model.OperationRunning || op.Lease == nil || !op.Lease.HeldBy(component, anchor.Attempt, now) {
 		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
 	}
 	return read, nil
+}
+
+// executor is the component that runs op's work under record: the record's
+// submitter, or the deployment engine on a controller source root.
+func (a *Authority) executor(record *model.Record, op *model.Operation) string {
+	if a.sourceRoot(record, op) {
+		return a.options.Submitter
+	}
+	return record.Approval.Submitter
+}
+
+// sourceRoot reports whether op is the deployment root operation of a
+// controller source record, which UCP assigns to the deployment engine rather
+// than the record's submitter. Runtime.bindSourceRecord creates it for a root
+// record, which pins its input; Runtime.bindNestedDeployment creates it for a
+// nested deployment record under one, which pins none. Only those two create
+// an operation under the derived ID.
+func (a *Authority) sourceRoot(record *model.Record, op *model.Operation) bool {
+	controller := a.options.Controller
+	approval := record.Approval
+	return controller != nil && approval.Submitter == controller.Component && approval.Provenance != nil &&
+		model.PolicyBound(approval) && (approval.ParentRecordID == "") == (approval.RootInputHash != "") &&
+		op.RecordID == record.ID && op.ParentOperationID == "" && op.ID == sourceRootOperationID(record.ID) &&
+		op.Approval.AssignedComponent == a.options.Submitter
 }
 
 // checkGeneration denies a policy-bound record not issued under the current
@@ -1075,6 +1229,9 @@ func checkGeneration(ctx context.Context, store recordStore, record *model.Recor
 	}
 	if err := model.CheckPolicyGeneration(record, current); err != nil {
 		return deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	if err := checkSourcePublication(ctx, store, record); err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	return nil
 }
@@ -1226,18 +1383,102 @@ func resolveSubject(ctx context.Context, subjects SubjectResolver, principal api
 	return identity, nil
 }
 
-func validBounds(bounds WorkBounds) bool {
-	for _, id := range []string{bounds.Application, bounds.Environment} {
-		if _, err := authorization.ScopeContains(id, id); err != nil {
+// validEnvironment reports whether id is one Radius environment.
+func validEnvironment(id string) bool {
+	if _, err := authorization.ScopeContains(id, id); err != nil {
+		return false
+	}
+	env, err := resources.Parse(id)
+	return err == nil && isEnvironmentType(env.Type())
+}
+
+// bindApplicationEnvironments adds to a plan the environment each existing
+// application's stored record names, and a check of its use. It reads each
+// record through the authority's own reader, never the template.
+func (a *Authority) bindApplicationEnvironments(ctx context.Context, req *http.Request, plan *DeploymentPlan) error {
+	if len(plan.ExistingApplications) == 0 {
+		return nil
+	}
+	if a.options.Environments == nil {
+		return denial(v1.CodeAuthorizationUnavailable, req, errors.New("an existing application's environment requires an environment reader"))
+	}
+	for _, application := range plan.ExistingApplications {
+		environment, err := a.options.Environments.ApplicationEnvironment(ctx, application)
+		switch {
+		case errors.Is(err, ErrApplicationNotFound):
+			return badRequest(ErrApplicationNotFound)
+		case err != nil:
+			return denial(v1.CodeAuthorizationUnavailable, req, err)
+		case !validEnvironment(environment):
+			return badRequest(ErrApplicationEnvironment)
+		}
+		// No body names an inferred environment, so its use is checked here,
+		// as a properties.environment reference would be.
+		check, err := a.options.Catalog.EnvironmentUseCheck(environment)
+		if err != nil {
+			return badRequest(ErrApplicationEnvironment)
+		}
+		if !slices.Contains(plan.Checks, check) {
+			plan.Checks = append(plan.Checks, check)
+		}
+		plan.Bounds.Environments = appendFold(plan.Bounds.Environments, environment)
+	}
+	plan.Bounds.Environment = single(plan.Bounds.Environments)
+	return nil
+}
+
+// scopeIDs returns set, or single when bounds from before sets existed name
+// only it.
+func scopeIDs(single string, set []string) []string {
+	if len(set) == 0 && single != "" {
+		return []string{single}
+	}
+	return set
+}
+
+// sameScope reports whether a and b name the same applications and
+// environments, compared as canonical IDs in order.
+func sameScope(a, b WorkBounds) bool {
+	same := func(x, y []string) bool {
+		return slices.EqualFunc(x, y, model.SameID)
+	}
+	return model.SameID(a.Application, b.Application) && model.SameID(a.Environment, b.Environment) &&
+		same(a.Applications, b.Applications) && same(a.Environments, b.Environments)
+}
+
+// validScope reports whether set lists distinct resource IDs of one of
+// types, and single is its only member when it has exactly one and empty
+// otherwise. Bounds with only single, from before sets existed, are valid.
+func validScope(single string, set []string, valid func(string) bool) bool {
+	ids := set
+	switch {
+	case len(set) == 0 && single != "":
+		ids = []string{single}
+	case len(set) == 1 && !model.SameID(single, set[0]), len(set) != 1 && single != "":
+		return false
+	}
+	for i, id := range ids {
+		if !valid(id) || model.ContainsID(ids[:i], id) {
 			return false
 		}
 	}
-	app, err := resources.Parse(bounds.Application)
-	if err != nil || !slices.Contains([]string{"applications.core/applications", "radius.core/applications"}, strings.ToLower(app.Type())) {
+	return true
+}
+
+// validApplication reports whether id is one Radius application.
+func validApplication(id string) bool {
+	if _, err := authorization.ScopeContains(id, id); err != nil {
 		return false
 	}
-	env, err := resources.Parse(bounds.Environment)
-	if err != nil || !slices.Contains([]string{"applications.core/environments", "radius.core/environments"}, strings.ToLower(env.Type())) ||
+	app, err := resources.Parse(id)
+	return err == nil && isApplicationType(app.Type())
+}
+
+// validBounds reports whether bounds name valid, distinct applications and
+// environments, any number of each, and pinned digests.
+func validBounds(bounds WorkBounds) bool {
+	if !validScope(bounds.Application, bounds.Applications, validApplication) ||
+		!validScope(bounds.Environment, bounds.Environments, validEnvironment) ||
 		!pinnedDigest.MatchString(bounds.TemplateDigest) ||
 		(bounds.ExpansionDigest != "" && !pinnedDigest.MatchString(bounds.ExpansionDigest)) ||
 		validPropertyReferences(bounds.PropertyReferences) != nil {
@@ -1296,9 +1537,6 @@ func expandError(req *http.Request, err error) error {
 	if errors.Is(err, ErrUnsupportedDeploymentVersion) {
 		return badRequest(ErrUnsupportedDeploymentVersion)
 	}
-	if errors.Is(err, ErrPlanScope) {
-		return badRequest(ErrPlanScope)
-	}
 	if errors.Is(err, ErrUnboundPropertyWrite) {
 		return badRequest(ErrUnboundPropertyWrite)
 	}
@@ -1310,6 +1548,9 @@ func expandError(req *http.Request, err error) error {
 	}
 	if errors.Is(err, ErrRuntimeSlot) {
 		return badRequest(ErrRuntimeSlot)
+	}
+	if errors.Is(err, ErrKubernetesNamespaceUnbound) {
+		return badRequest(ErrKubernetesNamespaceUnbound)
 	}
 	if incomplete, ok := errors.AsType[*PreflightIncompleteError](err); ok {
 		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason})

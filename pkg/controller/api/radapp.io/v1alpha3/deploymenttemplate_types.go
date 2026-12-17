@@ -62,6 +62,11 @@ type SecretKeyReference struct {
 
 // DeploymentTemplateStatus defines the observed state of a DeploymentTemplate resource.
 type DeploymentTemplateStatus struct {
+	// Conditions report authorization failures without discarding in-progress work.
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
 	// ObservedGeneration is the most recent generation observed for this DeploymentTemplate.
 	// +kubebuilder:validation:Format=""
 	ObservedGeneration int64 `json:"observedGeneration,omitempty" protobuf:"varint,1,opt,name=observedGeneration"`
@@ -101,6 +106,11 @@ type DeploymentCoordinatorStatus struct {
 
 	// ResourceID identifies the active delete target or stable deployment PUT ID.
 	ResourceID string `json:"resourceID,omitempty"`
+
+	// RecordID is the execution record an Enforce PUT presented. It is a
+	// lookup key only: status is editable, so UCP verifies that it bound the
+	// record to ResourceID for this template before outputs are adopted.
+	RecordID string `json:"recordID,omitempty"`
 
 	SubmittedHash string `json:"submittedHash,omitempty"`
 

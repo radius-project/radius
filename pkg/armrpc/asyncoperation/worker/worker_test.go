@@ -28,9 +28,6 @@ import (
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
-	"github.com/radius-project/radius/pkg/ucp/resources"
-
-	"uuid"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -175,6 +172,18 @@ func TestErrorHandling(t *testing.T) {
 				Target:  "/c",
 			},
 		},
+		{
+			err:            fmt.Errorf("issue credential: %w", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: 403, Code: v1.CodeCredentialIssuanceDenied}),
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeCredentialIssuanceDenied, Message: "UCP credential broker denied the request."},
+		},
+		{
+			err:            fmt.Errorf("save: %w", &v1.DownstreamError{Service: "UCP data access", StatusCode: 409, Code: v1.CodeOperationInputMismatch}),
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeOperationInputMismatch, Message: "UCP data access rejected the request because of a conflict."},
+		},
+		{
+			err:            &v1.DownstreamError{Service: "UCP data access", StatusCode: 503, Code: "Unavailable"},
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeInternal, Message: "UCP data access failed with HTTP 503."},
+		},
 	}
 
 	for _, tt := range tests {
@@ -183,48 +192,10 @@ func TestErrorHandling(t *testing.T) {
 	}
 }
 
-func TestIsDuplicated(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	sm := manager.NewMockStatusManager(ctrl)
-	worker := New(Options{DeduplicationDuration: 30 * time.Second}, sm, nil, nil)
-
-	resourceID := "/planes/radius/local/resourceGroups/test-group/providers/Applications.Core/applications/test-app"
-	rID, err := resources.ParseResource(resourceID)
-	require.NoError(t, err)
-	opID := uuid.New()
-
-	t.Run("updating status refreshed recently is duplicated", func(t *testing.T) {
-		sm.EXPECT().Get(gomock.Any(), rID, opID).Return(&manager.Status{
-			Status:          v1.ProvisioningStateUpdating,
-			LastUpdatedTime: time.Now().UTC().Add(-5 * time.Second),
-		}, nil)
-
-		dup, err := worker.isDuplicated(t.Context(), resourceID, opID)
-		require.NoError(t, err)
-		require.True(t, dup)
-	})
-
-	t.Run("updating status older than dedup window is not duplicated", func(t *testing.T) {
-		sm.EXPECT().Get(gomock.Any(), rID, opID).Return(&manager.Status{
-			Status:          v1.ProvisioningStateUpdating,
-			LastUpdatedTime: time.Now().UTC().Add(-2 * time.Minute),
-		}, nil)
-
-		dup, err := worker.isDuplicated(t.Context(), resourceID, opID)
-		require.NoError(t, err)
-		require.False(t, dup)
-	})
-
-	t.Run("terminal status is duplicated", func(t *testing.T) {
-		sm.EXPECT().Get(gomock.Any(), rID, opID).Return(&manager.Status{
-			Status:          v1.ProvisioningStateFailed,
-			LastUpdatedTime: time.Now().UTC().Add(-10 * time.Minute),
-		}, nil)
-
-		dup, err := worker.isDuplicated(t.Context(), resourceID, opID)
-		require.NoError(t, err)
-		require.True(t, dup)
-	})
+func TestRecentlyUpdating(t *testing.T) {
+	worker := New(Options{DeduplicationDuration: 30 * time.Second}, nil, nil, nil)
+	status := &manager.Status{Status: v1.ProvisioningStateUpdating, LastUpdatedTime: time.Now()}
+	require.True(t, worker.recentlyUpdating(status))
+	status.LastUpdatedTime = status.LastUpdatedTime.Add(-time.Minute)
+	require.False(t, worker.recentlyUpdating(status))
 }

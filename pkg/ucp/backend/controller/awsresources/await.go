@@ -117,7 +117,7 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	}
 
 	store := records.NewStore(c.DatabaseClient())
-	rec, _, err := store.Get(ctx, id)
+	rec, etag, err := store.Get(ctx, id)
 	if err != nil {
 		// Without the record, UCP cannot tell which AWS request to poll.
 		return requeue(ctx, err), nil
@@ -134,6 +134,10 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	}
 	if !sameRequest(rec.Properties.RequestToken, request.OperationID) {
 		return superseded(id), nil
+	}
+
+	if result, adopted := adoptLegacySendTime(ctx, store, rec, etag); !adopted {
+		return result, nil
 	}
 
 	op := records.PendingOperation(rec)
@@ -171,7 +175,7 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	}
 	if rec.Properties.Handler == records.HandlerNative {
 		logger.Info("Waiting for the native AWS handler", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
-		progress, err := c.waitNative(ctx, id, rec.Properties.AWSIdentifier, op, rec.Properties.UpdateState)
+		progress, err := c.waitNative(ctx, id, rec, op)
 		stop()
 		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec) })
 	}
@@ -455,6 +459,25 @@ func heartbeat(ctx context.Context, store *records.Store, id resources.ID, inter
 		cancel()
 		<-done
 	}
+}
+
+// adoptLegacySendTime gives a record an older UCP saved with an interrupted native create its send time
+// (records.AdoptLegacySendTime), and saves it with etag, the ETag the worker read rec with, before the worker writes
+// anything else. The heartbeat and the operation's result save copies of the record they read again, and a finished
+// create clears the client token a later request would take the time from, so the time must be stored before them, or
+// it is lost. A save that loses a race, or fails, requeues the operation, which reads the record again. It reports false,
+// with the result to return, when the operation stops here.
+func adoptLegacySendTime(ctx context.Context, store *records.Store, rec *datamodel.AWSResource, etag string) (ctrl.Result, bool) {
+	if rec.Properties.CreateSentAt != nil {
+		return ctrl.Result{}, true
+	}
+	if records.AdoptLegacySendTime(rec); rec.Properties.CreateSentAt == nil {
+		return ctrl.Result{}, true
+	}
+	if _, err := store.Save(ctx, rec, etag); err != nil {
+		return requeue(ctx, fmt.Errorf("failed to save the send time of the AWS resource %q: %w", rec.Name, err)), false
+	}
+	return ctrl.Result{}, true
 }
 
 // requeue returns a result that keeps the operation in progress and has the worker run it again later.

@@ -238,3 +238,26 @@ func TestCertificateOffPublicEntryPointRequiresPostHelmScope(t *testing.T) {
 		}), "post-Helm operation scope")
 	require.Equal(t, []string{"ucp-ca", "radius-apiserver-ca"}, apiServiceCABundle(t, cluster.dynamic))
 }
+
+// A completed bootstrap journal stays for the life of an enabled installation, so a refused Off transition must name
+// the supported path that retires it, rather than only telling the user to preserve it.
+func TestCertificateOffTransitionGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		journal string
+		want    []string
+	}{
+		{initialCertificateJournal, []string{"rad uninstall kubernetes", "retires " + initialCertificateJournal, "do not delete " + initialCertificateJournal}},
+		{rotationJournalName, []string{"finish or recover", "preserve the journal"}},
+		{identityProviderJournal, []string{"finish or recover", "preserve the journal"}},
+	} {
+		t.Run(tc.journal, func(t *testing.T) {
+			kube := kubefake.NewSimpleClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: tc.journal, Namespace: RadiusSystemNamespace}})
+			store := &rotationStore{kube: kube, namespace: RadiusSystemNamespace}
+			err := store.excludeCertificateOffTransition(t.Context())
+			require.ErrorContains(t, err, "authorization Off is not supported while "+tc.journal+" records lifecycle intent")
+			for _, want := range tc.want {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}

@@ -31,7 +31,7 @@ import (
 
 func newAssociationHandler() (*PackageAssociation, *pkgFake) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	return pkgWithoutWait(NewPackageAssociation(api)), api
+	return NewPackageAssociation(api), api
 }
 
 // createAssociation associates a package with the handler and waits until it is ACTIVE.
@@ -294,9 +294,9 @@ func (a associateErrors) DissociatePackage(context.Context, *opensearch.Dissocia
 // so a caller that registers cleanup from it, such as a live recording, removes what AWS may have made.
 func Test_PackageAssociation_ServerErrors(t *testing.T) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	id := createAssociation(t, pkgWithoutWait(NewPackageAssociation(api)), pluginTemplate)
+	id := createAssociation(t, NewPackageAssociation(api), pluginTemplate)
 	boom := fmt.Errorf("connection reset")
-	h := pkgWithoutWait(NewPackageAssociation(associateErrors{pkgFake: api, err: boom}))
+	h := NewPackageAssociation(associateErrors{pkgFake: api, err: boom})
 	created, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
 	require.ErrorIs(t, err, boom)
 	require.Equal(t, "logs|F111111111", created)

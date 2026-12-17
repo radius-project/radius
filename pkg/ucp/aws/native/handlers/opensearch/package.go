@@ -45,6 +45,11 @@ const packageType = "AWS::OpenSearchService::Package"
 // validate one, which for a plugin includes a security scan.
 const packageTimeout = time.Hour
 
+// packageVisibility is how long after a create AWS may still not describe or list the new package or association
+// (native.Options.CreateVisibility). AWS doesn't document how soon DescribePackages or ListPackagesForDomain shows a new
+// package or association; not verified against AWS.
+const packageVisibility = 30 * time.Second
+
 var (
 	_ native.Handler           = (*Package)(nil)
 	_ native.Finder            = (*Package)(nil)
@@ -105,13 +110,12 @@ func sendOnce(o *opensearch.Options) {
 type Package struct {
 	api      PackageAPI
 	accounts PackageAccountAPI
-	wait     pause
 }
 
 // NewPackage returns the handler for OpenSearch Service packages. It learns the current account with accounts, so a
 // lost create is never found in a package another owner has.
 func NewPackage(api PackageAPI, accounts PackageAccountAPI) *Package {
-	return &Package{api: api, accounts: accounts, wait: sleep}
+	return &Package{api: api, accounts: accounts}
 }
 
 // TypeName returns AWS::OpenSearchService::Package.
@@ -128,6 +132,8 @@ func (h *Package) Options() native.Options {
 		CreateTimeout: packageTimeout,
 		UpdateTimeout: packageTimeout,
 		DeleteTimeout: packageTimeout,
+
+		CreateVisibility: packageVisibility,
 	}
 }
 
@@ -364,32 +370,15 @@ func (h *Package) Create(ctx context.Context, request native.CreateRequest) (str
 // create, and a DELETE that took "" as none would remove the record and leave the package. request.Properties have
 // no write-only values, so Find can't compare PackageVendingOptions or PackageConfiguration.
 //
-// AWS may not list a package it made moments ago, so Find searches again for a while before it reports none (see
-// createProgress). A DELETE that took "" as none would remove the record and leave the package. Find can't send the
-// create to learn whether AWS has the name, as it does for an outbound connection, because CreatePackage needs
-// PackageSource, which is write-only and so not in request.Properties for a DELETE.
+// Find searches once. AWS may not list a package it made moments ago, so a search that finds nothing returns "", and
+// UCP searches again within packageVisibility. Find can't send the create to learn whether AWS has the name, because
+// CreatePackage needs PackageSource, which is write-only and so not in request.Properties for a DELETE.
 func (h *Package) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	name := awsapi.String(request.Properties, "PackageName")
 	if !packageNamePattern.MatchString(name) {
 		return "", invalid(packageType, "PackageName must be 3 to 256 lowercase letters, digits, and hyphens, starting with a letter")
 	}
-	// Only a search that finds nothing reads again. find's error is kept out of createProgress, so one that wraps
-	// ErrNotFound still stops Find and isn't taken as none.
-	var found string
-	var findErr error
-	_, err := createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-		if found, findErr = h.find(ctx, request, name); findErr == nil && found == "" {
-			return native.Progress{}, native.ErrNotFound
-		}
-		return native.Progress{}, nil
-	})
-	if findErr != nil {
-		return "", findErr
-	}
-	if errors.Is(err, native.ErrNotFound) {
-		return "", nil
-	}
-	return found, err
+	return h.find(ctx, request, name)
 }
 
 // find returns the package Find looks for, from one search.
@@ -787,21 +776,11 @@ func (h *Package) List(ctx context.Context, region string) ([]native.Resource, e
 	return nil, nil
 }
 
-// Progress reads the package's status. A create reads again for a while when AWS doesn't list the package yet (see
-// createProgress). A create waits for AVAILABLE and fails at COPY_FAILED or VALIDATION_FAILED, which leave the
-// package in AWS, so the record stays and a later delete removes it. UCP waits for an update with UpdateProgress. A
-// delete waits for the package to be gone, and fails at DELETE_FAILED.
+// Progress reads the package's status once. A create's Progress returns ErrNotFound when AWS doesn't list the package
+// yet, and UCP looks again within packageVisibility. A create waits for AVAILABLE and fails at COPY_FAILED or
+// VALIDATION_FAILED, which leave the package in AWS, so the record stays and a later delete removes it. UCP waits for
+// an update with UpdateProgress. A delete waits for the package to be gone, and fails at DELETE_FAILED.
 func (h *Package) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-			return h.progress(ctx, region, identifier, op)
-		})
-	}
-	return h.progress(ctx, region, identifier, op)
-}
-
-// progress reads the package's status once, for Progress.
-func (h *Package) progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

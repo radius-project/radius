@@ -185,6 +185,7 @@ func TestPostgresQueryTiedTimestamps(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL is not set")
 	}
+
 	conn, err := pgx.Connect(t.Context(), url)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(t.Context()))) })
@@ -213,4 +214,28 @@ func TestPostgresQueryTiedTimestamps(t *testing.T) {
 	require.Len(t, second.Items, 1, "a timestamp tie across the page boundary must not be skipped")
 	require.Equal(t, "c", second.Items[0].ID)
 	require.Empty(t, second.PaginationToken)
+}
+
+func TestPostgresEnumerateWhileDeleting(t *testing.T) {
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, url)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(ctx))) })
+	_, err = conn.Exec(ctx, `CREATE TEMP TABLE resources AS SELECT i::text AS id, i::text AS original_id,
+		'etag'::text AS etag, '{}'::jsonb AS resource_data FROM generate_series(1, 201) i`)
+	require.NoError(t, err)
+	count := 0
+	err = NewPostgresClient(conn).Enumerate(ctx, func(obj *database.Object) error {
+		result, err := conn.Exec(ctx, "DELETE FROM resources WHERE id = $1", obj.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, result.RowsAffected())
+		count++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 201, count)
 }

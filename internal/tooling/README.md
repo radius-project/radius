@@ -4,6 +4,8 @@
 
 The external tool updater keeps downloaded CLI versions and SHA-256 checksums in [`build/tools.yaml`](../../build/tools.yaml). [`manifest.go`](manifest.go) validates the manifest, [`updater.go`](updater.go) checks release sources, and [`cmd/tool-updater/main.go`](../../cmd/tool-updater/main.go) exposes the commands used by Make and CI.
 
+The updater and Radius product packages stay independent: neither imports the other, including in tests. The manifest declares consumer file paths, and the updater synchronizes those files without importing their packages. Product code uses its checked-in values.
+
 The generated [`build/tools.generated.mk`](../../build/tools.generated.mk) file is committed and supplies the metadata to the installer recipes in [`build/tools.mk`](../../build/tools.mk). Do not edit the generated file directly.
 
 ## Commands
@@ -49,7 +51,7 @@ Use `bin/tool-updater` instead of `bin/tool-updater.exe` on non-Windows systems.
 bin/tool-updater.exe generate-make --manifest build/tools.yaml --output build/tools.generated.mk
 ```
 
-There is no separate Make target for regeneration only. The `generate-make` subcommand is the binary-level equivalent. Make does not regenerate the include automatically, so `make install-<tool>` works without Go. After you edit the manifest by hand, run `make update-tools` to refresh all consumers; `generate-make` only updates the Make include, not `versionFiles`. The `internal/tooling` tests fail when the committed include is stale.
+There is no separate Make target for regeneration only. The `generate-make` subcommand is the binary-level equivalent. Make does not regenerate the include automatically, so `make install-<tool>` works without Go. After you edit the manifest by hand, run `make update-tools` to refresh all consumers; `generate-make` only updates the Make include, not `versionFiles`. The `internal/tooling` tests fail when the committed include or any declared version consumer is stale.
 
 ## Manifest reference
 
@@ -164,6 +166,8 @@ make --no-print-directory -n update-tools
 ```
 
 The Make dry run should invoke `bin/tool-updater` or `bin/tool-updater.exe`, not `go run`.
+
+`TestRepositoryVersionFiles` copies every declared `versionFiles` consumer into a temporary directory, runs the updater's synchronization, and checks that the result matches the committed file. This covers versions and checksum maps for all configured tools without network access, repository writes, or imports of product packages.
 
 ## Troubleshooting
 

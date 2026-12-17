@@ -127,6 +127,10 @@ type Request struct {
 	// TokenDirectory is the directory under TLSMountPath that holds <Receiver>/token, so one
 	// pod can mount several tokens. It defaults to "tokens".
 	TokenDirectory string
+
+	// TLSProvider is the installed Radius TLS provider. With "external", the Receiver
+	// transport sends the token over HTTP and does not verify the server.
+	TLSProvider string
 }
 
 // Response is the result of a Request.
@@ -362,6 +366,9 @@ func clientArgs(req Request, hasTLS bool) ([]string, error) {
 	if req.TokenDirectory != "" && req.Receiver == "" {
 		return nil, errors.New("rogue: TokenDirectory requires Receiver")
 	}
+	if req.TLSProvider != "" && req.Receiver == "" {
+		return nil, errors.New("rogue: TLSProvider requires Receiver")
+	}
 	if req.TokenDirectory != "" && !filepath.IsLocal(req.TokenDirectory) {
 		return nil, errors.New("rogue: TokenDirectory must be a relative path under TLSMountPath")
 	}
@@ -407,6 +414,9 @@ func clientArgs(req Request, hasTLS bool) ([]string, error) {
 		}
 		if req.TokenDirectory != "" {
 			args = append(args, "--radius-token-dir", path.Join(TLSMountPath, req.TokenDirectory))
+		}
+		if req.TLSProvider != "" {
+			args = append(args, "--radius-tls-provider", req.TLSProvider)
 		}
 	}
 

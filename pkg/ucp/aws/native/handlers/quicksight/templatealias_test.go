@@ -293,15 +293,18 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.False(t, failure.ClientError)
+	require.False(t, failure.Throttled)
 	require.Contains(t, failure.Message, "Deploy again")
 	require.Equal(t, settleReads+1+confirmReads, api.calls["DescribeTemplateAlias"], "the create's reads until the alias shows, then confirmReads")
 
-	// A read that fails while confirming is named in the failure, and stays unknown.
+	// A read that fails while confirming is named in the failure, and stays unknown. AWS throttled it, so the failure
+	// is Throttled, which UCP answers with 429.
 	api.holdVersion = false
 	api.errs["DescribeTemplateAlias"] = fault("ThrottlingException", "slow down")
 	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)})})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.True(t, failure.Throttled)
 	require.Contains(t, failure.Message, "ThrottlingException")
 
 	// A context that ends stops the wait.
@@ -326,28 +329,35 @@ func Test_TemplateAlias_VersionNotConfirmed(t *testing.T) {
 	require.Contains(t, failure.Message, "without its TemplateVersionNumber")
 }
 
-// Test_TemplateAlias_ListLag checks that a create's progress waits for an alias that reads only after a few reads,
-// instead of taking it as a create AWS never got.
-func Test_TemplateAlias_ListLag(t *testing.T) {
+// Test_TemplateAlias_CreateLooksOnce checks that a create's progress reads the alias once: while AWS doesn't show the
+// new alias yet, it returns ErrNotFound after one read, which UCP reads again within the handler's CreateVisibility,
+// and once AWS shows it, the create is done.
+func Test_TemplateAlias_CreateLooksOnce(t *testing.T) {
 	h, api := newAliasHandler()
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
 	require.NoError(t, err)
+	for i := range settleReads {
+		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, i+1, api.calls["DescribeTemplateAlias"], "one read per progress")
+	}
 	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Equal(t, settleReads+1, api.calls["DescribeTemplateAlias"])
 }
 
-// Test_TemplateAlias_NeverShown checks that a create's progress gives up after createReads reads of an alias that never
-// shows, and returns ErrNotFound, so UCP sends the create again.
-func Test_TemplateAlias_NeverShown(t *testing.T) {
+// Test_TemplateAlias_CreateReadError checks that a create's progress returns a failed read's error after one read,
+// not ErrNotFound, so UCP doesn't take it as an alias AWS doesn't show.
+func Test_TemplateAlias_CreateReadError(t *testing.T) {
 	h, api := newAliasHandler()
-	api.neverShow = true
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
 	require.NoError(t, err)
+	api.errs["DescribeTemplateAlias"] = fault("ThrottlingException", "slow down")
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
-	require.ErrorIs(t, err, native.ErrNotFound)
-	require.Equal(t, createReads, api.calls["DescribeTemplateAlias"])
+	require.ErrorContains(t, err, "ThrottlingException")
+	require.NotErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, 1, api.calls["DescribeTemplateAlias"])
 }
 
 // Test_Deploy_TemplateAliasVersionlessReads checks, through UCP's controllers and worker, a deploy that changes the

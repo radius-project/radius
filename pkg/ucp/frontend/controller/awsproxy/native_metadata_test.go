@@ -475,20 +475,21 @@ func Test_Native_OnDelete(t *testing.T) {
 		require.NotNil(t, h.cc.Resource(nativeType, "app-native"))
 	})
 
-	t.Run("reset where Cloud Control serves the type deletes it with Cloud Control", func(t *testing.T) {
+	t.Run("reset where Cloud Control can create the type resets with the native handler", func(t *testing.T) {
 		h := newNativeHarness(t)
 		h.withMetadata(metadata(nativeType, schemas.IdentityScopeRegion, schemas.OnDeleteReset))
 		h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
 		h.deploy(nativePath, nativeProperties(1))
 		h.fake.Calls()
+		h.cc.Calls()
 
 		require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
 		for _, result := range h.finish() {
 			require.Nil(t, result.Error)
 		}
 		require.Nil(t, h.record(nativePath))
-		require.Nil(t, h.cc.Resource(nativeType, "app-native"))
-		require.Empty(t, h.fake.Calls())
+		require.Equal(t, []string{"Reset"}, methods(h.fake.Calls()))
+		require.Empty(t, h.cc.Calls(), "Cloud Control can't reset")
 	})
 
 	t.Run("a failed reset keeps the record", func(t *testing.T) {

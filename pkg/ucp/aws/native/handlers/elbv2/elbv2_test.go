@@ -91,11 +91,13 @@ func Test_Ownership_ListenerCertificate(t *testing.T) {
 		Resend:  properties(listener, certB, certC),
 		Emptied: []map[string]any{properties(listener), {"ListenerArn": listener}},
 		Calls:   []nativetest.MemberChange{{Removes: []string{certA}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
-		Holds:   func(arn string) map[string]any { return properties(listener, arn) },
-		Members: certificateArns,
-		Add:     func(store *awsfake.CloudControl, arn string) { addOutside(store, listener, arn) },
-		Fail:    nativetest.FailAt(failer),
-		After:   nativetest.AfterAt(failer),
+		// The listener has the outsider before the create, so the create adds only the others.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{certB}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
+		Holds:       func(arn string) map[string]any { return properties(listener, arn) },
+		Members:     certificateArns,
+		Add:         func(store *awsfake.CloudControl, arn string) { addOutside(store, listener, arn) },
+		Fail:        nativetest.FailAt(failer),
+		After:       nativetest.AfterAt(failer),
 	})
 }
 

@@ -666,3 +666,101 @@ func Test_ClearStart(t *testing.T) {
 	require.Empty(t, rec.Properties.StartHolder)
 	require.Zero(t, rec.Properties.StartRenewal)
 }
+
+func Test_CreateSent(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	defer func() { Now = time.Now }()
+	Now = func() time.Time { return now }
+	window := 30 * time.Second
+
+	t.Run("marks a first create only", func(t *testing.T) {
+		rec := NewRecord(parse(t, vpcID), "owner")
+		MarkCreateSent(rec)
+		require.Nil(t, rec.Properties.CreateSentAt, "a record with no first create has no send time")
+
+		rec.Properties.ClientToken = "token"
+		MarkCreateSent(rec)
+		require.Equal(t, now, *rec.Properties.CreateSentAt)
+
+		FinishCreate(rec)
+		require.Equal(t, now, *rec.Properties.CreateSentAt, "a finished create keeps it, because AWS's reads may still lag")
+		MarkCreateSent(rec)
+		require.Equal(t, now, *rec.Properties.CreateSentAt)
+	})
+
+	t.Run("window", func(t *testing.T) {
+		sent := func(ago time.Duration) *time.Time {
+			at := now.Add(-ago)
+			return &at
+		}
+		require.Zero(t, CreateUnseen(nil, window), "a record an older UCP saved is past the window")
+		require.Zero(t, CreateUnseen(sent(0), 0), "a handler without a window")
+		require.Equal(t, window+ClockSkew, CreateUnseen(sent(0), window))
+		require.Equal(t, 10*time.Second+ClockSkew, CreateUnseen(sent(20*time.Second), window))
+		require.Equal(t, time.Second, CreateUnseen(sent(window+ClockSkew-time.Second), window), "the skew lengthens the window")
+		require.Zero(t, CreateUnseen(sent(window+ClockSkew), window))
+		require.Zero(t, CreateUnseen(sent(time.Hour), window))
+		require.Equal(t, window+ClockSkew, CreateUnseen(sent(-time.Hour), window), "a time in the future leaves at most the window")
+	})
+
+	t.Run("a failed start keeps the time AWS may have made the resource", func(t *testing.T) {
+		for _, tt := range []struct {
+			outcome native.Outcome
+			marked  bool
+		}{
+			{native.OutcomeUnknown, true},
+			{native.OutcomePartial, true},
+			{native.OutcomeRejected, false},
+		} {
+			rec := NewRecord(parse(t, vpcID), "owner")
+			rec.Properties.ClientToken = "token"
+			rec.Properties.Handler = HandlerNative
+			StartFailed(rec, OperationCreate, tt.outcome, "", true)
+			require.Equal(t, tt.marked, rec.Properties.CreateSentAt != nil, "outcome %d", tt.outcome)
+		}
+
+		rec := NewRecord(parse(t, vpcID), "owner")
+		rec.Properties.ClientToken = "token"
+		StartFailed(rec, OperationCreate, native.OutcomeUnknown, "", false)
+		require.Nil(t, rec.Properties.CreateSentAt, "Cloud Control finds a lost create by its request, so it keeps no time")
+	})
+}
+
+func Test_Sleep(t *testing.T) {
+	require.NoError(t, Sleep(t.Context(), time.Millisecond))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, Sleep(ctx, time.Hour), context.Canceled)
+}
+
+func Test_AdoptLegacySendTime(t *testing.T) {
+	saved := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	legacy := func() *datamodel.AWSResource {
+		rec := NewRecord(parse(t, vpcID), "owner")
+		rec.Properties.Handler = HandlerNative
+		rec.Properties.ClientToken = "token"
+		rec.SystemData.LastModifiedAt = saved.Format(time.RFC3339Nano)
+		return rec
+	}
+
+	rec := legacy()
+	AdoptLegacySendTime(rec)
+	require.Equal(t, saved, *rec.Properties.CreateSentAt, "an interrupted create an older UCP saved gets the time of that save")
+
+	sent := saved.Add(-time.Minute)
+	rec = legacy()
+	rec.Properties.CreateSentAt = &sent
+	AdoptLegacySendTime(rec)
+	require.Equal(t, sent, *rec.Properties.CreateSentAt, "a send time is kept")
+
+	for name, change := range map[string]func(rec *datamodel.AWSResource){
+		"Cloud Control":   func(rec *datamodel.AWSResource) { rec.Properties.Handler = "" },
+		"finished create": func(rec *datamodel.AWSResource) { rec.Properties.ClientToken = "" },
+		"never saved":     func(rec *datamodel.AWSResource) { rec.SystemData.LastModifiedAt = "" },
+	} {
+		rec = legacy()
+		change(rec)
+		AdoptLegacySendTime(rec)
+		require.Nil(t, rec.Properties.CreateSentAt, name)
+	}
+}

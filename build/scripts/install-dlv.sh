@@ -52,7 +52,7 @@ main() {
     # Skip if the exact pinned version is already installed. 'dlv version' prints a
     # line like 'Version: 1.27.0'; compare against the tag without a leading 'v'.
     if [ "$version" != "latest" ] && command -v dlv >/dev/null 2>&1 \
-        && dlv version 2>/dev/null | grep -q "Version: ${version#v}$"; then
+        && dlv version 2>/dev/null | grep "Version: ${version#v}$" >/dev/null; then
         log "dlv ${version} already installed: $(command -v dlv)"
         return 0
     fi

@@ -35,22 +35,26 @@ import (
 func Test_isTrackedOutputResource(t *testing.T) {
 	t.Parallel()
 
+	const p = "/planes/radius/local/resourceGroups/g/providers/"
 	tests := []struct {
 		id      string
 		tracked bool
+		core    bool
 	}{
-		{id: "/planes/radius/local/resourceGroups/g/providers/Radius.Compute/containers/vote", tracked: true},
-		{id: "/planes/radius/local/resourceGroups/g/providers/Radius.Data/postgreSqlDatabases/db", tracked: true},
-		{id: "/planes/radius/local/resourceGroups/g/providers/Applications.Core/applications/app", tracked: true},
-		{id: "/planes/radius/local/resourceGroups/g/providers/Radius.Core/applications/app", tracked: false},
-		{id: "/planes/radius/local/resourceGroups/g/providers/radius.core/environments/env", tracked: false},
+		{id: p + "Radius.Compute/containers/vote", tracked: true},
+		{id: p + "Radius.Data/postgreSqlDatabases/db", tracked: true},
+		{id: p + "Applications.Core/applications/app", tracked: true},
+		{id: p + "Radius.Core/applications/app", tracked: false, core: true},
+		{id: p + "radius.core/Applications/app", tracked: false, core: true},
+		{id: p + "radius.core/environments/env", tracked: true, core: true},
+		{id: p + "Radius.Core/recipePacks/pack", tracked: true, core: true},
 		{id: "not-an-id", tracked: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.id, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tt.tracked, isTrackedOutputResource(tt.id))
-			require.Equal(t, !tt.tracked, isCoreInfrastructureResource(tt.id))
+			require.Equal(t, tt.core, isCoreInfrastructureResource(tt.id))
 		})
 	}
 }

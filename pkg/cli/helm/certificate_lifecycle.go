@@ -41,6 +41,12 @@ import (
 
 var errCertificateObserverUnavailable = errors.New("CA lifecycle blocked before mutation: production observation coverage and authorized access are unavailable for every required outbound authority and aggregation trust consumer; component ServiceAccount token minting, token extraction, API bearer forwarding and anonymous proof routes are not permitted")
 
+// errAuthorizationOnFromOff refuses to turn authorization on, in DryRun or Enforce, for a release that serves with
+// authorization Off. rad cannot observe the CA lifecycle of such a release, so it keeps the gate and names the
+// supported path instead: a purged uninstall, which removes the Off release and its data, then a fresh install in the
+// wanted mode.
+var errAuthorizationOnFromOff = fmt.Errorf("%w. rad cannot turn authorization on, in DryRun or Enforce, for an installation that serves with authorization Off. To enable it, run rad uninstall kubernetes --purge, which deletes Radius data, then run rad install kubernetes with global.rbac.enabled=true, and global.rbac.dryRun=true for DryRun", errCertificateObserverUnavailable)
+
 // certificateLifecycle is the token/CSI journal. Legacy journals cannot be
 // reinterpreted: their CertificateUIDs do not identify pod-local CSI material.
 type certificateLifecycle struct {

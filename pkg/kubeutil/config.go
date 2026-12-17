@@ -188,14 +188,20 @@ func DeploymentTargetRuntimeClient(controlPlane runtimeclient.Client) (runtimecl
 // the kubeconfig cannot be read, it falls back to "default", which exists on every
 // Kubernetes cluster.
 func TargetClusterDefaultNamespace() string {
+	return KubeconfigDefaultNamespace(os.Getenv(TargetKubeconfigEnvVar))
+}
+
+// KubeconfigDefaultNamespace returns the namespace pinned by the current context
+// of the kubeconfig at path, or "default" when path is empty, the kubeconfig
+// cannot be read, or its current context pins no namespace.
+func KubeconfigDefaultNamespace(path string) string {
 	const fallback = "default"
 
-	targetKubeconfigPath := os.Getenv(TargetKubeconfigEnvVar)
-	if targetKubeconfigPath == "" {
+	if path == "" {
 		return fallback
 	}
 
-	cfg, err := LoadConfigFile(targetKubeconfigPath)
+	cfg, err := LoadConfigFile(path)
 	if err != nil {
 		return fallback
 	}

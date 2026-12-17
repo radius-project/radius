@@ -37,9 +37,9 @@ tools:
 
   - name: bicep
     makePrefix: BICEP
-    version: v0.46.1
-    update: false
-    notes: Bicep upgrades require manual ACR and local OCI compatibility testing; local registries must be explicitly trusted.
+    version: v0.49.2
+    update: true
+    notes: Review registry and extension compatibility when upgrading; local registries and custom clouds require explicit trust.
     source:
       type: github-release
       repository: Azure/bicep
@@ -48,22 +48,22 @@ tools:
     platforms:
       linux_amd64:
         asset: bicep-linux-x64
-        checksum: 3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9
+        checksum: 0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5
       linux_arm64:
         asset: bicep-linux-arm64
-        checksum: 9e1b4302ff15d6cb0f756c876d58e1dd19b63ba37929f9d004949d714b369348
+        checksum: 48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e
       darwin_amd64:
         asset: bicep-osx-x64
-        checksum: b7543d186a29bb0b3971a0b3fc2f6f805de316232fd56c3a880aa86dea9a9035
+        checksum: 1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e
       darwin_arm64:
         asset: bicep-osx-arm64
-        checksum: 7e1064cc780e1767822d7f112f25fdbe72c956e40f75c24254ce8530b41d649a
+        checksum: 8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68
       windows_amd64:
         asset: bicep-win-x64.exe
-        checksum: 441d3d6094513acaa8a9be0b96b754d174bc0c19064c7be04e35b87e67b66250
+        checksum: acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3
       windows_arm64:
         asset: bicep-win-arm64.exe
-        checksum: f5533ca613cd89b771a1ed2519cb2385f5fce434301659d87d66be64718454aa
+        checksum: 0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea
     checksumSource:
       type: download
     versionFiles:
@@ -312,7 +312,7 @@ tools:
 
   - name: trivy
     makePrefix: TRIVY
-    version: v0.76.2
+    version: v0.77.0
     source:
       type: github-release
       repository: aquasecurity/trivy
@@ -321,16 +321,16 @@ tools:
     platforms:
       linux_amd64:
         asset: trivy_{version_no_v}_Linux-64bit.tar.gz
-        checksum: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+        checksum: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
       linux_arm64:
         asset: trivy_{version_no_v}_Linux-ARM64.tar.gz
-        checksum: ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+        checksum: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
       darwin_amd64:
         asset: trivy_{version_no_v}_macOS-64bit.tar.gz
-        checksum: e08bb9ea449ecf66c6bfb03cbb8697c503ff33d35fc585c9747e3eaeb7ed4c7b
+        checksum: 80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7
       darwin_arm64:
         asset: trivy_{version_no_v}_macOS-ARM64.tar.gz
-        checksum: ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8
+        checksum: 83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5
     checksumSource:
       type: github-release-file
       fileTemplate: trivy_{version_no_v}_checksums.txt
@@ -362,7 +362,7 @@ tools:
 
   - name: terraform
     makePrefix: TERRAFORM
-    version: 1.17.2
+    version: 1.17.3
     source:
       type: hashicorp-checkpoint
       repository: hashicorp/terraform
@@ -371,16 +371,16 @@ tools:
     platforms:
       linux_amd64:
         asset: terraform_{version}_linux_amd64.zip
-        checksum: e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b
+        checksum: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
       linux_arm64:
         asset: terraform_{version}_linux_arm64.zip
-        checksum: 858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c
+        checksum: f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db
       darwin_amd64:
         asset: terraform_{version}_darwin_amd64.zip
-        checksum: 66b472dcc36cf770d83757ed4d002c476174842c05c68637b40a7e99519cf3e1
+        checksum: f5dc415ff9368b0856f3c97c90191bf4715f9f9cfcbd6e9c9926515cd1f9f2c4
       darwin_arm64:
         asset: terraform_{version}_darwin_arm64.zip
-        checksum: da0c7ef278a911347862758e7573a5907365e66485c2637cf5c217c5e227992e
+        checksum: 1ec818694f4905a016f34daf131ea6e8a058d1c8fb031eca3b63a19d1f22d184
     checksumSource:
       type: url-file
       urlTemplate: https://releases.hashicorp.com/terraform/{version}/terraform_{version}_SHA256SUMS

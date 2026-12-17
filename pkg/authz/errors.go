@@ -51,6 +51,7 @@ var statusForCode = map[string]int{
 	v1.CodeQueueWaitLimitExceeded:    http.StatusForbidden,
 	v1.CodeCredentialIssuanceDenied:  http.StatusForbidden,
 	v1.CodeAdmissionPolicyDenied:     http.StatusForbidden,
+	v1.CodeSourceDeleting:            http.StatusConflict,
 	v1.CodeAuthorizationUnavailable:  http.StatusServiceUnavailable,
 }
 

@@ -138,6 +138,7 @@ ignorePaths:
   - "**/presentation-pack/**"
   - "**/.cspell.yml"
   - "**/pnpm-lock.yaml"
+  - "**/pnpm-workspace.yaml"
   - "**/.golangci.yml"
 
 # Default to checking both Markdown and YAML. CI also passes an explicit glob.

@@ -18,6 +18,8 @@ package native_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
@@ -64,6 +66,54 @@ func Test_NewRegistry(t *testing.T) {
 
 	_, err = native.NewRegistry(schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": "not json"}}, nativefake.New("AWS::DocDB::DBCluster", store))
 	require.ErrorContains(t, err, "the schema of the AWS type AWS::DocDB::DBCluster can't be read")
+}
+
+// Test_NewRegistry_Routing checks that a handler of a type that has a CloudFormation type must say whether it keeps
+// serving the type where Cloud Control can create it, and must keep a type that resets on delete.
+func Test_NewRegistry_Routing(t *testing.T) {
+	store := awsfake.NewCloudControl()
+	handler := func(typeName string, routing native.Routing) *nativefake.Handler {
+		h := nativefake.New(typeName, store)
+		h.Opts.Routing = routing
+		return h
+	}
+	reset := map[string]schemas.Metadata{"AWS::DocDB::DBCluster": {TypeName: "AWS::DocDB::DBCluster", OnDelete: schemas.OnDeleteReset}}
+
+	for name, tc := range map[string]struct {
+		catalog schemas.Catalog
+		handler native.Handler
+		err     string
+	}{
+		"undeclared": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}},
+			handler: handler("AWS::DocDB::DBCluster", native.RoutingUndeclared),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative or SwitchToCloudControl, to say whether it keeps serving the type where Cloud Control can create it",
+		},
+		"keep":   {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.KeepNative)},
+		"switch": {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl)},
+		"a reset type that switches": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative, because its type resets on delete, which Cloud Control can't do",
+		},
+		"a reset type that keeps": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.KeepNative),
+		},
+		"a hand-written type, which always uses its handler": {
+			catalog: schemas.Catalog{HandWritten: map[string]string{"AWS::S3::Object": `{}`}},
+			handler: handler("AWS::S3::Object", native.RoutingUndeclared),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := native.NewRegistry(tc.catalog, tc.handler)
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.err)
+			}
+		})
+	}
 }
 
 func Test_NewRegistry_Metadata(t *testing.T) {
@@ -269,6 +319,21 @@ func Test_NewRegistry_Scoped(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func Test_NewRegistry_CreateVisibility(t *testing.T) {
+	catalog := schemas.Catalog{Native: map[string]string{"AWS::Test::Late": `{}`}}
+	h := nativefake.New("AWS::Test::Late", awsfake.NewCloudControl())
+	for _, window := range []time.Duration{0, time.Second, native.MaxCreateVisibility} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.NoError(t, err)
+	}
+	for _, window := range []time.Duration{-time.Second, native.MaxCreateVisibility + time.Second} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.EqualError(t, err, fmt.Sprintf("the native handler for the AWS type AWS::Test::Late sets CreateVisibility to %s, but it must be from 0 to 2m0s", window))
+	}
+}
+
 func Test_NewRegistry_Members(t *testing.T) {
 	catalog := schemas.Catalog{Native: map[string]string{"AWS::IAM::UserToGroupAddition": `{}`}}
 	h := nativefake.New("AWS::IAM::UserToGroupAddition", awsfake.NewCloudControl())
@@ -396,4 +461,17 @@ func Test_Type_StartDelete(t *testing.T) {
 func Test_NotReady(t *testing.T) {
 	var err error = &native.NotReady{Reason: `the DB instance "cdb1" is backing-up`}
 	require.EqualError(t, err, `the DB instance "cdb1" is backing-up`)
+}
+
+// Test_MarkWriteOnly checks that a NotReady wrapped in another error is marked as a call that sends a write-only value,
+// and that any other error, or none, comes back as it was.
+func Test_MarkWriteOnly(t *testing.T) {
+	notReady := &native.NotReady{Reason: "busy"}
+	err := native.MarkWriteOnly(fmt.Errorf("update: %w", notReady))
+	require.ErrorIs(t, err, notReady)
+	require.True(t, notReady.WriteOnly)
+
+	other := errors.New("throttled")
+	require.Equal(t, other, native.MarkWriteOnly(other))
+	require.NoError(t, native.MarkWriteOnly(nil))
 }

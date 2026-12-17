@@ -34,7 +34,7 @@ Local modeled graph output writes `app-graph.json` without a registry. Missing a
 
 Before resource writes, `rad deploy` checks the CLI release, the selected workspace's control-plane release, and the configured Radius extension pin. Differences produce a warning, not a deployment error. The control-plane release comes from the workspace API's `/version` endpoint, including the Kubernetes API path base, rather than from Helm or the current Kubernetes context. Older targets that do not expose this endpoint produce an explicit unknown-version warning.
 
-Bicep compilation resolves the nearest source `bicepconfig.json` reference and returns it as a `RadiusExtensionPin` alongside the template, rather than writing it into the template's metadata, so generated manifests and published artifacts are not altered by this bookkeeping. This is a configured pin, not proof of the resolved artifact: inline extension declarations can bypass that pin, mutable tags and cached packages can differ, and the compiler does not report the Radius artifact release. Missing configuration, local or digest-pinned extensions, custom tags, floating channel tags, development builds, and configuration that cannot be read as JSON remain unverified. The resolved pin applies only to Radius resources declared directly in the root template; resources declared inside a nested Bicep module always report an unknown pin, since Bicep does not expose per-module pin configuration. The compiler's `imports.version` and `metadata._generator.version` are not Radius release versions.
+Bicep compilation resolves the nearest source `bicepconfig.json` reference, including its relative `extends` chain, and returns it as a `RadiusExtensionPin` alongside the template, rather than writing it into the template's metadata, so generated manifests and published artifacts are not altered by this bookkeeping. The nearest non-null Radius extension declaration wins; cycles, unreadable parents, and chains longer than Bicep's 64-file limit are reported as unverified. This is a configured pin, not proof of the resolved artifact: inline extension declarations can bypass that pin, mutable tags and cached packages can differ, and the compiler does not report the Radius artifact release. Missing configuration, local or digest-pinned extensions, custom tags, floating channel tags, development builds, and configuration that cannot be read as JSON remain unverified. The resolved pin applies only to Radius resources declared directly in the root template; resources declared inside a nested Bicep module always report an unknown pin, since Bicep does not expose per-module pin configuration. The compiler's `imports.version` and `metadata._generator.version` are not Radius release versions.
 
 Use a published exact-version pin for the target release, or upgrade the CLI and target together. The check does not rewrite configuration, refresh the Bicep cache, validate individual properties against server schemas, or assert that matching versions prove compatibility. A deployment failure retains its original error.
 
@@ -45,6 +45,20 @@ go test ./test/functional-portable/cli/compatibility -count=1
 ```
 
 These scenarios run the command, workspace transport, and deployment HTTP client against in-process services. They use a compiler subprocess fixture and exercise the UCP version route. They verify that warnings precede writes, do not block submission, and do not replace the target's error. They do not replace live-cluster functional tests.
+
+### Configure Bicep
+
+After upgrading `rad`, run `rad bicep download` to install the compiler pinned by that release. If `BICEP` overrides the compiler path, update that executable separately. Remote-template compilation requires Bicep v0.49.2 or later for `--config`.
+
+Local templates retain Bicep's normal per-directory configuration discovery. For a remote template, Radius passes the nearest working-directory `bicepconfig.json` to Bicep using `--config`, preserving relative `extends` paths and other config-relative references without copying the configuration away from its parents. If no working-directory configuration exists, Radius creates its default extension configuration beside the temporary source. Compatibility reporting uses the same selected configuration as compilation.
+
+Bicep v0.48.1 and later require explicit trust for custom Azure cloud endpoint/authority pairs. Built-in Azure profiles remain trusted. Approve only the exact endpoints you intend to use, for example:
+
+```sh
+export BICEP_TRUSTED_CLOUDS='[{"resourceManagerEndpoint":"https://management.example.test","activeDirectoryAuthority":"https://login.example.test"}]'
+```
+
+On PowerShell, assign the same JSON string to `$env:BICEP_TRUSTED_CLOUDS`. Radius passes the process environment to Bicep; it does not automatically trust a custom cloud. This setting is separate from `BICEP_TRUSTED_REGISTRIES` and does not disable TLS certificate verification.
 
 ### Create a wrapper script (optional)
 

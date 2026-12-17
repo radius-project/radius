@@ -84,6 +84,8 @@ func (h *Channel) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *Channel) Options() native.Options {
 	return native.Options{
+		// Cloud Control can't create it in any region checked, so its behavior can't be compared with this handler's.
+		Routing:    native.KeepNative,
 		List:       native.ListRegion,
 		Recovery:   native.RecoverByResend,
 		Equivalent: equivalent,
