@@ -22,6 +22,7 @@ import (
 	"net/url"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
@@ -39,17 +40,40 @@ func NewDataAccessClientFromUCPConfig(option *UCPOptions, authorization authz.Op
 	if authorization.EffectiveMode() != authz.ModeEnforce {
 		return nil, nil
 	}
+	origin, err := dataAccessOrigin(option, authorization)
+	if err != nil {
+		return nil, err
+	}
+	return dataaccess.NewClient(origin, authorization)
+}
+
+// NewCredentialBrokerClientFromUCPConfig returns the client a resource provider uses to obtain
+// brokered tokens for the operation it holds. UCP serves the broker on the same internal origin
+// as data access, so it uses .ucp.dataAccessEndpoint with the same rules. It returns nil unless
+// the mode is enforce, so off and dryRun keep reading registered credentials.
+func NewCredentialBrokerClientFromUCPConfig(option *UCPOptions, authorization authz.Options) (*credentialbroker.Client, error) {
+	if authorization.EffectiveMode() != authz.ModeEnforce {
+		return nil, nil
+	}
+	origin, err := dataAccessOrigin(option, authorization)
+	if err != nil {
+		return nil, err
+	}
+	return credentialbroker.NewClient(origin, authorization)
+}
+
+func dataAccessOrigin(option *UCPOptions, authorization authz.Options) (string, error) {
 	if option == nil || option.DataAccessEndpoint == "" {
-		return nil, fmt.Errorf("the property .ucp.dataAccessEndpoint is required for data access in authorization mode %q", authorization.EffectiveMode())
+		return "", fmt.Errorf("the property .ucp.dataAccessEndpoint is required for data access in authorization mode %q", authorization.EffectiveMode())
 	}
 	endpoint, err := url.Parse(option.DataAccessEndpoint)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse .ucp.dataAccessEndpoint %q: %w", option.DataAccessEndpoint, err)
+		return "", fmt.Errorf("failed to parse .ucp.dataAccessEndpoint %q: %w", option.DataAccessEndpoint, err)
 	}
 	if endpoint.Scheme == "" || endpoint.Host == "" || endpoint.Opaque != "" || endpoint.User != nil ||
 		endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
-		return nil, errors.New("the property .ucp.dataAccessEndpoint must be an origin without path, credentials, query, or fragment")
+		return "", errors.New("the property .ucp.dataAccessEndpoint must be an origin without path, credentials, query, or fragment")
 	}
 	origin := url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host}
-	return dataaccess.NewClient(origin.String(), authorization)
+	return origin.String(), nil
 }

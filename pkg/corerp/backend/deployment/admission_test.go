@@ -89,7 +89,7 @@ func Test_deploymentProcessor_admitOutputResources_ClusterScope(t *testing.T) {
 			}
 		}
 	}
-	t.Run("identity read error does not allow outputs", func(t *testing.T) {
+	t.Run("identity read error", func(t *testing.T) {
 		for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
 			dp := &deploymentProcessor{
 				controlPlaneClient: k8sutil.NewFakeKubeClient(nil, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "control-plane"}}),
@@ -100,8 +100,19 @@ func Test_deploymentProcessor_admitOutputResources_ClusterScope(t *testing.T) {
 				deploymentWith("radius-system", nil),
 				&corev1.Namespace{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"}, ObjectMeta: metav1.ObjectMeta{Name: "radius-system"}},
 			} {
-				err := dp.admitOutputResources(t.Context(), id, []rpv1.OutputResource{kubeOutputFor(output)})
-				require.ErrorContains(t, err, "failed to identify deployment-target cluster")
+				core, logs := observer.New(zap.DebugLevel)
+				ctx := logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core)))
+				err := dp.admitOutputResources(ctx, id, []rpv1.OutputResource{kubeOutputFor(output)})
+				if mode == authz.ModeEnforce {
+					require.ErrorContains(t, err, "failed to identify deployment-target cluster")
+					continue
+				}
+				// dryRun must not change the outcome: it logs that it could not identify the target and
+				// then evaluates the outputs as if the target were the control-plane cluster.
+				require.NoError(t, err)
+				wouldDeny := logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true)).FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneNamespace))
+				require.Equal(t, 1, wouldDeny.FilterField(zap.String(authz.LogFieldCode, v1.CodeAuthorizationUnavailable)).Len())
+				require.Equal(t, 1, wouldDeny.FilterField(zap.String(authz.LogFieldCode, v1.CodeAdmissionPolicyDenied)).Len())
 			}
 		}
 	})

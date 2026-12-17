@@ -51,6 +51,14 @@ func NewHandler(broker *Broker) http.Handler {
 		token, err := broker.KubernetesToken(r.Context(), request.Grant)
 		respond(w, r, token, err)
 	})
+	mux.HandleFunc(credentialbroker.KubernetesNamespacePath, func(w http.ResponseWriter, r *http.Request) {
+		var request credentialbroker.KubernetesNamespaceRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		namespace, err := broker.EnsureKubernetesNamespace(r.Context(), request)
+		respond(w, r, namespace, err)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Tokens and denials are per operation attempt; nothing is cacheable.
 		w.Header().Set("Cache-Control", "no-store")

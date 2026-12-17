@@ -1081,6 +1081,32 @@ func (r response) code() string {
 	return c
 }
 
+// Test_failureResponse_RequestStatus checks that a Cloud Control request AWS failed is answered by the fault it
+// reports: 429 with Throttled when AWS limited the rate of calls, 400 when the request caused the failure, and 500
+// only when AWS itself failed.
+func Test_failureResponse_RequestStatus(t *testing.T) {
+	id := resources.MustParse(vpcPath)
+	for _, tt := range []struct {
+		status *ucp_aws.RequestStatus
+		want   int
+		code   string
+	}{
+		{&ucp_aws.RequestStatus{Code: "Throttling", Message: "Rate exceeded"}, http.StatusTooManyRequests, v1.CodeThrottled},
+		{&ucp_aws.RequestStatus{Code: "InvalidRequest", Message: "bad RedriveAllowPolicy"}, http.StatusBadRequest, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "UnauthorizedTaggingOperation", Message: "no tag permission"}, http.StatusBadRequest, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "InternalFailure", Message: "AWS failed"}, http.StatusInternalServerError, v1.CodeInternal},
+	} {
+		t.Run(tt.status.Code, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			require.NoError(t, failureResponse(id, tt.status).Apply(t.Context(), w, httptest.NewRequest(http.MethodGet, "/", nil)))
+			got := response{status: w.Code, body: map[string]any{}}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got.body))
+			require.Equal(t, tt.want, got.status)
+			require.Equal(t, tt.code, got.code())
+		})
+	}
+}
+
 // Test_Get checks that a GET with no record returns 404 with the no-record code, and a GET of a record whose AWS
 // resource is not there returns 404 with NotFound, so a caller can tell them apart.
 func Test_Get(t *testing.T) {
@@ -1927,12 +1953,18 @@ func Test_Put_UncertainCreateWithWriteOnly(t *testing.T) {
 		require.Equal(t, map[string]any{"Size": "large", "Password": password}, h.cc.Resource(credentialType, "id-1"))
 	})
 
+	// Recovering a create that AWS failed answers with the fault AWS reported, and removes the record whichever
+	// fault that is: 429 with Throttled when AWS limited the rate of calls, which isn't the request's fault, 400
+	// when the request caused the failure, and 500 only when AWS itself failed.
 	for name, tt := range map[string]struct {
-		code   cctypes.HandlerErrorCode
-		status int
+		code    cctypes.HandlerErrorCode
+		status  int
+		armCode string
 	}{
-		"a client error": {code: cctypes.HandlerErrorCodeInvalidRequest, status: http.StatusBadRequest},
-		"a server error": {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError},
+		"a client error":          {code: cctypes.HandlerErrorCodeInvalidRequest, status: http.StatusBadRequest, armCode: v1.CodeInvalid},
+		"an unauthorized tagging": {code: cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, status: http.StatusBadRequest, armCode: v1.CodeInvalid},
+		"throttling":              {code: cctypes.HandlerErrorCodeThrottling, status: http.StatusTooManyRequests, armCode: v1.CodeThrottled},
+		"a server error":          {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError, armCode: v1.CodeInternal},
 	} {
 		t.Run("the create failed with "+name+": the failure, and the record is removed", func(t *testing.T) {
 			h := newHarness(t)
@@ -1942,6 +1974,7 @@ func Test_Put_UncertainCreateWithWriteOnly(t *testing.T) {
 
 			resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
 			require.Equal(t, tt.status, resp.status, resp.raw)
+			require.Equal(t, tt.armCode, resp.code())
 			require.Contains(t, resp.message(), "the request failed")
 			require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
 			require.Nil(t, h.record(credentialPath))

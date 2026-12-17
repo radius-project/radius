@@ -132,6 +132,18 @@ type Approval struct {
 	// and no deployment bounds, bodies, recipe, provenance or parent. The
 	// submitter is the provider that owns the target. See ValidateDirect.
 	Direct bool `json:"direct,omitempty"`
+	// KubernetesNamespaces are the namespaces of the Kubernetes extension
+	// resources a deployment record's expansion reads or writes, sorted.
+	// UCP approved each only as the Kubernetes namespace of an environment
+	// the deployment binds, and a nested record keeps its parent's. The
+	// broker issues the template identity's token for a held deployment only
+	// for one of them.
+	KubernetesNamespaces []string `json:"kubernetesNamespaces,omitempty"`
+	// ProviderRequest is set only on a nested record UCP issues for work the
+	// provider that holds one of the parent's operations requested under that
+	// operation: a Bicep recipe deployment or a managed secret. See
+	// ProviderRequest and ValidateNarrowing.
+	ProviderRequest *ProviderRequest `json:"providerRequest,omitempty"`
 }
 
 // ApplicationIDs returns every application the approved work names.
@@ -350,7 +362,7 @@ const (
 	// record's approval has no recipe.
 	OriginTemplate OriginKind = "template"
 	// OriginRecipe is work from the pinned recipe in the owning record's
-	// Approval.Recipe.
+	// Approval.Recipe. A provider-requested recipe is not: see OriginFor.
 	OriginRecipe OriginKind = "recipe"
 )
 
@@ -373,8 +385,12 @@ type OperationOrigin struct {
 }
 
 // OriginFor derives the only origin UCP stores for operations under approval.
+// A recipe a provider requested (see ProviderRequest), and the work nested
+// under it, is template work: it runs as its environment's template identity,
+// the identity its provider later deletes the recipe's outputs with, rather
+// than the recipe identity. Approval.Recipe still pins the recipe.
 func OriginFor(a Approval) OperationOrigin {
-	if a.Recipe == nil {
+	if a.Recipe == nil || a.ProviderRequest != nil {
 		return OperationOrigin{Kind: OriginTemplate}
 	}
 	recipe := *a.Recipe

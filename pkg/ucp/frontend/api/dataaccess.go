@@ -47,7 +47,7 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	backends, err := s.componentBackends(ctx, router)
+	backends, err := s.componentBackends(ctx)
 	if err != nil {
 		return err
 	}
@@ -69,6 +69,8 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	mutations, err := dataaccess.NewService(dataaccess.Options{
 		Database: backends, Reader: store.Reader, Inventory: store, Identity: identity,
 		Catalog: catalog, Location: s.options.Config.Environment.RoleLocation, Now: time.Now, Queues: queues,
+		// The component mode, not the user policy mode, decides delete bracketing.
+		ComponentMode: mode,
 	})
 	if err != nil {
 		return err
@@ -97,11 +99,18 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	return err
 }
 
-// componentBackends opens each owning component's store. UCP's own database is never used for
-// component records: an owner without a configured backend is denied as unavailable.
-func (s *Service) componentBackends(ctx context.Context, router *execution.ConfiguredRouter) (*dataaccess.Backends, error) {
+// componentBackends opens each owning component's store once. UCP's own database is never used
+// for component records: an owner without a configured backend is denied as unavailable.
+func (s *Service) componentBackends(ctx context.Context) (*dataaccess.Backends, error) {
+	if s.componentStores != nil {
+		return s.componentStores, nil
+	}
 	config := s.options.Config
 	if err := ucp.ValidateDataAccessBackends(config); err != nil {
+		return nil, err
+	}
+	router, err := ucp.NewComponentRouter(config)
+	if err != nil {
 		return nil, err
 	}
 	clients := map[string]database.Client{}
@@ -112,5 +121,10 @@ func (s *Service) componentBackends(ctx context.Context, router *execution.Confi
 		}
 		clients[backend.Component] = client
 	}
-	return dataaccess.NewBackends(router, config.Routing.ComponentOwners, clients)
+	backends, err := dataaccess.NewBackends(router, config.Routing.ComponentOwners, clients)
+	if err != nil {
+		return nil, err
+	}
+	s.componentStores = backends
+	return backends, nil
 }

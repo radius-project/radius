@@ -177,7 +177,9 @@ func recordedResourceETag(obj *database.Object) (string, error) {
 // queue-wait recovery can fail the resource this operation wrote. A missing
 // or terminal status, or a missing resource, records nothing.
 func (s *Service) RecordResourceVersion(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork) error {
-	op, _, err := s.admitStatus(ctx, envelope, attempt, work)
+	// It writes only the status, so like terminal publication it also admits
+	// the holder of a delete that already removed the resource's inventory.
+	op, _, err := s.admitStatus(ctx, envelope, attempt, work, true)
 	if err != nil {
 		return err
 	}

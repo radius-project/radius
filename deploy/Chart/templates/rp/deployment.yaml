@@ -189,7 +189,7 @@ spec:
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
-        {{- include "radius.targetCluster.env" . | nindent 8 }}
+        {{- include "radius.targetCluster.env" (dict "root" . "component" "rp") | nindent 8 }}
         ports:
         - containerPort: 5443
           name: applications-rp
@@ -223,7 +223,7 @@ spec:
           mountPath: /etc/ssl/certs
           readOnly: true
         {{- end }}
-        {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
+        {{- include "radius.targetCluster.volumeMount" (dict "root" . "component" "rp") | nindent 8 }}
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
@@ -257,4 +257,4 @@ spec:
         - name: ssl-certs
           emptyDir: {}
         {{- end }}
-        {{- include "radius.targetCluster.volume" . | nindent 8 }}
+        {{- include "radius.targetCluster.volume" (dict "root" . "component" "rp") | nindent 8 }}

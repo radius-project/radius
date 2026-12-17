@@ -82,6 +82,10 @@ type DeniedError struct {
 	// Rule is the public admission rule identifier. It is required for, and only
 	// included in, AdmissionPolicyDenied responses.
 	Rule string
+
+	// Detail is public text appended to TargetClusterNotReady responses only. It names the
+	// Kubernetes objects and permissions the target cluster lacks, never credentials.
+	Detail string
 }
 
 // Error implements the error interface.

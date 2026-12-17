@@ -18,6 +18,7 @@ package azure
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,10 +30,13 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
+	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -40,6 +44,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/authorization/routetest"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	planes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/planes"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
 
@@ -239,4 +244,86 @@ func Test_ComponentAllowListRouterContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAzureExecutionProxyAdmissionForwardsTrailers covers the admission boundary in every
+// authorization mode. A trailer's values only exist once the request body reaches EOF, which is
+// long after this middleware runs, and Request.Clone deep-copies Trailer, so the clone that
+// reaches the planes controller has to point back at the map the server fills in.
+func TestAzureExecutionProxyAdmissionForwardsTrailers(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, "v1", admissionTrailer(t, mode),
+				"%s must forward the trailer value the client sent after its body", mode)
+		})
+	}
+}
+
+// admissionTrailer streams a chunked PUT through the real admission middleware and the real
+// planes proxy controller, and returns the trailer value the downstream plane received.
+func admissionTrailer(t *testing.T, mode authz.Mode) string {
+	t.Helper()
+	const planeID = "/planes/azure/azurecloud"
+	const resourcePath = planeID + "/subscriptions/sub/resourceGroups/dev/providers/Microsoft.Storage/storageAccounts/account"
+
+	received := make(chan string, 1)
+	plane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A trailer's values exist only after the body reaches EOF.
+		_, _ = io.Copy(io.Discard, r.Body)
+		received <- r.Trailer.Get("X-Safe")
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(plane.Close)
+
+	db := inmemory.NewClient()
+	require.NoError(t, db.Save(t.Context(), &database.Object{
+		Metadata: database.Metadata{ID: planeID},
+		Data: &datamodel.AzurePlane{
+			BaseResource: v1.BaseResource{ID: planeID, Type: datamodel.AzurePlaneResourceType},
+			Properties:   datamodel.AzurePlaneProperties{URL: plane.URL},
+		},
+	}))
+
+	proxyController, err := planes_ctrl.NewProxyController(controller.Options{DatabaseClient: db, PathBase: pathBase})
+	require.NoError(t, err)
+
+	options := &ucp.Options{Config: &ucp.Config{
+		Server:        hostoptions.ServerOptions{PathBase: pathBase},
+		Authorization: authz.Options{Mode: mode, Namespace: "radius-system"},
+	}}
+	handler := executionProxyAdmission(options)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// servicecontext.ARMRequestCtx builds the ARM context on the request's own context, so
+		// anything the admission middleware put there is still reachable here.
+		armctx, err := v1.FromARMRequest(r, pathBase, "West US")
+		require.NoError(t, err)
+		ctx := v1.WithARMRequestContext(r.Context(), armctx)
+		_, err = proxyController.Run(ctx, w, r.WithContext(ctx))
+		require.NoError(t, err)
+	}))
+	ucpServer := httptest.NewServer(handler)
+	t.Cleanup(ucpServer.Close)
+
+	// A real connection, so the body is streamed and the trailer arrives after it, as a client
+	// sends it, rather than being set up front the way httptest.NewRequest does.
+	trailer := http.Header{"X-Safe": nil}
+	pipeReader, pipeWriter := io.Pipe()
+	target := ucpServer.URL + pathBase + resourcePath + "?api-version=2023-10-01-preview"
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, target, pipeReader)
+	require.NoError(t, err)
+	req.Trailer = trailer
+
+	go func() {
+		_, _ = pipeWriter.Write([]byte("body"))
+		trailer.Set("X-Safe", "v1")
+		_ = pipeWriter.Close()
+	}()
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	return <-received
 }

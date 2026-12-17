@@ -36,12 +36,11 @@ import (
 	azcredential "github.com/radius-project/radius/pkg/azure/credential"
 	"github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
+	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/backends"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
 	ucpaws "github.com/radius-project/radius/pkg/ucp/aws"
-	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/credentials"
-	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -396,12 +395,11 @@ func (e *executor) s3CleanupCredentials(ctx context.Context) (aws.CredentialsPro
 		}
 		return ucpaws.NewUCPCredentialProvider(provider, 0), nil
 	}
-	op, ok := dataaccess.OperationFromContext(ctx)
-	if !ok {
+	grant := clusteraccess.HeldGrant(ctx)
+	if grant == nil {
 		return nil, fmt.Errorf("S3 state cleanup in authorization mode %q requires a held operation", e.cloudCredentials.Mode)
 	}
-	grant := credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work)
-	return ucpaws.CredentialsProviderForMode(e.cloudCredentials.Mode, nil, e.cloudCredentials.Broker, &grant)
+	return ucpaws.CredentialsProviderForMode(e.cloudCredentials.Mode, nil, e.cloudCredentials.Broker, grant)
 }
 
 // awsCredentialProvider returns the configured provider, or builds the default UCP-backed one.

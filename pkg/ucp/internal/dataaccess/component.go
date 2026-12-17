@@ -83,7 +83,7 @@ func (c *ComponentService) List(ctx context.Context, query database.Query, optio
 
 // DeleteStatus deletes the held operation's server-derived status and nothing else.
 func (c *ComponentService) DeleteStatus(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target string) error {
-	op, statusID, err := c.mutations.admitStatus(ctx, envelope, attempt, work)
+	op, statusID, err := c.mutations.admitStatus(ctx, envelope, attempt, work, false)
 	if err != nil {
 		return err
 	}

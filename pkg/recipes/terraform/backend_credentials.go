@@ -28,7 +28,6 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/credentials"
-	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
 const (
@@ -123,16 +122,9 @@ func (e executor) resolveBrokeredBackendAuth(ctx context.Context, backend *datam
 		if err := rejectAWSEndpointOverrides(env); err != nil {
 			return backends.CloudBackendAuth{}, err
 		}
-		op, ok := dataaccess.OperationFromContext(ctx)
-		if !ok {
-			return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend credentials in authorization mode %q require a held operation", mode)
-		}
-		if e.cloudCredentials.Broker == nil {
-			return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend credentials in authorization mode %q require a credential broker", mode)
-		}
-		token, err := e.cloudCredentials.Broker.AWSToken(ctx, credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work))
+		token, err := providers.BrokeredToken(ctx, mode, "s3 backend credentials", e.cloudCredentials.Broker, credentialbroker.AWSTokenIssuer.AWSToken)
 		if err != nil {
-			return backends.CloudBackendAuth{}, fmt.Errorf("requesting brokered s3 backend credentials: %w", err)
+			return backends.CloudBackendAuth{}, err
 		}
 		setAWSEnvironmentCredentials(env, token.AccessKeyID, token.SecretAccessKey, token.SessionToken)
 		return backends.CloudBackendAuth{}, nil

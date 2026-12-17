@@ -110,6 +110,7 @@ type Broker struct {
 	reader      execution.Reader
 	inventory   execution.OwnedOutputGetter
 	verifier    *execution.AssignedCallerVerifier
+	identity    execution.ComponentIdentity
 	aws         AWSIssuer
 	azure       azcore.TokenCredential
 	maxDuration time.Duration
@@ -123,10 +124,11 @@ type Broker struct {
 }
 
 var (
-	_ credentialbroker.AWSTokenIssuer        = (*Broker)(nil)
-	_ credentialbroker.AzureTokenIssuer      = (*Broker)(nil)
-	_ credentialbroker.KubernetesTokenIssuer = (*Broker)(nil)
-	_ credentialbroker.AWSPlaneTokenIssuer   = (*Broker)(nil)
+	_ credentialbroker.AWSTokenIssuer             = (*Broker)(nil)
+	_ credentialbroker.AzureTokenIssuer           = (*Broker)(nil)
+	_ credentialbroker.KubernetesTokenIssuer      = (*Broker)(nil)
+	_ credentialbroker.AWSPlaneTokenIssuer        = (*Broker)(nil)
+	_ credentialbroker.KubernetesNamespaceEnsurer = (*Broker)(nil)
 )
 
 // New rejects missing dependencies rather than defaulting them.
@@ -164,7 +166,7 @@ func New(options Options) (*Broker, error) {
 		return nil, fmt.Errorf("create credential broker verifier: %w", err)
 	}
 	return &Broker{
-		database: options.Database, reader: options.Reader, inventory: options.Inventory, verifier: verifier, aws: options.AWS, azure: options.Azure,
+		database: options.Database, reader: options.Reader, inventory: options.Inventory, verifier: verifier, identity: options.Identity, aws: options.AWS, azure: options.Azure,
 		maxDuration: options.MaxAWSDuration, now: options.Now,
 		authz: options.Authorization, targetAuthorization: options.TargetAuthorization,
 		controlPlane: options.ControlPlane, remoteTarget: options.RemoteTarget,
@@ -276,8 +278,12 @@ func deny(work execution.RoutedWork, code string, cause error) error {
 	return denial(work.Input.Method, work.Input.Path, code, cause)
 }
 
+// denial wraps cause in a DeniedError. A *TargetNotReadyError in cause becomes its public Detail.
 func denial(action, target, code string, cause error) error {
 	err := &authz.DeniedError{Code: code, Action: action, Target: target}
+	if notReady := (*TargetNotReadyError)(nil); errors.As(cause, &notReady) {
+		err.Detail = notReady.Public()
+	}
 	if cause != nil {
 		return fmt.Errorf("%w: %w", err, cause)
 	}

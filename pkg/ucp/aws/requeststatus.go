@@ -65,11 +65,18 @@ func (s *RequestStatus) IsClientError() bool {
 	switch types.HandlerErrorCode(s.Code) {
 	case types.HandlerErrorCodeInvalidRequest, types.HandlerErrorCodeAlreadyExists, types.HandlerErrorCodeNotUpdatable,
 		types.HandlerErrorCodeNotFound, types.HandlerErrorCodeAccessDenied, types.HandlerErrorCodeInvalidCredentials,
-		types.HandlerErrorCodeResourceConflict, types.HandlerErrorCodeServiceLimitExceeded:
+		types.HandlerErrorCodeResourceConflict, types.HandlerErrorCodeServiceLimitExceeded,
+		types.HandlerErrorCodeUnauthorizedTaggingOperation:
 		return true
 	default:
 		return false
 	}
+}
+
+// IsThrottled reports whether a failed request failed because AWS limited the rate of calls, which isn't the
+// request's fault. The caller can deploy again later.
+func (s *RequestStatus) IsThrottled() bool {
+	return types.HandlerErrorCode(s.Code) == types.HandlerErrorCodeThrottling
 }
 
 // GetRequestStatus reads the state of a Cloud Control request by its request token.

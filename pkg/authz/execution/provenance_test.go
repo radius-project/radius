@@ -168,19 +168,21 @@ func TestValidateDirect(t *testing.T) {
 	require.NoError(t, ValidateDirect(rootApproval()), "a deployment approval")
 	require.NoError(t, ValidateDirect(direct()))
 	for name, change := range map[string]func(*Approval){
-		"second bound":     func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: "x/y/write", Target: "/t"}) },
-		"no route":         func(a *Approval) { a.Routes = nil },
-		"other action":     func(a *Approval) { a.Actions = []string{"Applications.Core/containers/delete"} },
-		"other target":     func(a *Approval) { a.Targets = []string{"/other"} },
-		"application":      func(a *Approval) { a.Application = "/app" },
-		"template":         func(a *Approval) { a.TemplateDigest = "sha256:x" },
-		"bodies":           func(a *Approval) { a.Bodies = []ApprovedBody{{}} },
-		"nested":           func(a *Approval) { a.ParentRecordID = "11111111-1111-4111-8111-111111111111" },
-		"delete-only":      func(a *Approval) { a.DeleteOnly = true },
-		"nested deploy":    func(a *Approval) { a.NestedDeployment = "/d" },
-		"root input":       func(a *Approval) { a.RootInputHash = InputHashPrefix + strings.Repeat("a", 64) },
-		"property reads":   func(a *Approval) { a.PropertyReferences = []PropertyReference{{}} },
-		"expansion digest": func(a *Approval) { a.ExpansionDigest = "sha256:x" },
+		"second bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: "x/y/write", Target: "/t"}) },
+		"no route":              func(a *Approval) { a.Routes = nil },
+		"other action":          func(a *Approval) { a.Actions = []string{"Applications.Core/containers/delete"} },
+		"other target":          func(a *Approval) { a.Targets = []string{"/other"} },
+		"application":           func(a *Approval) { a.Application = "/app" },
+		"template":              func(a *Approval) { a.TemplateDigest = "sha256:x" },
+		"bodies":                func(a *Approval) { a.Bodies = []ApprovedBody{{}} },
+		"nested":                func(a *Approval) { a.ParentRecordID = "11111111-1111-4111-8111-111111111111" },
+		"delete-only":           func(a *Approval) { a.DeleteOnly = true },
+		"nested deploy":         func(a *Approval) { a.NestedDeployment = "/d" },
+		"root input":            func(a *Approval) { a.RootInputHash = InputHashPrefix + strings.Repeat("a", 64) },
+		"property reads":        func(a *Approval) { a.PropertyReferences = []PropertyReference{{}} },
+		"expansion digest":      func(a *Approval) { a.ExpansionDigest = "sha256:x" },
+		"kubernetes namespaces": func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
+		"provider request":      func(a *Approval) { a.ProviderRequest = &ProviderRequest{Kind: ProviderRequestRecipe} },
 	} {
 		a := direct()
 		change(&a)

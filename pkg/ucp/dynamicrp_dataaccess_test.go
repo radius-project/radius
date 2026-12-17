@@ -75,7 +75,7 @@ func newDynamicRPDataAccess(t *testing.T) *dynamicRPDataAccess {
 	require.NoError(t, err)
 	mutations, err := internaldataaccess.NewService(internaldataaccess.Options{
 		Database: f.db, Reader: f.store.Reader, Inventory: f.store, Identity: identity,
-		Catalog: catalog, Location: "local", Now: clock,
+		Catalog: catalog, Location: "local", Now: clock, ComponentMode: authz.ModeEnforce,
 	})
 	require.NoError(t, err)
 	authority, err := execution.NewDependencyReadAuthority(execution.DependencyReadOptions{

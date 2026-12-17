@@ -127,6 +127,28 @@ type fakeEnvironments struct {
 	applicationEnvironment string
 	applicationErr         error
 	applicationReads       []string
+
+	// appNamespaces are each application's Kubernetes namespace by ID.
+	appNamespaces map[string]string
+
+	// namespaces are each environment's Kubernetes namespace by ID.
+	namespaces     map[string]string
+	namespaceErr   error
+	namespaceReads []string
+
+	// recipes are registrations by lowercased "<environment> <type> <name>".
+	recipes     map[string]RecipeRegistration
+	recipeErr   error
+	recipeReads []string
+}
+
+func (f *fakeEnvironments) KubernetesNamespace(_ context.Context, environment string) (string, error) {
+	f.namespaceReads = append(f.namespaceReads, environment)
+	return f.namespaces[environment], f.namespaceErr
+}
+
+func (f *fakeEnvironments) ApplicationNamespace(_ context.Context, application string) (string, error) {
+	return f.appNamespaces[application], nil
 }
 
 func (f *fakeEnvironments) CloudScope(_ context.Context, environment string) (CloudScope, error) {
@@ -286,4 +308,16 @@ func TestAuthorityCloudEnvironment(t *testing.T) {
 		require.Empty(t, record.Approval.CloudEnvironment)
 		require.Empty(t, environments.reads)
 	})
+}
+
+func (f *fakeEnvironments) RecipeRegistration(_ context.Context, environment, resourceType, name string) (RecipeRegistration, error) {
+	f.recipeReads = append(f.recipeReads, environment+" "+resourceType+" "+name)
+	if f.recipeErr != nil {
+		return RecipeRegistration{}, f.recipeErr
+	}
+	recipe, ok := f.recipes[strings.ToLower(environment+" "+resourceType+" "+name)]
+	if !ok {
+		return RecipeRegistration{}, ErrRecipeNotRegistered
+	}
+	return recipe, nil
 }

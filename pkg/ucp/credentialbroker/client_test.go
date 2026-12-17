@@ -188,3 +188,18 @@ func TestResponseErrorUnwrapsToDownstreamErrorWithoutMessage(t *testing.T) {
 	require.Equal(t, v1.CodeGrantScopeExceeded, details.Code)
 	require.NotContains(t, details.Message, "secret")
 }
+
+func TestResponseErrorKeepsTargetClusterNotReadyMessage(t *testing.T) {
+	err := fmt.Errorf("retrieve Kubernetes token: %w", &ResponseError{StatusCode: http.StatusServiceUnavailable, Code: v1.CodeTargetClusterNotReady, Message: "Create ServiceAccount radius-system/radius-recipe."})
+
+	downstream, ok := errors.AsType[*v1.DownstreamError](err)
+	require.True(t, ok)
+	status, details := downstream.Public()
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	require.Equal(t, v1.CodeTargetClusterNotReady, details.Code)
+	require.Equal(t, "Create ServiceAccount radius-system/radius-recipe.", details.Message)
+
+	long := &ResponseError{StatusCode: http.StatusServiceUnavailable, Code: v1.CodeTargetClusterNotReady, Message: strings.Repeat("x", 4096)}
+	_, details = long.Unwrap().(*v1.DownstreamError).Public()
+	require.Len(t, details.Message, 2048)
+}

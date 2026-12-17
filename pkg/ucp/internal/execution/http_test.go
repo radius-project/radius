@@ -431,7 +431,7 @@ func callbackRequest(t *testing.T, ctx context.Context, anchor CallbackAnchor, b
 	req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, strings.NewReader(body)).WithContext(ctx)
 	envelope, err := anchor.Envelope.MarshalHeader()
 	require.NoError(t, err)
-	attempt, err := FormatAttemptHeader(anchor.Attempt)
+	attempt, err := model.FormatAttemptHeader(anchor.Attempt)
 	require.NoError(t, err)
 	req.Header.Set(model.EnvelopeHeader, envelope)
 	req.Header.Set(AttemptHeader, attempt)

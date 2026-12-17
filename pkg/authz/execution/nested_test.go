@@ -93,6 +93,7 @@ func TestValidateNarrowing(t *testing.T) {
 		"no property references": func(a *Approval) { a.PropertyReferences = nil },
 		"recipe":                 func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
 		"no recipe":              func(a *Approval) { a.Recipe = nil },
+		"kubernetes namespaces":  func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
 		"no bounds":              func(a *Approval) { a.Bounds = nil },
 		"widened bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
 		"widened route":          func(a *Approval) { a.Routes = append(a.Routes, ActionTarget{Action: readAction, Target: testPath}) },

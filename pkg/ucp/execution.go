@@ -17,6 +17,7 @@ limitations under the License.
 package ucp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -37,7 +38,9 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/dependency"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
 
 // ExecutionRuntimeOrFallback returns the installed runtime or a fail-closed
@@ -100,6 +103,11 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 
 		IsolationReadiness: readiness,
 	}
+	// An earlier UCP does not know provider-request records, so they are not
+	// issued while one runs. Outside a cluster there is no other release.
+	if cluster := hashmigration.ClusterClient(); cluster != nil {
+		options.ReleaseGate = hashmigration.NewReleaseGate(cluster, cmp.Or(config.Authorization.Namespace, hashmigration.DefaultNamespace), hashmigration.AppUCP)
+	}
 	sources, err := controllerSources(config, controller)
 	if err != nil {
 		return nil, err
@@ -123,6 +131,7 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 			}
 		}
 	}
+	options.DefaultKubernetesNamespace = defaultKubernetesNamespace(config)
 	options.Policy = userPolicy(policy)
 	// Like the router, an unusable engine configuration leaves the work adapter missing.
 	if work, err := newPreflightResolver(config, catalog); err == nil && work != nil {
@@ -370,7 +379,7 @@ func newEngineTransport(config *Config, accepted map[string]string) (http.RoundT
 	if err != nil {
 		return nil, err
 	}
-	return otelhttp.NewTransport(transport), nil
+	return otelhttp.NewTransport(proxy.RestoreTrailers(transport)), nil
 }
 
 // deploymentEngine is the component name of the deployment engine.

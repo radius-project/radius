@@ -21,7 +21,6 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -90,14 +89,19 @@ type KubernetesIssuer interface {
 type TargetAuthorizationFunc func(ctx context.Context, opts authz.Options, namespace string) (authz.Options, error)
 
 // TargetIdentities are the remote target's deployment service accounts. The
-// cluster operator provisions RecipeServiceAccount in Namespace and binds its
-// RBAC on the target. The broker creates each environment's template service
-// account in TemplateNamespace on the target, and binds it in the environment
-// namespace and in application namespaces Radius created for that environment.
+// broker creates RecipeServiceAccount in Namespace and binds it as Provisioning
+// says, when the target kubeconfig may; otherwise the cluster operator does. The
+// broker creates each environment's template service account in
+// TemplateNamespace on the target, and binds it in the environment namespace and
+// in application namespaces Radius created for that environment.
 type TargetIdentities struct {
 	Namespace            string
 	RecipeServiceAccount string
 	TemplateNamespace    string
+	Provisioning         TargetProvisioning
+	// ControlPlaneNamespace is the control-plane namespace. With the control-plane cluster's
+	// identity it tells this installation's target objects apart from other installations'.
+	ControlPlaneNamespace string
 }
 
 // RemoteTarget issues tokens on the remote target cluster. It is the only
@@ -110,6 +114,14 @@ type RemoteTarget struct {
 	endpoint     credentialbroker.KubernetesEndpoint
 	identities   TargetIdentities
 	templates    templateIdentities
+	// defaultNamespace is the namespace the target kubeconfig's current
+	// context pins, or empty.
+	defaultNamespace string
+	readiness        targetReadiness
+	// install identifies this installation on the target; see installID. reconcile sets it
+	// under the readiness mutex.
+	install string
+	now     func() time.Time
 }
 
 var _ KubernetesIssuer = (*RemoteTarget)(nil)
@@ -122,7 +134,12 @@ func NewRemoteTargetFromKubeconfig(path string, controlPlane runtime_client.Clie
 	if err != nil {
 		return nil, fmt.Errorf("load remote target kubeconfig: %w", err)
 	}
-	return NewRemoteTarget(config, controlPlane, identities)
+	target, err := NewRemoteTarget(config, controlPlane, identities)
+	if err != nil {
+		return nil, err
+	}
+	target.defaultNamespace = kubeutil.KubeconfigDefaultNamespace(path)
+	return target, nil
 }
 
 // NewRemoteTarget requires a TLS-verified https target. It does not contact it.
@@ -183,6 +200,7 @@ func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_c
 	return &RemoteTarget{
 		tokens: tokens, controlPlane: controlPlane, target: target, endpoint: endpoint, identities: identities,
 		templates: templateIdentities{client: tokens, namespace: identities.TemplateNamespace, createNamespace: true},
+		now:       time.Now,
 	}, nil
 }
 
@@ -190,9 +208,9 @@ func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_c
 // passes no clients, so a mounted target kubeconfig fails closed.
 func (r *RemoteTarget) authorize(ctx context.Context, opts authz.Options, namespace string) (authz.Options, error) {
 	if r == nil {
-		return kubeutil.DeploymentTargetAuthorization(ctx, opts, nil, nil, namespace)
+		return kubeutil.DeploymentTargetAuthorization(ctx, opts, nil, nil, "", "", namespace)
 	}
-	return kubeutil.DeploymentTargetAuthorization(ctx, opts, r.controlPlane, r.target, namespace)
+	return kubeutil.DeploymentTargetAuthorization(ctx, opts, r.controlPlane, r.target, "", "", namespace)
 }
 
 // IssueKubernetes requests a token for the identity's service account for the
@@ -211,6 +229,9 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 			}
 			return nil
 		})
+		if notReady := issuanceNotReady("", "", err); notReady != nil {
+			return KubernetesIssuedToken{}, notReady
+		}
 		if err != nil {
 			return KubernetesIssuedToken{}, err
 		}
@@ -229,28 +250,49 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 	}, nil
 }
 
-// sweepTemplateIdentities removes the target template identities of deleted environments.
+// sweepTemplateIdentities removes the target template identities of deleted environments, and
+// the recipe grants this installation no longer uses, such as one an old UCP pod recreated
+// during a rollout that changed identityNamespace.
 func (r *RemoteTarget) sweepTemplateIdentities(ctx context.Context, exists EnvironmentExistsFunc) error {
-	return r.templates.sweep(ctx, exists)
+	return errors.Join(r.templates.sweep(ctx, exists), r.sweepRecipeGrants(ctx))
 }
 
-// remoteTokenError names the target service account and, for the common
-// misconfigurations, the prerequisite the operator must provision on the target.
-// UCP logs it; the broker's caller receives only a generic failure.
-func remoteTokenError(namespace, name string, err error) error {
-	switch {
-	case apierrors.IsNotFound(err):
-		return fmt.Errorf("service account %s/%s does not exist on the remote target; create it before deploying: %w", namespace, name, err)
-	case apierrors.IsForbidden(err):
-		return fmt.Errorf("the target kubeconfig needs \"create\" on \"serviceaccounts/token\" for %s in namespace %s; see deploy/Chart/README.md: %w", name, namespace, err)
-	default:
-		return fmt.Errorf("request token for service account %s/%s on the remote target: %w", namespace, name, err)
+// sweepRecipeGrants prunes the recipe grants of a ready target. Until the target is ready, the
+// readiness check prunes them.
+func (r *RemoteTarget) sweepRecipeGrants(ctx context.Context) error {
+	r.readiness.mu.Lock()
+	defer r.readiness.mu.Unlock()
+	if !r.readiness.ready {
+		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, targetReadinessTimeout)
+	defer cancel()
+	report := &TargetNotReadyError{}
+	// The readiness check already required list permission when this installation owns the
+	// recipe service account, so the sweep doesn't read the account again.
+	if err := r.pruneRecipeBindings(ctx, report, false); err != nil {
+		return err
+	}
+	if !report.empty() {
+		return report
+	}
+	return nil
+}
+
+// remoteTokenError reports a refused token request for the target service account. A missing
+// account or permission wraps a *TargetNotReadyError, which the caller receives.
+func remoteTokenError(namespace, name string, err error) error {
+	if notReady := issuanceNotReady(namespace, name, err); notReady != nil {
+		return notReady
+	}
+	return fmt.Errorf("request token for service account %s/%s on the remote target: %w", namespace, name, err)
 }
 
 // KubernetesToken issues a service account token for the current holder's
-// deployment identity: the recipe identity when the record pins a recipe,
-// otherwise the template identity. The token is never for the control-plane
+// deployment identity: the recipe identity when the held operation's origin is
+// a recipe, otherwise the template identity. A provider-requested recipe's
+// origin is template (see execution.OriginFor), so it deploys as the identity
+// its provider later deletes the recipe's outputs with. The token is never for the control-plane
 // namespace on the control-plane cluster, and a remote target must be proven a
 // separate cluster by distinct live kube-system UIDs on every issuance. The
 // lifetime is capped at record expiry, but never below the TokenRequest
@@ -263,9 +305,9 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	if b.remoteTarget == nil && b.controlPlane == nil {
 		return nil, deny(work, v1.CodeAuthorizationUnavailable, errors.New("kubernetes credential issuance is not configured"))
 	}
-	identity := KubernetesTemplateIdentity
-	if read.Record.Approval.Recipe != nil {
-		identity = KubernetesRecipeIdentity
+	identity, err := kubernetesIdentity(read.Operation)
+	if err != nil {
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, err)
 	}
 	approval, err := b.scopedApproval(ctx, read, work)
 	if err != nil {
@@ -282,17 +324,29 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 			return nil, denyScope(work, err)
 		}
 	}
+	// The deployment engine uses its deployment's template identity only for
+	// Bicep `extension kubernetes` resources, which UCP approved only in the
+	// namespaces the record carries: the environment's, or for a
+	// provider-requested recipe, also its application's.
+	if identity == KubernetesTemplateIdentity && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
+		!slices.Contains(approval.KubernetesNamespaces, namespace) &&
+		(application.name == "" || !slices.Contains(approval.KubernetesNamespaces, application.name)) {
+		return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("the deployment has no approved Kubernetes extension resource in the environment or application namespace"))
+	}
 
 	// Compare cluster identities for the control-plane namespace so that the
 	// comparison always runs when a target kubeconfig is configured.
-	opts, err := b.targetAuthorization(ctx, b.authz, b.authz.EffectiveControlPlaneNamespace())
+	opts, err := b.identifyTarget(ctx)
 	if err != nil {
-		return nil, deny(work, v1.CodeAuthorizationUnavailable, fmt.Errorf("identify deployment target: %w", err))
+		return nil, b.targetNotReady(work.Input.Method, work.Input.Path, err)
 	}
 	issuer := b.controlPlane
 	if b.remoteTarget != nil {
 		if !opts.TargetClusterIsDistinct {
-			return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("remote target is the control-plane cluster"))
+			return nil, deny(work, v1.CodeCredentialIssuanceDenied, errTargetIsControlPlane)
+		}
+		if err := b.remoteTarget.ready(ctx, distinctProven); err != nil {
+			return nil, b.targetNotReady(work.Input.Method, work.Input.Path, err)
 		}
 		issuer = b.remoteTarget
 	}
@@ -311,6 +365,10 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	if errors.Is(err, errTemplateIdentityConflict) {
 		return nil, deny(work, v1.CodeCredentialIssuanceDenied, err)
 	}
+	if notReady := (*TargetNotReadyError)(nil); b.remoteTarget != nil && errors.As(err, &notReady) {
+		b.remoteTarget.invalidate()
+		return nil, deny(work, v1.CodeTargetClusterNotReady, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("issue Kubernetes token: %w", err)
 	}
@@ -321,6 +379,19 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		Token: issued.Token, ExpirationTimestamp: issued.ExpirationTimestamp, Endpoint: issued.Endpoint,
 		Namespace: namespace, ServiceAccount: issued.ServiceAccount,
 	}, nil
+}
+
+// kubernetesIdentity selects the deployment identity from the held operation's
+// UCP-written origin only. It never reads the record's approval, so a missing
+// or invalid origin fails closed instead of falling back.
+func kubernetesIdentity(op *execution.Operation) (KubernetesIdentity, error) {
+	if op == nil || !op.Origin.Valid() {
+		return "", errors.New("held operation has no valid origin")
+	}
+	if op.Origin.Kind == execution.OriginRecipe {
+		return KubernetesRecipeIdentity, nil
+	}
+	return KubernetesTemplateIdentity, nil
 }
 
 // resolvedNamespace is an environment's or application's resolved namespace and the UID
