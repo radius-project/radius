@@ -90,7 +90,7 @@ func BootstrapPendingError(kubeContext string, namespace string) error {
 	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		guidance += ". " + unnamedContextWarning
 	} else {
-		retry += " and --kubecontext " + QuoteFlagValue(kubeContext)
+		retry += " and --context " + QuoteFlagValue(kubeContext)
 	}
 	return fmt.Errorf("%w; %s. rad reads Helm release history from Secrets, so run the helm command with HELM_DRIVER=secret. "+
 		"%s after resolving any pending Helm operation or abandoned lock; do not take over an active operation",

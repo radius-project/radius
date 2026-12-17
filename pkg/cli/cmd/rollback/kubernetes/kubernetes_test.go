@@ -423,35 +423,43 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 		{name: "populated", revisions: []helm.RevisionInfo{{Revision: 1, ChartVersion: "0.46.0", Status: "deployed"}}},
 		{name: "failure", err: errors.New("history unavailable")},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctrl := gomock.NewController(t)
-			helmMock := helm.NewMockInterface(ctrl)
-			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
-			helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "test-context").Return(tc.revisions, tc.err)
+		for _, contextFlag := range []string{"--context", "-c", "--kubecontext"} {
+			t.Run(tc.name+"/"+contextFlag, func(t *testing.T) {
+				t.Parallel()
+				ctrl := gomock.NewController(t)
+				helmMock := helm.NewMockInterface(ctrl)
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
+				helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "test-context").Return(tc.revisions, tc.err)
 
-			var stdout, stderr bytes.Buffer
-			cmd, _ := NewCommand(&framework.Impl{
-				HelmInterface: helmMock,
-				Output:        &output.OutputWriter{Writer: &stdout, LogWriter: &stderr},
+				// rad sets no Cobra output writer, so Cobra messages such as flag deprecation notices go to stderr,
+				// not to the stdout that carries the JSON result.
+				var stdout, stderr, cobraOutput bytes.Buffer
+				cmd, _ := NewCommand(&framework.Impl{
+					HelmInterface: helmMock,
+					Output:        &output.OutputWriter{Writer: &stdout, LogWriter: &stderr},
+				})
+				cmd.SetOut(&cobraOutput)
+				cmd.SetErr(&cobraOutput)
+				cmd.SilenceUsage = true
+				cmd.SilenceErrors = true
+				cmd.SetArgs([]string{"--list-revisions", "--output", "json", contextFlag, "test-context"})
+				err := cmd.ExecuteContext(t.Context())
+				require.NotContains(t, stdout.String(), "deprecated")
+				if contextFlag == "--kubecontext" {
+					require.Contains(t, cobraOutput.String(), "Flag --kubecontext has been deprecated, use --context instead")
+				}
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err)
+					require.Empty(t, stdout.String())
+					return
+				}
+				require.NoError(t, err)
+				var actual []helm.RevisionInfo
+				require.NoError(t, json.Unmarshal(stdout.Bytes(), &actual))
+				require.Equal(t, tc.revisions, actual)
+				require.Contains(t, stderr.String(), "Current Radius version: 0.46.0")
 			})
-			cmd.SetOut(&stdout)
-			cmd.SetErr(&stderr)
-			cmd.SilenceUsage = true
-			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"--list-revisions", "--output", "json", "--context", "test-context"})
-			err := cmd.ExecuteContext(t.Context())
-			if tc.err != nil {
-				require.ErrorIs(t, err, tc.err)
-				require.Empty(t, stdout.String())
-				return
-			}
-			require.NoError(t, err)
-			var actual []helm.RevisionInfo
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &actual))
-			require.Equal(t, tc.revisions, actual)
-			require.Contains(t, stderr.String(), "Current Radius version: 0.46.0")
-		})
+		}
 	}
 }
 
