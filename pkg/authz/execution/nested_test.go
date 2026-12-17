@@ -93,6 +93,7 @@ func TestValidateNarrowing(t *testing.T) {
 		"no property references": func(a *Approval) { a.PropertyReferences = nil },
 		"recipe":                 func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
 		"no recipe":              func(a *Approval) { a.Recipe = nil },
+		"kubernetes namespaces":  func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
 		"no bounds":              func(a *Approval) { a.Bounds = nil },
 		"widened bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
 		"widened route":          func(a *Approval) { a.Routes = append(a.Routes, ActionTarget{Action: readAction, Target: testPath}) },
@@ -108,6 +109,7 @@ func TestValidateNarrowing(t *testing.T) {
 		"bodies": func(a *Approval) {
 			a.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: "sha256:" + strings.Repeat("d", 64)}}
 		},
+		"root input":         func(a *Approval) { a.RootInputHash = InputHashPrefix + strings.Repeat("a", 64) },
 		"no queue limit":     func(a *Approval) { a.QueueWaitLimit = nil },
 		"longer queue limit": func(a *Approval) { d := 2 * time.Hour; a.QueueWaitLimit = &d },
 	} {

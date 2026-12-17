@@ -57,16 +57,29 @@ type Config struct {
 	// UserAuthorization enables the user-facing policy runtime, not enforcement.
 	UserAuthorization authorization.RuntimeOptions `yaml:"userAuthorization"`
 
+	// CredentialBroker selects which token issuers the internal credential
+	// broker serves. It is required in authorization mode enforce and ignored
+	// otherwise.
+	CredentialBroker CredentialBrokerConfig `yaml:"credentialBroker"`
+
 	// Database is the configuration for the database used for resource data.
 	Database databaseprovider.Options `yaml:"databaseProvider"`
 
 	// ExecutionModeFence confirms the end of a component-authorization non-enforce latch.
 	ExecutionModeFence ExecutionModeFenceConfig `yaml:"executionModeFence,omitempty"`
 
+	// DataAccess configures the component-owned stores UCP's data-access service uses in enforce
+	// mode. Each resource provider's data lives in its own store, reached only by UCP.
+	DataAccess DataAccessConfig `yaml:"dataAccess,omitempty"`
+
 	// ExecutionSlotKeyFile is the file that holds the HMAC key for the evidence of runtime slots
 	// that read secret outputs. Defaults to the path where the Helm chart mounts the key. Set it
 	// to use a different key file, such as when running UCP as a local process.
 	ExecutionSlotKeyFile string `yaml:"executionSlotKeyFile,omitempty"`
+
+	// ProviderRevocation lists the provider write paths UCP verifies are revoked before it
+	// activates enforce. It is required in enforce mode and must be absent otherwise.
+	ProviderRevocation ProviderRevocationConfig `yaml:"providerRevocation,omitempty"`
 
 	// Environment is the configuration for the hosting environment.
 	Environment hostoptions.EnvironmentOptions `yaml:"environment"`
@@ -91,6 +104,9 @@ type Config struct {
 
 	// Queue is the configuration for the message queue.
 	Queue queueprovider.QueueProviderOptions `yaml:"queueProvider"`
+	// DataAccessQueues routes held operations to component queues. Absence denies
+	// publication; it never falls back to UCP's privileged default queue.
+	DataAccessQueues map[string]queueprovider.QueueProviderOptions `yaml:"dataAccessQueues,omitempty"`
 
 	// Secrets is the configuration for the secret storage system.
 	Secrets secretprovider.SecretProviderOptions `yaml:"secretProvider"`
@@ -109,6 +125,48 @@ type Config struct {
 
 	// Worker is the configuration for the backend worker server.
 	Worker hostoptions.WorkerServerOptions `yaml:"workerServer"`
+}
+
+// CredentialBrokerConfig configures the internal credential broker. Both
+// issuers must be stated explicitly so that a missing block fails startup
+// rather than silently changing who can obtain cloud tokens.
+type CredentialBrokerConfig struct {
+	// AWS configures the AWS token issuer.
+	AWS *CredentialIssuerConfig `yaml:"aws"`
+	// Azure configures the Azure token issuer.
+	Azure *CredentialIssuerConfig `yaml:"azure"`
+	// Kubernetes configures the Kubernetes service account token issuer. Nil disables it.
+	Kubernetes *KubernetesIssuerConfig `yaml:"kubernetes,omitempty"`
+}
+
+// KubernetesIssuerConfig configures the broker's Kubernetes token issuer. It
+// issues TokenRequest tokens for the template and recipe deployment identities
+// with UCP's own in-cluster identity, so it needs no registered credential.
+type KubernetesIssuerConfig struct {
+	// Enabled issues tokens for the deployment identities.
+	Enabled bool `yaml:"enabled"`
+	// RemoteTarget issues tokens on a remote target cluster instead of the
+	// control-plane cluster. Nil issues them on the control-plane cluster.
+	RemoteTarget *RemoteTargetIssuerConfig `yaml:"remoteTarget,omitempty"`
+	// TemplateNamespace holds the per-environment template service accounts on the
+	// cluster tokens are issued for. Empty uses radius-deployers.
+	TemplateNamespace string `yaml:"templateNamespace,omitempty"`
+}
+
+// RemoteTargetIssuerConfig locates the remote target cluster. Only UCP holds
+// its kubeconfig.
+type RemoteTargetIssuerConfig struct {
+	// Kubeconfig is the path of the target cluster kubeconfig mounted into UCP.
+	Kubeconfig string `yaml:"kubeconfig"`
+	// Namespace is the target cluster namespace of the deployment identities.
+	Namespace string `yaml:"namespace"`
+}
+
+// CredentialIssuerConfig configures one broker token issuer.
+type CredentialIssuerConfig struct {
+	// Enabled issues tokens from the registered UCP credential. It requires the
+	// UCPCredential identity method.
+	Enabled bool `yaml:"enabled"`
 }
 
 const (
@@ -213,6 +271,9 @@ func LoadConfig(bs []byte) (*Config, error) {
 	}
 	if _, err := config.Authorization.NewNamespacePolicy(); err != nil {
 		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
+	}
+	if _, err := config.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
 	}
 
 	return &config, nil

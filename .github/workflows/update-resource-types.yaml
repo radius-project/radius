@@ -122,11 +122,11 @@ jobs:
               exit 1
             fi
             while IFS=$'\t' read -r name ref; do
-              if ! printf '%s' "${name}" | grep -Eq "${name_re}"; then
+              if ! printf '%s' "${name}" | grep -E "${name_re}" > /dev/null; then
                 echo "ERROR: invalid ${label} name '${name}'" >&2
                 exit 1
               fi
-              if ! printf '%s' "${ref}" | grep -Eq "${ref_re}"; then
+              if ! printf '%s' "${ref}" | grep -E "${ref_re}" > /dev/null; then
                 echo "ERROR: invalid ref '${ref}' for '${name}'" >&2
                 exit 1
               fi

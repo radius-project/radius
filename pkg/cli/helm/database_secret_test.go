@@ -68,7 +68,8 @@ func TestDatabasePasswordAcrossEngineRollout(t *testing.T) {
 	}
 	initialChecksum, initialPassword := startupConfig()
 	require.NotEmpty(t, initialChecksum)
-	require.Len(t, initialPassword, 16)
+	// UCP reads its own per-component database Secret, not the shared database-secret.
+	require.Len(t, initialPassword, 32)
 	_, err = rad.RunHelmUpgrade(configuration, chart, map[string]any{
 		"de": map[string]any{"tag": "test-fixture", "internalAuth": map[string]any{"enabled": true}},
 	}, "radius", namespace, false, true, time.Minute)

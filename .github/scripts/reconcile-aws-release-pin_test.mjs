@@ -84,7 +84,16 @@ function fixture(t, state = "wrong") {
     committer: "web-flow",
     rules: true,
     build: "success",
-    blockedPolls: 0
+    blockedPolls: 0,
+    // createRef: "lost" writes then drops the response, "failed" never writes.
+    refResponse: undefined,
+    refStatus: 502,
+    // A concurrent writer that created the ref at this SHA first.
+    refWinner: undefined,
+    refLag: 0,
+    staleRef: undefined,
+    staleReads: 0,
+    waits: []
   };
   const calls = [];
   let pull;
@@ -129,6 +138,10 @@ function fixture(t, state = "wrong") {
       },
       git: {
         async getRef({ ref }) {
+          if (`refs/${ref}` === config.staleRef && config.staleReads > 0) {
+            config.staleReads--;
+            throw Object.assign(new Error("not found"), { status: 404 });
+          }
           const exists = git(
             "for-each-ref",
             "--format=%(objectname)",
@@ -140,7 +153,14 @@ function fixture(t, state = "wrong") {
         },
         async createRef({ ref, sha }) {
           calls.push("ref");
-          git("update-ref", ref, sha, "0".repeat(40));
+          const failure = Object.assign(new Error("ref response lost"), {
+            status: config.refStatus
+          });
+          if (config.refResponse === "failed") throw failure;
+          git("update-ref", ref, config.refWinner ?? sha, "0".repeat(40));
+          config.staleRef = ref;
+          config.staleReads = config.refLag;
+          if (config.refResponse === "lost") throw failure;
         },
         async createTree({ base_tree, tree }) {
           assert.deepEqual(tree, [
@@ -271,7 +291,9 @@ function fixture(t, state = "wrong") {
       version,
       sourceRef: source.sourceRef,
       log() {},
-      wait: async () => {}
+      wait: async (milliseconds) => {
+        config.waits.push(milliseconds);
+      }
     });
   };
   // Commit on parent with the given keep content and optional Radius gitlink.
@@ -386,6 +408,58 @@ test("first RC corrects the wrong-repository SHA; replay adopts the exact rebase
   f.git("update-ref", `refs/heads/${target}`, next);
   assert.equal(await f.approve(frozen), landed);
   assert.deepEqual(f.calls, ["ref", "commit", "ref", "pr", "merge"]);
+});
+
+test("a lost ref creation response is adopted once its lagging ref is visible", async (t) => {
+  const f = fixture(t);
+  f.config.refResponse = "lost";
+  f.config.refLag = 2;
+  const landed = await f.approve();
+  assert.equal(f.git("rev-parse", `${landed}:radius`), product);
+  assert.deepEqual(f.config.waits, [1000, 2000, 1000, 2000]);
+});
+
+for (const status of [409, 422]) {
+  test(`an HTTP ${status} ref creation is adopted when the ref has the intended SHA`, async (t) => {
+    const f = fixture(t);
+    f.config.refResponse = "lost";
+    f.config.refStatus = status;
+    f.config.refLag = 1;
+    const landed = await f.approve();
+    assert.equal(f.git("rev-parse", `${landed}:radius`), product);
+    assert.deepEqual(f.config.waits, [1000, 1000]);
+  });
+}
+
+test("an HTTP 409 ref creation fails when another writer's ref has a different SHA", async (t) => {
+  const f = fixture(t);
+  f.git("branch", target, f.base);
+  f.config.refResponse = "lost";
+  f.config.refStatus = 409;
+  f.config.refWinner = f.base;
+  f.config.refLag = 1;
+  await assert.rejects(f.approve(), /ref response lost/);
+  assert.deepEqual(f.config.waits, [1000]);
+  assert.ok(!f.calls.includes("pr"));
+});
+
+for (const status of [401, 403]) {
+  test(`an HTTP ${status} ref creation fails without reading back`, async (t) => {
+    const f = fixture(t);
+    f.config.refResponse = "lost";
+    f.config.refStatus = status;
+    await assert.rejects(f.approve(), /ref response lost/);
+    assert.deepEqual(f.config.waits, []);
+    assert.deepEqual(f.calls, ["ref"]);
+  });
+}
+
+test("a ref creation that never lands rethrows its error after waiting", async (t) => {
+  const f = fixture(t);
+  f.config.refResponse = "failed";
+  await assert.rejects(f.approve(), /ref response lost/);
+  assert.deepEqual(f.config.waits, [1000, 2000, 4000, 8000]);
+  assert.deepEqual(f.calls, ["ref"]);
 });
 
 for (const state of ["match", "legacy", "file", "removed"]) {

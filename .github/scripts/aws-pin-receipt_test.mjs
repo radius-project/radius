@@ -374,6 +374,30 @@ test("post-create read-back waits for a lagging ref, then verifies or fails clos
   assert.deepEqual(denied.sleeps, []);
 });
 
+test("an HTTP 409 receipt creation adopts the matching receipt; 401 and 403 do not read back", async () => {
+  for (const status of [409, 422]) {
+    const f = fixture();
+    const create = f.github.rest.git.createRef;
+    f.github.rest.git.createRef = async (args) => {
+      await create(args);
+      f.staleReads = 1;
+      throw Object.assign(new Error("conflict"), { status });
+    };
+    assert.deepEqual(await f.write(), f.record);
+    assert.deepEqual(f.sleeps, [1000]);
+  }
+  for (const status of [401, 403]) {
+    const f = fixture();
+    const denied = Object.assign(new Error("denied"), { status });
+    f.github.rest.git.createRef = async () => {
+      throw denied;
+    };
+    await assert.rejects(f.write, (error) => error === denied);
+    assert.equal(f.stateReads, 1); // only the pre-create lookup
+    assert.deepEqual(f.sleeps, []);
+  }
+});
+
 test("reject untrusted history before publishing, and when adopting a receipt", async () => {
   for (const corrupt of [
     (c) => (c.author.login = "another-release[bot]"),

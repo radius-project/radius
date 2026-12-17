@@ -107,6 +107,8 @@ func (h *Cluster) TypeName() string {
 // make a start take much longer, so UCP waits native.DefaultTimeout.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
+		// Cloud Control serves it in every region checked; this handler's cleanup only removes a tag its own create adds.
+		Routing:            native.SwitchToCloudControl,
 		List:               native.ListRegion,
 		Recovery:           native.RecoverBySearch,
 		Equivalent:         equivalent,

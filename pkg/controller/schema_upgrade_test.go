@@ -57,6 +57,7 @@ func TestDeploymentStatusSchemaUpgradePreservesSchemas(t *testing.T) {
 	coordinator := status.Properties["coordinator"]
 	delete(coordinator.Properties, "message")
 	delete(coordinator.Properties, "retryAfter")
+	delete(coordinator.Properties, "recordID")
 	coordinator.Properties["futureField"] = apiextensionsv1.JSONSchemaProps{Type: "boolean"}
 	status.Properties["coordinator"] = coordinator
 	before := template.DeepCopy()
@@ -75,6 +76,7 @@ func TestDeploymentStatusSchemaUpgradePreservesSchemas(t *testing.T) {
 	expectedCoordinator := expectedStatus.Properties["coordinator"]
 	expectedCoordinator.Properties["message"] = apiextensionsv1.JSONSchemaProps{Type: "string"}
 	expectedCoordinator.Properties["retryAfter"] = apiextensionsv1.JSONSchemaProps{Type: "string", Format: "date-time"}
+	expectedCoordinator.Properties["recordID"] = apiextensionsv1.JSONSchemaProps{Type: "string"}
 	require.Equal(t, *expected, template.Spec, "only the missing coordinator property may change")
 	require.NoError(t, ensureDeploymentResourceSchema(t.Context(), c))
 	require.Equal(t, 2, patches, "already migrated schemas must not be patched")

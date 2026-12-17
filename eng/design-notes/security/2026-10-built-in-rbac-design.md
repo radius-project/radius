@@ -630,22 +630,17 @@ The workflow identity becomes the bootstrap admin. Restored state cannot change 
 
 Controller deployments (`DeploymentTemplate` objects in `pkg/controller/reconciler/deploymenttemplate_reconciler.go` and objects that `pkg/controller/reconciler/flux_controller.go` creates) have no user request behind them. The controller uses its ServiceAccount token over TLS ([internal design](./2026-09-internal-component-authorization.md)) and acts for the object's namespace.
 
-**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Admins give it roles like any other principal:
+**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Its authority is the administrator-owned namespace mapping (`global.rbac.namespaceMappings`), which lists the resource groups and environments each namespace may target, not role assignments. Internal controller authorization works without user RBAC, and a namespace with no mapping can do nothing in `Enforce`.
 
-```console
-rad auth assignment create --role application-developer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/team-a
-rad auth assignment create --role environment-deployer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/platform/providers/Radius.Core/environments/staging
-```
+When user RBAC is enabled, role assignments for the namespace principal are intended to narrow the mapping, never widen it, and are never required. That narrowing is not yet wired; today the mapping alone is the controller's authority ([internal design](./2026-09-internal-component-authorization.md#controllers-and-asynchronous-work)).
 
-A namespace with no assignments can do nothing. Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
+Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
 
 Deletion, loss of access, and cross-scope references follow the [internal design](./2026-09-internal-component-authorization.md#controller-authority).
 
 **Flux-created templates** go only in the `GitRepository`'s own namespace, or in a namespace whose `radapp.io/gitops-sources` annotation lists that repository. Only a cluster admin can set the annotation. Otherwise the controller creates nothing and records an event on the `GitRepository`. In `Disabled` and `DryRun` modes, it logs a warning and continues.
+
+The namespace annotation above is the target user-facing design ([#13683](https://github.com/radius-project/radius/issues/13683)). Independently of user RBAC, internal authorization in `Enforce` processes only `GitRepository` objects that an administrator registers in `global.rbac.gitopsSources` with a pinned URL and permitted destination namespaces, and rejects a whole revision that writes anywhere else. See [Flux GitOps sources](../../../docs/architecture/controller.md#flux-gitops-sources).
 
 **Managing roles through GitOps.** Give the repository's namespace principal `access-administrator`, or a custom role with `roleAssignments/write`, at the scopes it manages. The [safety rules](#safety-rules) still apply.
 
@@ -904,7 +899,7 @@ Add under `deploy/Chart/templates`:
 | Upgrade an existing install, then dry run, report, enable                                                                                           | Nothing is blocked before enable. The report suggests assignments. Enable succeeds.                                                          |
 | Enable `Enforce` while service-to-service security is `Off`                                                                                         | `ComponentProtocolNotEnforced`. Mode stays the same.                                                                                         |
 | Recovery Secret is created, then expires                                                                                                            | Admin access works only during that time, and UCP logs it.                                                                                   |
-| A Git repository targets a namespace that does not list it in `radapp.io/gitops-sources`                                                            | In `Enforce`, nothing is created and the `GitRepository` gets an event.                                                                      |
+| A Git repository targets a namespace that does not list it in `radapp.io/gitops-sources`                                                            | In `Enforce`, nothing is created and the `GitRepository` gets an event. Today the destination check uses `global.rbac.gitopsSources`.        |
 | A namespace admin or Radius service account creates `radius-rbac-recovery`                                                                          | The admission policy rejects it. No recovery grant exists.                                                                                   |
 | The recovery admission policy is deleted, then the Secret is created                                                                                | UCP ignores the Secret and logs a warning.                                                                                                   |
 
@@ -980,7 +975,7 @@ The results set latency targets and whether the limits can increase.
 - **The dashboard** shows no data in `Enforce` until [configured](#clients-cli-dashboard-automation).
 - **Templates that create cloud resources directly** need [credential use](#cloud-resources-in-templates).
 - **Templates** that attach resources to another team's application or connect to another team's resources need the matching `write` or `connect` permission.
-- **GitOps repositories that deploy outside their own namespace** need the [`radapp.io/gitops-sources` annotation](#controllers-and-gitops).
+- **GitOps repositories** must be registered in `global.rbac.gitopsSources` with their permitted destination namespaces; `Enforce` rejects other `GitRepository` objects. The user-facing [`radapp.io/gitops-sources` annotation](#controllers-and-gitops) and GitOps provenance remain with [#13683](https://github.com/radius-project/radius/issues/13683).
 - **`Enforce` needs service-to-service security** ([Modes](#modes)).
 
 ## Monitoring and Logging

@@ -166,6 +166,11 @@ verify_planned_siblings() {
     ' "${planned}" > /dev/null || fail "sibling repository state is invalid"
 
     git init -q "${scratch}"
+    # Each fetch adds a pack, and background maintenance repacks them. It can
+    # still be writing here when the EXIT trap removes the directory, which
+    # fails the removal and this script.
+    git -C "${scratch}" config maintenance.auto false
+    git -C "${scratch}" config gc.auto 0
     while IFS=$'\t' read -r name source_ref source_commit; do
         repository="$(sibling_repository_url "${name}")"
         git -C "${scratch}" fetch -q --no-tags "${repository}" \

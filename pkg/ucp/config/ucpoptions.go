@@ -47,6 +47,9 @@ type UCPOptions struct {
 
 	// Direct describes the connection options for a direct connection.
 	Direct *UCPDirectConnectionOptions `yaml:"direct,omitempty"`
+	// DataAccessEndpoint is the explicit internal UCP origin for token-authenticated
+	// provider state/lease operations, separate from the business/API-server connection.
+	DataAccessEndpoint string `yaml:"dataAccessEndpoint,omitempty"`
 }
 
 // UCPDirectConnectionOptions describes the connection options for a direct connection.

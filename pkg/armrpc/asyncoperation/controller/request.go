@@ -22,6 +22,7 @@ import (
 	"uuid"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -32,6 +33,8 @@ var (
 
 // Request is a message used for async request queue message broker.
 type Request struct {
+	// Execution carries bound work for a fresh worker claim, not a lease ticket.
+	Execution *dataaccess.ClaimRequest `json:"execution,omitempty"`
 	// APIVersion represents the api-version of operation request.
 	APIVersion string `json:"apiVersion"`
 

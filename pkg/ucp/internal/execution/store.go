@@ -33,6 +33,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // DefaultLifetime and Retention implement the design's initial fixed durations.
@@ -395,6 +396,36 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 	return existing, nil
 }
 
+// sourceRootOperationNamespace scopes the root operation ID of a controller
+// source record's deployment.
+var sourceRootOperationNamespace = uuid.MustParse("0c9e4b71-5a2d-4e83-b6f0-8d17a3c2e954")
+
+// sourceRootOperationID derives the one root operation ID a controller source
+// record's deployment PUT may create, so the record binds at most once.
+func sourceRootOperationID(recordID string) string {
+	return uuid.NewSHA1(sourceRootOperationNamespace, []byte(recordID)).String()
+}
+
+// createSourceRoot creates a source record's deployment operation under its
+// derived ID with a create-only write, so a second PUT under the record fails
+// even when the first one's operation has finished.
+func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, error) {
+	key, err := model.OperationKey(sourceRootOperationID(recordID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Get(ctx, key); err == nil {
+		return nil, fmt.Errorf("%w: the source record is already bound", ErrNotActive)
+	} else if !errors.Is(err, &database.ErrNotFound{}) {
+		return nil, fmt.Errorf("read execution operation: %w", err)
+	}
+	op, _, err := s.insertOperation(ctx, recordID, etag, sourceRootOperationID(recordID), approval, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
+}
+
 // childOperationNamespace scopes derived child operation IDs.
 var childOperationNamespace = uuid.MustParse("6f0d3c8e-2b4a-4f61-9a57-3e1c0b7d9a24")
 
@@ -684,9 +715,25 @@ func validSlotRef(ref model.SlotRef, bodies []model.ApprovedBody) bool {
 }
 
 func validateApproval(a model.Approval) error {
-	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
+	// A direct record approves one write outside any deployment, so it has
+	// no application, environment or template; ValidateDirect checks its shape.
+	// A deployment, including a controller-sourced one, may name any number
+	// of applications and environments.
+	if !nonempty(a.Subject, a.Submitter) || (!a.Direct && !nonempty(a.TemplateDigest)) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
 		return invalid("execution approval fields are required")
+	}
+	// The authority checks each ID's type; the store checks only that the sets
+	// and single values agree.
+	nonemptyID := func(id string) bool { return id != "" }
+	if !validScope(a.Application, a.Applications, nonemptyID) || !validScope(a.Environment, a.Environments, nonemptyID) {
+		return invalid("execution applications and environments must be distinct and match their single values")
+	}
+	if a.CloudEnvironment != "" && (len(a.Environments) < 2 || !slices.Contains(a.Environments, a.CloudEnvironment)) {
+		return invalid("execution cloud environment must be one of several approved environments")
+	}
+	if err := validKubernetesNamespaces(a); err != nil {
+		return err
 	}
 	for _, bound := range a.Bounds {
 		if !slices.Contains(a.Actions, bound.Action) || !slices.Contains(a.Targets, bound.Target) {
@@ -725,7 +772,30 @@ func validateApproval(a model.Approval) error {
 			return err
 		}
 	}
-	return model.ValidateDeleteOnly(a)
+	if err := model.ValidateDeleteOnly(a); err != nil {
+		return err
+	}
+	if err := model.ValidateDirect(a); err != nil {
+		return err
+	}
+	return model.ValidateRootInput(a)
+}
+
+// validKubernetesNamespaces requires a record's Kubernetes namespaces to be
+// sorted, distinct namespace names of a record that binds an environment.
+func validKubernetesNamespaces(a model.Approval) error {
+	if len(a.KubernetesNamespaces) == 0 {
+		return nil
+	}
+	if len(a.EnvironmentIDs()) == 0 {
+		return invalid("execution Kubernetes namespaces require an approved environment")
+	}
+	for i, namespace := range a.KubernetesNamespaces {
+		if len(validation.IsDNS1123Label(namespace)) > 0 || (i > 0 && a.KubernetesNamespaces[i-1] >= namespace) {
+			return invalid("execution Kubernetes namespaces must be sorted, distinct namespace names")
+		}
+	}
+	return nil
 }
 
 func validateQueueWaitLimit(limit *time.Duration) error {

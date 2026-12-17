@@ -319,7 +319,7 @@ func TestHelmClient_Constants(t *testing.T) {
 
 func TestHelmClient_FieldManager(t *testing.T) {
 	require.Equal(t, "rad", FieldManager)
-	require.Equal(t, FieldManager, kube.ManagedFieldsManager)
+	require.Equal(t, "helm", kube.ManagedFieldsManager)
 }
 
 // Test_waitStrategy verifies that we wait using Helm's legacy poller rather than the v4

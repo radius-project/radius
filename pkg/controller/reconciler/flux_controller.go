@@ -42,9 +42,9 @@ const (
 
 // FluxController watches GitRepository objects for revision changes
 // and processes the artifacts fetched from the Source Controller.
-// It reads the git repository configuration, builds the bicep files.
-// specified in the configuration, and creates DeploymentTemplate objects
-// on the cluster.
+// It builds the Bicep files specified in the configuration and creates
+// DeploymentTemplate objects on the cluster. In Enforce it processes only
+// administrator-trusted sources; see authorizeFluxSource and preflightFluxConfig.
 type FluxController struct {
 	client.Client
 	// Authorization is administrator-owned reconcile policy.
@@ -52,7 +52,9 @@ type FluxController struct {
 	// SourceReader must bypass the manager cache.
 	SourceReader client.Reader
 	// EventRecorder reports GitOps authorization failures on the source.
-	EventRecorder  record.EventRecorder
+	EventRecorder record.EventRecorder
+	// FileReferences lists every file a Bicep compile of file reads; see BicepFileReferences.
+	FileReferences func(ctx context.Context, file string) ([]string, error)
 	Bicep          bicep.Interface
 	FileSystem     filesystem.FileSystem
 	ArchiveFetcher ArchiveFetcher
@@ -171,9 +173,14 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.Get(ctx, req.NamespacedName, &repository); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	enforce := r.Authorization.Options.EffectiveMode() == authz.ModeEnforce
+	grant, stop, err := r.authorizeFluxSource(ctx, &repository)
+	if stop || err != nil {
+		return ctrl.Result{}, err
+	}
 	namespaceUID, err := r.verifyFluxSource(ctx, &repository)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, stopOnSourceGone(ctx, err)
 	}
 
 	// Check if the Artifact field is set
@@ -181,6 +188,12 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if artifact == nil {
 		logger.Info("No artifact found for GitRepository", "name", repository.Name)
 		return ctrl.Result{}, nil
+	}
+	if r.Authorization.Options.EffectiveMode() != authz.ModeOff && !fluxArtifactCurrent(&repository) {
+		if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationUnavailable,
+			"The GitRepository artifact is not Ready for the current generation, so it may come from an earlier source URL."+r.fluxRevisionOutcome()); err != nil {
+			return ctrl.Result{}, stopOnDenial(err)
+		}
 	}
 
 	logger.Info("New revision detected", "revision", artifact.Revision)
@@ -227,8 +240,8 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		logger.Error(err, "failed to parse radius-gitops-config.yaml")
 		return ctrl.Result{}, err
 	}
-	if err := r.preflightFluxConfig(ctx, &repository, radiusConfig.Config); err != nil {
-		return ctrl.Result{}, err
+	if err := r.preflightFluxConfig(ctx, &repository, grant, namespaceUID, tmpDir, radiusConfig.Config); err != nil {
+		return ctrl.Result{}, stopOnDenial(err)
 	}
 
 	// Run bicep build on all bicep files specified in radius-gitops-config.yaml
@@ -302,7 +315,7 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 		verifiedUID, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, stopOnSourceGone(ctx, err)
 		}
 		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, references, &repository, verifiedUID)
 		if err != nil {
@@ -326,6 +339,15 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// For all of the DeploymentTemplates on the cluster, check if the bicep file
 	// that it was created from is still present in config. If not, delete the DeploymentTemplate.
 	for _, deploymentTemplate := range deploymentTemplates.Items {
+		// Enforce never prunes: template annotations and spec.repository are editable, so they
+		// cannot authorize a delete. Orphans stay under their namespace mapping until deleted.
+		if enforce {
+			if !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) && fluxSourceMatches(&deploymentTemplate, &repository, namespaceUID) {
+				logger.Info("Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed",
+					"templateNamespace", deploymentTemplate.Namespace, "template", deploymentTemplate.Name)
+			}
+			continue
+		}
 		specified := isSpecifiedInConfig(deploymentTemplate.Name, radiusConfig.Config)
 		if specified && !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) {
 			logger.Info("Config destination no longer matches template", "template", client.ObjectKeyFromObject(&deploymentTemplate))
@@ -343,7 +365,7 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 				}
 			}
 			if _, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID); err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, stopOnSourceGone(ctx, err)
 			}
 			// The DeploymentTemplate is not specified in the config, so we should delete it
 			logger.Info("Deleting DeploymentTemplate", "name", deploymentTemplate.Name)
@@ -411,8 +433,9 @@ func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, file
 // with the given spec.
 func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, fileName, namespace, template, providerConfig string, parameters map[string]string, references map[string]radappiov1alpha3.ParameterReference, repository *sourcev1.GitRepository, namespaceUID string) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
-	if r.Authorization.Options.EffectiveMode() == authz.ModeEnforce {
-		return r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable, "A matching repository binding is continuity metadata, not trusted permission to create or update a template.")
+	if r.Authorization.Options.EffectiveMode() == authz.ModeEnforce && (namespaceUID == "" || repository.UID == "") {
+		return r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable,
+			fmt.Sprintf("GitRepository continuity is unknown; Enforce does not write %s/%s without a source binding.", namespace, fileName))
 	}
 
 	// Try to get the DeploymentTemplate object from the cluster
@@ -429,7 +452,7 @@ func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, f
 	}
 	if creating {
 		deploymentTemplate.Name, deploymentTemplate.Namespace = fileName, namespace
-	} else if namespace == repository.Namespace && !matches {
+	} else if !matches && (namespace == repository.Namespace || r.Authorization.Options.EffectiveMode() == authz.ModeEnforce) {
 		if err := r.fluxDecision(ctx, repository, v1.CodeAuthorizationFailed,
 			"Cannot verify template update ownership; Off/DryRun retain legacy compatibility."); err != nil {
 			return err

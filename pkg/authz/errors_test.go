@@ -45,6 +45,7 @@ func Test_StatusForCode(t *testing.T) {
 		{code: v1.CodeQueueWaitLimitExceeded, want: http.StatusForbidden},
 		{code: v1.CodeCredentialIssuanceDenied, want: http.StatusForbidden},
 		{code: v1.CodeAdmissionPolicyDenied, want: http.StatusForbidden},
+		{code: v1.CodeSourceDeleting, want: http.StatusConflict},
 		{code: v1.CodeAuthorizationUnavailable, want: http.StatusServiceUnavailable},
 		{code: CodePeerCertificateInvalid, want: http.StatusInternalServerError},
 		{code: CodeCertificateExpired, want: http.StatusInternalServerError},

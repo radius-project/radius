@@ -201,6 +201,12 @@ spec:
                     description: Phase is Idle, PutDispatching, PutRunning, PutInventoryPending,
                       DeleteDispatching, DeleteRunning, RetryWaiting, or Blocked.
                     type: string
+                  recordID:
+                    description: |-
+                      RecordID is the execution record an Enforce PUT presented. It is a
+                      lookup key only: status is editable, so UCP verifies that it bound the
+                      record to ResourceID for this template before outputs are adopted.
+                    type: string
                   resourceID:
                     description: ResourceID identifies the active delete target or
                       stable deployment PUT ID.

@@ -37,6 +37,7 @@ import (
 	helm "helm.sh/helm/v4/pkg/action"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/kube"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -83,7 +84,7 @@ func TestEncryptionSecretUpgrade(t *testing.T) {
 				key, err := base64.StdEncoding.DecodeString(store.Keys["1"].Key)
 				require.NoError(t, err)
 				require.Len(t, key, 32)
-				require.True(t, ownsEncryptionRotation(t, secret, FieldManager, metav1.ManagedFieldsOperationApply))
+				require.True(t, ownsEncryptionRotation(t, secret, kube.ManagedFieldsManager, metav1.ManagedFieldsOperationApply))
 
 				switch state {
 				case "rotated":

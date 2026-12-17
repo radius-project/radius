@@ -68,6 +68,8 @@ func (h *NetworkAclEntry) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *NetworkAclEntry) Options() native.Options {
 	return native.Options{
+		// This handler's identifier, ACL|rule|egress, isn't the opaque Id Cloud Control uses.
+		Routing:    native.KeepNative,
 		List:       native.ListRegion,
 		Recovery:   native.RecoverByIdentifier,
 		Equivalent: entryEquivalent,

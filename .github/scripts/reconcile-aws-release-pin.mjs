@@ -10,6 +10,7 @@ import {
   signedByReleaseApp,
   writeReceipt
 } from "./aws-pin-receipt.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 import { verifyFinalInputs } from "./verify-aws-final-inputs.mjs";
 
 const owner = "radius-project";
@@ -42,8 +43,9 @@ async function getRef(github, branch) {
 }
 
 // Never update or force an existing ref. Recover a lost create response only
-// when the two writers agree about what the branch was created for.
-async function createRef(github, branch, commit) {
+// when the two writers agree about what the branch was created for. GitHub
+// can briefly return 404 for a ref it has just created, so absence is retried.
+async function createRef(github, branch, commit, { log, wait }) {
   try {
     await github.rest.git.createRef({
       owner,
@@ -52,7 +54,17 @@ async function createRef(github, branch, commit) {
       sha: commit
     });
   } catch (error) {
-    if ((await getRef(github, branch)) !== commit) throw error;
+    const observed = await waitForWrittenState(
+      async () => (await getRef(github, branch)) ?? undefined,
+      {
+        core: { info: log },
+        sleep: wait,
+        cause: error,
+        failureError: error,
+        description: `AWS branch ${branch}`
+      }
+    );
+    if (observed !== commit) throw error;
   }
 }
 
@@ -84,7 +96,8 @@ async function signedProposal(
   baseTree,
   product,
   tree,
-  version
+  version,
+  timing
 ) {
   const existing = await getRef(github, branch);
   if (existing) {
@@ -106,7 +119,7 @@ async function signedProposal(
     `chore(release): pin Radius for ${version}`
   );
   verifyProposal(await commitAt(github, head), parent, tree);
-  await createRef(github, branch, head);
+  await createRef(github, branch, head, timing);
   return head;
 }
 
@@ -290,7 +303,7 @@ export async function reconcile({
     tree,
     sourceRef
   );
-  if (!tip) await createRef(github, target, base);
+  if (!tip) await createRef(github, target, base, { log, wait });
   if (landed) return landed;
   // A new parent (after a reviewed revert) gets a new proposal branch.
   const branch = `automation/radius-pin-${version}-${product.slice(0, 12)}-${parent.slice(0, 12)}`;
@@ -301,7 +314,8 @@ export async function reconcile({
     baseTree,
     product,
     tree,
-    version
+    version,
+    { log, wait }
   );
   const pr = await ensurePull(github, branch, target, head, product, version);
   log(`AWS pin proposal: https://github.com/${repository}/pull/${pr}`);

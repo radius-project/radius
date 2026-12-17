@@ -94,26 +94,48 @@ Priority for tag (handled by caller):
 {{- end -}}
 
 {{/*
-Render the external target-cluster kubeconfig volume for recipe-executing pods.
+Render the external target-cluster kubeconfig volume, mount, and environment for
+recipe-executing pods.
 
-When global.targetCluster.enabled is true, recipe execution (the Terraform
-kubernetes provider in dynamic-rp and the Bicep extension via the Deployment
-Engine) targets the external cluster described by a mounted kubeconfig instead of
-the control-plane cluster. The Secret holding the kubeconfig is owned outside the
-chart (for example a CI workflow that mints and refreshes it). When disabled,
-nothing is rendered and behavior is unchanged.
+When global.targetCluster.enabled is true, recipe execution (output resources in
+applications-rp, the Terraform kubernetes provider in dynamic-rp, and the Bicep
+extension via the Deployment Engine) targets the external cluster described by a
+kubeconfig instead of the control-plane cluster. The Secret holding the kubeconfig
+is owned outside the chart (for example a CI workflow that mints and refreshes it).
+When disabled, nothing is rendered and behavior is unchanged.
 
-Usage (pass the root context):
-  {{- include "radius.targetCluster.volume" . | nindent 8 }}
-  {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
-  {{- include "radius.targetCluster.env" . | nindent 8 }}
+With authorization off or dryRun, every consumer mounts the kubeconfig: dryRun binds
+no execution records for the broker to scope a token to. In enforce, only UCP's
+credential broker mounts it; consumers receive short-lived target tokens from the
+broker instead. Enforce with a target cluster therefore requires de.internalAuth.enabled: an engine
+without the broker client would deploy with its standing control-plane permissions to the
+control-plane cluster, so rendering fails rather than restoring a kubeconfig mount to the engine.
+
+Usage (component is "ucp", "rp", "dynamic-rp", or "de"). UCP needs the env too: the broker
+compares the target's kube-system UID with the control-plane cluster's only when it is set:
+  {{- include "radius.targetCluster.volume" (dict "root" . "component" "rp") | nindent 8 }}
+  {{- include "radius.targetCluster.volumeMount" (dict "root" . "component" "rp") | nindent 8 }}
+  {{- include "radius.targetCluster.env" (dict "root" . "component" "rp") | nindent 8 }}
+"radius.targetCluster.mounted" returns "true" when the component mounts the kubeconfig.
 */}}
+{{- define "radius.targetCluster.mounted" -}}
+{{- if .root.Values.global.targetCluster.enabled -}}
+{{- $mode := include "radius.authz.mode" .root -}}
+{{- if and (eq $mode "enforce") (ne (include "radius.de.internalAuth.enabled" .root) "true") -}}
+{{- fail "global.targetCluster.enabled in enforce requires de.internalAuth.enabled: only an engine that deploys with broker-issued target tokens reaches the target cluster" -}}
+{{- end -}}
+{{- if eq .component "ucp" | ternary (eq $mode "enforce") (ne $mode "enforce") -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "radius.targetCluster.volume" -}}
-{{- if .Values.global.targetCluster.enabled -}}
+{{- if include "radius.targetCluster.mounted" . -}}
 - name: target-kubeconfig
   secret:
-    secretName: {{ .Values.global.targetCluster.secretName }}
-    # World-readable (0444) so the non-root RP/DE containers can read the mounted
+    secretName: {{ .root.Values.global.targetCluster.secretName }}
+    # World-readable (0444) so the non-root containers can read the mounted
     # kubeconfig. Secret files are owned by root, so 0400 (root-only) would be
     # unreadable to a non-root process; the secret is already isolated to the pod,
     # so 0444 does not widen the real security boundary.
@@ -122,17 +144,17 @@ Usage (pass the root context):
 {{- end -}}
 
 {{- define "radius.targetCluster.volumeMount" -}}
-{{- if .Values.global.targetCluster.enabled -}}
+{{- if include "radius.targetCluster.mounted" . -}}
 - name: target-kubeconfig
-  mountPath: {{ .Values.global.targetCluster.mountPath }}
+  mountPath: {{ .root.Values.global.targetCluster.mountPath }}
   readOnly: true
 {{- end -}}
 {{- end -}}
 
 {{- define "radius.targetCluster.env" -}}
-{{- if .Values.global.targetCluster.enabled -}}
+{{- if include "radius.targetCluster.mounted" . -}}
 - name: RADIUS_TARGET_KUBECONFIG
-  value: "{{ .Values.global.targetCluster.mountPath }}/{{ .Values.global.targetCluster.secretKey }}"
+  value: "{{ .root.Values.global.targetCluster.mountPath }}/{{ .root.Values.global.targetCluster.secretKey }}"
 {{- end -}}
 {{- end -}}
 
@@ -215,44 +237,29 @@ password
 {{- end -}}
 
 {{/*
-Returns the name of the Secret whose POSTGRES_PASSWORD key holds the resource provider password,
-or "" when the resource providers sign in with a Microsoft Entra token.
+Returns database.external.existingSecret, whose POSTGRES_PASSWORD key holds the password every
+resource provider user shares on an external server, or "" when they sign in with a Microsoft
+Entra token (authMode azure). An external server is not supported in enforce mode: the chart cannot
+give each component its own credential there, or revoke provider logins.
 */}}
-{{- define "radius.database.secretName" -}}
-{{- if not (include "radius.database.externalHost" .) -}}
-database-secret
-{{- else if eq (include "radius.database.authMode" .) "password" -}}
+*/}}
+{{- define "radius.database.externalSecretName" -}}
+{{- if eq (include "radius.authz.mode" .) "enforce" -}}
+{{- fail "database.external.host is not supported when global.rbac.enabled is true: enforce needs per-component credentials and provider login revocation, which only the in-cluster server provides" -}}
+{{- end -}}
+{{- if eq (include "radius.database.authMode" .) "password" -}}
 {{- required "database.external.existingSecret is required when database.external.host is set" .Values.database.external.existingSecret | toString -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Returns the PostgreSQL connection URL for a resource provider. Pass a dict with "ctx" (the root
-context) and "name" (the database name, and the user name with a password). POSTGRES_PASSWORD is
-expanded at runtime by the database provider. With authMode azure, all resource providers sign in
-as database.external.azure.user and the URL has no password.
-*/}}
-{{- define "radius.database.url" -}}
-{{- $external := .ctx.Values.database.external | default dict -}}
-{{- if include "radius.database.externalHost" .ctx -}}
-{{- if eq (include "radius.database.authMode" .ctx) "azure" -}}
-postgresql://{{ $external.azure.user }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ .name }}?sslmode=verify-full
-{{- else -}}
-postgresql://{{ .name }}:${POSTGRES_PASSWORD}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ .name }}?sslmode={{ $external.sslmode | default "verify-full" }}
-{{- end -}}
-{{- else -}}
-postgresql://{{ .name }}:${POSTGRES_PASSWORD}@database.{{ .ctx.Release.Namespace }}:5432/{{ .name }}?sslmode=disable
-{{- end -}}
-{{- end -}}
-
-{{/*
-Returns the databaseProvider.postgresql settings for a resource provider. Pass the same dict as
-radius.database.url.
+Database configuration for a component: its URL and, for Microsoft Entra sign-in on an external
+server, the azure settings. Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD").
 */}}
 {{- define "radius.database.postgresql" -}}
 url: "{{ include "radius.database.url" . }}"
-{{- if eq (include "radius.database.authMode" .ctx) "azure" }}
-{{- $azure := .ctx.Values.database.external.azure }}
+{{- if and (include "radius.database.externalHost" .root) (eq (include "radius.database.authMode" .root) "azure") }}
+{{- $azure := .root.Values.database.external.azure }}
 authMode: azure
 azure:
   credential: {{ $azure.credential | default "workloadIdentity" | toString | quote }}
@@ -379,14 +386,15 @@ serviceaccount.yaml templates and the Secrets the chart creates or reads, includ
 external database password Secret.
 */}}
 {{- define "radius.authz.controlPlaneServiceAccounts" -}}
-{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" | toJson -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" "radius-recipe" | toJson -}}
 {{- end -}}
 
 {{- define "radius.authz.controlPlaneSecrets" -}}
-{{- $secrets := list "database-secret" -}}
-{{- $secretName := include "radius.database.secretName" . -}}
-{{- if and (include "radius.database.externalHost" .) $secretName -}}
-{{- $secrets = append $secrets $secretName -}}
+{{- $secrets := list "database-secret" "database-ucp" "database-applications-rp" "database-dynamic-rp" -}}
+{{- if include "radius.database.externalHost" . -}}
+{{- with include "radius.database.externalSecretName" . -}}
+{{- $secrets = append $secrets . -}}
+{{- end -}}
 {{- end -}}
 {{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "radius-execution-slot-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
@@ -453,13 +461,27 @@ annotation, so changing any of them rolls the pods.
 {{- end -}}
 
 {{/*
-Usernames whose requests the admission policy validates, as a JSON list.
-TODO(D7): default to the application-template identity once the broker issues it.
+Namespace of the per-environment template ServiceAccounts UCP creates (global/deployment-identities.yaml).
+*/}}
+{{- define "radius.authz.templateNamespace" -}}
+{{- (((.Values.global.rbac | default dict).identities | default dict).templateNamespace | default "radius-deployers") -}}
+{{- end -}}
+
+{{/*
+Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
+default: the policy always checks the broker-issued template identities by username prefix
+(radius.authz.templateIdentityPrefix) and applications-rp.
 */}}
 {{- define "radius.authz.applicationIdentities" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
-{{- $identities := $admission.applicationIdentities | default (list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace)) -}}
-{{- $identities | toJson -}}
+{{- $admission.applicationIdentities | default list | toJson -}}
+{{- end -}}
+
+{{/*
+Username prefix of every per-environment template identity UCP issues tokens for.
+*/}}
+{{- define "radius.authz.templateIdentityPrefix" -}}
+{{- printf "system:serviceaccount:%s:radius-template-" (include "radius.authz.templateNamespace" .) -}}
 {{- end -}}
 
 {{/*
@@ -507,26 +529,13 @@ projected token per receiver.
 {{- end -}}
 
 {{/*
-Authorization mount paths in the containers that mount the target-cluster kubeconfig, as a JSON
-object in the same form as radius.authz.reservedMountPaths. applications-rp and dynamic-rp mount the
-SPIFFE server certificate and the Radius CA bundle (radius provider only), and the ucp token; the
-Deployment Engine mounts no authorization paths. Keep in sync with the rp, dynamic-rp, and de
-deployment templates.
-*/}}
-{{- define "radius.authz.targetClusterReservedMountPaths" -}}
-{{- $paths := dict -}}
-{{- if eq (include "radius.authz.tls.provider" .) "radius" -}}
-{{- $paths = dict (include "radius.authz.spiffe.mountPath" .) "the SPIFFE server certificate" (include "radius.authz.caBundle.mountPath" .) "the Radius CA bundle" -}}
-{{- end -}}
-{{- $_ := set $paths (printf "%s/ucp" (include "radius.authz.tokens.mountPath" .)) "a projected ServiceAccount token" -}}
-{{- $paths | toJson -}}
-{{- end -}}
-
-{{/*
 Fails rendering when an active global.rootCA.mountPath is a reserved authorization mount path, or
-when an active global.targetCluster.mountPath or kubeconfig file (mountPath/secretKey) is an
-authorization mount path in a container that mounts the target kubeconfig. Kubernetes rejects a
-duplicate container mount, and a kubeconfig path that is a mounted directory cannot be loaded.
+when an active global.targetCluster.mountPath or kubeconfig file (mountPath/secretKey) is a
+reserved authorization mount path. In dryRun the kubeconfig is mounted into the consumers, and in
+enforce into UCP, so every authorization mount path is reserved, and the kubeconfig
+mount may not contain or sit inside one. Kubernetes rejects a duplicate container mount, a
+kubeconfig path that is a mounted directory cannot be loaded, and nested mounts would shadow or
+break one another.
 Renders nothing. Called by the authorization volume helpers, which render only when the
 authorization mode is not off.
 */}}
@@ -539,7 +548,7 @@ authorization mode is not off.
 {{- end -}}
 {{- end -}}
 {{- if .Values.global.targetCluster.enabled -}}
-{{- $reserved := include "radius.authz.targetClusterReservedMountPaths" . | fromJson -}}
+{{- $reserved := include "radius.authz.reservedMountPaths" . | fromJson -}}
 {{- $mountPath := toString .Values.global.targetCluster.mountPath -}}
 {{- $path := clean $mountPath -}}
 {{- if hasKey $reserved $path -}}
@@ -548,6 +557,11 @@ authorization mode is not off.
 {{- $file := clean (printf "%s/%s" $mountPath (toString .Values.global.targetCluster.secretKey)) -}}
 {{- if hasKey $reserved $file -}}
 {{- fail (printf "global.targetCluster.mountPath and secretKey must not resolve to %q: Radius authorization mounts %s there" $file (get $reserved $file)) -}}
+{{- end -}}
+{{- range $reservedPath, $what := $reserved -}}
+{{- if or (hasPrefix (printf "%s/" $path) $reservedPath) (hasPrefix (printf "%s/" $reservedPath) $path) -}}
+{{- fail (printf "global.targetCluster.mountPath must not be %q: it overlaps %q, where Radius authorization mounts %s" $mountPath $reservedPath $what) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -650,6 +664,147 @@ authorization:
 {{- end -}}
 
 {{/*
+Renders global.rbac.namespaceMappings when the authorization mode is not off. Fields are rendered
+explicitly because toYaml prints Helm's float-decoded integers as 1e+06.
+*/}}
+{{- define "radius.authz.namespaceMappingsConfig" -}}
+{{- $mappings := (.Values.global.rbac | default dict).namespaceMappings -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $mappings }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+namespaceMappings:
+{{- range $namespace := keys $mappings | sortAlpha }}
+{{- $mapping := get $mappings $namespace }}
+  {{ $namespace | quote }}:
+    revision: {{ $mapping.revision | int64 }}
+    {{- with $mapping.resourceGroups }}
+    resourceGroups: {{ toJson . }}
+    {{- end }}
+    {{- with $mapping.environments }}
+    environments: {{ toJson . }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the authorization config for UCP and the controller: the shared block plus the mappings.
+*/}}
+{{- define "radius.authz.controllerServerConfig" -}}
+{{- include "radius.authz.serverConfig" . }}
+{{- with include "radius.authz.namespaceMappingsConfig" . | trim }}
+{{ . | indent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the administrator-trusted global.rbac.gitopsSources for the controller only, when the
+authorization mode is not off. Each entry pins a Flux GitRepository by namespace, name and URL to
+the namespaces it may write. controlPlaneNamespace is rendered here only when the namespace
+mappings do not already render it. Fields are rendered explicitly for the integer revision.
+*/}}
+{{- define "radius.authz.gitopsSourcesConfig" -}}
+{{- $sources := (.Values.global.rbac | default dict).gitopsSources -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $sources }}
+{{- if not (include "radius.authz.namespaceMappingsConfig" . | trim) }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+{{- end }}
+gitopsSources:
+{{- range $source := $sources }}
+- namespace: {{ $source.namespace | quote }}
+  name: {{ $source.name | quote }}
+  url: {{ $source.url | quote }}
+  revision: {{ $source.revision | int64 }}
+  destinations: {{ toJson $source.destinations }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the controller authorization config: the UCP and controller block plus the GitOps sources.
+*/}}
+{{- define "radius.authz.fluxControllerServerConfig" -}}
+{{- include "radius.authz.controllerServerConfig" . }}
+{{- with include "radius.authz.gitopsSourcesConfig" . | trim }}
+{{ . | indent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+UCP's internal listener origin, with no path. Used only when the authorization mode is not off.
+*/}}
+{{- define "radius.ucp.internalOrigin" -}}
+{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444
+{{- end -}}
+
+{{/*
+Per-component PostgreSQL credentials. Each component has its own role, database and Secret
+(database-<component>, key "password"). An existing Secret's password is kept on upgrade.
+Arguments: (dict "root" $ "component" "applications-rp").
+*/}}
+{{- define "radius.database.components" -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" | toJson -}}
+{{- end -}}
+
+{{- define "radius.database.secretName" -}}
+database-{{ . }}
+{{- end -}}
+
+{{- define "radius.database.role" -}}
+{{ . | replace "-" "_" }}
+{{- end -}}
+
+{{- define "radius.database.passwordEnv" -}}
+{{ . | replace "-" "_" | upper }}_DATABASE_PASSWORD
+{{- end -}}
+
+{{/*
+PostgreSQL URL for a component, with its password read from the named variable. The optional
+"database" names another component whose database the component's role connects to.
+Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD" ["database" "dynamic-rp"]).
+*/}}
+{{- define "radius.database.url" -}}
+{{- $role := include "radius.database.role" .component -}}
+{{- $db := include "radius.database.role" (.database | default .component) -}}
+{{- if include "radius.database.externalHost" .root -}}
+{{- $_ := include "radius.database.externalSecretName" .root -}}
+{{- $external := .root.Values.database.external -}}
+{{- if eq (include "radius.database.authMode" .root) "azure" -}}
+postgresql://{{ $external.azure.user }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ $db }}?sslmode=verify-full
+{{- else -}}
+postgresql://{{ $role }}:${{ "{" }}{{ .env }}{{ "}" }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ $db }}?sslmode={{ $external.sslmode | default "verify-full" }}
+{{- end -}}
+{{- else -}}
+postgresql://{{ $role }}:${{ "{" }}{{ .env }}{{ "}" }}@database.{{ .root.Release.Namespace }}:5432/{{ $db }}?sslmode=disable
+{{- end -}}
+{{- end -}}
+
+{{/*
+Environment entry that reads a component's PostgreSQL password into the named variable. Only
+enforce mode uses the per-component Secrets. In off and dryRun modes every component reads the
+shared credential that earlier charts used: database-secret for the in-cluster server, so a rollback
+to such a chart keeps database access, or the existingSecret for an external server. With Microsoft
+Entra sign-in (authMode azure) there is no password, so the entry is empty.
+Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD").
+*/}}
+{{- define "radius.database.passwordEnvEntry" -}}
+{{- if not (and (include "radius.database.externalHost" .root) (not (include "radius.database.externalSecretName" .root))) -}}
+- name: {{ .env }}
+  valueFrom:
+    secretKeyRef:
+{{- if include "radius.database.externalHost" .root }}
+      name: {{ include "radius.database.externalSecretName" .root | quote }}
+      key: POSTGRES_PASSWORD
+{{- else if ne (include "radius.authz.mode" .root) "enforce" }}
+      name: database-secret
+      key: POSTGRES_PASSWORD
+{{- else }}
+      name: {{ include "radius.database.secretName" .component }}
+      key: password
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Renders the ucp connection block for a component that calls UCP. When the authorization
 mode is not off, the component calls UCP's internal port directly instead of going
 through the Kubernetes API server.
@@ -659,7 +814,9 @@ through the Kubernetes API server.
 ucp:
   kind: direct
   direct:
-    endpoint: "{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3"
+    endpoint: "{{ include "radius.ucp.internalOrigin" . }}/apis/api.ucp.dev/v1alpha3"
+  # Providers reach their store, queue and cloud credentials only through UCP's data-access service.
+  dataAccessEndpoint: "{{ include "radius.ucp.internalOrigin" . }}"
 {{- else }}
 ucp:
   kind: kubernetes

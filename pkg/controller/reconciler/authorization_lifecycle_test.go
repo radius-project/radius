@@ -163,7 +163,7 @@ func TestC3EnforceGatesEveryCoordinatorPhase(t *testing.T) {
 
 func TestC3PassiveTrackerOwnerConditions(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		for _, ownerState := range []string{"mapped", "unmapped", "recreated", "missing"} {
+		for _, ownerState := range []string{"mapped", "issuable", "unmapped", "recreated", "missing"} {
 			t.Run(string(mode)+"/"+ownerState, func(t *testing.T) {
 				owner := makeDeploymentTemplate(client.ObjectKey{Namespace: "team-a", Name: "owner"}, "{}", `{"deployments":{"value":{"scope":"`+c3Group+`"}}}`, nil)
 				owner.UID = c3UID
@@ -184,6 +184,10 @@ func TestC3PassiveTrackerOwnerConditions(t *testing.T) {
 				}
 				// The passive type has no UCP/deployment client to invoke.
 				r := &DeploymentResourceReconciler{Client: c, APIReader: c, Authorization: c3Authorization(t, mode)}
+				if ownerState == "issuable" {
+					// Even an owner that may deploy leaves its tracker unavailable.
+					r.Authorization.Issuer = &c6Issuer{}
+				}
 				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(child)})
 				require.NoError(t, err)
 				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(child), child))

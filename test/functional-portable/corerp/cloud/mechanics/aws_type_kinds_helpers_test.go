@@ -194,12 +194,24 @@ func deleteDeployedAWSResource(rpTest *rp.RPTest, resourceID string) step.FuncEx
 // awsWrites returns the messages UCP logged since the time since for calls that change the AWS resource of alias.
 // The tests deploy through the Deployment Engine, so UCP's log is the only place that shows which calls it made.
 func awsWrites(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time, alias string) []string {
+	writes := []string{}
+	for _, entry := range ucpLogEntries(ctx, t, ct, since) {
+		message, _ := entry["message"].(string)
+		if entry["alias"] == alias && slices.Contains([]string{msgCreating, msgUpdating, msgDeleting}, message) {
+			writes = append(writes, message)
+		}
+	}
+	return writes
+}
+
+// ucpLogEntries returns the JSON entries UCP logged since the time since, or all of them when since is zero.
+func ucpLogEntries(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time) []map[string]any {
 	client := ct.Options.K8sClient
 	pods, err := client.CoreV1().Pods("radius-system").List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=ucp"})
 	require.NoError(t, err)
 	require.NotEmpty(t, pods.Items, "found no UCP pod")
 
-	writes := []string{}
+	entries := []map[string]any{}
 	for _, pod := range pods.Items {
 		options := &corev1.PodLogOptions{Container: "ucp"}
 		if !since.IsZero() {
@@ -220,13 +232,10 @@ func awsWrites(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time,
 			if json.Unmarshal([]byte(line[start:]), &entry) != nil {
 				continue
 			}
-			message, _ := entry["message"].(string)
-			if entry["alias"] == alias && slices.Contains([]string{msgCreating, msgUpdating, msgDeleting}, message) {
-				writes = append(writes, message)
-			}
+			entries = append(entries, entry)
 		}
 	}
-	return writes
+	return entries
 }
 
 // requireAWSWrite requires that UCP logged message for alias. It shows that requireNoAWSWrites reads the right log.
@@ -473,12 +482,13 @@ func docDBClusterExists(ctx context.Context, client *docdb.Client, identifier st
 }
 
 // requireDocDBCluster requires that AWS has an available DocumentDB cluster with the identifier, and returns it.
+// DocumentDB backs a new cluster up right after it is available, so backing-up counts as available too.
 func requireDocDBCluster(ctx context.Context, t *testing.T, client *docdb.Client, identifier string) *docdbtypes.DBCluster {
 	cluster, err := docDBCluster(ctx, client, identifier)
 	require.NoError(t, err)
 	require.NotNil(t, cluster, "AWS has no DocumentDB cluster %s", identifier)
 	require.Equal(t, "docdb", aws.ToString(cluster.Engine))
-	require.Equal(t, "available", aws.ToString(cluster.Status))
+	require.Contains(t, []string{"available", "backing-up"}, aws.ToString(cluster.Status))
 	return cluster
 }
 

@@ -1,19 +1,19 @@
 {
   "resources": {
     "Radius.Data/mongoDatabases@2025-08-01-preview": {
-      "$ref": "types.json#/19"
+      "$ref": "types.json#/20"
     },
     "Radius.Data/mySqlDatabases@2025-08-01-preview": {
-      "$ref": "types.json#/45"
+      "$ref": "types.json#/46"
     },
     "Radius.Data/postgreSqlDatabases@2025-08-01-preview": {
-      "$ref": "types.json#/76"
+      "$ref": "types.json#/77"
     },
     "Radius.Data/redisCaches@2025-08-01-preview": {
-      "$ref": "types.json#/101"
+      "$ref": "types.json#/102"
     },
     "Radius.Data/sqlServerDatabases@2025-08-01-preview": {
-      "$ref": "types.json#/120"
+      "$ref": "types.json#/121"
     }
   },
   "resourceFunctions": {},

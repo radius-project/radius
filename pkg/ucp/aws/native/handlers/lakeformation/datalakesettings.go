@@ -79,7 +79,12 @@ func (h *DataLakeSettings) TypeName() string {
 
 // Options returns how UCP uses the handler. The settings can't be listed.
 func (h *DataLakeSettings) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{
+		// Cloud Control serves it in every region checked, including MutationType APPEND.
+		Routing:  native.SwitchToCloudControl,
+		List:     native.ListNone,
+		Recovery: native.RecoverByIdentifier,
+	}
 }
 
 // Identifier returns DataLakeSettings, whatever the properties.
@@ -214,7 +219,9 @@ func mergeAdmins(appendMode bool, have []string, owned []string, desired []strin
 }
 
 // Create sets the settings the template sets and leaves the others as AWS has them. AWS always has settings, so UCP
-// takes them over with Update, and calls Create only when AWS reports none.
+// takes them over with Update, and calls Create only when AWS reports none. As for Update, when the Put fails, the
+// alias owns the admins it owned (request.Owned), and, unless AWS rejected the Put, the admins the Put adds that its
+// read didn't show (see awsapi.ChangeOwned).
 func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	settings, err := h.get(ctx, request.Region)
 	if errors.Is(err, native.ErrNotFound) {
@@ -229,13 +236,19 @@ func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequ
 	for name := range request.Properties {
 		copySetting(settings, desired, name)
 	}
+	had := sdkPrincipalIDs(settings.DataLakeAdmins)
 	if _, ok := request.Properties["Admins"]; ok {
-		settings.DataLakeAdmins = mergeAdmins(appends(request.Properties), sdkPrincipalIDs(settings.DataLakeAdmins), nil, sdkPrincipalIDs(desired.DataLakeAdmins))
+		settings.DataLakeAdmins = mergeAdmins(appends(request.Properties), had, nil, sdkPrincipalIDs(desired.DataLakeAdmins))
 	}
 	if desired.Parameters != nil {
 		settings.Parameters = mergeParameters(settings.Parameters, desired.Parameters)
 	}
-	if err := h.put(ctx, request.Region, settings); err != nil {
+	put := func() error { return h.put(ctx, request.Region, settings) }
+	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
+	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
+	if err := awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
+		return ownedAdmins(appends(request.Properties), request.Owned, removedAdmins, addedAdmins)
+	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put}); err != nil {
 		return "", err
 	}
 	return settingsIdentifier, nil
@@ -328,7 +341,7 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	put := func() error { return h.put(ctx, request.Region, settings) }
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
-	return awsapi.ChangeOwned(request, func(removedAdmins []any, addedAdmins []any) []map[string]any {
+	return awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
 		return ownedAdmins(appends(request.Desired), request.Owned, removedAdmins, addedAdmins)
 	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put})
 }

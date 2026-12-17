@@ -30,6 +30,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	"github.com/radius-project/radius/pkg/ucp"
 	authapi "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
@@ -47,7 +48,7 @@ func executionService(t *testing.T, mode authz.Mode, configured bool) (*Service,
 	if configured {
 		db, err := options.DatabaseProvider.GetClient(t.Context())
 		require.NoError(t, err)
-		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil)
+		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil, ucp.ControllerSource{})
 		require.NoError(t, err)
 		require.NotNil(t, options.Execution)
 	}
@@ -188,7 +189,7 @@ func TestExecutionRoutesUnavailableInUserEnforce(t *testing.T) {
 		options.Modules = []modules.Initializer{}
 		db, err := options.DatabaseProvider.GetClient(t.Context())
 		require.NoError(t, err)
-		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil)
+		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil, ucp.ControllerSource{})
 		require.NoError(t, err)
 		if userEnforce {
 			_, options.UserAuthorization = frontendRequestPolicy(t, db, authapi.UserAuthorizationModeEnforce)
@@ -227,4 +228,53 @@ func TestExecutionRoutesUnavailableInUserEnforce(t *testing.T) {
 		require.Equal(t, "AuthorizationUnavailable", errorCode(t, recorder), name)
 	}
 	require.Equal(t, before, fence(), "no request reached enforce activation")
+}
+
+// The controller issuance route is mounted beside the execution APIs and only
+// the verified controller reaches it. Without a controller host it is
+// unavailable, never unrouted or open.
+func TestControllerIssuanceRoute(t *testing.T) {
+	t.Setenv("RADIUS_POD_UID", uuid.NewString())
+	uid := uuid.NewString()
+	body, err := json.Marshal(execution.ControllerIssueRequest{
+		Source: execution.ControllerIssueSource{Namespace: "team-a", Name: "web", UID: uid},
+		Request: execution.ControllerIssueInput{
+			Method: http.MethodPut, Path: "/planes/radius/local/resourcegroups/dev/providers/Microsoft.Resources/deployments/" + kubeauthz.SourceDeploymentPrefix(uid) + "1",
+			APIVersion: "2020-10-01", ContentType: "application/json", Body: []byte(`{"properties":{}}`),
+		},
+	})
+	require.NoError(t, err)
+	issue := func(ctx context.Context) *http.Request {
+		return executionRequest(ctx, http.MethodPost, execution.ControllerIssuePath, string(body))
+	}
+
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			_, handler := executionService(t, mode, true)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, issue(component(t.Context(), "controller")))
+			require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+			require.Equal(t, "AuthorizationUnavailable", errorCode(t, recorder))
+
+			recorder = httptest.NewRecorder()
+			handler.ServeHTTP(recorder, issue(t.Context()))
+			require.Equal(t, http.StatusUnauthorized, recorder.Code, recorder.Body.String())
+
+			if mode == authz.ModeEnforce {
+				recorder = httptest.NewRecorder()
+				handler.ServeHTTP(recorder, issue(component(t.Context(), "bicep-de")))
+				require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+
+	t.Run("off", func(t *testing.T) {
+		_, handler := executionService(t, authz.ModeOff, false)
+		unknown := httptest.NewRecorder()
+		handler.ServeHTTP(unknown, executionRequest(component(t.Context(), "controller"), http.MethodPost, "/unknown", string(body)))
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, issue(component(t.Context(), "controller")))
+		require.Equal(t, unknown.Code, recorder.Code, recorder.Body.String())
+	})
 }
