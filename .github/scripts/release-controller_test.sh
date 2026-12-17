@@ -797,6 +797,9 @@ run_sibling_reconcile_step() {
     mkdir -p "${root}/.github/scripts"
     cp "${SCRIPT_DIR}/release-version.sh" "${SCRIPT_DIR}/release-siblings.json" \
         "${root}/.github/scripts/"
+    if [[ -v inventory_override ]]; then
+        printf '%s\n' "${inventory_override}" >"${root}/.github/scripts/release-siblings.json"
+    fi
     cat >"${root}/.github/scripts/release-create-tag-and-branch.sh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -815,7 +818,7 @@ EOF
 }
 
 test_sibling_reconcile_loop() {
-    local record="${TMPDIR:-/tmp}/sibling-record-$$" commits status=0
+    local record="${TMPDIR:-/tmp}/sibling-record-$$" commits status=0 inventory_override
     commits=(RECIPES_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         DASHBOARD_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         BICEP_TYPES_AWS_COMMIT=cccccccccccccccccccccccccccccccccccccccc)
@@ -854,6 +857,15 @@ bicep-types-aws 0.64.0 release/0.64 cccccccccccccccccccccccccccccccccccccccc"
         ((++PASS))
     fi
     rm -f "${record}"
+
+    for inventory_override in '[]' '["recipes"] {' '["recipes", ""]'; do
+        if run_sibling_reconcile_step "${record}" "${commits[@]}" || [[ -e "${record}" ]]; then
+            fail_test "invalid sibling inventory must stop reconciliation before the first write: ${inventory_override}"
+        else
+            ((++PASS))
+        fi
+        rm -f "${record}"
+    done
 }
 
 # Runs the validate job's Deployment Engine tag step with a stub verifier and

@@ -76,6 +76,7 @@ remote_ref_commit() {
 
 main() {
     local name repository source_ref source_commit release_ref lookup_status contract
+    local siblings names
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -109,9 +110,9 @@ main() {
     fi
     command -v git >/dev/null || fail "required command not found: git"
     command -v jq >/dev/null || fail "required command not found: jq"
-    mapfile -t REPOSITORIES < <(
-        radius_release_sibling_names "${CHANNEL}" | jq -r '.[]'
-    )
+    siblings="$(radius_release_sibling_names "${CHANNEL}")"
+    names="$(jq -er '.[]' <<<"${siblings}")"
+    mapfile -t REPOSITORIES <<<"${names}"
     if [[ -n "${DEPLOYMENT_ENGINE_COMMIT}" &&
         ! "${DEPLOYMENT_ENGINE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
         fail "--deployment-engine-commit must be a full commit SHA"

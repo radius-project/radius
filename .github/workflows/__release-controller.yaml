@@ -996,7 +996,9 @@ jobs:
             ${{ steps.lock-aws.outputs.commit || needs.validate.outputs.aws-release-commit }}
         run: |
           source ./.github/scripts/release-version.sh
-          while read -r name; do
+          siblings="$(radius_release_sibling_names "${CHANNEL}")"
+          names="$(jq -er '.[]' <<<"${siblings}")"
+          while IFS= read -r name; do
             if [[ "${name}" == deployment-engine ||
               ("${name}" == bicep-types-aws && "${PUBLISHED}" == true) ]]; then
               continue
@@ -1006,7 +1008,7 @@ jobs:
             commit="${!variable:?missing ${name} release commit}"
             ./.github/scripts/release-create-tag-and-branch.sh \
               "${name}" "${VERSION}" "${RELEASE_BRANCH}" "${commit}"
-          done < <(radius_release_sibling_names "${CHANNEL}" | jq -r '.[]')
+          done <<<"${names}"
 
       - name: Install Bicep evidence tools
         if: needs.validate.outputs.ghcr-bicep == 'true'

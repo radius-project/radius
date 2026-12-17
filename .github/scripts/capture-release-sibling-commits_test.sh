@@ -65,6 +65,29 @@ create_repository() {
     done
 }
 
+test_invalid_sibling_inventory() {
+    local inventory="${TEST_ROOT}/release-siblings.json"
+    local output variant
+    cp "${SCRIPT}" "${SCRIPT_DIR}/release-version.sh" \
+        "${SCRIPT_DIR}/sibling-repository.sh" "${TEST_ROOT}/"
+    for variant in missing empty malformed invalid-name; do
+        output="${TEST_ROOT}/${variant}.json"
+        case "${variant}" in
+            missing) rm -f "${inventory}" ;;
+            empty) echo '[]' >"${inventory}" ;;
+            malformed) echo '["recipes"] {' >"${inventory}" ;;
+            invalid-name) echo '["recipes", ""]' >"${inventory}" ;;
+        esac
+        if SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${TEST_ROOT}/${SCRIPT##*/}" \
+            --channel 0.64 --output "${output}" >"${TEST_ROOT}/inventory.log" 2>&1 ||
+            [[ -e "${output}" ]]; then
+            fail_test "${variant} sibling inventory must stop capture without writing a plan"
+        else
+            ((++PASS))
+        fi
+    done
+}
+
 test_failed_release_lookup_does_not_fall_back() {
     local fake_bin="${TEST_ROOT}/bin"
     local real_git
@@ -207,6 +230,7 @@ main() {
         ((++PASS))
     fi
 
+    test_invalid_sibling_inventory
     test_failed_release_lookup_does_not_fall_back
 
     if ((FAIL > 0)); then

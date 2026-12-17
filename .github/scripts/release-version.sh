@@ -93,9 +93,14 @@ radius_release_sibling_names() {
     local contract
 
     contract="$(radius_release_plan_contract "$1")" || return 1
-    jq -c --argjson contract "${contract}" \
-        'map(select($contract >= 2 or . != "deployment-engine"))' \
-        "$(dirname "${BASH_SOURCE[0]}")/release-siblings.json"
+    jq -cse --argjson contract "${contract}" '
+        select(length == 1) | .[0] | select(type == "array") |
+        map(select($contract >= 2 or . != "deployment-engine")) |
+        select(length > 0 and all(.[]; type == "string" and test("^[a-z][a-z0-9-]*$")))
+    ' "$(dirname "${BASH_SOURCE[0]}")/release-siblings.json" || {
+        echo "Missing, empty or invalid release-siblings.json for channel $1" >&2
+        return 1
+    }
 }
 
 radius_release_environment() {
