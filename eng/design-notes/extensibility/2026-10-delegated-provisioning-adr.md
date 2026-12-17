@@ -40,7 +40,7 @@ Both Radius resources contribute configuration to one recipe. Only the target Ra
 
 An Azure Container App is an instance of the Platform Resource Type `Microsoft.App/containerApps`; it stores workload and TCP ingress configuration together. Radius represents these inputs as instances of two Radius Resource Types: `Radius.Compute/containers` and `Radius.Compute/routes`.
 
-The Radius route is the delegating resource; its destination Radius container resource is the target resource. Radius supplies both Radius resource declarations to the target resource's recipe, which configures workload and ingress on the Azure Container App.
+Only a TCP route delegates to its destination container. The container recipe owns the entire Azure Container App. An HTTP route owns a separate `Microsoft.App/managedEnvironments/httpRouteConfigs` resource. Its paths can target several apps, so it must not be grouped with any one container.
 
 ### Register the ACA recipes
 
@@ -49,6 +49,9 @@ extension radius
 
 @description('Immutable OCI reference of the delegation-aware container recipe.')
 param containerRecipeSource string
+
+@description('Immutable OCI reference of the independent HTTP route recipe.')
+param routeRecipeSource string
 
 resource acaRecipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
@@ -60,15 +63,22 @@ resource acaRecipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
         acceptsDelegationFrom: ['Radius.Compute/routes']
       }
       'Radius.Compute/routes': {
-        kind: 'delegated'
-        delegatesTo: 'Radius.Compute/containers'
+        kind: 'bicep'
+        source: routeRecipeSource
+        delegateWhen: {
+          property: 'kind'
+          equals: 'TCP'
+          delegatesTo: 'Radius.Compute/containers'
+        }
       }
     }
   }
 }
 ```
 
-`delegatesTo` names the target resource's Radius Resource Type. `acceptsDelegationFrom` lists the Radius Resource Types whose instances may delegate to the target recipe. These fields do not select platform resources or target instances. There is no `idsFrom` or other property-path mapping in registration.
+`delegateWhen` compares a single writable, non-sensitive string property of the resource with a literal. It does not compare the recipe's `kind`. A missing optional property without a schema default or a different value selects the normal recipe. An unresolved expression is not a missing property. In this example, an omitted kind means HTTP. TLS and UDP reach the ordinary recipe, which rejects them. A TCP match selects delegation **before** counting distinct target IDs. The HTTP source, parameters, and output mappings do not apply to the delegate.
+
+`delegatesTo` names the target resource type, not a property path. Register the accepting target in the same pack and include the source type in `acceptsDelegationFrom`. For a type whose instances always delegate, use `kind: 'delegated'` and `delegatesTo` without a condition or provisioning fields. Do not register the same type twice.
 
 These are proposed registration fields, not part of today's published API or Bicep definitions.
 
@@ -124,7 +134,7 @@ If the application also contains `worker`, Radius supplies this route only to th
 
 ### Read related delegating inputs and return listeners
 
-The target recipe receives the container's configuration and all its related routes.
+The target recipe receives the container's configuration and only its delegated TCP routes. An accepting recipe must distinguish an authoritative empty array from missing input. For ACA, operator policy identifies TCP-only workloads and optional exposed port remaps even when the last route is removed. A declared container port with protocol TCP can also serve HTTP, so the transport alone cannot determine the application's intent.
 
 This Bicep excerpt shows the delegation inputs and outputs. `container-app.bicep` represents the platform-specific portion of the target recipe; the actual ACA implementation will be designed separately.
 
@@ -167,6 +177,8 @@ Terraform recipes for target resources receive `var.context.resource.incomingRef
 
 **Registration.** Radius validates the related target resource against the delegated recipe registration. The target resource's recipe registration must accept the delegating resource's Radius Resource Type through `acceptsDelegationFrom`. A delegated recipe registration has no provisioning source, parameters, or output mappings of its own.
 
+**Planning and authorization.** Use the same selection rule at submission, admission and replay. Resolve the registered schema and effective pack on the server. Check every logical write and the specific target operation; a reference or read is not permission to change either resource. Reject a mismatch before executing the recipe. Keep each delegate in deployment results and resource-group tracking even if the deployment engine reads its result through an existing-resource declaration.
+
 **Recipe inputs.** Each execution receives the desired properties of the target resource and all its related delegating resources, together. Each `incomingReferences` entry contains `{ id, type, apiVersion, revision, properties }`: `id` is the delegating resource's Radius resource ID, and `type` is its Radius Resource Type. The supplied properties contain application inputs, excluding computed outputs and deployment status. Each delegating resource appears once; an empty set is `[]`.
 
 **Recipe results.** The target resource's recipe returns one `delegatedOutputs` entry per delegating resource, matching its Radius resource ID and desired-state revision. Radius validates and copies the returned values into that delegating resource's computed properties. In the ACA example, each Radius route receives a listener containing hostname, port, and protocol.
@@ -177,7 +189,9 @@ Terraform recipes for target resources receive `var.context.resource.incomingRef
 
 Radius uses the saved binding to apply subsequent Radius resource changes automatically. In the ACA example, changing a Radius route updates the Azure Container App's TCP ingress; removing the Radius route removes that ingress while preserving the workload.
 
-A route-only deployment does not require the client to resubmit the container. Radius uses the container's saved desired configuration and all its related routes to rerun the container recipe. Previous workload changes are preserved; unrelated containers are unchanged.
+A route-only deployment does not require the client to resubmit the container. Radius uses the container's saved desired configuration and all its related delegates to rerun the container recipe. An incremental deployment that omits a route is not a deletion. Previous workload changes are preserved; unrelated containers are unchanged. Deleting the last TCP route removes TCP ingress, not the workload or any independent HTTP routes.
+
+During a scope deletion, coordinate each target with its selected delegates before issuing parallel deletes. A client may delete the children before requesting parent deletion. Do not assume that the parent is already marked as deleting. An ordinary target delete must still reject live delegates.
 
 The following rules apply to delegating resources of any supported Radius Resource Type:
 
@@ -231,6 +245,6 @@ The following changes implement the general feature; ACA ingress configuration r
 
 ## Open questions
 
-- **Routes with several targets.** Several rules may reference the same target, but a route referencing distinct container resources does not identify a single provisioning owner. How should ownership and route outputs work in that case? Such routes remain valid with nondelegated recipes.
-- **Recipe selection.** Can the delegating and accepting registrations come from different recipe packs in the same environment?
-- **Ownership changes.** How should Radius move an existing resource between separate and delegated recipes while preserving its platform resources? The migration procedure remains undecided.
+- **Routes with several targets.** Is there a useful multi-owner delegation model? For now reject distinct owners for a delegate, but keep independent multi-target HTTP routes valid.
+- **Recipe selection.** Should conditional delegation across packs ever be supported? The initial contract requires the accepting registration in the same pack.
+- **Ownership changes.** How should Radius migrate between independent and delegated ownership? Until that is defined, reject in-place changes and require successful deletion followed by recreation.

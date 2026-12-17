@@ -455,6 +455,7 @@ Behavior notes:
 
 Behavior notes:
 
+- **ACA routing exception.** Reject unsupported routing rules instead of ignoring them. Skipping a match could expose traffic to an unintended destination. Validate every rule before changing ingress and report the route, rule index and reason on failure. Keep multi-target HTTP paths independent; only TCP routes contribute to the destination app's ingress.
 - **The L4 kinds on ECS** are unsupported because the pack consumes an ALB, which is HTTP-only. Supporting them would mean consuming an NLB as well.
 - **Path matching keeps Kubernetes path-segment semantics.** A route on `/api` matches `/api` and `/api/orders` but not `/apix`, on every platform, so redeploying the same route elsewhere selects the same requests.
 - **Request matching is the mirror image of each other.** ACA matches on path only; ECS matches on path, header, method, and query. An application that routes on a header is not portable to ACA.
