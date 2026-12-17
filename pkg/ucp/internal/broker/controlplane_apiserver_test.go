@@ -7,7 +7,6 @@ package broker
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
-	"github.com/radius-project/radius/pkg/retry"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/stretchr/testify/require"
@@ -25,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -318,27 +317,22 @@ func TestControlPlaneIssuerAgainstAPIServer(t *testing.T) {
 
 func logConfigMapCreateAccess(t *testing.T, client kubernetes.Interface, namespace string, grantedAt time.Time) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
 
 	// Observe the same identity's access without retrying the failed write.
-	err := retry.NewDefaultRetryer().RetryFunc(ctx, func(ctx context.Context) error {
+	err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 3*time.Second, true, func(ctx context.Context) (bool, error) {
 		review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
 			Spec: authorizationv1.SelfSubjectAccessReviewSpec{
 				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Resource: "configmaps"},
 			},
 		}, metav1.CreateOptions{})
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		status := review.Status
 		t.Logf("ConfigMap create access %s after RoleBinding creation: allowed=%t denied=%t reason=%q evaluationError=%q",
 			time.Since(grantedAt), status.Allowed, status.Denied, status.Reason, status.EvaluationError)
-		if !status.Allowed {
-			return retry.RetryableError(errors.New("ConfigMap create is not authorized"))
-		}
-		return nil
+		return status.Allowed, nil
 	})
 	if err != nil {
 		t.Logf("ConfigMap create access observation ended: %v", err)
