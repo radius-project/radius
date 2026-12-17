@@ -553,6 +553,12 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if err != nil {
 		return nil, expandError(req, err)
 	}
+	// A provider-requested recipe's nested deployments keep its pinned
+	// recipe, which the engine's preflight cannot report.
+	providerRequest := p.ProviderRequest != nil
+	if providerRequest && plan.Bounds.Recipe == nil {
+		plan.Bounds.Recipe = p.Recipe
+	}
 	// A nested record keeps its parent's applications and environments, and
 	// may name only those. An application the parent names may not exist yet
 	// while the parent deploys it, so a child's existing applications are
@@ -562,7 +568,8 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	// The parent's expansion includes its nested deployments', so each
-	// Kubernetes operation is in a namespace UCP approved for the parent.
+	// Kubernetes operation is in a namespace UCP approved for the parent,
+	// including a provider-requested recipe's (see recipeNamespaces).
 	for _, op := range plan.Kubernetes {
 		if !slices.Contains(p.KubernetesNamespaces, op.Namespace) {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, ErrKubernetesNamespaceUnbound)
@@ -580,6 +587,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		PropertyReferences: p.PropertyReferences, Bodies: p.Bodies, Recipe: p.Recipe,
 		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly, KubernetesNamespaces: p.KubernetesNamespaces,
+		ProviderRequest: p.ProviderRequest,
 	}
 	if nestedDeployment != "" {
 		approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest
@@ -596,16 +604,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
-		if slices.Contains(approval.Bounds, bound) {
-			continue
-		}
-		approval.Bounds = append(approval.Bounds, bound)
-		if !slices.Contains(approval.Actions, bound.Action) {
-			approval.Actions = append(approval.Actions, bound.Action)
-		}
-		if !slices.Contains(approval.Targets, bound.Target) {
-			approval.Targets = append(approval.Targets, bound.Target)
-		}
+		addBound(&approval, bound)
 	}
 	// A child's routes are parent routes: a parent's semantic check never
 	// becomes a request the child may make.
@@ -614,24 +613,24 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
-		if !slices.Contains(approval.Routes, bound) {
-			approval.Routes = append(approval.Routes, bound)
-		}
+		addRoute(&approval, bound)
 	}
 	if err := checkDeleteOnly(ctx, a.options.Store, p, checks, req.Method, req.URL.Path); err != nil {
 		return nil, err
 	}
-	expiresAt := parent.ExpiresAt
-	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(expiresAt) {
-		expiresAt = plan.ExpiresAt
-	}
+	expiresAt := nestedExpiry(parent, plan)
 	if !expiresAt.After(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
-		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
-	}, userChecks(checks), req.Method, req.URL.Path); err != nil {
-		return nil, err
+	// A provider-requested record's work is the environment's registered
+	// recipe or the operation's managed secret, which the environment's
+	// scope, not the user's rights, limits.
+	if !providerRequest {
+		if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
+		}, userChecks(checks), req.Method, req.URL.Path); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
 		return nil, err
@@ -642,24 +641,36 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	// The store rechecks the parent ETag and every ancestor before and after
 	// the write, so a parent revoked during the user-policy check is not missed.
 	record, _, err := a.options.Store.CreateNestedRecord(ctx, parent.ID, parentETag, approval, expiresAt)
+	if err != nil {
+		return nil, denial(createNestedCode(err), req, err)
+	}
+	return record, nil
+}
+
+// createNestedCode maps a CreateNestedRecord error to its denial code.
+func createNestedCode(err error) string {
 	switch {
-	case err == nil:
-		return record, nil
 	case errors.Is(err, ErrNotActive), errors.Is(err, &database.ErrConcurrency{}), errors.Is(err, &database.ErrNotFound{}):
-		return nil, denial(v1.CodeExecutionRecordNotActive, req, err)
+		return v1.CodeExecutionRecordNotActive
 	case errors.Is(err, &database.ErrInvalid{}):
-		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+		return v1.CodeGrantScopeExceeded
 	default:
-		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+		return v1.CodeAuthorizationUnavailable
 	}
 }
 
-// nestedBounds reports whether a nested record's resolved bounds fit its
-// parent p. Its applications and environments must each be one of p's,
-// compared as canonical IDs. A nested record for the parent's own work must
-// otherwise have p's exact bounds. A nested deployment keeps p's recipe, and
-// must pin its own expansion and reference only p's property references.
-func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
+// nestedExpiry is a nested record's expiry: its parent's, or its plan's when
+// that is earlier.
+func nestedExpiry(parent *model.Record, plan DeploymentPlan) time.Time {
+	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(parent.ExpiresAt) {
+		return plan.ExpiresAt
+	}
+	return parent.ExpiresAt
+}
+
+// withinParentScope reports whether bounds name only applications and
+// environments p names, compared as canonical IDs.
+func withinParentScope(p model.Approval, bounds WorkBounds) bool {
 	for _, id := range scopeIDs(bounds.Application, bounds.Applications) {
 		if !model.ContainsID(p.ApplicationIDs(), id) {
 			return false
@@ -669,6 +680,18 @@ func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
 		if !model.ContainsID(p.EnvironmentIDs(), id) {
 			return false
 		}
+	}
+	return true
+}
+
+// nestedBounds reports whether a nested record's resolved bounds fit its
+// parent p. Its applications and environments must each be one of p's,
+// compared as canonical IDs. A nested record for the parent's own work must
+// otherwise have p's exact bounds. A nested deployment keeps p's recipe, and
+// must pin its own expansion and reference only p's property references.
+func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
+	if !withinParentScope(p, bounds) {
+		return false
 	}
 	if !deployment {
 		expected := approvedBounds(p)
@@ -1053,10 +1076,12 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, req.Method, req.URL.Path); err != nil {
 		return err
 	}
-	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
-		return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
-	}, checks, req.Method, req.URL.Path); err != nil {
-		return err
+	if approval.ProviderRequest == nil {
+		if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
+		}, checks, req.Method, req.URL.Path); err != nil {
+			return err
+		}
 	}
 	// Read last after potentially slow identity/policy resolution. A
 	// revocation or lost lease after this check applies at the next request.

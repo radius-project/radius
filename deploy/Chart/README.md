@@ -113,7 +113,7 @@ To migrate an existing DryRun target-cluster install, reinstall with `global.rba
 
 Through the kubeconfig, UCP manages the rest on the target, as it does in-cluster:
 
-- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. In enforce, Radius creates a missing environment namespace for both Applications.Core and Radius.Core environments. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
+- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. In enforce, Radius creates a missing Applications.Core environment namespace. A Radius.Core environment's namespace must already exist with its `radius-template` RoleBinding: Radius rejects the environment when either is missing and never creates them. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
 - Applications RP asks UCP to create or validate environment and application namespaces, so they are created on the target, and records the UID of each namespace created for an application.
 - UCP compares the target's `kube-system` Namespace UID with the control-plane cluster's and refuses a kubeconfig that reaches the control-plane cluster.
 
@@ -296,7 +296,7 @@ subjects:
     name: radius-target-deployer
 ```
 
-To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. Replace `my-namespace` and the service account name:
+To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. In enforce, a Radius.Core environment cannot be created until this binding exists. The service account is `radius-template-` followed by the first 20 hex characters of the SHA-256 of the lowercased environment ID, so you can compute it before creating the environment. For example, `printf '%s' '/planes/radius/local/resourcegroups/default/providers/radius.core/environments/dev' | shasum -a 256 | cut -c1-20` prints `8816ee8b8f751ae8e365`, giving `radius-template-8816ee8b8f751ae8e365`. The binding may have any name. Replace `my-namespace` and the service account name:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1

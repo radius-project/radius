@@ -549,6 +549,42 @@ func TestKubernetesTokenApplicationNamespace(t *testing.T) {
 	}
 }
 
+// TestKubernetesTokenNestedDeployment checks that the template identity is
+// issued for a nested deployment only when the record approved a Kubernetes
+// extension resource in the environment's or the application's namespace.
+func TestKubernetesTokenNestedDeployment(t *testing.T) {
+	deployment := "/planes/radius/local/resourcegroups/team/providers/microsoft.resources/deployments/recipe1"
+	nested := func(namespaces ...string) fixtureConfig {
+		return fixtureConfig{target: deployment, approval: func(a *model.Approval, w *model.RoutedWork) {
+			w.Action = model.NestedDeploymentAction
+			a.Actions = []string{model.NestedDeploymentAction}
+			a.Bounds = []model.ActionTarget{{Action: model.NestedDeploymentAction, Target: deployment}}
+			a.Routes, a.KubernetesNamespaces = a.Bounds, namespaces
+		}}
+	}
+	for name, namespaces := range map[string][]string{
+		"the environment namespace": {"team"},
+		"the application namespace": {"team-app"},
+	} {
+		t.Run("issues for "+name, func(t *testing.T) {
+			f, issuer := newControlPlaneFixture(t, nested(namespaces...), nil)
+			require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: applicationID}, Data: kubernetesApplication(environmentID, "team-app")}))
+			_, err := f.broker.KubernetesToken(f.ctx, f.grant)
+			require.NoError(t, err)
+			require.Len(t, issuer.requests, 1)
+			require.Equal(t, KubernetesTemplateIdentity, issuer.requests[0].Identity)
+			require.Equal(t, "team-app", issuer.requests[0].ApplicationNamespace)
+		})
+	}
+	for name, namespaces := range map[string][]string{"no namespace": nil, "another namespace": {"other"}} {
+		t.Run("denies "+name, func(t *testing.T) {
+			f, issuer := newControlPlaneFixture(t, nested(namespaces...), nil)
+			require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: applicationID}, Data: kubernetesApplication(environmentID, "team-app")}))
+			requireKubernetesDenied(t, f, func() int { return len(issuer.requests) }, v1.CodeCredentialIssuanceDenied, "no approved Kubernetes extension resource")
+		})
+	}
+}
+
 // TestKubernetesTokenDirectRecord checks that a direct record, which names no
 // environment, is issued for the environment and application its checked body
 // or stored target names.

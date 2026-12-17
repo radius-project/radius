@@ -290,7 +290,9 @@ func remoteTokenError(namespace, name string, err error) error {
 
 // KubernetesToken issues a service account token for the current holder's
 // deployment identity: the recipe identity when the held operation's origin is
-// a recipe, otherwise the template identity. The token is never for the control-plane
+// a recipe, otherwise the template identity. A provider-requested recipe's
+// origin is template (see execution.OriginFor), so it deploys as the identity
+// its provider later deletes the recipe's outputs with. The token is never for the control-plane
 // namespace on the control-plane cluster, and a remote target must be proven a
 // separate cluster by distinct live kube-system UIDs on every issuance. The
 // lifetime is capped at record expiry, but never below the TokenRequest
@@ -316,18 +318,20 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		return nil, denyScope(work, err)
 	}
 	namespace := environment.name
-	// The deployment engine uses its deployment's template identity only for
-	// Bicep `extension kubernetes` resources, which UCP approved only in the
-	// namespaces the record carries.
-	if identity == KubernetesTemplateIdentity && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
-		!slices.Contains(approval.KubernetesNamespaces, namespace) {
-		return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("the deployment has no approved Kubernetes extension resource in the environment namespace"))
-	}
 	var application resolvedNamespace
 	if identity == KubernetesTemplateIdentity {
 		if application, err = b.applicationNamespace(ctx, approval, namespace); err != nil {
 			return nil, denyScope(work, err)
 		}
+	}
+	// The deployment engine uses its deployment's template identity only for
+	// Bicep `extension kubernetes` resources, which UCP approved only in the
+	// namespaces the record carries: the environment's, or for a
+	// provider-requested recipe, also its application's.
+	if identity == KubernetesTemplateIdentity && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
+		!slices.Contains(approval.KubernetesNamespaces, namespace) &&
+		(application.name == "" || !slices.Contains(approval.KubernetesNamespaces, application.name)) {
+		return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("the deployment has no approved Kubernetes extension resource in the environment or application namespace"))
 	}
 
 	// Compare cluster identities for the control-plane namespace so that the

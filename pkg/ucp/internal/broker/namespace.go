@@ -46,6 +46,10 @@ type namespaceProvisioner interface {
 	// returns the live UID, or "" when name does not exist and create is
 	// false, and whether Radius created name for owner.
 	provisionNamespace(ctx context.Context, name, owner string, labels map[string]string, create bool) (string, bool, error)
+	// templateBinding reads, without changing anything, whether namespace has a
+	// RoleBinding granting ClusterRole radius-template to environment's template
+	// service account. It returns that service account as <namespace>/<name>.
+	templateBinding(ctx context.Context, namespace, environment string) (string, bool, error)
 }
 
 var (
@@ -71,6 +75,14 @@ func (r *RemoteTarget) provisionNamespace(ctx context.Context, name, owner strin
 		return "", false, errNamespaceProtected(fmt.Errorf("namespace %s holds the remote target's recipe identity", name))
 	}
 	return provisionNamespace(ctx, r.tokens, name, owner, labels, create)
+}
+
+func (i *ControlPlaneIssuer) templateBinding(ctx context.Context, namespace, environment string) (string, bool, error) {
+	return i.templates.hasBinding(ctx, namespace, environment)
+}
+
+func (r *RemoteTarget) templateBinding(ctx context.Context, namespace, environment string) (string, bool, error) {
+	return r.templates.hasBinding(ctx, namespace, environment)
 }
 
 // errProtectedNamespace marks a namespace Radius never provisions for an environment.
@@ -193,18 +205,58 @@ func (b *Broker) EnsureKubernetesNamespace(ctx context.Context, request credenti
 	}
 	opts.PodSecurityLevel = level
 	owner := cmp.Or(request.Application, request.Environment)
-	uid, created, err := provisioner.provisionNamespace(ctx, request.Namespace, owner, opts.PodSecurityLabels(request.Namespace), request.Create)
-	if errors.Is(err, errProtectedNamespace) {
-		return nil, denied(v1.CodeAdmissionPolicyDenied, err)
+	provision := func(labels map[string]string, create bool) (string, bool, error) {
+		uid, created, err := provisioner.provisionNamespace(ctx, request.Namespace, owner, labels, create)
+		if errors.Is(err, errProtectedNamespace) {
+			return "", false, denied(v1.CodeAdmissionPolicyDenied, err)
+		}
+		if b.remoteTarget != nil && apierrors.IsForbidden(err) {
+			b.remoteTarget.invalidate()
+			return "", false, denied(v1.CodeTargetClusterNotReady, issuanceNotReady("", "", err))
+		}
+		return uid, created, err
 	}
-	if b.remoteTarget != nil && apierrors.IsForbidden(err) {
-		b.remoteTarget.invalidate()
-		return nil, denied(v1.CodeTargetClusterNotReady, issuanceNotReady("", "", err))
+	ensured := &credentialbroker.KubernetesNamespace{}
+	// A namespace Radius created for the environment is bound when a token is
+	// issued; any other namespace must already be bound by an administrator.
+	// The binding is read before any label is written, so a rejected request
+	// leaves an existing namespace unchanged.
+	checkBinding := func(uid string, created bool) (bool, error) {
+		if !request.RequireTemplateBinding || request.Application != "" || uid == "" || created || ensured.TemplateServiceAccount != "" {
+			return true, nil
+		}
+		serviceAccount, bound, err := provisioner.templateBinding(ctx, request.Namespace, request.Environment)
+		if err != nil {
+			return false, denied(v1.CodeAuthorizationUnavailable, err)
+		}
+		ensured.TemplateServiceAccount, ensured.TemplateUnbound = serviceAccount, !bound
+		return bound, nil
 	}
+	if request.RequireTemplateBinding && request.Application == "" {
+		uid, created, err := provision(nil, false)
+		if err != nil {
+			return nil, err
+		}
+		if uid == "" && !request.Create {
+			return ensured, nil
+		}
+		if bound, err := checkBinding(uid, created); err != nil {
+			return nil, err
+		} else if !bound {
+			ensured.UID = uid
+			return ensured, nil
+		}
+	}
+	uid, created, err := provision(opts.PodSecurityLabels(request.Namespace), request.Create)
 	if err != nil {
 		return nil, err
 	}
-	return &credentialbroker.KubernetesNamespace{UID: uid, Created: created}, nil
+	ensured.UID, ensured.Created = uid, created
+	// A namespace that appeared between the read and a create is checked here.
+	if _, err := checkBinding(uid, created); err != nil {
+		return nil, err
+	}
+	return ensured, nil
 }
 
 // defaultNamespace is the deployment target's default namespace: the one the

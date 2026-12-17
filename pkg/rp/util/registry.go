@@ -41,24 +41,32 @@ import (
 // ReadFromRegistry reads data from an OCI compliant registry and stores it in a map. It returns an error if the path is invalid,
 // if the manifest fails to be fetched, if the bytes fail to be fetched, or if the data fails to be unmarshalled.
 func ReadFromRegistry(ctx context.Context, definition recipes.EnvironmentDefinition, data *map[string]any, client remote.Client) error {
+	_, err := ReadFromRegistryWithDigest(ctx, definition, data, client)
+	return err
+}
+
+// ReadFromRegistryWithDigest is ReadFromRegistry, and also returns the digest
+// of the OCI manifest the template path resolved to, from which the template
+// was read.
+func ReadFromRegistryWithDigest(ctx context.Context, definition recipes.EnvironmentDefinition, data *map[string]any, client remote.Client) (string, error) {
 	ref, err := parseTemplatePath(definition.TemplatePath)
 	if err != nil {
-		return v1.NewClientErrInvalidRequest(fmt.Sprintf("invalid path %s", err.Error()))
+		return "", v1.NewClientErrInvalidRequest(fmt.Sprintf("invalid path %s", err.Error()))
 	}
 
 	repo := &remote.Repository{Reference: ref, Client: client, PlainHTTP: definition.PlainHTTP}
 
-	bytes, err := fetchRecipeWithRetry(ctx, repo, ref.ReferenceOrDefault())
+	bytes, manifestDigest, err := fetchRecipeWithRetry(ctx, repo, ref.ReferenceOrDefault())
 	if err != nil {
-		return recipes.NewRecipeError(recipes.RecipeLanguageFailure, fmt.Sprintf("failed to fetch repository from the path %q: %s", definition.TemplatePath, err.Error()), recipes_util.RecipeSetupError, nil)
+		return "", recipes.NewRecipeError(recipes.RecipeLanguageFailure, fmt.Sprintf("failed to fetch repository from the path %q: %s", definition.TemplatePath, err.Error()), recipes_util.RecipeSetupError, nil)
 	}
 
 	err = json.Unmarshal(bytes, data)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	return nil
+	return manifestDigest, nil
 }
 
 // registryFetchBackoff returns the backoff used to retry transient registry
@@ -72,12 +80,14 @@ var registryFetchBackoff = retry.DefaultBackoffStrategy
 // failures while reading a response body (for example a connection reset partway
 // through a blob download from a CDN) and its retry window is only a few seconds,
 // which is shorter than typical DNS or network blips.
-func fetchRecipeWithRetry(ctx context.Context, repo *remote.Repository, ref string) ([]byte, error) {
+func fetchRecipeWithRetry(ctx context.Context, repo *remote.Repository, ref string) ([]byte, string, error) {
 	var result []byte
+	var manifestDigest string
 	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: registryFetchBackoff(), MaxDuration: retry.DefaultMaxDuration})
 	err := retryer.RetryFunc(ctx, func(ctx context.Context) error {
-		digest, err := getDigestFromManifest(ctx, repo, ref)
+		manifest, digest, err := getDigestFromManifest(ctx, repo, ref)
 		if err == nil {
+			manifestDigest = manifest
 			result, err = getBytes(ctx, repo, digest)
 		}
 
@@ -88,7 +98,7 @@ func fetchRecipeWithRetry(ctx context.Context, repo *remote.Repository, ref stri
 		return err
 	})
 
-	return result, err
+	return result, manifestDigest, err
 }
 
 // isTransientRegistryError reports whether err is a network or server-side
@@ -124,39 +134,40 @@ func isTransientRegistryError(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-// getDigestFromManifest gets the layers digest from the manifest that ref, a tag or digest, resolves to.
-func getDigestFromManifest(ctx context.Context, repo *remote.Repository, ref string) (string, error) {
+// getDigestFromManifest returns the digest of the manifest that ref, a tag or digest, resolves to, and the
+// digest of that manifest's first layer.
+func getDigestFromManifest(ctx context.Context, repo *remote.Repository, ref string) (string, string, error) {
 	descriptor, err := repo.Resolve(ctx, ref)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// get the manifest data
 	rc, err := repo.Fetch(ctx, descriptor)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer rc.Close()
 	manifestBlob, err := content.ReadAll(rc, descriptor)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// create the manifest map to get the digest of the layer
 	var manifest map[string]any
 	err = json.Unmarshal(manifestBlob, &manifest)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	// get the layers digest to fetch the blob
 	layer, ok := manifest["layers"].([]any)[0].(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("failed to decode the layers from manifest")
+		return "", "", fmt.Errorf("failed to decode the layers from manifest")
 	}
 	layerDigest, ok := layer["digest"].(string)
 	if !ok {
-		return "", fmt.Errorf("failed to decode the layers digest from manifest")
+		return "", "", fmt.Errorf("failed to decode the layers digest from manifest")
 	}
-	return layerDigest, nil
+	return descriptor.Digest.String(), layerDigest, nil
 }
 
 // getBytes fetches the recipe ARM JSON using the layers digest

@@ -251,7 +251,7 @@ func ValidateDirect(a Approval) error {
 		a.Application != "" || a.Environment != "" || a.TemplateDigest != "" || a.ExpansionDigest != "" ||
 		len(a.PropertyReferences) != 0 || len(a.Bodies) != 0 || a.Recipe != nil || a.ParentRecordID != "" ||
 		a.Provenance != nil || a.DeleteOnly || a.NestedDeployment != "" || a.RootInputHash != "" ||
-		len(a.KubernetesNamespaces) != 0 {
+		len(a.KubernetesNamespaces) != 0 || a.ProviderRequest != nil {
 		return &database.ErrInvalid{Message: "execution direct record is malformed"}
 	}
 	return nil
