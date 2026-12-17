@@ -29,6 +29,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/retry"
@@ -466,6 +468,36 @@ func Test_ResolveReadIdentifier_UnencodableProperties(t *testing.T) {
 	require.ErrorAs(t, err, &unsupported)
 	require.Empty(t, id)
 	require.Nil(t, response)
+}
+
+func Test_GetAWSResourceWithPost_ListFallbackFailureLogsDiagnostics(t *testing.T) {
+	t.Parallel()
+	options := setupTest(t)
+	options.AWSCloudFormationClient.EXPECT().DescribeType(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&cloudformation.DescribeTypeOutput{Schema: aws.String(modelReadSchema)}, nil)
+	options.AWSCloudControlClient.EXPECT().GetResource(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, &types.UnsupportedActionException{})
+	listErr := errors.New("private list error")
+	options.AWSCloudControlClient.EXPECT().ListResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, listErr)
+	controller, err := NewGetAWSResourceWithPost(armrpc_controller.Options{}, ucpaws.Clients{
+		CloudFormation: options.AWSCloudFormationClient, CloudControl: options.AWSCloudControlClient,
+	}, retry.NewNoOpRetryer())
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/planes/aws/aws/accounts/123456789012/regions/us-west-2/providers/AWS.Bedrock/FoundationModel/:get", bytes.NewBufferString(`{"properties":{"ModelId":"model"}}`))
+	var entries []string
+	logger := funcr.NewJSON(func(entry string) { entries = append(entries, entry) }, funcr.Options{})
+	ctx := logr.NewContext(rpctest.NewARMRequestContext(req), logger)
+
+	response, err := controller.Run(ctx, nil, req)
+	require.ErrorIs(t, err, listErr)
+	require.Nil(t, response)
+	require.Len(t, entries, 1)
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal([]byte(entries[0]), &entry))
+	require.Equal(t, "AWS Cloud Control list failed", entry["msg"])
+	require.Equal(t, "ListResources", entry["awsOperation"])
+	require.Equal(t, "AWS::Bedrock::FoundationModel", entry["awsResourceType"])
+	require.Equal(t, "us-west-2", entry["awsRegion"])
+	require.NotContains(t, entries[0], "private list error")
 }
 
 func Test_GetAWSResourceWithPost_IdentifierResolutionErrors(t *testing.T) {

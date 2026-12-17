@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/fluxcd/pkg/apis/meta"
@@ -169,6 +170,21 @@ func TestGitRepositoryRevisionChangePredicate_Update(t *testing.T) {
 						Artifact: &meta.Artifact{
 							Revision: "test-revision-different",
 						},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "Source artifact becomes current",
+			event: event.UpdateEvent{
+				ObjectOld: &sourcev1.GitRepository{
+					Status: sourcev1.GitRepositoryStatus{Artifact: &meta.Artifact{Revision: "test-revision"}},
+				},
+				ObjectNew: &sourcev1.GitRepository{
+					Status: sourcev1.GitRepositoryStatus{
+						Artifact:   &meta.Artifact{Revision: "test-revision"},
+						Conditions: []metav1.Condition{{Type: meta.ReadyCondition, Status: metav1.ConditionTrue}},
 					},
 				},
 			},

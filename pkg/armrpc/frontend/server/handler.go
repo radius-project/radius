@@ -293,6 +293,9 @@ func HandleError(ctx context.Context, w http.ResponseWriter, req *http.Request, 
 	default:
 		if denied, ok := errors.AsType[*authz.DeniedError](err); ok {
 			response = deniedErrorResponse(denied)
+		} else if downstream, ok := errors.AsType[*v1.DownstreamError](err); ok {
+			status, details := downstream.Public()
+			response = &authz.DeniedResponse{StatusCode: status, Body: v1.ErrorResponse{Error: &details}}
 		} else if errors.Is(err, v1.ErrInvalidModelConversion) {
 			response = rest.NewBadRequestARMResponse(v1.ErrorResponse{
 				Error: &v1.ErrorDetails{

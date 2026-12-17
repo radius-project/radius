@@ -334,6 +334,11 @@ func isEnvironmentType(typ string) bool {
 	return model.SameID(typ, "Applications.Core/environments") || model.SameID(typ, "Radius.Core/environments")
 }
 
+// isApplicationType reports whether typ is an application type.
+func isApplicationType(typ string) bool {
+	return model.SameID(typ, "Applications.Core/applications") || model.SameID(typ, "Radius.Core/applications")
+}
+
 // cloudCredentialChecks returns credential use on the trusted plane of each
 // cloud an environment body at path declares, sorted. The providers decode
 // properties, providers, azure and aws by exact member name, but a body may
@@ -366,8 +371,13 @@ var ErrUnsupportedDeploymentVersion = errors.New("preflight requires exactly " +
 // rejects locally, before any preflight call.
 var ErrMalformedDeployment = errors.New("the deployment is not a supported inline incremental deployment")
 
-// ErrPlanScope means a complete expansion cannot fit one execution approval.
-var ErrPlanScope = errors.New("preflight must name exactly one application and one environment")
+// ErrApplicationNotFound means a deployment references an existing
+// application that does not exist, so it has no environment to bind.
+var ErrApplicationNotFound = errors.New("the deployment's existing application does not exist")
+
+// ErrApplicationEnvironment means an existing application's stored record
+// names no environment the deployment can be bound to.
+var ErrApplicationEnvironment = errors.New("the deployment's existing application names no environment")
 
 // ErrUnboundPropertyWrite rejects writes with unresolved semantic reference checks.
 var ErrUnboundPropertyWrite = errors.New("preflight cannot approve writes with property references until semantic reference permission checks are available")
@@ -581,22 +591,46 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, errors.New("deployment engine preflight describes another deployment")
 	}
 
-	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}}
+	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}, namespaces: map[string]EnvironmentNamespace{}}
 	e.add(Route{Method: http.MethodPut, Path: path})
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
 	}
-	if len(e.applications) != 1 || len(e.environments) != 1 {
-		return DeploymentPlan{}, ErrPlanScope
+	// A deployment may name any number of applications and environments. An
+	// application it references but does not write is existing: the
+	// authority adds the environment that application's stored record names.
+	var existing []string
+	for _, id := range e.applications {
+		if !model.ContainsID(e.writtenApplications, id) {
+			existing = append(existing, id)
+		}
 	}
 	for _, collection := range e.lookupReferences {
 		if !e.seen[Route{Method: http.MethodPost, Path: collection + awsLookupSuffix}] {
 			return DeploymentPlan{}, fmt.Errorf("preflight read reference to AWS collection %q names no planned read", collection)
 		}
 	}
+	if len(e.kubernetesOperations) > 0 && e.namespaceErr != nil {
+		return DeploymentPlan{}, e.namespaceErr
+	}
 	var environmentScope *CloudScope
-	if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
-		environmentScope = &scope
+	environmentScopes := make(map[string]CloudScope, len(e.scopes))
+	var environmentNamespaces map[string]EnvironmentNamespace
+	for _, id := range e.environments {
+		if scope, ok := e.scopes[strings.ToLower(id)]; ok {
+			environmentScopes[strings.ToLower(id)] = scope
+		}
+		if namespace, ok := e.namespaces[strings.ToLower(id)]; ok && len(e.kubernetesOperations) > 0 {
+			if environmentNamespaces == nil {
+				environmentNamespaces = map[string]EnvironmentNamespace{}
+			}
+			environmentNamespaces[strings.ToLower(id)] = namespace
+		}
+	}
+	if len(e.environments) == 1 {
+		if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
+			environmentScope = &scope
+		}
 	}
 	checks, dependencies, err := propertyChecks(r.catalog, e.properties)
 	if err != nil {
@@ -608,17 +642,23 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	}
 	return DeploymentPlan{
 		Bounds: WorkBounds{
-			Application: e.applications[0], Environment: e.environments[0],
+			Application: single(e.applications), Environment: single(e.environments),
+			Applications: e.applications, Environments: e.environments,
 			TemplateDigest: input.Digest, ExpansionDigest: result.ExpansionDigest,
 			PropertyReferences: e.properties,
 		},
-		Requests:         e.routes,
-		Reads:            e.reads,
-		Checks:           checks,
-		Bodies:           e.bodies,
-		EnvironmentScope: environmentScope,
-		AzureScope:       azureScope,
-		ExpiresAt:        now.Add(DefaultLifetime),
+		Requests:              e.routes,
+		Reads:                 e.reads,
+		Checks:                checks,
+		Bodies:                e.bodies,
+		EnvironmentScope:      environmentScope,
+		AzureScope:            azureScope,
+		AWSScope:              input.AWS,
+		EnvironmentScopes:     environmentScopes,
+		ExistingApplications:  existing,
+		Kubernetes:            e.kubernetesOperations,
+		EnvironmentNamespaces: environmentNamespaces,
+		ExpiresAt:             now.Add(DefaultLifetime),
 	}, nil
 }
 
@@ -661,17 +701,28 @@ type expansion struct {
 	seen         map[Route]bool
 	applications []string
 	environments []string
-	properties   []model.PropertyReference
-	bodies       []model.ApprovedBody
+	// writtenApplications are the applications the expansion writes.
+	writtenApplications []string
+	properties          []model.PropertyReference
+	bodies              []model.ApprovedBody
 	// credentials are credential use on the cloud planes the environment
 	// writes declare.
 	credentials []authorization.Check
 	// scopes are the cloud scopes the expansion's environment writes declare,
 	// by lowercased environment ID.
 	scopes map[string]CloudScope
+	// namespaces are the Kubernetes namespaces the expansion's environment
+	// writes name, by lowercased environment ID.
+	namespaces map[string]EnvironmentNamespace
+	// namespaceErr is why an environment write's Kubernetes namespace is
+	// unusable.
+	namespaceErr error
 	// lookupReferences are the AWS collections that read references name;
 	// each must be the target of a planned read by identifier.
 	lookupReferences []string
+	// kubernetesOperations are the expansion's Kubernetes extension
+	// operations.
+	kubernetesOperations []KubernetesOperation
 }
 
 // add records a planned request once. GETs and AWS reads by identifier are
@@ -715,12 +766,21 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
 		}
 		opID := armToUCP(*op.ID)
+		if isKubernetesPath(opID) {
+			if err := e.kubernetes(op, opID); err != nil {
+				return err
+			}
+			continue
+		}
 		id, err := e.target(opID, lookup)
 		if err != nil {
 			return err
 		}
 		if lookup != (id.IsResourceCollection()) {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
+		}
+		if op.Kind == preflight.KindWrite && isApplicationType(id.Type()) {
+			e.writtenApplications = appendFold(e.writtenApplications, opID)
 		}
 		if op.Type != nil && !model.SameID(*op.Type, id.Type()) {
 			return fmt.Errorf("preflight operation %q type does not match its target", op.OperationID)
@@ -915,6 +975,10 @@ func (e *expansion) reference(ref preflight.Reference) error {
 	if ref.Kind == preflight.ReferenceDependency {
 		// A dependency orders work the expansion already lists; it needs no
 		// route of its own, but a named target must still be well formed.
+		if ref.ID != nil && isKubernetesPath(armToUCP(*ref.ID)) {
+			_, err := kubernetesTarget(armToUCP(*ref.ID))
+			return err
+		}
 		if ref.ID != nil {
 			_, err := e.target(armToUCP(*ref.ID), true)
 			return err
@@ -1009,8 +1073,9 @@ func (e *expansion) property(op preflight.Operation, source string, ref prefligh
 	return nil
 }
 
-// environmentScope records the cloud scope a write of an environment at path
-// declares in body. Writes of one environment must agree.
+// environmentScope records the cloud scope and Kubernetes namespace a write
+// of an environment at path declares in body. Writes of one environment must
+// agree.
 func (e *expansion) environmentScope(path string, body []byte) error {
 	id, err := resources.ParseResource(path)
 	if err != nil || !isEnvironmentType(id.Type()) {
@@ -1025,6 +1090,18 @@ func (e *expansion) environmentScope(path string, body []byte) error {
 		return fmt.Errorf("%w: preflight writes environment %q with different cloud scopes", ErrCloudScopeConflict, path)
 	}
 	e.scopes[key] = scope
+	// A namespace matters only to Kubernetes extension operations, so an
+	// unusable one fails the plan only when it has them.
+	var namespace EnvironmentNamespace
+	if namespace.Name, namespace.Defaulted, err = EnvironmentKubernetesNamespace(id.Type(), body); err != nil {
+		e.namespaceErr = fmt.Errorf("%w: environment %q: %w", ErrKubernetesNamespaceUnbound, path, err)
+		return nil
+	}
+	if previous, ok := e.namespaces[key]; ok && previous != namespace {
+		e.namespaceErr = fmt.Errorf("%w: preflight writes environment %q: %w", ErrKubernetesNamespaceUnbound, path, errKubernetesNamespaceConflict)
+		return nil
+	}
+	e.namespaces[key] = namespace
 	return nil
 }
 
@@ -1046,6 +1123,9 @@ func (e *expansion) target(id string, collection bool) (resources.ID, error) {
 			return parsed, nil
 		}
 		return resources.ID{}, fmt.Errorf("preflight target %q is not one cloud resource in a scope UCP can bound", id)
+	}
+	if isKubernetesPath(id) {
+		return resources.ID{}, fmt.Errorf("preflight target %q is a Kubernetes resource, which only a Kubernetes extension operation may name", id)
 	}
 	if !strings.HasPrefix(strings.ToLower(id), "/planes/") || strings.ContainsAny(id, "%?#") ||
 		strings.ContainsFunc(id, isSpace) || strings.Contains(id, "//") || strings.HasSuffix(id, "/") {
@@ -1082,6 +1162,14 @@ func actionPath(id, action string) (string, error) {
 
 func isSpace(r rune) bool {
 	return r <= ' ' || r == 0x7f || r == 0x85 || r == 0xa0 || r == 0x2028 || r == 0x2029
+}
+
+// single returns the only member of ids, or "" when it has none or several.
+func single(ids []string) string {
+	if len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
 }
 
 func appendFold(values []string, value string) []string {

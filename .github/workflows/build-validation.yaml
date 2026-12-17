@@ -62,18 +62,43 @@ jobs:
       contents: read # Required for actions/checkout
 
   build-check:
-    if: always()
+    if: ${{ !cancelled() }}
     name: Build Check
     needs: [changes, build-snapshot, build-and-push-cli, build-and-push-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read # Required to list the run's jobs
+      contents: read # Required for actions/checkout
     steps:
       - name: Check build matrix results
         if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: |
           echo "::error::Change detection, snapshot, CLI, or image jobs did not succeed"
           exit 1
+
+      # needs can report success for a matrix job whose leg was cancelled before a runner picked it up, so
+      # also check each job and matrix leg through the Jobs API.
+      - name: Checkout needed jobs check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check-needed-jobs.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check every needed job and matrix leg
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_NEEDS: ${{ toJSON(needs) }}
+          INPUT_NEEDED_JOBS: |
+            changes: Changes / *
+            build-snapshot: build-snapshot / *
+            build-and-push-cli: build-and-push-cli / *
+            build-and-push-images: build-and-push-images / *
+        with:
+          script: |
+            const { default: check } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/check-needed-jobs.mjs`)
+            await check({ github, context, core })
 
       - name: Build matrix succeeded
         if: ${{ needs.changes.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
@@ -90,7 +115,7 @@ jobs:
       contents: read # Required for actions/checkout
 
   build-summary:
-    if: always()
+    if: ${{ !cancelled() }}
     name: Build Summary
     needs: [build-check, build-and-push-images]
     runs-on: ubuntu-24.04

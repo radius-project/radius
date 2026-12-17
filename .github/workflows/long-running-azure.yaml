@@ -477,12 +477,17 @@ jobs:
           #   - Test_ACI: tracked in #12044 (cleanup timeout flake).
           #   - Test_RadiusCore_AzureMySql_PortalLink: v0.60 deletes the environment
           #     before its application, so recipe cleanup fails. Tracked in #12701.
+          #   - Test_BicepRecipe_ResourceCreationFailure: v0.63.0 keeps the inventory of a
+          #     failed Bicep recipe (#13794) but can't delete a resource whose application ID
+          #     isn't a resource ID, so the app delete fails with RecipeDeletionFailed. Fixed
+          #     on main in #14093 (reported in #14066); remove this skip once LRT runs v0.64.0
+          #     or later.
           # Skip these exact tests until a release that includes the fixes is cut.
-          # See #12044, #12163, #12247, and #12701.
+          # See #12044, #12163, #12247, #12701, and #14093.
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_AuthzMode_LoggedByEveryComponent)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail

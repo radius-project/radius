@@ -24,10 +24,15 @@ import (
 
 // We don't want to unit test the actual hashing algorithm we're using
 // because that might change, so the tests are very basic.
+// NewVersion must differ per write even for identical content.
 func Test_New(t *testing.T) {
 	data := []byte("hello, world!")
-	value := New(data)
-	require.NotEmpty(t, value)
+	first, second := NewVersion(data), NewVersion(data)
+	require.NotEqual(t, first, second)
+	for _, value := range []string{New(data), first} {
+		require.Regexp(t, `^32-[0-9a-f]{64}$`, value)
+	}
+	require.NotEqual(t, New(data), first)
 }
 
 func Test_NewFromRevision(t *testing.T) {

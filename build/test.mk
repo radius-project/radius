@@ -56,8 +56,11 @@ GOTESTSUM_JSONFILE_DIR ?=
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
 UNIT_TEST_PACKAGES := ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/...
-# Import paths of packages to leave out of make test. CI sets it for the packages it tests in another job.
+# go list patterns of packages to leave out of make test, such as ./pkg/cli/helm or ./pkg/ucp/.... CI sets it for the
+# packages it tests in other jobs. A pattern without /... leaves out only that package.
 UNIT_TEST_EXCLUDE ?=
+# The packages CI tests in the Run Unit Tests (pkg/ucp) job.
+UNIT_TEST_UCP_PACKAGES := ./pkg/ucp/...
 
 .PHONY: test
 test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart unit tests. Script tests run in make test-scripts.
@@ -65,8 +68,14 @@ ifeq ($(strip $(UNIT_TEST_EXCLUDE)),)
 	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 else
 	packages="$$(go list $(UNIT_TEST_PACKAGES))" || exit 1; \
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$(printf '%s\n' $$packages | grep -vxF$(foreach package,$(UNIT_TEST_EXCLUDE), -e '$(package)')) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+	excluded="$$(go list $(UNIT_TEST_EXCLUDE))" || exit 1; \
+	packages="$$(printf '%s\n' "$$packages" | grep -vxF "$$excluded")"; \
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$packages -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 endif
+
+.PHONY: test-unit-ucp
+test-unit-ucp: test-get-envtools ## Runs the pkg/ucp unit tests, which CI runs in their own job
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_UCP_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 # CI tests pkg/cli/helm in its own job, in two shards that run at the same time, because its API server tests run one
 # at a time and take most of its time. The first shard runs these slow tests and the second runs every other test, so
@@ -104,12 +113,12 @@ test-authorization-bicep: ## Packages RBAC types and compiles a resource-group B
 
 .PHONY: test-cloud-test-helpers
 test-cloud-test-helpers: install-yq ## Tests cloud helpers and prepared-base dependencies without credentials (requires Node.js; installs pinned yq)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+	@PATH="$(YQ_BIN_DIR):$$PATH" \
 		node --test .github/scripts/cloud-test-helpers.test.mjs .github/scripts/cloud-test-bootstrap.test.mjs
 
 .PHONY: test-cloud-test-helpers-native
 test-cloud-test-helpers-native: install-yq install-oras ## Tests TLS capture (requires Node.js, Docker, free localhost port 5000, OpenSSL and curl; installs pinned yq and ORAS)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$(or $(ORAS_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+	@PATH="$(YQ_BIN_DIR):$(ORAS_BIN_DIR):$$PATH" \
 		node --test .github/scripts/cloud-test-artifacts.integration.test.mjs
 
 .PHONY: test-manage-radius-installation
@@ -117,8 +126,14 @@ test-manage-radius-installation: ## Tests Radius installation lifecycle reconcil
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
 .PHONY: test-init-external-db
-test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker and GNU timeout)
 	@bash ./deploy/init-db/init-external-db_test.sh
+
+.PHONY: test-docker-hub-mirror
+test-docker-hub-mirror: ## Tests the CI Docker Hub mirror setup with fake sudo, systemctl and docker (requires jq)
+	@bash ./.github/actions/create-local-registry/use-docker-hub-mirror_test.sh
+
+test-scripts: test-docker-hub-mirror
 
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
@@ -221,13 +236,25 @@ test-release-controller: install-git-cliff ## Tests release controller input bin
 test-release-branch-commits: ## Tests backport provenance and commit validation for release branches
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
 
+.PHONY: test-unit-test-groups
+test-unit-test-groups: install-yq ## Tests how make test splits the Go unit tests between the CI jobs (installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" bash ./.github/scripts/unit-test-groups_test.sh
+
+test-scripts: test-unit-test-groups
+
+.PHONY: test-needed-jobs
+test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every needed job and matrix leg (requires Node.js)
+	@node --test ./.github/scripts/check-needed-jobs.test.mjs
+
+test-scripts: test-needed-jobs
+
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
 
 .PHONY: test-publishing-isolation
-test-publishing-isolation: install-yq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+test-publishing-isolation: install-yq install-jq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq and jq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$(or $(JQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
 		node --test .github/scripts/cloud-test-artifacts.test.mjs
 
 .PHONY: test-bicep-types-native
@@ -282,8 +309,8 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 	@bash ./.github/scripts/release-version-format_test.sh
 
 .PHONY: test-workflow-changes
-test-workflow-changes: ## Tests reusable workflow change detection
-	@node --test ./.github/scripts/changes_test.mjs
+test-workflow-changes: install-yq ## Tests reusable workflow change detection (installs pinned yq)
+	@PATH="$(abspath $(YQ_BIN_DIR)):$$PATH" node --test ./.github/scripts/changes_test.mjs
 
 test-scripts: test-workflow-changes
 
@@ -484,6 +511,6 @@ test-validate-bicep: ## Validates that all .bicep files compile cleanly
 .PHONY: test-helm
 test-helm: ## Runs Helm chart unit tests
 	@echo "$(ARROW) Installing helm-unittest plugin if not already installed..."
-	@helm plugin list | grep -q unittest || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
+	@helm plugin list | grep unittest > /dev/null || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
 	@echo "$(ARROW) Running Helm unit tests..."
 	cd deploy/Chart && helm unittest .

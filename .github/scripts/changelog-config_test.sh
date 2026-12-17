@@ -152,7 +152,7 @@ expect_under() {
     local needle="$2"
     local file="$3"
 
-    section "${heading}" "${file}" | grep -Fq -- "${needle}" \
+    section "${heading}" "${file}" | grep -F -- "${needle}" > /dev/null \
                                                              || fail "expected '${needle}' under '${heading}'"
 }
 

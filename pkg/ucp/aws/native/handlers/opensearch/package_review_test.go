@@ -81,7 +81,7 @@ func Test_Package_NoSDKRetry(t *testing.T) {
 	reset := pkgAnswer{err: errors.New("read tcp 10.0.0.1:443: connection reset by peer")}
 	exists := pkgAnswer{status: http.StatusConflict, errorType: "ResourceAlreadyExistsException", body: `{"message":"exists"}`}
 	client, c := sdkPackageAPI(reset, exists)
-	h := pkgWithoutWait(NewPackage(client, newPkgFake(awsfake.NewCloudControl())))
+	h := NewPackage(client, newPkgFake(awsfake.NewCloudControl()))
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
 	require.Equal(t, 1, c.calls, "the SDK sent the create again")
 	var failure *native.Failure
@@ -89,13 +89,13 @@ func Test_Package_NoSDKRetry(t *testing.T) {
 
 	described := pkgAnswer{status: http.StatusOK, body: `{"PackageDetailsList":[{"PackageID":"F123456789","PackageStatus":"AVAILABLE","AvailablePackageVersion":"v1"}]}`}
 	client, c = sdkPackageAPI(described, reset, described)
-	h = pkgWithoutWait(NewPackage(client, newPkgFake(awsfake.NewCloudControl())))
+	h = NewPackage(client, newPkgFake(awsfake.NewCloudControl()))
 	err = h.Update(t.Context(), native.UpdateRequest{Region: pkgRegion, Identifier: "F123456789", Desired: dictionaryTemplate()})
 	require.Error(t, err)
 	require.Equal(t, 2, c.calls, "the SDK sent the update again")
 
 	client, c = sdkPackageAPI(pkgAnswer{status: http.StatusOK, body: `{"DomainPackageDetailsList":[]}`}, reset, described)
-	a := pkgWithoutWait(NewPackageAssociation(client))
+	a := NewPackageAssociation(client)
 	_, err = a.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"DomainName": "logs", "PackageID": "F123456789"}})
 	require.Error(t, err)
 	require.Equal(t, 2, c.calls, "the SDK sent the association again")
@@ -325,7 +325,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 	for name, edit := range edits {
 		t.Run("versions/"+name, func(t *testing.T) {
 			api := newPkgFake(awsfake.NewCloudControl())
-			h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit}, api))
+			h := NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit}, api)
 			id, state := start(t, api, h)
 			p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
 			require.NoError(t, err)
@@ -334,7 +334,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 		})
 		t.Run("no versions/"+name, func(t *testing.T) {
 			api := newPkgFake(awsfake.NewCloudControl())
-			h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit, noVersions: true}, api))
+			h := NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit, noVersions: true}, api)
 			id, state := start(t, api, h)
 			for range 5 {
 				p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
@@ -345,7 +345,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 	}
 	t.Run("no versions/newest", func(t *testing.T) {
 		api := newPkgFake(awsfake.NewCloudControl())
-		h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api))
+		h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
 		id, state := start(t, api, h)
 		p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
 		require.NoError(t, err)
@@ -354,7 +354,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 	})
 	t.Run("no versions/replaced", func(t *testing.T) {
 		api := newPkgFake(awsfake.NewCloudControl())
-		h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api))
+		h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
 		id, state := start(t, api, h)
 		_, err := api.UpdatePackage(t.Context(), &opensearch.UpdatePackageInput{PackageID: aws.String(id), PackageSource: &types.PackageSource{
 			S3BucketName: aws.String(pkgBucket), S3Key: aws.String("stopwords.txt"),
@@ -374,7 +374,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 // file a second time.
 func Test_Package_UpdateResendWithoutVersions(t *testing.T) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api))
+	h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
 	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
@@ -397,7 +397,7 @@ func Test_Suite_PackageEmptyDescription(t *testing.T) {
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			api := newPkgFake(store)
-			return pkgWithoutWait(NewPackage(api, api))
+			return NewPackage(api, api)
 		},
 		IdentifierProperty: "PackageID",
 		WriteOnly:          []string{"PackageSource", "PackageConfiguration", "PackageEncryptionOptions", "PackageVendingOptions"},
@@ -450,7 +450,7 @@ func Test_Package_LengthsCountCharacters(t *testing.T) {
 	}
 
 	api := newPkgFake(awsfake.NewCloudControl())
-	h := pkgWithoutWait(NewPackage(api, api))
+	h := NewPackage(api, api)
 	id := createPackage(t, h, dictionaryTemplate())
 	for n, wantErr := range map[int]bool{160: false, 161: true} {
 		_, err := api.UpdatePackage(t.Context(), &opensearch.UpdatePackageInput{
@@ -497,15 +497,15 @@ func Test_Package_ConflictAfterRetry(t *testing.T) {
 
 	described := pkgAnswer{status: http.StatusOK, body: `{"PackageDetailsList":[{"PackageID":"F123456789","PackageStatus":"AVAILABLE"}]}`}
 	client, c := sdkRetryingPackageAPI(described, failed, conflict)
-	requireUnknown(t, pkgWithoutWait(NewPackage(client, nil)).Delete(t.Context(), pkgRegion, "F123456789"), c)
+	requireUnknown(t, NewPackage(client, nil).Delete(t.Context(), pkgRegion, "F123456789"), c)
 
 	listed := pkgAnswer{status: http.StatusOK, body: `{"DomainPackageDetailsList":[{"DomainName":"logs","PackageID":"F123456789","DomainPackageStatus":"ACTIVE"}]}`}
 	client, c = sdkRetryingPackageAPI(listed, failed, conflict)
-	requireUnknown(t, pkgWithoutWait(NewPackageAssociation(client)).Delete(t.Context(), pkgRegion, "logs|F123456789"), c)
+	requireUnknown(t, NewPackageAssociation(client).Delete(t.Context(), pkgRegion, "logs|F123456789"), c)
 
 	// A conflict AWS answered at once is still busy.
 	client, _ = sdkRetryingPackageAPI(described, conflict)
-	requirePkgConflict(t, pkgWithoutWait(NewPackage(client, nil)).Delete(t.Context(), pkgRegion, "F123456789"), "dependsOn")
+	requirePkgConflict(t, NewPackage(client, nil).Delete(t.Context(), pkgRegion, "F123456789"), "dependsOn")
 	client, _ = sdkRetryingPackageAPI(listed, conflict)
-	requirePkgConflict(t, pkgWithoutWait(NewPackageAssociation(client)).Delete(t.Context(), pkgRegion, "logs|F123456789"), "dependsOn")
+	requirePkgConflict(t, NewPackageAssociation(client).Delete(t.Context(), pkgRegion, "logs|F123456789"), "dependsOn")
 }

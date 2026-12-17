@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
@@ -323,6 +324,12 @@ type Impl struct {
 	// logger logs the messages of the Contour checks for the user. Nil logs them with output.LogInfo.
 	logger func(format string, v ...any)
 
+	// purgeReferenceTimeout and purgeReferencePoll bound how long and how often an uninstall that would otherwise fail
+	// rechecks a Radius-owned Secret or ConfigMap that an object still uses. Zero uses the defaults of
+	// awaitUnreferencedUCPObject.
+	purgeReferenceTimeout time.Duration
+	purgeReferencePoll    time.Duration
+
 	// k3sWaited holds the Kubernetes contexts for which the wait for k3s finished, so that a command that checks
 	// Contour twice, such as rad upgrade kubernetes with its preflight check, waits and warns once.
 	k3sWaitedLock sync.Mutex
@@ -605,12 +612,12 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	removed := false
 	if err := i.uninstallRadiusRelease(ctx, clusterOptions.Radius.Namespace, kubeContext, nil, clusterOptions.Purge, &removed); err != nil {
 		if removed {
-			return errors.Join(err, i.uninstallContour(ctx, clusterOptions, kubeContext))
+			return purgeRefusedAfterRemoval(clusterOptions.Purge, errors.Join(err, i.uninstallContour(ctx, clusterOptions, kubeContext)))
 		}
 		return err
 	}
 	if err := i.uninstallContour(ctx, clusterOptions, kubeContext); err != nil {
-		return err
+		return purgeRefusedAfterRemoval(clusterOptions.Purge, err)
 	}
 
 	// Recheck ownership, status and revision: another Helm operation could have started or finished while Radius was
@@ -672,6 +679,27 @@ type RadiusRemovedError struct {
 func (e *RadiusRemovedError) Error() string { return e.Err.Error() }
 
 func (e *RadiusRemovedError) Unwrap() error { return e.Err }
+
+// PurgeRefusedAfterRemovalError reports that Helm removed the Radius release but rad refused to purge, for example
+// because a confirmed object changed or is still in use. A rerun finds no Radius release and does not purge, so the
+// caller must tell the user how to finish the purge once the cause is resolved.
+type PurgeRefusedAfterRemovalError struct {
+	Err error
+}
+
+func (e *PurgeRefusedAfterRemovalError) Error() string { return e.Err.Error() }
+
+func (e *PurgeRefusedAfterRemovalError) Unwrap() error { return e.Err }
+
+// purgeRefusedAfterRemoval wraps err, which UninstallRadius returns after Helm removed the Radius release, in a
+// PurgeRefusedAfterRemovalError when the purge was requested and err does not permit it.
+func purgeRefusedAfterRemoval(purge bool, err error) error {
+	var permitted *RadiusRemovedError
+	if !purge || err == nil || errors.As(err, &permitted) {
+		return err
+	}
+	return &PurgeRefusedAfterRemovalError{Err: err}
+}
 
 // uninstallContour deletes the Radius Contour Gateway and uninstalls the Contour release.
 func (i *Impl) uninstallContour(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {

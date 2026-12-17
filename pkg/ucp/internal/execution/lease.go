@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
 const (
@@ -307,6 +308,7 @@ func (s *Store) ReleaseLease(ctx context.Context, envelope model.Envelope, compo
 // succeeded, failed or cancelled with an optional JSON result. The holder's
 // lease must be unexpired and the record active when UCP reads them; after a revocation the
 // EndRecord cascade cancels the operation instead. Final states are irreversible.
+// Completing the operation of a direct record also closes the record.
 func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, status model.OperationStatus, result json.RawMessage) (*model.Operation, error) {
 	if err := validateHolderRequest(component, nil); err != nil {
 		return nil, err
@@ -335,6 +337,14 @@ func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, 
 	op.Status, op.Result = status, result
 	if _, err := s.saveHeld(ctx, read); err != nil {
 		return nil, err
+	}
+	// A direct record approves only this operation, so its completion ends
+	// the record. The completion stands if the record cannot be closed now;
+	// the record then expires.
+	if read.Record.Approval.Direct {
+		if err := s.closeDirect(ctx, read.Record.ID); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to close a completed direct write's record", "recordId", read.Record.ID)
+		}
 	}
 	return op, nil
 }

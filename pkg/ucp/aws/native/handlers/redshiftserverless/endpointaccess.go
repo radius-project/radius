@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
@@ -39,6 +40,11 @@ const (
 	endpointDeleting = "DELETING"
 
 	maxEndpointName = 30
+
+	// endpointCreateVisibility is how long after CreateEndpointAccess GetEndpointAccess may still not show the new
+	// endpoint (native.Options.CreateVisibility). AWS doesn't document how soon Redshift Serverless shows a new
+	// managed VPC endpoint; not verified against AWS.
+	endpointCreateVisibility = 30 * time.Second
 )
 
 var (
@@ -75,9 +81,10 @@ func (h *EndpointAccess) TypeName() string {
 // so a change UCP doesn't need is not sent.
 func (h *EndpointAccess) Options() native.Options {
 	return native.Options{
-		List:         native.ListRegion,
-		Recovery:     native.RecoverByIdentifier,
-		NameProperty: "EndpointName",
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		NameProperty:     "EndpointName",
+		CreateVisibility: endpointCreateVisibility,
 	}
 }
 

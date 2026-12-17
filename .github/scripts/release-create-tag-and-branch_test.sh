@@ -692,7 +692,7 @@ test_tag_only_creates_only_the_tag() {
     fi
     if [[ -n "$(remote_ref repo21 "refs/heads/${BRANCH}")" ]] ||
         git --git-dir="${TEST_ROOT}/repo21.git" for-each-ref \
-            --format='%(refname)' refs/heads/release | grep -q .; then
+            --format='%(refname)' refs/heads/release | grep . > /dev/null; then
         fail_test "tag-only reconciliation must not create a release branch"
         return
     fi

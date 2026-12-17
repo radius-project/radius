@@ -344,18 +344,26 @@ func TestStart_MaxConcurrency(t *testing.T) {
 		},
 	}
 
-	// register test controller.
+	// register test controller. Each operation blocks until release is closed, so the peak
+	// doesn't depend on how fast the worker dequeues messages.
 	cnt := &atomic.Int32{}
 	maxConcurrency := &atomic.Int32{}
+	release := make(chan struct{})
 	testCtrl := &testAsyncController{
 		BaseController: ctrl.NewBaseAsyncController(opts),
 		fn: func(ctx context.Context) (ctrl.Result, error) {
-			cnt.Add(1)
-			if maxConcurrency.Load() < cnt.Load() {
-				maxConcurrency.Store(cnt.Load())
+			current := cnt.Add(1)
+			defer cnt.Add(-1)
+			for {
+				peak := maxConcurrency.Load()
+				if current <= peak || maxConcurrency.CompareAndSwap(peak, current) {
+					break
+				}
 			}
-			time.Sleep(100 * time.Millisecond)
-			cnt.Add(-1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
 			return ctrl.Result{}, nil
 		},
 	}
@@ -384,6 +392,11 @@ func TestStart_MaxConcurrency(t *testing.T) {
 		err = tCtx.testQueue.Enqueue(ctx, testMessage)
 		require.NoError(t, err)
 	}
+
+	require.Eventually(t, func() bool {
+		return cnt.Load() == int32(defaultMaxOperationConcurrency)
+	}, 20*time.Second, time.Millisecond, "all operations should run at the same time")
+	close(release)
 
 	tCtx.drainQueueOrAssert(t)
 

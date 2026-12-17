@@ -18,20 +18,22 @@ import (
 type routeFamily int
 
 const (
-	routeUnknown         routeFamily = iota
-	routeDiscovery                   // /, /version, /openapi/v2, /openapi/v3
-	routePlanes                      // /planes, /planes/{type}
-	routePlane                       // /planes/{type}/{name}
-	routeMetadata                    // radius providers summaries and System.Resources
-	routeResourceGroup               // radius resourceGroups collection, group, and group resources list
-	routeRadiusResource              // radius plane- and group-scoped provider routes
-	routeAWSCredential               // exact System.AWS credential collection and items
-	routeAzureCredential             // exact System.Azure credential collection and items
-	routeAWSResource                 // aws accounts/... resources
-	routeAzureProxy                  // azure plane proxy
-	routeExecutionStatus             // execution API status
-	routeExecutionNested             // execution API nested record issuance
-	routeExecutionWork               // execution API child operations and worker leases
+	routeUnknown          routeFamily = iota
+	routeDiscovery                    // /, /version, /openapi/v2, /openapi/v3
+	routePlanes                       // /planes, /planes/{type}
+	routePlane                        // /planes/{type}/{name}
+	routeMetadata                     // radius providers summaries and System.Resources
+	routeResourceGroup                // radius resourceGroups collection, group, and group resources list
+	routeRadiusResource               // radius plane- and group-scoped provider routes
+	routeAWSCredential                // exact System.AWS credential collection and items
+	routeAzureCredential              // exact System.Azure credential collection and items
+	routeAWSResource                  // aws accounts/... resources
+	routeAzureProxy                   // azure plane proxy
+	routeExecutionStatus              // execution API status
+	routeExecutionNested              // execution API nested record issuance
+	routeExecutionWork                // execution API child operations and worker leases
+	routeExecutionSource              // execution API controller source issuance and deletion
+	routeRadiusDeployment             // exact radius group-scoped Microsoft.Resources deployment; defaults to routeRadiusResource
 )
 
 var (
@@ -54,8 +56,13 @@ var componentStandingPermissions = map[string]map[routeFamily][]string{
 	"applications-rp": resourceProviderPermissions,
 	"dynamic-rp":      resourceProviderPermissions,
 	"controller": {
-		routeDiscovery: readMethods, routeMetadata: readMethods, routeRadiusResource: writeMethods,
-		routeResourceGroup: {http.MethodGet, http.MethodHead, http.MethodPut},
+		// The controller has no standing Radius write. Its only mutation is a
+		// deployment PUT under a source record (see sourceRecordRoutes); UCP
+		// creates the source's mapped resource group during issuance. It polls
+		// through routeRadiusResource and makes no engine callbacks.
+		routeDiscovery: readMethods, routeMetadata: readMethods, routeRadiusResource: readMethods,
+		routeResourceGroup: readMethods, routeRadiusDeployment: {http.MethodGet, http.MethodHead, http.MethodPut},
+		routeExecutionSource: postOnly,
 	},
 	"bicep-de": {
 		routeDiscovery: readMethods, routeMetadata: readMethods, routeResourceGroup: readMethods,
@@ -64,6 +71,35 @@ var componentStandingPermissions = map[string]map[routeFamily][]string{
 		routeRadiusResource:  writeMethods, routeAWSResource: writeMethods, routeAzureProxy: writeMethods,
 		routeExecutionStatus: readMethods, routeExecutionNested: postOnly, routeExecutionWork: postOnly,
 	},
+}
+
+// sourceRecordHeader is the execution record header (kubeauthz.RecordHeader).
+// It is repeated here because importing pkg/authz/kubernetes would create an
+// import cycle for pkg/authz/execution's tests.
+const sourceRecordHeader = "X-Radius-Execution-Record"
+
+// sourceRecordRoutes are the route families where a component's mutations
+// must name exactly one execution record. The execution runtime verifies the
+// record; this only refuses a mutation that names none.
+var sourceRecordRoutes = map[string]routeFamily{"controller": routeRadiusDeployment}
+
+// standingPermission reports whether component may call method on family. A
+// component without an explicit routeRadiusDeployment entry keeps its
+// routeRadiusResource permissions for deployments.
+func standingPermission(component string, family routeFamily, req *http.Request) bool {
+	permissions := componentStandingPermissions[component]
+	methods, ok := permissions[family]
+	if !ok && family == routeRadiusDeployment {
+		methods = permissions[routeRadiusResource]
+	}
+	if !slices.Contains(methods, req.Method) {
+		return false
+	}
+	if bound, ok := sourceRecordRoutes[component]; ok && bound == family &&
+		req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return len(req.Header.Values(sourceRecordHeader)) == 1
+	}
+	return true
 }
 
 // ComponentAllowList denies verified internal components requests outside their
@@ -85,7 +121,7 @@ func ComponentAllowList(mode authz.Mode, pathBase string) func(http.Handler) htt
 				family = classifyComponentRoute(path)
 			}
 			err := authz.Apply(r.Context(), mode, authz.Decision{
-				Allowed: slices.Contains(componentStandingPermissions[identity.Component][family], r.Method),
+				Allowed: standingPermission(identity.Component, family, r),
 				Code:    authz.CodeAuthorizationFailed,
 				Action:  r.Method,
 				Target:  path,
@@ -175,6 +211,8 @@ func classifyExecutionRoute(rest []string) routeFamily {
 		return routeExecutionNested
 	case len(rest) == 2 && rest[0] == "operations" && rest[1] == "children":
 		return routeExecutionWork
+	case len(rest) == 2 && rest[0] == "sources" && slices.Contains([]string{"issue", "delete", "prune"}, rest[1]):
+		return routeExecutionSource
 	case len(rest) == 2 && rest[0] == "leases" && slices.Contains([]string{"claim", "extend", "release", "complete"}, rest[1]):
 		return routeExecutionWork
 	}
@@ -191,6 +229,9 @@ func classifyRadiusRoute(rest []string) routeFamily {
 	case "resourcegroups":
 		if len(rest) <= 2 || (len(rest) == 3 && rest[2] == "resources") {
 			return routeResourceGroup
+		}
+		if len(rest) == 6 && rest[2] == "providers" && rest[3] == "microsoft.resources" && rest[4] == "deployments" {
+			return routeRadiusDeployment
 		}
 		if len(rest) > 3 && rest[2] == "providers" {
 			return routeRadiusResource

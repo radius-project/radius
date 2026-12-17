@@ -61,7 +61,12 @@ func (s *rotationStore) excludeCertificateOffTransition(ctx context.Context) err
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("authorization Off is not supported while %s records lifecycle intent; preserve the journal and public sources", name)
+			if name == initialCertificateJournal {
+				// The bootstrap journal stays for the life of an installation with authorization on, and only
+				// uninstall retires it with the trust it pins.
+				return fmt.Errorf("authorization Off is not supported while %[1]s records lifecycle intent. To switch to Off, run rad uninstall kubernetes, which retires %[1]s and the trust it pins, then run rad install kubernetes with authorization Off; do not delete %[1]s by hand", name)
+			}
+			return fmt.Errorf("authorization Off is not supported while %s records lifecycle intent; finish or recover the operation that wrote it, and preserve the journal and public sources", name)
 		}
 	}
 	namespace, err := s.kube.CoreV1().Namespaces().Get(ctx, s.namespace, metav1.GetOptions{})

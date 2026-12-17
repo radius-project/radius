@@ -41,15 +41,20 @@ func TestC3MissingMappingStateFailsClosed(t *testing.T) {
 
 func TestC3MappingDiagnosticsNeverBootstrap(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun} {
-		for _, scenario := range []string{"pristine", "lost state", "reader failure"} {
+		for _, scenario := range []string{"pristine", "residue", "lost state", "reader failure"} {
 			t.Run(string(mode)+"/"+scenario, func(t *testing.T) {
 				h := newC3RevisionHost(t)
 				s := h.fixture.store
 				if scenario == "lost state" {
 					currentGeneration(t, s)
 				}
+				if scenario == "residue" {
+					_, err := s.save(t.Context(), model.RootScope+"/providers/"+model.RecordType+"/orphan", map[string]any{"orphan": true}, database.WithCreateOnly())
+					require.NoError(t, err)
+				}
+				db := s.db
 				if scenario == "reader failure" {
-					s.db = &cleanupFailureDB{Client: s.db, queryErr: errUnavailable}
+					s.db = &getFailureDB{Client: db}
 				}
 				h.authority.authority.options.ComponentMode = mode
 				var logs []string
@@ -58,9 +63,12 @@ func TestC3MappingDiagnosticsNeverBootstrap(t *testing.T) {
 				require.NoError(t, err)
 				_, err = h.authority.RevokeMappingChanges(ctx, plan, h.identities(), s, h.install)
 				require.NoError(t, err)
+				s.db = db
 				text := strings.Join(logs, "\n")
 				require.NotContains(t, text, "would deny mapping publication")
-				if scenario != "pristine" {
+				if scenario == "pristine" || scenario == "residue" {
+					require.NotContains(t, text, "unavailable")
+				} else {
 					require.Contains(t, text, "unavailable")
 				}
 				_, _, err = s.ReadControllerMappingState(t.Context())
@@ -78,22 +86,62 @@ func TestC3MappingDiagnosticsNeverBootstrap(t *testing.T) {
 	}
 }
 
-func TestC3FirstPublicationRejectsExecutionResidue(t *testing.T) {
+// Work written before the first publication, for example after a failed
+// first attempt, must not block it at B generation 0.
+func TestC3FirstPublicationBootstrapsOverExecutionResidue(t *testing.T) {
 	for _, kind := range []string{model.RecordType, model.OperationType, model.InventoryType} {
-		t.Run(kind, func(t *testing.T) {
-			h := newC3RevisionHost(t)
-			s := h.fixture.store
-			_, err := s.save(t.Context(), model.RootScope+"/providers/"+kind+"/orphan", map[string]any{"orphan": true}, database.WithCreateOnly())
-			require.NoError(t, err)
-			require.ErrorIs(t, s.CheckControllerMappingPublication(t.Context(), h.config), ErrMappingStateUnavailable)
-			require.ErrorIs(t, h.publish(t, h.config, s), ErrMappingStateUnavailable)
-			generation, err := s.PolicyGeneration(t.Context())
-			require.NoError(t, err)
-			require.Zero(t, generation)
-			_, _, err = s.ReadControllerMappingState(t.Context())
-			require.ErrorIs(t, err, &database.ErrNotFound{})
-		})
+		for _, crash := range []string{"none", "after state commit"} {
+			t.Run(kind+"/"+crash, func(t *testing.T) {
+				h := newC3RevisionHost(t)
+				s := h.fixture.store
+				_, err := s.save(t.Context(), model.RootScope+"/providers/"+kind+"/orphan", map[string]any{"orphan": true}, database.WithCreateOnly())
+				require.NoError(t, err)
+				require.NoError(t, s.CheckControllerMappingPublication(t.Context(), h.config))
+				requireGeneration(t, s, 0)
+				if crash == "after state commit" {
+					// A bootstrap that committed state but died before
+					// advancing B is rolled forward, not recommitted.
+					intent := ControllerMappingState{ID: controllerMappingStateID, TargetGeneration: 1, Namespaces: mappingDigests(h.config)}
+					require.NoError(t, s.CompareAndSwapControllerMappingState(t.Context(), "", intent))
+					_, err = h.issue(t)
+					requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
+				}
+				require.NoError(t, h.publish(t, h.config, s))
+				state, err := s.ReadPublishedControllerMappings(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, ControllerMappingState{ID: controllerMappingStateID, TargetGeneration: 1, Namespaces: mappingDigests(h.config)}, state)
+				requireGeneration(t, s, 1)
+				require.NoError(t, h.publish(t, h.config, s), "bootstrap is idempotent")
+				requireGeneration(t, s, 1)
+
+				// Nothing written before the bootstrap holds generation 1.
+				prior := &model.Record{Approval: h.approval(t)}
+				requireAuthorityCode(t, checkGeneration(t.Context(), s, prior, "GET", authorityScope), v1.CodeExecutionRecordNotActive)
+				issued, err := h.issue(t)
+				require.NoError(t, err)
+				require.Equal(t, uint64(1), issued.PolicyGeneration)
+
+				stale := newRevisionReplica(t, h)
+				require.ErrorIs(t, stale.publish(t, nil, s), ErrMappingRevisionStale)
+				conflict := authz.NamespaceMappings{h.source.prov.Namespace.Name: {Revision: 1, ResourceGroups: []string{authorityScope}}}
+				require.ErrorIs(t, stale.publish(t, conflict, s), ErrMappingRevisionConflict)
+				requireGeneration(t, s, 1)
+			})
+		}
 	}
+}
+
+type getFailureDB struct{ database.Client }
+
+func (getFailureDB) Get(context.Context, string, ...database.GetOptions) (*database.Object, error) {
+	return nil, errUnavailable
+}
+
+func requireGeneration(t *testing.T, s *Store, want uint64, msgAndArgs ...any) {
+	t.Helper()
+	generation, err := s.PolicyGeneration(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, want, generation, msgAndArgs...)
 }
 
 func TestC3PublicationDiagnosticReadFailureAndStaleRevision(t *testing.T) {
@@ -495,7 +543,7 @@ func TestC3MappingInvalidRecoveryInputs(t *testing.T) {
 }
 
 func TestC3MappingAdoptionDependencies(t *testing.T) {
-	for _, failure := range []string{"mode", "invalid config", "reader", "publisher", "publish", "snapshot", "snapshot read"} {
+	for _, failure := range []string{"mode", "invalid config", "publisher", "publish", "snapshot", "snapshot read"} {
 		t.Run(failure, func(t *testing.T) {
 			h := newC3RevisionHost(t)
 			require.NoError(t, h.publish(t, h.config, h.fixture.store))
@@ -505,9 +553,6 @@ func TestC3MappingAdoptionDependencies(t *testing.T) {
 				h.authority.authority.options.ComponentMode = "invalid"
 			case "invalid config":
 				h.config["team-invalid"] = authz.NamespaceMapping{}
-			case "reader":
-				h.authority.authority.options.Store = &authorityStoreProbe{recordStore: h.fixture.store}
-				require.ErrorIs(t, h.authority.checkPublishedMapping(t.Context(), h.source.prov.Namespace.Name, h.snapshot), ErrMappingStateUnavailable)
 			case "publisher":
 				publish = nil
 			case "publish":

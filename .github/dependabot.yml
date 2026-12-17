@@ -15,7 +15,7 @@ updates:
       - "/"
       - "/.github/actions/*"
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -40,7 +40,7 @@ updates:
       - "/test/magpiego"
       - "/test/testrp"
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -65,7 +65,7 @@ updates:
       - "/typespec"
       - "/hack/bicep-types-radius/src/typespec-bicep-types"
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -89,7 +89,7 @@ updates:
       - "/"
       - "/**/*"
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -111,7 +111,7 @@ updates:
   - package-ecosystem: devcontainers
     directory: "/"
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:

@@ -27,6 +27,7 @@ import (
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/kubernetesclient/kubernetesclientprovider"
+	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/portableresources/processors"
@@ -36,10 +37,12 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
 	"github.com/radius-project/radius/pkg/recipes/driver/terraform"
 	"github.com/radius-project/radius/pkg/recipes/engine"
+	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/sdk/clients"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
 // Options holds the configuration options and shared services for the DyanmicRP server.
@@ -49,6 +52,13 @@ import (
 type Options struct {
 	// Config is the configuration for the server.
 	Config *Config
+
+	// DataAccess is the record-bound store resolver for backend controllers. It is nil unless
+	// the authorization mode is enforce.
+	DataAccess *dataaccess.Resolver
+
+	// DataAccessClient claims queued work and is nil unless the authorization mode is enforce.
+	DataAccessClient *dataaccess.Client
 
 	// DatabaseProvider provides access to the database.
 	DatabaseProvider *databaseprovider.DatabaseProvider
@@ -89,23 +99,19 @@ type RecipeOptions struct {
 func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	var err error
 	options := Options{
-		Config: config,
+		Config:         config,
+		SecretProvider: secretprovider.NewSecretProvider(config.Secrets),
+	}
 
-		QueueProvider:    queueprovider.New(config.Queue),
-		SecretProvider:   secretprovider.NewSecretProvider(config.Secrets),
-		DatabaseProvider: databaseprovider.FromOptions(config.Database)}
-
+	producer, err := initProviderBackends(ctx, &options)
+	if err != nil {
+		return nil, err
+	}
 	databaseClient, err := options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	queueClient, err := options.QueueProvider.GetClient(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	options.StatusManager = statusmanager.New(databaseClient, queueClient, config.Environment.RoleLocation)
+	options.StatusManager = statusmanager.New(databaseClient, producer, config.Environment.RoleLocation)
 
 	options.KubernetesProvider, err = kubernetesclientprovider.FromOptions(config.Kubernetes)
 	if err != nil {
@@ -126,6 +132,24 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	options.Recipes.Drivers = nil
 
 	return &options, nil
+}
+
+// initProviderBackends sets the stores Dynamic RP holds, mirroring applications-rp's host wiring,
+// and returns the status-manager queue. In enforce mode it never opens the configured database,
+// the returned queue denies every call, and startup fails rather than falling back when the
+// data-access client cannot be built. DataAccess and DataAccessClient stay nil in off and dryRun.
+func initProviderBackends(ctx context.Context, options *Options) (queue.Client, error) {
+	config := options.Config
+	store, client, err := ucpconfig.NewProviderDatabase(ctx, &config.UCP, config.Authorization, config.Database)
+	if err != nil {
+		return nil, err
+	}
+	options.DatabaseProvider, options.QueueProvider, options.DataAccessClient = databaseprovider.FromClient(store), queueprovider.New(config.Queue), client
+	if client == nil {
+		return options.QueueProvider.GetClient(ctx)
+	}
+	options.DataAccess = &dataaccess.Resolver{Mode: config.Authorization.EffectiveMode(), Client: client}
+	return ucpconfig.NewProviderProducerQueue(), nil
 }
 
 // RecipeEngine creates a new recipe engine from the options.
@@ -193,6 +217,15 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 		return nil, err
 	}
 
+	credentials, err := terraform.NewCloudCredentials(&options.Config.UCP, options.Config.Authorization)
+	if err != nil {
+		return nil, err
+	}
+	clusterAccess, err := clusteraccess.NewResolverForMode(credentials.Mode, credentials.Kubernetes)
+	if err != nil {
+		return nil, err
+	}
+
 	return bicep.NewBicepDriver(
 		sdk.NewClientOptions(options.UCP),
 		deploymentEngineClient,
@@ -200,15 +233,21 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 		bicep.BicepOptions{
 			DeleteRetryCount:        bicepDeleteRetryCount,
 			DeleteRetryDelaySeconds: bicepDeleteRetryDeleteSeconds,
+			ClusterAccessResolver:   clusterAccess,
 		}), nil
 }
 
 func terraformDriver(options *Options) (driver.Driver, error) {
+	credentials, err := terraform.NewCloudCredentials(&options.Config.UCP, options.Config.Authorization)
+	if err != nil {
+		return nil, err
+	}
 	return terraform.NewTerraformDriver(
 		options.UCP,
 		options.SecretProvider,
 		terraform.TerraformOptions{
-			Path:     options.Config.Terraform.Path,
-			LogLevel: options.Config.Terraform.LogLevel,
+			Path:             options.Config.Terraform.Path,
+			LogLevel:         options.Config.Terraform.LogLevel,
+			CloudCredentials: credentials,
 		}, *options.KubernetesProvider), nil
 }

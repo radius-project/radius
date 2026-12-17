@@ -313,6 +313,17 @@ status:
 			want: healthResult{Status: "Progressing", Message: "Deleting Radius deployment template"},
 		},
 		{
+			name: "Deleted phrase reports Progressing",
+			obj: `
+metadata:
+  generation: 2
+status:
+  phrase: Deleted
+  observedGeneration: 2
+`,
+			want: healthResult{Status: "Progressing", Message: "Deleting Radius deployment template"},
+		},
+		{
 			name: "unknown phrase reports Progressing",
 			obj: `
 metadata:
@@ -378,6 +389,14 @@ status:
 			obj: `
 status:
   phrase: Deleting
+`,
+			want: healthResult{Status: "Progressing", Message: "Cleanup in progress: removed from the desired template"},
+		},
+		{
+			name: "Deleted phrase reports Progressing",
+			obj: `
+status:
+  phrase: Deleted
 `,
 			want: healthResult{Status: "Progressing", Message: "Cleanup in progress: removed from the desired template"},
 		},

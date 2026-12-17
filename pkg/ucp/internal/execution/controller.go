@@ -50,6 +50,12 @@ type ControllerSources struct {
 	Verifier  model.SourceVerifier
 }
 
+// Validate reports whether c can enable source records for a runtime whose
+// deployment engine is submitter. A nil c is valid and disables them.
+func (c *ControllerSources) Validate(submitter string) error {
+	return c.validate(submitter)
+}
+
 func (c *ControllerSources) validate(submitter string) error {
 	if c == nil {
 		return nil
@@ -70,6 +76,12 @@ func (c *ControllerSources) names() (string, string) {
 	return c.Component, c.ClusterID
 }
 
+// creationVerifier is the live check for creation work: it also refuses a
+// terminating source or namespace, as LoadDeploymentInputs does at issuance.
+type creationVerifier interface {
+	VerifyCreationSource(context.Context, model.Provenance) error
+}
+
 // checkSource enforces provenance for a stored approval. A controller record
 // must carry valid provenance for the configured cluster and its source and
 // verified owners must be unchanged; any other record must carry none. It
@@ -84,7 +96,18 @@ func checkSource(ctx context.Context, controller *ControllerSources, approval mo
 	if approval.Provenance == nil {
 		return nil
 	}
-	if err := controller.Verifier.VerifySource(ctx, *approval.Provenance); err != nil {
+	verify := controller.Verifier.VerifySource
+	if model.PolicyBound(approval) {
+		// Creation work is admitted only while issuance would still accept the
+		// source: a terminating template or namespace refuses it. Delete-only
+		// work keeps the generic check, which cleanup needs.
+		creation, ok := controller.Verifier.(creationVerifier)
+		if !ok {
+			return deny(v1.CodeAuthorizationUnavailable, method, target, errors.New("the source verifier cannot check creation state"))
+		}
+		verify = creation.VerifyCreationSource
+	}
+	if err := verify(ctx, *approval.Provenance); err != nil {
 		if errors.Is(err, model.ErrSourceChanged) {
 			return deny(v1.CodeExecutionRecordNotActive, method, target, err)
 		}

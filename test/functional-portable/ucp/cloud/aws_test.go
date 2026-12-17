@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
@@ -36,12 +37,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/retry"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	test "github.com/radius-project/radius/test/ucp"
 	"github.com/radius-project/radius/test/validation"
+	backoff "github.com/sethvargo/go-retry"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -96,12 +100,15 @@ func postGetAWSResource(t *testing.T, ctx context.Context, url string, roundTrip
 	require.NoError(t, err)
 	payload, err := json.Marshal(map[string]any{"properties": properties})
 	require.NoError(t, err)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		fmt.Sprintf("%s%s:get?api-version=%s", url, collection, v20231001preview.Version), bytes.NewReader(payload))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	response, err := roundTripper.RoundTrip(req)
-	require.NoError(t, err)
+	response := roundTripThrottled(t, roundTripper, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			fmt.Sprintf("%s%s:get?api-version=%s", url, collection, v20231001preview.Version), bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	defer response.Body.Close()
 	requireResponseStatus(t, response, http.StatusOK)
 	var body map[string]any
@@ -153,10 +160,64 @@ func Test_AWS_DeployAndDeleteByAlias(t *testing.T) {
 // sendAWSRequest sends a request to UCP's AWS plane with the owner header that PUT and DELETE require.
 func sendAWSRequest(t *testing.T, roundTripper http.RoundTripper, method string, url string, body []byte) *http.Response {
 	t.Helper()
-	request, err := http.NewRequest(method, url, bytes.NewReader(body))
-	require.NoError(t, err)
-	request.Header.Set(sdkclients.AWSResourceOwnerHeader, "deploy;/planes/radius/local/resourceGroups/ucp-functional-test;;")
-	response, err := roundTripper.RoundTrip(request)
+	return roundTripThrottled(t, roundTripper, func(ctx context.Context) (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set(sdkclients.AWSResourceOwnerHeader, "deploy;/planes/radius/local/resourceGroups/ucp-functional-test;;")
+		return request, nil
+	})
+}
+
+// throttleBackoff waits 2s, then twice as long each time, with 20% jitter. The cap is applied after the jitter, so no
+// wait is longer than 20s.
+func throttleBackoff() backoff.Backoff {
+	return backoff.WithCappedDuration(20*time.Second, backoff.WithJitterPercent(20, backoff.NewExponential(2*time.Second)))
+}
+
+// throttleRetryer waits between attempts of a request UCP answered with 429. Tests shorten it.
+var throttleRetryer = retry.NewRetryer(&retry.RetryConfig{
+	BackoffStrategy: throttleBackoff(),
+	MaxDuration:     2 * time.Minute,
+})
+
+// roundTripThrottled sends the request newRequest builds and sends it again while the answer is 429. UCP answers 429
+// when AWS limited the rate of calls, which happens in CI because parallel runs share one AWS account. A deployment
+// gets the same retry from the deployment engine, but these tests call UCP directly. newRequest builds a new request,
+// with a new body, for each attempt. Any other answer is returned for the test to check, and so is the last 429 when
+// the retries run out.
+func roundTripThrottled(t *testing.T, roundTripper http.RoundTripper, newRequest func(ctx context.Context) (*http.Request, error)) *http.Response {
+	t.Helper()
+	var response *http.Response
+	err := throttleRetryer.RetryFunc(t.Context(), func(ctx context.Context) error {
+		response = nil
+		request, err := newRequest(ctx)
+		if err != nil {
+			return err
+		}
+		answer, err := roundTripper.RoundTrip(request)
+		if err != nil {
+			return err
+		}
+		response = answer
+		if answer.StatusCode != http.StatusTooManyRequests {
+			return nil
+		}
+
+		// Keep the body readable, so the test can show it when this is the last attempt.
+		body, err := io.ReadAll(answer.Body)
+		_ = answer.Body.Close()
+		answer.Body = io.NopCloser(bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		t.Logf("UCP answered %s %s with 429: %s", request.Method, request.URL, body)
+		return retry.RetryableError(fmt.Errorf("UCP answered %s %s with 429", request.Method, request.URL))
+	})
+	if response != nil && response.StatusCode == http.StatusTooManyRequests {
+		return response
+	}
 	require.NoError(t, err)
 	return response
 }
@@ -177,10 +238,9 @@ func Test_AWS_ListResources(t *testing.T) {
 		listURL := fmt.Sprintf("%s%s?api-version=%s", url, resourceID, v20231001preview.Version)
 
 		// Issue the List Request
-		listRequest, err := http.NewRequest(http.MethodGet, listURL, nil)
-		require.NoError(t, err)
-		listResponse, err := roundTripper.RoundTrip(listRequest)
-		require.NoError(t, err)
+		listResponse := roundTripThrottled(t, roundTripper, func(ctx context.Context) (*http.Request, error) {
+			return http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+		})
 
 		requireResponseStatus(t, listResponse, http.StatusOK)
 
@@ -355,4 +415,59 @@ func requireResponseStatus(t *testing.T, response *http.Response, expectedStatus
 		strings.Join(headers, "; "),
 		string(body),
 	)
+}
+
+// Test_roundTripThrottled runs without a cluster or AWS.
+func Test_throttleBackoff(t *testing.T) {
+	next := throttleBackoff()
+	for attempt := uint64(1); attempt <= 200; attempt++ {
+		wait, stop := next(attempt)
+		require.False(t, stop)
+		require.LessOrEqual(t, wait, 20*time.Second, "attempt %d", attempt)
+		require.Positive(t, wait, "attempt %d", attempt)
+	}
+}
+
+func Test_roundTripThrottled(t *testing.T) {
+	tests := []struct {
+		name       string
+		statuses   []int
+		wantStatus int
+		wantCalls  int
+	}{
+		{name: "retries 429 until UCP answers", statuses: []int{429, 429, 201}, wantStatus: 201, wantCalls: 3},
+		{name: "returns another error at once", statuses: []int{500, 201}, wantStatus: 500, wantCalls: 1},
+		{name: "returns the last 429 when retries run out", statuses: []int{429, 429, 429, 429, 201}, wantStatus: 429, wantCalls: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := throttleRetryer
+			throttleRetryer = retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: backoff.WithMaxRetries(3, backoff.NewConstant(time.Millisecond))})
+			t.Cleanup(func() { throttleRetryer = original })
+
+			var bodies, owners []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				bodies = append(bodies, string(body))
+				owners = append(owners, r.Header.Get(sdkclients.AWSResourceOwnerHeader))
+				w.WriteHeader(tt.statuses[len(bodies)-1])
+				_, _ = fmt.Fprintf(w, `{"attempt":%d}`, len(bodies))
+			}))
+			t.Cleanup(server.Close)
+
+			response := sendAWSRequest(t, http.DefaultTransport, http.MethodPut, server.URL, []byte(`{"properties":{}}`))
+			defer response.Body.Close()
+
+			require.Equal(t, tt.wantStatus, response.StatusCode)
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, fmt.Sprintf(`{"attempt":%d}`, tt.wantCalls), string(body))
+			require.Len(t, bodies, tt.wantCalls)
+			for i := range bodies {
+				require.Equal(t, `{"properties":{}}`, bodies[i])
+				require.NotEmpty(t, owners[i])
+			}
+		})
+	}
 }

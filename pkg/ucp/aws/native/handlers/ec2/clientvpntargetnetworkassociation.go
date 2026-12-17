@@ -65,6 +65,8 @@ func (h *ClientVpnTargetNetworkAssociation) TypeName() string {
 // Options returns how UCP uses the handler. Associating and disassociating a subnet can take several minutes.
 func (h *ClientVpnTargetNetworkAssociation) Options() native.Options {
 	return native.Options{
+		// Cloud Control serves it in every region checked, and does what this handler does.
+		Routing: native.SwitchToCloudControl,
 		// AWS lists associations only per endpoint, which UCP's list can't name.
 		List:          native.ListParent,
 		Recovery:      native.RecoverByResend,
