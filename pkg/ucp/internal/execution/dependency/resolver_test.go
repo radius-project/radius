@@ -707,7 +707,9 @@ func TestModelFieldsReviewed(t *testing.T) {
 		{corev20250801.TerraformrcConfig{}, []string{"Credentials", "ProviderInstallation"}},
 		{corev20250801.TerraformCredentialConfig{}, []string{"Secret"}},
 		{corev20250801.RecipePackProperties{}, []string{"ProvisioningState", "Recipes", "ReferencedBy"}},
-		{corev20250801.RecipeDefinition{}, []string{"Kind", "Outputs", "Parameters", "PlainHTTP", "Source"}},
+		// Delegation names resource types and selectors, never resource instances.
+		{corev20250801.RecipeDefinition{}, []string{"AcceptsDelegationFrom", "DelegateWhen", "DelegatesTo", "Kind", "Outputs", "Parameters", "PlainHTTP", "Source"}},
+		{corev20250801.DelegationCondition{}, []string{"DelegatesTo", "Equals", "Property"}},
 	}
 	for _, tt := range tests {
 		typ := reflect.TypeOf(tt.model)

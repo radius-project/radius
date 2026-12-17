@@ -76,6 +76,8 @@ type ProxyController struct {
 	// binder binds a delegated operation to the proxied request. It is nil when component
 	// authorization is off.
 	binder RequestBinder
+
+	planDeployment func(*http.Request, string) armrpc_rest.Response
 }
 
 // RequestBinder binds a delegated operation to a proxied request. It returns the request to
@@ -91,6 +93,13 @@ type ProxyOption func(*ProxyController)
 func WithRequestBinder(binder RequestBinder) ProxyOption {
 	return func(p *ProxyController) {
 		p.binder = binder
+	}
+}
+
+// WithDeploymentPlanner enables server planning only on the non-record path.
+func WithDeploymentPlanner(plan func(*http.Request, string) armrpc_rest.Response) ProxyOption {
+	return func(p *ProxyController) {
+		p.planDeployment = plan
 	}
 }
 
@@ -171,6 +180,12 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 		escapedPath := middleware.GetRelativePath(p.Options().PathBase, requestCtx.OriginalURL.EscapedPath())
 		proxyReq, response = p.binder.BindProxyRequest(proxyReq, escapedPath)
 		if response != nil {
+			return response, nil
+		}
+	}
+
+	if p.planDeployment != nil && req.Method == http.MethodPut && strings.EqualFold(id.Type(), "Microsoft.Resources/deployments") {
+		if response := p.planDeployment(proxyReq, downstreamURL.String()); response != nil {
 			return response, nil
 		}
 	}

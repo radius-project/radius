@@ -86,10 +86,6 @@ func buildControllerHost(config *Config, db database.Client, loadConfig func() (
 // still publishes the mapping and revokes stale work. The slot key is only
 // the mounted Secret; there is no default key.
 func controllerWork(config *Config, db database.Client, catalog *authorization.Catalog, azure execution.AzureMetadata) (execution.WorkResolver, []byte, execution.EnvironmentScopes) {
-	var work execution.WorkResolver
-	if resolver, err := newPreflightResolver(config, catalog); err == nil && resolver != nil {
-		work = resolver.WithAzureMetadata(azure)
-	}
 	key, err := LoadExecutionSlotKey(config.ExecutionSlotKeyFile)
 	if err != nil {
 		key = nil
@@ -101,6 +97,13 @@ func controllerWork(config *Config, db database.Client, catalog *authorization.C
 				environments = scopes
 			}
 		}
+	}
+	var work execution.WorkResolver
+	if resolver, err := newPreflightResolver(config, catalog); err == nil && resolver != nil {
+		if registry, ok := environments.(*environmentScopes); ok {
+			resolver.WithDelegationRegistry(registry)
+		}
+		work = resolver.WithAzureMetadata(azure)
 	}
 	return work, key, environments
 }

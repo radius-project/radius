@@ -91,12 +91,14 @@ func (a ApplicationGraphResource) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
 	populate(objectMap, "connections", a.Connections)
 	populate(objectMap, "diffHash", a.DiffHash)
+	populate(objectMap, "failureReason", a.FailureReason)
 	populate(objectMap, "id", a.ID)
 	populate(objectMap, "iconHash", a.IconHash)
 	populate(objectMap, "name", a.Name)
 	populate(objectMap, "outputResources", a.OutputResources)
 	populate(objectMap, "properties", a.Properties)
 	populate(objectMap, "provisioningState", a.ProvisioningState)
+	populate(objectMap, "recipe", a.Recipe)
 	populate(objectMap, "type", a.Type)
 	return json.Marshal(objectMap)
 }
@@ -116,6 +118,9 @@ func (a *ApplicationGraphResource) UnmarshalJSON(data []byte) error {
 		case "diffHash":
 			err = unpopulate(val, "DiffHash", &a.DiffHash)
 			delete(rawMsg, key)
+		case "failureReason":
+			err = unpopulate(val, "FailureReason", &a.FailureReason)
+			delete(rawMsg, key)
 		case "id":
 			err = unpopulate(val, "ID", &a.ID)
 			delete(rawMsg, key)
@@ -133,6 +138,9 @@ func (a *ApplicationGraphResource) UnmarshalJSON(data []byte) error {
 			delete(rawMsg, key)
 		case "provisioningState":
 			err = unpopulate(val, "ProvisioningState", &a.ProvisioningState)
+			delete(rawMsg, key)
+		case "recipe":
+			err = unpopulate(val, "Recipe", &a.Recipe)
 			delete(rawMsg, key)
 		case "type":
 			err = unpopulate(val, "Type", &a.Type)

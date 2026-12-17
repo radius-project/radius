@@ -316,7 +316,7 @@ func (r *Runtime) recipeRequest(req *http.Request, parent *model.Record, op *mod
 	}
 	// The provider holds an operation UCP approved; the environment's
 	// credential limits the pairs the expansion reads.
-	plan, err := r.options.Work.Expand(withAzureLookupGate(ctx, func(context.Context) error { return nil }), preflight)
+	plan, err := r.options.Work.Expand(withLookupGate(ctx, func(context.Context) error { return nil }), preflight)
 	if err != nil {
 		return model.Approval{}, time.Time{}, "", expandError(req, err)
 	}

@@ -173,6 +173,63 @@ func Test_computeGraph_MergesDependsOnEdges(t *testing.T) {
 	})
 }
 
+func TestGraphDelegationUsesOnlyVisibleSameScopeOwners(t *testing.T) {
+	t.Parallel()
+	const root = "/planes/radius/local/resourceGroups/demo/providers/"
+	const target = root + "Test.Storage/buckets/images"
+	const member = root + "Test.Storage/subscriptions/thumbnail"
+	const app = root + "Radius.Core/applications/app"
+	const env = root + "Radius.Core/environments/demo"
+	owner := generated.GenericResource{ID: new(target), Properties: map[string]any{
+		"application": app, "environment": env, "provisioningState": "Succeeded",
+		"status": map[string]any{
+			"recipe":         map[string]any{"templateKind": "bicep", "templatePath": "ghcr.io/example/bucket:v1", "parameters": "sensitive-input"},
+			"computedValues": map[string]any{"private": "secret-output"},
+		},
+	}}
+	status := map[string]any{"delegationTarget": strings.ToLower(target)}
+	child := generated.GenericResource{ID: new(member), Properties: map[string]any{
+		"application": app, "environment": env, "provisioningState": "Succeeded", "status": status,
+	}}
+	graph := computeGraph([]generated.GenericResource{owner, child}, nil, "", map[string][]*corerpv20250801preview.ApplicationGraphConnection{
+		member: {{ID: new(target), Kind: new(corerpv20250801preview.ConnectionKindDependency), Direction: new(corerpv20250801preview.DirectionOutbound)}},
+	})
+	require.Len(t, graph.Resources, 2)
+	for _, r := range graph.Resources {
+		require.Len(t, r.Connections, 1)
+		require.Equal(t, corerpv20250801preview.ConnectionKindDelegation, *r.Connections[0].Kind)
+		require.NotNil(t, r.Recipe)
+		require.Equal(t, "ghcr.io/example/bucket:v1", *r.Recipe.TemplatePath)
+		if *r.ID == member {
+			require.Equal(t, target, *r.Connections[0].ID)
+			require.Equal(t, corerpv20250801preview.DirectionOutbound, *r.Connections[0].Direction)
+		} else {
+			require.Equal(t, corerpv20250801preview.DirectionInbound, *r.Connections[0].Direction)
+		}
+	}
+	raw, err := json.Marshal(graph)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "sensitive-input")
+	require.NotContains(t, string(raw), "secret-output")
+	require.Contains(t, string(raw), `"kind":"Delegation"`)
+
+	child.Properties["provisioningState"] = "Failed"
+	status["delegationFailure"] = "ResultPublicationFailed"
+	hidden := computeGraph([]generated.GenericResource{child}, []generated.GenericResource{owner}, "", nil)
+	require.Len(t, hidden.Resources, 1)
+	require.Empty(t, hidden.Resources[0].Connections)
+	require.Equal(t, "ResultPublicationFailed", *hidden.Resources[0].FailureReason)
+	require.Nil(t, hidden.Resources[0].Recipe)
+	status["delegationFailure"] = "untrusted provider transcript"
+	owner.Properties["application"] = app + "-other"
+	owner.Properties["status"] = map[string]any{"recipe": map[string]any{"templateKind": "terraform", "templatePath": "https://user:private@example.invalid/x?token=value"}}
+	for _, r := range computeGraph([]generated.GenericResource{owner, child}, nil, "", nil).Resources {
+		require.Nil(t, r.FailureReason)
+		require.Nil(t, r.Recipe)
+		require.Empty(t, r.Connections)
+	}
+}
+
 func Test_computeGraph_OmitsContainerEnvironment(t *testing.T) {
 	t.Parallel()
 

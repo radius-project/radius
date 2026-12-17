@@ -14,17 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package deployment
+package delegation
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/schema"
 )
 
@@ -49,13 +48,16 @@ func cloneDelegationObject(value map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	var copy map[string]any
-	err = json.Unmarshal(encoded, &copy)
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	err = decoder.Decode(&copy)
 	return copy, err
 }
 
 // planDelegationModules separates desired-input evaluation from the original module's GETs and outputs.
-// Only modules containing cross-boundary delegates are split; their parameter and variable scopes stay inner.
-func planDelegationModules(template map[string]any, scope, path string, definitions map[string]*recipes.EnvironmentDefinition, schemas map[string]map[string]any) (map[string][]delegationModuleInput, bool, error) {
+// Only split cross-boundary inputs. The engine submits each module to UCP as a
+// separate PUT, so lowering a self-contained child here would plan it twice.
+func (p *Plan) planDelegationModules(template map[string]any, scope string) (map[string][]delegationModuleInput, bool, error) {
 	inputs := map[string][]delegationModuleInput{}
 	declarations, _ := template["resources"].(map[string]any)
 	symbols := make([]string, 0, len(declarations))
@@ -74,20 +76,20 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 		moduleProperties, _ := module["properties"].(map[string]any)
 		arguments, _ := moduleProperties["parameters"].(map[string]any)
 		groups := map[string][]string{}
-		childDefinitions := definitions
 		childSymbols := make([]string, 0, len(childResources))
 		for source := range childResources {
 			childSymbols = append(childSymbols, source)
 		}
 		slices.Sort(childSymbols)
 		for _, source := range childSymbols {
-			definition := definitions[path+moduleSymbol+"/"+source]
+			key := moduleSymbol + "/" + source
+			definition := p.definitions[key]
 			declaration, _ := childResources[source].(map[string]any)
 			if definition == nil || definition.Driver != "delegated" || declaration["existing"] == true {
 				continue
 			}
 			body, _ := declaration["properties"].(map[string]any)
-			values := annotatedValues(body["properties"], schemas[path+moduleSymbol+"/"+source], definition.DelegatesTo)
+			values := annotatedValues(body["properties"], p.schemas[key], definition.DelegatesTo)
 			target := ""
 			for _, value := range values {
 				resolved := delegationModuleIdentity(value, child, arguments, childResources, declarations, scope, definition.DelegatesTo)
@@ -100,6 +102,15 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 				target = resolved
 			}
 			if target == "" {
+				// Defer only a child with its own target declaration. An
+				// unresolved parent input must not become a standalone write.
+				if !slices.ContainsFunc(childSymbols, func(symbol string) bool {
+					local, _ := childResources[symbol].(map[string]any)
+					typ, _, _ := strings.Cut(fmt.Sprint(local["type"]), "@")
+					return strings.EqualFold(typ, definition.DelegatesTo)
+				}) {
+					return nil, false, fmt.Errorf("cannot identify the declared delegation target for %q", key)
+				}
 				continue
 			}
 			if definition.DelegateWhen != nil {
@@ -113,11 +124,9 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 			}
 			targetDeclaration, _ := declarations[target].(map[string]any)
 			if targetDeclaration["existing"] == true {
-				childDefinitions = maps.Clone(childDefinitions)
-				delete(childDefinitions, path+moduleSymbol+"/"+source)
 				continue
 			}
-			if paths := schema.ExtractSensitiveFieldPaths(schemas[path+moduleSymbol+"/"+source], ""); len(paths) > 0 {
+			if paths := schema.ExtractSensitiveFieldPaths(p.schemas[key], ""); len(paths) > 0 {
 				properties, ok := body["properties"].(map[string]any)
 				if !ok {
 					return nil, false, fmt.Errorf("cross-module delegate %q cannot transport expression-valued sensitive inputs", source)
@@ -135,7 +144,7 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 				return nil, false, fmt.Errorf("cross-module delegate %q cannot transport secure parameter values through deployment outputs", source)
 			}
 			sourceType, _, _ := strings.Cut(fmt.Sprint(declaration["type"]), "@")
-			targetDefinition := definitions[path+target]
+			targetDefinition := p.definitions[target]
 			if targetDefinition == nil || !slices.ContainsFunc(targetDefinition.AcceptsDelegationFrom, func(accepted string) bool {
 				return strings.EqualFold(accepted, sourceType)
 			}) {
@@ -278,7 +287,7 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 						return nil, false, fmt.Errorf("module %q desired inputs depend on computed target output %q", moduleSymbol, prerequisite)
 					}
 				}
-				definition := definitions[path+moduleSymbol+"/"+prerequisite]
+				definition := p.definitions[moduleSymbol+"/"+prerequisite]
 				if definition != nil && (definition.Driver == "delegated" || len(definition.AcceptsDelegationFrom) > 0) {
 					return nil, false, fmt.Errorf("module %q delegation input prerequisite %q requires its own delegation group", moduleSymbol, prerequisite)
 				}
@@ -296,11 +305,6 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 			declarations[inputSymbol] = inputModule
 			changed = true
 		}
-		childChanged, err := planDelegationScope(child, scope, path+moduleSymbol+"/", childDefinitions, schemas)
-		if err != nil {
-			return nil, false, err
-		}
-		changed = changed || childChanged
 	}
 	return inputs, changed, nil
 }

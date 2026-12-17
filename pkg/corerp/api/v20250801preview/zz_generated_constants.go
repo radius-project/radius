@@ -43,13 +43,15 @@ func PossibleBicepAuthenticationMethodValues() []BicepAuthenticationMethod {
 	}
 }
 
-// ConnectionKind - The origin of a connection: 'Connection' for author-declared entries in properties.connections, 'Dependency'
-// for implicit entries derived from Bicep's dependsOn list.
+// ConnectionKind - The origin of a relationship in the application graph.
 type ConnectionKind string
 
 const (
 	// ConnectionKindConnection - The edge was declared by the author in properties.connections.
 	ConnectionKindConnection ConnectionKind = "Connection"
+	// ConnectionKindDelegation - The outbound resource is provisioned by the destination's recipe. Only the destination owns
+	// platform resources.
+	ConnectionKindDelegation ConnectionKind = "Delegation"
 	// ConnectionKindDependency - The edge was inferred from a Bicep dependsOn entry (implicit dependency). Not emitted by the
 	// runtime graph in Phase 1 — runtime dependency extraction is Phase 2.
 	ConnectionKindDependency ConnectionKind = "Dependency"
@@ -59,6 +61,7 @@ const (
 func PossibleConnectionKindValues() []ConnectionKind {
 	return []ConnectionKind{
 		ConnectionKindConnection,
+		ConnectionKindDelegation,
 		ConnectionKindDependency,
 	}
 }

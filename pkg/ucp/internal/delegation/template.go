@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package deployment
+package delegation
 
 import (
 	"encoding/json"
@@ -24,27 +24,22 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 var symbolicIDReference = regexp.MustCompile(`^\[reference\('([^']+)'\)\.id\]$`)
 
-// PlanDelegatedResources places evaluated delegate inputs on their target's existing native PUT.
+// Template places evaluated delegate inputs on their target's existing native PUT.
 // The engine still evaluates expressions and publishes ordinary logical resource references.
 // Definitions and schemas use symbolic paths such as "child/route" for embedded module resources.
 // Copy loops are engine-evaluated; indexed cross-module targets and unresolved identities are rejected.
-func PlanDelegatedResources(template map[string]any, scope string, definitions map[string]*recipes.EnvironmentDefinition, schemas map[string]map[string]any) (map[string]any, error) {
-	encoded, err := json.Marshal(template)
+func (p *Plan) Template(template map[string]any, scope string) (map[string]any, error) {
+	planned, err := cloneDelegationObject(template)
 	if err != nil {
 		return nil, err
 	}
-	var planned map[string]any
-	if err := json.Unmarshal(encoded, &planned); err != nil {
-		return nil, err
-	}
-	changed, err := planDelegationScope(planned, scope, "", definitions, schemas)
+	changed, err := p.planDelegationScope(planned, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -54,15 +49,10 @@ func PlanDelegatedResources(template map[string]any, scope string, definitions m
 	return planned, nil
 }
 
-func planDelegationScope(planned map[string]any, scope, path string, allDefinitions map[string]*recipes.EnvironmentDefinition, allSchemas map[string]map[string]any) (bool, error) {
-	definitions := map[string]*recipes.EnvironmentDefinition{}
-	schemas := map[string]map[string]any{}
+func (p *Plan) planDelegationScope(planned map[string]any, scope string) (bool, error) {
+	definitions, schemas := p.definitions, p.schemas
 	declarations, _ := planned["resources"].(map[string]any)
-	for symbol := range declarations {
-		definitions[symbol] = allDefinitions[path+symbol]
-		schemas[symbol] = allSchemas[path+symbol]
-	}
-	moduleInputs, changed, err := planDelegationModules(planned, scope, path, allDefinitions, allSchemas)
+	moduleInputs, changed, err := p.planDelegationModules(planned, scope)
 	if err != nil {
 		return false, err
 	}
@@ -147,6 +137,11 @@ func planDelegationScope(planned map[string]any, scope, path string, allDefiniti
 			return false, fmt.Errorf("delegation requires a typed target reference for %q", symbol)
 		}
 		targetDeclaration, _ := declarations[target].(map[string]any)
+		if expected, ok := p.owners[symbol]; ok {
+			if (expected == "" && targetDeclaration["existing"] != true) || (expected != "" && expected != target) {
+				return false, fmt.Errorf("declared delegation target for %q differs from the preflight owner", symbol)
+			}
+		}
 		if definition.DelegateWhen != nil && (targetDeclaration["copy"] != nil || declaration["copy"] != nil) {
 			return false, fmt.Errorf("conditional delegate %q requires a single named source and target", symbol)
 		}
@@ -315,6 +310,8 @@ func armObjectValue(value any) (string, error) {
 		return fmt.Sprintf("bool('%t')", value), nil
 	case float64:
 		return strconv.FormatFloat(value, 'f', -1, 64), nil
+	case json.Number:
+		return value.String(), nil
 	case []any:
 		items := make([]string, 0, len(value))
 		for _, item := range value {

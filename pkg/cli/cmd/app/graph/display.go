@@ -18,6 +18,7 @@ package graph
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -53,6 +54,21 @@ func display(applicationResources []*corerpv20250801.ApplicationGraphResource, a
 
 	for _, resource := range applicationResources {
 		out.WriteString(fmt.Sprintf("Name: %s (%s)\n", *resource.Name, *resource.Type))
+		if resource.FailureReason != nil {
+			fmt.Fprintf(out, "Provisioning failed: %s\n", *resource.FailureReason)
+		}
+		if recipe := resource.Recipe; recipe != nil && recipe.TemplateKind != nil && recipe.TemplatePath != nil {
+			fmt.Fprintf(out, "Recipe: %s %s", *recipe.TemplateKind, *recipe.TemplatePath)
+			if recipe.TemplateVersion != nil {
+				fmt.Fprintf(out, " (%s)", *recipe.TemplateVersion)
+			}
+			out.WriteByte('\n')
+		}
+		if resource.ProvisioningState != nil && *resource.ProvisioningState == "Succeeded" {
+			if endpoint := listenerAddress(resource.Properties); endpoint != "" {
+				fmt.Fprintf(out, "Listener: %s\n", endpoint)
+			}
+		}
 
 		if len(resource.Connections) == 0 {
 			out.WriteString("Connections: (none)\n")
@@ -67,7 +83,13 @@ func display(applicationResources []*corerpv20250801.ApplicationGraphResource, a
 				connectionName := connectionID.Name()
 				connectionType := connectionID.Type()
 
-				if *connection.Direction == corerpv20250801.DirectionOutbound {
+				if connection.Kind != nil && *connection.Kind == corerpv20250801.ConnectionKindDelegation {
+					if *connection.Direction == corerpv20250801.DirectionOutbound {
+						fmt.Fprintf(out, "  %s is provisioned by %s (%s)\n", *resource.Name, connectionName, connectionType)
+					} else {
+						fmt.Fprintf(out, "  %s provisions %s (%s)\n", *resource.Name, connectionName, connectionType)
+					}
+				} else if *connection.Direction == corerpv20250801.DirectionOutbound {
 					out.WriteString(fmt.Sprintf("  %s -> %s (%s)\n", *resource.Name, connectionName, connectionType))
 				} else {
 					out.WriteString(fmt.Sprintf("  %s (%s) -> %s\n", connectionName, connectionType, *resource.Name))
@@ -93,6 +115,24 @@ func display(applicationResources []*corerpv20250801.ApplicationGraphResource, a
 	}
 
 	return out.String()
+}
+
+var listenerHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
+
+func listenerAddress(properties map[string]any) string {
+	listener, _ := properties["listener"].(map[string]any)
+	host, _ := listener["hostname"].(string)
+	protocol, _ := listener["protocol"].(string)
+	port, _ := listener["port"].(float64)
+	if !listenerHost.MatchString(host) || port < 1 || port > 65535 || port != float64(int(port)) {
+		return ""
+	}
+	switch protocol {
+	case "HTTP", "HTTPS", "TCP", "UDP", "TLS":
+		return fmt.Sprintf("%s %s:%d", protocol, host, int(port))
+	default:
+		return ""
+	}
 }
 
 func makeHyperlink(resource *corerpv20250801.ApplicationGraphOutputResource) string {

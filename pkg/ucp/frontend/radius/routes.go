@@ -27,6 +27,8 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
+	"github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -35,6 +37,7 @@ import (
 	radius_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/radius"
 	resourcegroups_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/resourcegroups"
 	resourceproviders_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/resourceproviders"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/validator"
 )
 
@@ -71,6 +74,18 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 	databaseClient, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if mode := m.options.Config.Authorization.EffectiveMode(); m.defaultDownstream != "" && (mode == authz.ModeOff || mode == authz.ModeDryRun) {
+		registry, err := ucp.NewDelegationRegistry(databaseClient, transport, m.defaultDownstream)
+		if err != nil {
+			return nil, err
+		}
+		proxyOptions = append(proxyOptions, radius_ctrl.WithDeploymentPlanner(func(req *http.Request, endpoint string) rest.Response {
+			if err := execution.PrepareUnboundDeployment(req, endpoint, transport, registry, m.options.UserAuthorization != nil); err != nil {
+				return execution.ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
+			}
+			return nil
+		}))
 	}
 
 	ctrlOptions := controller.Options{

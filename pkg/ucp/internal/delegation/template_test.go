@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package deployment
+package delegation
 
 import (
 	"encoding/json"
@@ -23,10 +23,37 @@ import (
 	"strings"
 	"testing"
 
+	corerp "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/stretchr/testify/require"
 )
+
+func PlanDelegatedResources(template map[string]any, scope string, definitions map[string]*recipes.EnvironmentDefinition, schemas map[string]map[string]any) (map[string]any, error) {
+	return (&Plan{definitions: definitions, schemas: schemas}).Template(template, scope)
+}
+
+// The standalone evaluator has no UCP proxy. Simulate the second planning
+// boundary when the engine submits an inner-scope child deployment.
+func planChildCallback(t *testing.T, parent map[string]any, definitions map[string]*recipes.EnvironmentDefinition, schemas map[string]map[string]any) map[string]any {
+	t.Helper()
+	copy, err := cloneDelegationObject(parent)
+	require.NoError(t, err)
+	module := copy["resources"].(map[string]any)["child"].(map[string]any)
+	child := delegationModuleTemplate(module)
+	original, err := json.Marshal(child)
+	require.NoError(t, err)
+	require.NotContains(t, string(original), "__radiusDelegatingResources")
+	local := Plan{definitions: map[string]*recipes.EnvironmentDefinition{}, schemas: map[string]map[string]any{}}
+	for symbol := range child["resources"].(map[string]any) {
+		local.definitions[symbol] = definitions["child/"+symbol]
+		local.schemas[symbol] = schemas["child/"+symbol]
+	}
+	planned, err := local.Template(child, "/planes/radius/local/resourceGroups/fixture")
+	require.NoError(t, err)
+	module["properties"].(map[string]any)["template"] = planned
+	return copy
+}
 
 func TestPlanDelegatedResourcesPreservesLogicalOutputs(t *testing.T) {
 	t.Parallel()
@@ -77,7 +104,7 @@ func TestPlanDelegatedResourcesPreservesLogicalOutputs(t *testing.T) {
 func delegationModuleFixture(t *testing.T) (map[string]any, map[string]*recipes.EnvironmentDefinition, map[string]map[string]any) {
 	t.Helper()
 	var template map[string]any
-	require.NoError(t, json.Unmarshal([]byte(`{
+	decoder := json.NewDecoder(strings.NewReader(`{
 			"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 			"languageVersion":"2.0","contentVersion":"1.0.0.0",
 			"imports":{"radius":{"provider":"Radius","version":"1.0"}},
@@ -112,7 +139,9 @@ func delegationModuleFixture(t *testing.T) (map[string]any, map[string]*recipes.
 					"properties":{"name":"consumer","properties":{"endpoint":"[reference('child').outputs.endpoint.value]"}}}
 			},
 			"outputs":{"endpoint":{"type":"string","value":"[reference('child').outputs.endpoint.value]"}}
-		}`), &template))
+		}`))
+	decoder.UseNumber()
+	require.NoError(t, decoder.Decode(&template))
 	definitions := map[string]*recipes.EnvironmentDefinition{
 		"server":      {Driver: "bicep", AcceptsDelegationFrom: []string{"Example.Compute/routes"}},
 		"peer":        {Driver: "bicep", AcceptsDelegationFrom: []string{"Example.Compute/routes"}},
@@ -231,6 +260,8 @@ func TestPlanDelegatedResourcesModules(t *testing.T) {
 				require.NotContains(t, plannedResources["peer"].(map[string]any)["dependsOn"], "__radiusInputs_child")
 			} else {
 				require.NotContains(t, plannedResources, "__radiusInputs_child")
+				require.Equal(t, child, plannedChild)
+				planned = planChildCallback(t, planned, definitions, schemas)
 			}
 			writeDelegationEvaluatorFixture(t, scenario, planned)
 		})
@@ -262,6 +293,16 @@ func TestPlanDelegatedResourcesModuleRejectsComputedTargetPrerequisite(t *testin
 		"[parameters('computed')]"
 	_, err := PlanDelegatedResources(template, "/planes/radius/local/resourceGroups/fixture", definitions, schemas)
 	require.ErrorContains(t, err, "computed target output")
+}
+
+func TestConditionalDelegateCannotCrossModules(t *testing.T) {
+	t.Parallel()
+	template, definitions, schemas := delegationModuleFixture(t)
+	definitions["child/route"].DelegateWhen = &corerp.DelegationCondition{
+		Property: "kind", Equals: "TCP", DelegatesTo: "Example.Compute/targets",
+	}
+	_, err := PlanDelegatedResources(template, "/planes/radius/local/resourceGroups/fixture", definitions, schemas)
+	require.ErrorContains(t, err, "same module")
 }
 
 func TestPlanDelegatedResourcesPreservesOrdinaryModules(t *testing.T) {
@@ -423,7 +464,9 @@ func TestPlanDelegatedResourcesIndexedTargetLoops(t *testing.T) {
 			require.Equal(t, template["outputs"], planned["outputs"])
 			plannedResources := planned["resources"].(map[string]any)
 			if scenario == "indexed-targets-child" {
-				plannedResources = delegationModuleTemplate(plannedResources["child"].(map[string]any))["resources"].(map[string]any)
+				planned = planChildCallback(t, planned, definitions, schemas)
+				child := planned["resources"].(map[string]any)["child"].(map[string]any)
+				plannedResources = delegationModuleTemplate(child)["resources"].(map[string]any)
 			}
 			plannedServer := plannedResources["server"].(map[string]any)
 			require.Equal(t, server["copy"], plannedServer["copy"])

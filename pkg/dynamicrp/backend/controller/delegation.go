@@ -43,6 +43,7 @@ import (
 	recipesutil "github.com/radius-project/radius/pkg/recipes/util"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/schema"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -305,7 +306,7 @@ func (r *delegationRuntime) persistSuppliedMembers(ctx context.Context, target *
 }
 
 func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, source *datamodel.DynamicResource, exclude string) (result ctrl.Result, err error) {
-	if err := recipes.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
+	if err := dataaccess.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
 		return ctrl.Result{}, err
 	}
 	object, target, err := r.target(ctx, request, source)
@@ -323,7 +324,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		_, current, cleanupErr := readDynamicResource(ctx, r.opts.DatabaseClient, target.ID)
 		if cleanupErr == nil && current.DelegationOperationID == operationID &&
 			(!current.DelegationExecutionStarted || claimedExecution) {
-			cleanupErr = r.recordFailure(ctx, target.ID, members, nil, false, operationID)
+			cleanupErr = r.recordFailure(ctx, target.ID, members, nil, false, operationID, "DelegationPreparationFailed")
 		}
 		if cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("failed to release delegation preparation claim: %w", cleanupErr))
@@ -450,7 +451,16 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 	if runErr != nil || result.ProvisioningState() != v1.ProvisioningStateSucceeded {
 		// A pending inventory is not a completed execution. Observe it by its original ID on retry.
 		hold := wrapper.completed || (wrapper.executed && !wrapper.preNativeFailure && (wrapper.output == nil || wrapper.output.PendingDeploymentID != ""))
-		if err := r.recordFailure(ctx, target.ID, members, wrapper.output, hold, request.OperationID.String()); err != nil {
+		reason := "TargetRecipeFailed"
+		switch {
+		case wrapper.completed:
+			reason = "ResultPublicationFailed"
+		case hold:
+			reason = "NativeCompletionUnknown"
+		case wrapper.preNativeFailure:
+			reason = "RecipeSetupFailed"
+		}
+		if err := r.recordFailure(ctx, target.ID, members, wrapper.output, hold, request.OperationID.String(), reason); err != nil {
 			return ctrl.Result{}, err
 		}
 		if runErr != nil {
@@ -459,14 +469,14 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		return result, runErr
 	}
 	if !wrapper.executed || wrapper.output == nil {
-		if err := r.recordFailure(ctx, target.ID, members, nil, false, operationID); err != nil {
+		if err := r.recordFailure(ctx, target.ID, members, nil, false, operationID, "MissingRecipeResult"); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, fmt.Errorf("the accepting target did not execute a recipe with complete member inputs")
 	}
 	executionTargetID := target.ID
 	publicationFailure := func(cause error) (ctrl.Result, error) {
-		if err := r.recordFailure(ctx, executionTargetID, members, wrapper.output, true, request.OperationID.String()); err != nil {
+		if err := r.recordFailure(ctx, executionTargetID, members, wrapper.output, true, request.OperationID.String(), "ResultPublicationFailed"); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalidRequestContent, Message: cause.Error()}), nil
@@ -514,6 +524,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		logical = append(logical, map[string]any{"id": member.resource.ID, "type": member.resource.Type, "apiVersion": member.resource.UpdatedAPIVersion})
 	}
 	target.Status()["delegatedResources"] = logical
+	delete(target.Status(), "delegationFailure")
 	if len(members) > 0 {
 		target.Status()["delegationRevision"] = operationID
 	} else {
@@ -663,7 +674,7 @@ func validateProjection(ctx context.Context, member delegationMember, values map
 	return nil
 }
 
-func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, members []delegationMember, output *recipes.RecipeOutput, holdOperation bool, operationID string) error {
+func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, members []delegationMember, output *recipes.RecipeOutput, holdOperation bool, operationID, reason string) error {
 	object, target, err := readDynamicResource(ctx, r.opts.DatabaseClient, targetID)
 	if err != nil {
 		return err
@@ -690,6 +701,7 @@ func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, 
 		}
 	}
 	target.SetProvisioningState(v1.ProvisioningStateFailed)
+	target.Status()["delegationFailure"] = reason
 	target.DelegationFailedOperationID = operationID
 	delete(target.Status(), "delegatedResources")
 	delete(target.Status(), "delegationRevision")
@@ -713,7 +725,7 @@ func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, 
 		// Keep failed delegates discoverable by application and environment deletion without retaining a stale listener.
 		current.Properties = map[string]any{
 			"application": target.ResourceMetadata().ApplicationID(), "environment": target.ResourceMetadata().EnvironmentID(),
-			"status": map[string]any{"delegationTarget": target.ID},
+			"status": map[string]any{"delegationTarget": target.ID, "delegationFailure": reason},
 		}
 		object.Data = current
 		if err := r.opts.DatabaseClient.Save(ctx, object, database.WithETag(object.ETag)); err != nil {
@@ -767,7 +779,7 @@ func (r *delegationRuntime) removeSource(ctx context.Context, source, target *da
 }
 
 func (r *delegationRuntime) delete(ctx context.Context, request *ctrl.Request, source *datamodel.DynamicResource) (ctrl.Result, error) {
-	if err := recipes.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
+	if err := dataaccess.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
 		return ctrl.Result{}, err
 	}
 	if source.DelegationRequestID != "" && source.DelegationRequestID != request.OperationID.String() {

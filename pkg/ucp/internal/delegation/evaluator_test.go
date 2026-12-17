@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package deployment
+package delegation
 
 // delegationEvaluatorFixture is exported with RADIUS_DELEGATION_FIXTURES for opt-in, unchanged-engine checks.
 // Its mock backend proves expression evaluation and PUT grouping, not runtime recovery or inventory.

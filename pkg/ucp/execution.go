@@ -134,6 +134,9 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	options.Policy = userPolicy(policy)
 	// Like the router, an unusable engine configuration leaves the work adapter missing.
 	if work, err := newPreflightResolver(config, catalog); err == nil && work != nil {
+		if registry, ok := options.Environments.(*environmentScopes); ok {
+			work.WithDelegationRegistry(registry)
+		}
 		options.Work = work.WithAzureMetadata(azure)
 	}
 	subjects, err := executionSubjects(config, options.Controller != nil)

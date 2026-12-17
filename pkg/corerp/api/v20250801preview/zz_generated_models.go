@@ -14,9 +14,7 @@ type ApplicationGraphConnection struct {
 	// REQUIRED; The resource ID
 	ID *string
 
-	// REQUIRED; Discriminator identifying the origin of this edge. 'Connection' edges are author-declared entries under properties.connections.
-	// 'Dependency' edges are implicit dependencies derived from Bicep's dependsOn list (static graph only in Phase 1). Every
-	// emitted edge carries a kind.
+	// REQUIRED; The origin of this edge. Only the server can report a Delegation edge from a saved provisioning relationship.
 	Kind *ConnectionKind
 }
 
@@ -60,6 +58,9 @@ type ApplicationGraphResource struct {
 	// resources as added, removed, modified, or unchanged across graphs. Format: 'sha256:{hex}'.
 	DiffHash *string
 
+	// A stable reason code for a failed delegation operation, not a provider error message.
+	FailureReason *string
+
 	// SHA-256 hex of the resource type's icon SVG, matching `iconHash` on the resource-type registry. Null when the type has
 	// no icon registered. The bytes themselves are delivered inline via `ApplicationGraphResponse.icons` when the request specifies
 	// `includeIcons: true`; otherwise clients fetch bytes by hash from the resource-type icon endpoint.
@@ -73,6 +74,10 @@ type ApplicationGraphResource struct {
 	// redundant `status.outputResources` list is surfaced via the dedicated `outputResources` field instead. Use `diffHash` rather
 	// than a byte-wise compare of this map to detect change.
 	Properties map[string]any
+
+	// Recipe used for the last successful provisioning, inherited from the owner for a delegated resource. Does not include parameters
+	// or credentials.
+	Recipe *RecipeStatus
 }
 
 // ApplicationGraphResponse - Describes the application architecture and its dependencies.

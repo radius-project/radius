@@ -212,14 +212,20 @@ func ValidateDelegationBinding(source, target ResourceMetadata, targetRecipe *En
 	if previousTargetID != "" && !strings.EqualFold(previousTargetID, target.ResourceID) {
 		return fmt.Errorf("delete the delegating resource before recreating it against a different target")
 	}
-	if targetRecipe == nil || targetRecipe.DelegatesTo != "" ||
+	return ValidateDelegationConsent(sourceID.Type(), targetRecipe)
+}
+
+// ValidateDelegationConsent checks the target registration, not the scope or
+// lifetime of a specific instance. Dynamic RP verifies those before binding.
+func ValidateDelegationConsent(sourceType string, targetRecipe *EnvironmentDefinition) error {
+	if targetRecipe == nil || targetRecipe.DelegatesTo != "" || targetRecipe.DelegateWhen != nil ||
 		(targetRecipe.Driver != TemplateKindBicep && targetRecipe.Driver != TemplateKindTerraform) {
 		return fmt.Errorf("the delegation target must run a provisioning recipe")
 	}
 	for _, accepted := range targetRecipe.AcceptsDelegationFrom {
-		if strings.EqualFold(accepted, sourceID.Type()) {
+		if strings.EqualFold(accepted, sourceType) {
 			return nil
 		}
 	}
-	return fmt.Errorf("the target recipe does not accept delegation from resource type %q", sourceID.Type())
+	return fmt.Errorf("the target recipe does not accept delegation from resource type %q", sourceType)
 }

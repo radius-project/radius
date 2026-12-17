@@ -1930,7 +1930,7 @@ func TestPreflightResolverAzureMetadata(t *testing.T) {
 // allowAzureLookup returns ctx with a gate that admits every Azure metadata
 // lookup, as an authorized caller's Issue sets.
 func allowAzureLookup(ctx context.Context) context.Context {
-	return withAzureLookupGate(ctx, func(context.Context) error { return nil })
+	return withLookupGate(ctx, func(context.Context) error { return nil })
 }
 
 // slotted returns a container write whose body takes /properties/url from the

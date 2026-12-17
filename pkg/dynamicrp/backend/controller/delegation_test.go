@@ -389,6 +389,7 @@ func TestDelegationPublicationRetryDoesNotReplayNativeWrite(t *testing.T) {
 	_, failed, err := readDynamicResource(t.Context(), f.store, delegationSourceID)
 	require.NoError(t, err)
 	require.NotContains(t, failed.Properties, "endpoint")
+	require.Equal(t, "ResultPublicationFailed", failed.Status()["delegationFailure"])
 	_, owner, err := readDynamicResource(t.Context(), f.store, delegationTargetID)
 	require.NoError(t, err)
 	resultID, err := delegationResultID(owner)
@@ -399,6 +400,9 @@ func TestDelegationPublicationRetryDoesNotReplayNativeWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
 	require.EqualValues(t, 1, f.engine.calls.Load())
+	_, published, err := readDynamicResource(t.Context(), f.store, delegationSourceID)
+	require.NoError(t, err)
+	require.NotContains(t, published.Status(), "delegationFailure")
 	_, err = f.store.Get(t.Context(), resultID)
 	require.ErrorIs(t, err, &database.ErrNotFound{})
 }

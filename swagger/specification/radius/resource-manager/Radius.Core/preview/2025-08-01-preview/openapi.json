@@ -1269,7 +1269,7 @@
         },
         "kind": {
           "$ref": "#/definitions/ConnectionKind",
-          "description": "Discriminator identifying the origin of this edge. 'Connection' edges are author-declared entries under properties.connections. 'Dependency' edges are implicit dependencies derived from Bicep's dependsOn list (static graph only in Phase 1). Every emitted edge carries a kind."
+          "description": "The origin of this edge. Only the server can report a Delegation edge from a saved provisioning relationship."
         }
       },
       "required": [
@@ -1342,6 +1342,14 @@
         "provisioningState": {
           "type": "string",
           "description": "provisioningState of this resource."
+        },
+        "recipe": {
+          "$ref": "#/definitions/RecipeStatus",
+          "description": "Recipe used for the last successful provisioning, inherited from the owner for a delegated resource. Does not include parameters or credentials."
+        },
+        "failureReason": {
+          "type": "string",
+          "description": "A stable reason code for a failed delegation operation, not a provider error message."
         },
         "diffHash": {
           "type": "string",
@@ -1624,10 +1632,11 @@
     },
     "ConnectionKind": {
       "type": "string",
-      "description": "The origin of a connection: 'Connection' for author-declared entries in properties.connections, 'Dependency' for implicit entries derived from Bicep's dependsOn list.",
+      "description": "The origin of a relationship in the application graph.",
       "enum": [
         "Connection",
-        "Dependency"
+        "Dependency",
+        "Delegation"
       ],
       "x-ms-enum": {
         "name": "ConnectionKind",
@@ -1642,6 +1651,11 @@
             "name": "Dependency",
             "value": "Dependency",
             "description": "The edge was inferred from a Bicep dependsOn entry (implicit dependency). Not emitted by the runtime graph in Phase 1 — runtime dependency extraction is Phase 2."
+          },
+          {
+            "name": "Delegation",
+            "value": "Delegation",
+            "description": "The outbound resource is provisioned by the destination's recipe. Only the destination owns platform resources."
           }
         ]
       }

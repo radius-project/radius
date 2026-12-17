@@ -76,7 +76,7 @@ func TestPreflightResolverAzureMetadataExtended(t *testing.T) {
 		lookup := &fakeAzureMetadata{target: target}
 		denied := deny(v1.CodeAuthorizationFailed, http.MethodPut, "/x", nil)
 		gates := 0
-		ctx := withAzureLookupGate(t.Context(), func(context.Context) error {
+		ctx := withLookupGate(t.Context(), func(context.Context) error {
 			gates++
 			return denied
 		})
@@ -123,7 +123,7 @@ func TestPreflightResolverAzureMetadataExtended(t *testing.T) {
 		server := sequence(t, need([2]string{"Sub", "RG"}, [2]string{"Sub2", "RG2"}), ok)
 		lookup := &recordingLookup{}
 		gates := 0
-		ctx := withAzureLookupGate(t.Context(), func(context.Context) error { gates++; return nil })
+		ctx := withLookupGate(t.Context(), func(context.Context) error { gates++; return nil })
 		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(ctx, pfRequest(azureBody))
 		require.NoError(t, err)
 		require.Equal(t, 1, gates, "the caller is authorized once")

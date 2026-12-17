@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	ucpmodel "github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -45,7 +46,7 @@ func checkDelegationAccess(ctx context.Context, options *controller.Options) err
 	if options == nil {
 		return fmt.Errorf("missing delegation controller options")
 	}
-	return recipes.CheckDelegationAccess(ctx, options.Authorization.Mode, options.DataAccess, v1.ARMRequestContextFromContext(ctx).ResourceID.String())
+	return dataaccess.CheckDelegationAccess(ctx, options.Authorization.Mode, options.DataAccess, v1.ARMRequestContextFromContext(ctx).ResourceID.String())
 }
 
 // publishDelegatedResource acknowledges only a completed member of the exact owner operation.
