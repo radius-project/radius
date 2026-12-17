@@ -909,5 +909,3 @@ func Test_DeploymentResourceReconciler_SyncsDisplayLabelsOnReconcileAndDelete(t 
 	require.Equal(t, "Deleting", child.Labels[DeploymentResourcePhraseLabel])
 	require.Equal(t, "Radius.Compute.containers", child.Labels[DeploymentResourceTypeLabel])
 }
-
-

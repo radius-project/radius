@@ -27,6 +27,10 @@ import (
 
 	"uuid"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -37,6 +41,8 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -109,6 +115,19 @@ func (f *startFixture) send(ctx context.Context, db database.Client, op string) 
 	return c.(*AwaitController).sendStart(ctx, records.NewStore(db), f.id, &ctrl.Request{ResourceID: startID, OperationID: f.op}, op)
 }
 
+// owns reports whether the operation f.op owns the record, as the async worker asks before it writes the record's
+// state.
+func (f *startFixture) owns() bool {
+	f.t.Helper()
+	obj, err := f.db.Get(f.t.Context(), startID)
+	require.NoError(f.t, err)
+	c, err := NewAwaitController(ctrl.Options{DatabaseClient: f.db}, f.clients(), v1.OperationPut)
+	require.NoError(f.t, err)
+	owns, err := c.(ctrl.OwnershipChecker).OwnsResource(obj, &ctrl.Request{ResourceID: startID, OperationID: f.op})
+	require.NoError(f.t, err)
+	return owns
+}
+
 func (f *startFixture) record() *datamodel.AWSResource {
 	f.t.Helper()
 	rec, _, err := f.store.Get(f.t.Context(), f.id)
@@ -162,7 +181,7 @@ func Test_SendStart_RecordErrors(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, rec)
 		require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
-		require.True(t, result.KeepResourceState)
+		require.False(t, f.owns(), "the worker leaves the newer operation's record alone")
 		require.Empty(t, f.fake.Calls())
 	})
 
@@ -455,7 +474,7 @@ func Test_Run_Replaced(t *testing.T) {
 		require.NoError(t, f.db.Delete(t.Context(), startID))
 		result := f.run(v1.OperationPut, f.db)
 		require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
-		require.True(t, result.KeepResourceState)
+		require.Nil(t, f.record())
 	})
 
 	t.Run("a delete whose record is gone is done", func(t *testing.T) {
@@ -465,44 +484,24 @@ func Test_Run_Replaced(t *testing.T) {
 		require.Nil(t, result.Error)
 	})
 
-	// The async worker marks the record Updating when it picks up the replaced operation, after the request that
-	// replaced it finished without one.
-	for name, db := range map[string]func(f *startFixture) database.Client{
-		"the record is released":           func(f *startFixture) database.Client { return f.db },
-		"releasing the record fails":       func(f *startFixture) database.Client { return newSaveFails(f.db, 1) },
-		"a request changes the record too": nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newStartFixture(t, records.OperationDelete)
-			rec, etag, err := f.store.Get(t.Context(), f.id)
-			require.NoError(t, err)
-			records.DropWaiting(rec)
-			rec.Properties.RequestToken = ""
-			rec.SetProvisioningState(v1.ProvisioningStateUpdating)
-			_, err = f.store.Save(t.Context(), rec, etag)
-			require.NoError(t, err)
+	// A request replaced the operation and failed with an unknown outcome, so the record has a pending operation and
+	// no request token. The replaced operation must leave the record as the request left it.
+	t.Run("a request that replaced it left no request token", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationDelete)
+		rec, etag, err := f.store.Get(t.Context(), f.id)
+		require.NoError(t, err)
+		records.DropWaiting(rec)
+		rec.Properties.RequestToken = ""
+		rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+		_, err = f.store.Save(t.Context(), rec, etag)
+		require.NoError(t, err)
+		before := f.record()
 
-			var store database.Client
-			if db != nil {
-				store = db(f)
-			}
-			if name == "a request changes the record too" {
-				store = racingSave{Client: f.db, before: func() {
-					rec, etag, err := f.store.Get(t.Context(), f.id)
-					require.NoError(t, err)
-					_, err = f.store.Save(t.Context(), rec, etag)
-					require.NoError(t, err)
-				}}
-			}
-			result := f.run(v1.OperationDelete, store)
-			require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
-			want := v1.ProvisioningStateCanceled
-			if name != "the record is released" {
-				want = v1.ProvisioningStateUpdating
-			}
-			require.Equal(t, want, f.record().ProvisioningState())
-		})
-	}
+		result := f.run(v1.OperationDelete, f.db)
+		require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
+		require.Equal(t, before, f.record())
+		require.False(t, f.owns())
+	})
 }
 
 // racingSave is a data store where another request saves the record just before each save, so the save loses the
@@ -674,6 +673,97 @@ func Test_Run_FailedCreateRedelivered(t *testing.T) {
 			require.Empty(t, rec.Properties.ClientToken, "nothing of the create is in AWS")
 			require.Empty(t, rec.Properties.AWSIdentifier, "no other alias is kept from the identifier")
 			require.Nil(t, rec.Properties.PendingLastApplied)
+		})
+	}
+}
+
+// Test_Run_WaitingStartThrottled checks that a create the worker sends once AWS takes it settles as the request's does
+// (awsapi.StartError): AWS throttling every attempt fails it as Throttled and keeps nothing of it, and a throttle or a
+// client fault after the SDK retried the create, whose earlier attempt may have reached AWS, keeps the create.
+func Test_Run_WaitingStartThrottled(t *testing.T) {
+	// retried returns err as the SDK returns it after it used up its attempts at the call.
+	retried := func(err error) error {
+		var op *smithy.OperationError
+		require.ErrorAs(t, err, &op)
+		return &smithy.OperationError{ServiceID: op.ServiceID, OperationName: op.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: op.Err}}
+	}
+	throttle := nativefake.ClientError("ThrottlingException", "Rate exceeded")
+	cases := []struct {
+		name string
+		err  error
+		code string
+		kept bool
+	}{
+		{"AWS throttles every attempt", throttle, v1.CodeThrottled, false},
+		{"AWS throttles a retry", retried(throttle), v1.CodeThrottled, true},
+		{"AWS rejects a retry", retried(nativefake.ClientError("AlreadyExistsException", "it exists")), v1.CodeInternal, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStartFixture(t, records.OperationCreate)
+			f.fake.Errors["Create"] = tc.err
+			result := f.run(v1.OperationPut, f.db)
+			require.NotNil(t, result.Error)
+			require.Equal(t, tc.code, result.Error.Code, result.Error.Message)
+			if !tc.kept {
+				requireNoResource(t, f.record())
+				return
+			}
+			rec := f.record()
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+			require.Equal(t, "token", rec.Properties.ClientToken, "an earlier attempt may have made the resource")
+		})
+	}
+}
+
+// Test_Run_WaitingStartRetriedBySDK checks #13965 against errors a real RDS client returns, with the attempts
+// awsapi.RecordAttempts keeps, as every native handler's client does: AWS answers the first attempt of the worker's
+// deferred create with a 503, which it may have applied, and the SDK's retry with a 4xx. The worker reports the outcome
+// as unknown, as the request does since #14111, so it keeps what finds the resource instead of failing with BadRequest
+// and dropping it. A throttled retry is Throttled.
+func Test_Run_WaitingStartRetriedBySDK(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from RDS's error responses; recording it needs AWS to fail on purpose")
+	}
+	s := awsreplay.New(t, "testdata/waited-start-retries.json")
+	cfg := s.Config(t.Context())
+	cfg.RetryMaxAttempts = 3
+	cfg.Retryer = func() aws.Retryer {
+		return awsretry.NewStandard(func(o *awsretry.StandardOptions) {
+			o.Backoff = awsretry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+		})
+	}
+	client := rds.NewFromConfig(cfg)
+	create := func() error {
+		_, err := client.CreateTenantDatabase(t.Context(), &rds.CreateTenantDatabaseInput{
+			DBInstanceIdentifier: aws.String("radius-rec-cdb"),
+			TenantDBName:         aws.String("pdbrec"),
+			MasterUsername:       aws.String("admin"),
+			MasterUserPassword:   aws.String("Abc@12345678"),
+		})
+		return err
+	}
+
+	for _, tc := range []struct {
+		name string
+		code string
+	}{
+		{"AWS rejects the retry with TenantDatabaseAlreadyExists", v1.CodeInternal},
+		{"AWS throttles the retry", v1.CodeThrottled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := create()
+			require.True(t, awsapi.Retried(err), "%v", err)
+			f := newStartFixture(t, records.OperationCreate)
+			f.fake.Errors["Create"] = err
+			result := f.run(v1.OperationPut, f.db)
+			require.NotNil(t, result.Error)
+			require.Equal(t, tc.code, result.Error.Code, result.Error.Message)
+			require.Contains(t, result.Error.Message, "an earlier attempt may have reached AWS")
+			rec := f.record()
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+			require.Equal(t, "token", rec.Properties.ClientToken, "an earlier attempt may have made the resource")
+			require.Equal(t, "app-native", rec.Properties.AWSIdentifier)
 		})
 	}
 }
@@ -856,8 +946,9 @@ func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
 }
 
 // stepClock makes Now move step forward on each read, so a test passes the readiness deadline, or watches a claim stay
-// the same for records.StaleAfter, without waiting and whatever the system clock's resolution.
-func stepClock(t *testing.T, step time.Duration) {
+// the same for records.StaleAfter, without waiting and whatever the system clock's resolution. It returns a function
+// that stops the clock.
+func stepClock(t *testing.T, step time.Duration) (stop func()) {
 	t.Helper()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
@@ -868,6 +959,11 @@ func stepClock(t *testing.T, step time.Duration) {
 		return at
 	}
 	t.Cleanup(func() { Now = time.Now })
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		step = 0
+	}
 }
 
 // heldCreate is a handler whose Create waits until the test releases it, or its context ends, before it calls the fake,
@@ -901,8 +997,8 @@ func claimTiming(t *testing.T, renew time.Duration, lease time.Duration) {
 	t.Cleanup(func() { records.ClaimRenewInterval, records.ClaimLease = oldRenew, oldLease })
 }
 
-// renewedPast is a data store whose first reads reads, before they read the record, wait until its claim has a
-// renewal count past the one the previous read saw, so each of those reads sees the claim change.
+// renewedPast is a data store that waits for a newer renewal on every read while the record still shows the
+// sender's claim, and counts how many reads saw a new renewal so a test can wait for the watcher to observe it.
 type renewedPast struct {
 	database.Client
 	reads int32
@@ -915,9 +1011,6 @@ func newRenewedPast(db database.Client, reads int32) renewedPast {
 }
 
 func (d renewedPast) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
-	if d.done.Load() >= d.reads {
-		return d.Client.Get(ctx, id, options...)
-	}
 	for wait := time.Now().Add(10 * time.Second); time.Now().Before(wait); {
 		obj, err := d.Client.Get(ctx, id, options...)
 		if err != nil {
@@ -927,14 +1020,73 @@ func (d renewedPast) Get(ctx context.Context, id string, options ...database.Get
 		if err := obj.As(rec); err != nil {
 			return nil, err
 		}
+		if rec.Properties.StartState != records.StartSending {
+			return obj, nil
+		}
 		if renewal := int64(rec.Properties.StartRenewal); renewal > d.last.Load() {
 			d.last.Store(renewal)
-			d.done.Add(1)
+			if d.done.Load() < d.reads {
+				d.done.Add(1)
+			}
 			return obj, nil
 		}
 		time.Sleep(time.Millisecond)
 	}
 	return nil, errors.New("the sender didn't renew its claim")
+}
+
+// bumpRenewal advances StartRenewal before each read except for a run of three, until stopped, so the watcher sees
+// the claim change between reads and has to restart its stale countdown each time.
+type bumpRenewal struct {
+	database.Client
+	store   *records.Store
+	id      resources.ID
+	reads   *atomic.Int32
+	skip    [3]int32
+	stopped *atomic.Bool
+}
+
+func newBumpRenewal(db database.Client, id resources.ID, skip ...int32) bumpRenewal {
+	b := bumpRenewal{Client: db, store: records.NewStore(db), id: id, reads: &atomic.Int32{}, stopped: &atomic.Bool{}}
+	copy(b.skip[:], skip)
+	return b
+}
+
+// stop ends the bumps, as when the sender stops renewing its claim.
+func (d bumpRenewal) stop() {
+	d.stopped.Store(true)
+}
+
+func (d bumpRenewal) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
+	n := d.reads.Add(1)
+	if !d.stopped.Load() && n != d.skip[0] && n != d.skip[1] && n != d.skip[2] {
+		rec, etag, err := d.store.Get(ctx, d.id)
+		if err == nil && rec != nil {
+			rec.Properties.StartRenewal++
+			_, _ = d.store.Save(ctx, rec, etag)
+		}
+	}
+	return d.Client.Get(ctx, id, options...)
+}
+
+// holdLastSave is a data store whose saves that clear the claim wait until the watcher has read the record more times
+// again, as counted by reads, so the sender's last save always races the watcher's reads.
+type holdLastSave struct {
+	database.Client
+	reads *atomic.Int32
+	more  int32
+}
+
+func (d holdLastSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	rec := &datamodel.AWSResource{}
+	if err := obj.As(rec); err == nil && rec.Properties.StartState == "" {
+		for target := d.reads.Load() + d.more; d.reads.Load() < target; {
+			if err := sleep(ctx, time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	return d.Client.Save(ctx, obj, options...)
 }
 
 // Test_SendStart_Lease checks that a worker that sends a call that waited keeps its claim while it is alive, so
@@ -945,6 +1097,9 @@ func Test_SendStart_Lease(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		claimTiming(t, time.Millisecond, time.Hour)
 		held := holdCreate(f)
+		// A send that can't finish fails the test instead of hanging it.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
 		type sent struct {
 			rec    *datamodel.AWSResource
 			result ctrl.Result
@@ -952,7 +1107,7 @@ func Test_SendStart_Lease(t *testing.T) {
 		}
 		first := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			rec, result, err := f.send(ctx, f.db, records.OperationCreate)
 			first <- sent{rec, result, err}
 		}()
 		<-held.entered
@@ -963,7 +1118,7 @@ func Test_SendStart_Lease(t *testing.T) {
 		db := newRenewedPast(f.db, 5)
 		second := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), db, records.OperationCreate)
+			rec, result, err := f.send(ctx, db, records.OperationCreate)
 			second <- sent{rec, result, err}
 		}()
 		require.Eventually(t, func() bool { return db.done.Load() == db.reads }, 10*time.Second, time.Millisecond)
@@ -980,6 +1135,61 @@ func Test_SendStart_Lease(t *testing.T) {
 		require.False(t, records.IsWaiting(rec))
 		require.Empty(t, rec.Properties.StartHolder)
 		require.NotNil(t, f.cc.Resource(startType, rec.Properties.AWSIdentifier), "the record keeps the resource the sender made")
+	})
+
+	t.Run("a watcher restarts its stale countdown when the claim changes", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Hour, time.Hour)
+		held := holdCreate(f)
+		// A send that can't finish fails the test instead of hanging it.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		type sent struct {
+			rec    *datamodel.AWSResource
+			result ctrl.Result
+			err    error
+		}
+		db := newBumpRenewal(f.db, f.id, 6, 7, 8)
+		// The sender's last save waits until the watcher read the record 8 more times, enough for it to take an
+		// unchanged claim for stopped, so the save always races the watcher.
+		first := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(ctx, holdLastSave{Client: f.db, reads: db.reads, more: 8}, records.OperationCreate)
+			first <- sent{rec, result, err}
+		}()
+		<-held.entered
+
+		stopClock := stepClock(t, records.StaleAfter/8)
+		second := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(ctx, db, records.OperationCreate)
+			second <- sent{rec, result, err}
+		}()
+		var early *sent
+		require.Eventually(t, func() bool {
+			select {
+			case got := <-second:
+				early = &got
+				return true
+			default:
+			}
+			return db.reads.Load() >= 12
+		}, 10*time.Second, time.Millisecond)
+		if early != nil {
+			require.FailNow(t, "the watcher took a live sender for stopped", "error: %v", early.result.Error)
+		}
+		require.Equal(t, records.StartSending, f.record().Properties.StartState, "the watcher still sees a live sender")
+		// Bumps after the release could make the sender's last save lose every retry and leave the claim, and the
+		// watcher, seeing it still change, would wait for it forever. Stopping the clock first keeps the watcher from
+		// taking the sender for stopped once the claim stays the same, however long the sender takes to save.
+		stopClock()
+		db.stop()
+		close(held.release)
+		for _, got := range []sent{<-first, <-second} {
+			require.NoError(t, got.err)
+			require.Nil(t, got.result.Error)
+			require.NotNil(t, got.rec)
+		}
 	})
 
 	t.Run("a sender whose lease ends stops its call", func(t *testing.T) {

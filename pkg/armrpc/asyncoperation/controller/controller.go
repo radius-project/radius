@@ -23,6 +23,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/corerp/backend/deployment"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -43,6 +44,10 @@ type Options struct {
 
 	// UcpClient is the UCP client factory.
 	UcpClient *v20231001preview.ClientFactory
+
+	// DataAccess selects the store for record-bound provider state. When nil,
+	// Store returns DatabaseClient, which preserves off-mode behavior.
+	DataAccess *dataaccess.Resolver
 }
 
 // Validate validates that required fields are set on the options.
@@ -70,6 +75,16 @@ type Controller interface {
 	DatabaseClient() database.Client
 }
 
+// OwnershipChecker is implemented by a Controller whose resources record the operation that owns them, so a newer
+// operation can replace one that is still queued or running. Before the worker writes a provisioning state on a
+// resource, it calls OwnsResource with the resource it just read, and writes only when that returns true, with the
+// resource's ETag. Otherwise it updates only the operation's status. A Controller that does not implement it owns
+// every resource it runs on.
+type OwnershipChecker interface {
+	// OwnsResource reports whether the operation request still owns resource.
+	OwnsResource(resource *database.Object, request *Request) (bool, error)
+}
+
 // BaseController is the base struct of async operation controller.
 type BaseController struct {
 	options Options
@@ -83,6 +98,15 @@ func NewBaseAsyncController(options Options) BaseController {
 // DatabaseClient gets database client for this controller.
 func (b *BaseController) DatabaseClient() database.Client {
 	return b.options.DatabaseClient
+}
+
+// Store returns the store for provider state in ctx. In enforce it is bound to
+// the held operation and never falls back to DatabaseClient.
+func (b *BaseController) Store(ctx context.Context) (database.Client, error) {
+	if b.options.DataAccess == nil {
+		return b.options.DatabaseClient, nil
+	}
+	return b.options.DataAccess.Store(ctx)
 }
 
 // UcpClient gets ucp client for this controller.

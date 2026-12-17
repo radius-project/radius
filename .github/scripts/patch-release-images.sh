@@ -35,16 +35,16 @@
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --source-digest <sha256:...> --work-dir <dir>
 #       [--builder <name>] [--go-patching true --source-commit <sha>]
-#   patch-release-images.sh layout-artifact --image <name> --jobs <file>
-#       --artifacts <file>
+#   patch-release-images.sh layout-artifact --image <name> --targets <file>
+#       --run-id <id>
 #   patch-release-images.sh push --version <x.y.z> --image <name>
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
 #       --targets <file> --subjects-dir <dir> --output <file>
 #       --summary-output <file> [--go-patching true]
 #
-# Requires jq. images also requires gh; patch requires oras, trivy and copa;
-# push requires oras; subjects requires docker buildx, oras, and gh. Go
+# Requires jq. images and layout-artifact also require gh; patch requires
+# oras, trivy and copa; push requires oras; subjects requires docker buildx, oras, and gh. Go
 # patching uses copa's experimental library patching.
 
 set -euo pipefail
@@ -58,6 +58,8 @@ readonly TAG_SUFFIX="-patched"
 readonly SIGNER_WORKFLOW_PATH=".github/workflows/patch-release-images.yaml"
 readonly COPA_TIMEOUT="${COPA_TIMEOUT:-90m}"
 readonly VERIFY_RETRY_SECONDS="${VERIFY_RETRY_SECONDS:-5}"
+readonly LAYOUT_TRIES="${LAYOUT_TRIES:-6}"
+readonly LAYOUT_RETRY_SECONDS="${LAYOUT_RETRY_SECONDS:-20}"
 
 MODE=""
 IMAGES=""
@@ -75,8 +77,7 @@ OUTPUT=""
 DIGESTS_OUTPUT=""
 SOURCE_DIGEST=""
 SOURCE_COMMIT=""
-JOBS_FILE=""
-ARTIFACTS_FILE=""
+RUN_ID=""
 
 fail() {
     echo "Error: $*" >&2
@@ -96,7 +97,7 @@ parse_args() {
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
                 --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
-                --digests-output | --source-digest | --source-commit | --jobs | --artifacts | \
+                --digests-output | --source-digest | --source-commit | --run-id | \
                 --summary-output)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
@@ -114,8 +115,7 @@ parse_args() {
                     --digests-output) DIGESTS_OUTPUT="$2" ;;
                     --source-digest) SOURCE_DIGEST="$2" ;;
                     --source-commit) SOURCE_COMMIT="$2" ;;
-                    --jobs) JOBS_FILE="$2" ;;
-                    --artifacts) ARTIFACTS_FILE="$2" ;;
+                    --run-id) RUN_ID="$2" ;;
                     --summary-output) SUMMARY_OUTPUT="$2" ;;
                 esac
                 shift 2
@@ -140,13 +140,48 @@ image_platforms() {
         fail "${name} is not a Radius-built image in ${TARGETS_FILE}"
 }
 
+# Prints the Radius-built images release v<version> declared, as a JSON array,
+# from the targets file committed at its tag. A release that predates that file
+# uses the frozen legacy inventory, as release parity does. Only a confirmed
+# HTTP 404 takes that fallback; any other lookup error fails the run.
+release_images() {
+    local repository
+    local targets
+    local error_file
+    local error
+
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    error_file="$(mktemp)"
+    if targets="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+        "repos/${repository}/contents/.github/release-parity/targets.json?ref=v${VERSION}" \
+        2> "${error_file}")"; then
+        rm -f "${error_file}"
+    else
+        error="$(cat "${error_file}")"
+        rm -f "${error_file}"
+        grep -Eq '^gh: .* \(HTTP 404\)$' <<< "${error}" ||
+            fail "could not read the targets of release v${VERSION}: ${error}"
+        targets="$(cat "${SCRIPT_DIR}/../release-parity/legacy-targets.json")" ||
+            fail "could not read the legacy release targets"
+    fi
+    jq -ec '[.images[] | select(.radiusBuild == true) | .name] | unique' <<< "${targets}" ||
+        fail "could not read the Radius-built images of release v${VERSION}"
+}
+
 # Prints the validated image list as a compact JSON array for a job matrix.
+# With no list, that is every Radius-built image the requested release also
+# declared, so an image added after that release isn't expected to have a lock.
 list_images() {
     local -a names=()
     local name
+    local declared
 
     if [[ -z "${IMAGES//[[:space:]]/}" ]]; then
-        jq -c '[.images[] | select(.radiusBuild == true) | .name] | unique' "${TARGETS_FILE}" ||
+        declared="$(release_images)"
+        jq -c --argjson declared "${declared}" \
+            '[.images[] | select(.radiusBuild == true) | .name | select(IN($declared[]))] | unique' \
+            "${TARGETS_FILE}" ||
             fail "could not read the Radius-built images from ${TARGETS_FILE}"
         return
     fi
@@ -648,31 +683,60 @@ verify_layout() {
     printf '%s\n' "${digest}"
 }
 
-# Prints the ID of the layout artifact to publish. The jobs file holds the
-# latest attempt of every job in this run and the artifacts file every artifact
-# of the run, one JSON object per line. The image's patch job must have
-# succeeded in its latest attempt, and exactly one layout artifact must have
-# been created between the start of that job's upload step and the end of the
-# job. The jobs API can report a finished job before its last steps, so the
-# step's own end time and status aren't used; a successful job means every step
-# succeeded, and only post steps, which upload nothing, follow the upload. So a layout from an earlier
-# attempt is never published after a later attempt failed its scan. A job a
-# partial rerun didn't redo is copied into the new attempt with its original
-# step times, so its own upload still matches.
+# Prints the ID of the layout artifact to publish, from the latest attempt of
+# every job in this run and every artifact of the run, read from the GitHub
+# API. The image's patch job must have succeeded in its latest attempt, and
+# exactly one layout artifact must have been created between the start of that
+# job's upload step and the end of the job. The jobs API can report a finished
+# job before its last steps, so the step's own end time and status aren't
+# used; a successful job means every step succeeded, and only post steps,
+# which upload nothing, follow the upload. So a layout from an earlier attempt
+# is never published after a later attempt failed its scan. A job a partial
+# rerun didn't redo is copied into the new attempt with its original step
+# times, so its own upload still matches.
+#
+# Right after the patch job ends, the API can report it as successful while
+# its upload step has no start time yet, so the lists are read again a few
+# times before giving up.
 layout_artifact() {
+    local repository
+    local jobs
+    local artifacts
     local job
+    local started
     local artifact
+    local try
 
-    [[ -f "${JOBS_FILE}" ]] || fail "--jobs is required"
-    [[ -f "${ARTIFACTS_FILE}" ]] || fail "--artifacts is required"
-    job="$(jq -sc --arg name "Patch ${IMAGE}" '[.[] | select(.name == $name)]
-        | if length == 1 then .[0] else error("expected one job, found \(length)") end' \
-        "${JOBS_FILE}")" || fail "this run has no single latest patch job for ${IMAGE}"
-    jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
-        fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
+    [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ ]] || fail "--run-id must be this run's ID"
+    [[ "${LAYOUT_TRIES}" =~ ^[1-9][0-9]*$ && "${LAYOUT_RETRY_SECONDS}" =~ ^[0-9]+$ ]] ||
+        fail "LAYOUT_TRIES must be a positive number and LAYOUT_RETRY_SECONDS a number"
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    jobs="$(mktemp)"
+    artifacts="$(mktemp)"
+    for ((try = 1; try <= LAYOUT_TRIES; try++)); do
+        gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[]' > "${jobs}" || fail "could not list the jobs of run ${RUN_ID}"
+        gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[]' > "${artifacts}" || fail "could not list the artifacts of run ${RUN_ID}"
+        job="$(jq -sc --arg name "Patch ${IMAGE}" '[.[] | select(.name == $name)]
+            | if length == 1 then .[0] else error("expected one job, found \(length)") end' \
+            "${jobs}")" || fail "this run has no single latest patch job for ${IMAGE}"
+        jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
+            fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
+        started="$(jq '[.steps[]? | select(.name == "Upload patched layout" and .started_at != null)] | length' \
+            <<< "${job}")"
+        [[ "${started}" == "0" ]] || break
+        if [[ "${try}" -lt "${LAYOUT_TRIES}" ]]; then
+            echo "The jobs API doesn't show when the upload step of Patch ${IMAGE} started yet; checking again in ${LAYOUT_RETRY_SECONDS}s (try ${try} of ${LAYOUT_TRIES})." >&2
+            sleep "${LAYOUT_RETRY_SECONDS}"
+        fi
+    done
+    [[ "${started}" != "0" ]] ||
+        fail "after ${LAYOUT_TRIES} tries, the jobs API still doesn't show when the upload step of Patch ${IMAGE} started; rerun this failed job"
     artifact="$(jq -sr --argjson job "${job}" --arg prefix "patched-image-layout-${IMAGE}-" '
         ([$job.steps[]? | select(.name == "Upload patched layout" and .started_at != null)]
-            | if length == 1 then .[0] else error("no started upload step") end) as $step
+            | if length == 1 then .[0] else error("expected one started upload step") end) as $step
         | ($job.completed_at // error("the job has no end time")) as $end
         | [.[] | select((.name | startswith($prefix))
             and ((.name | ltrimstr($prefix)) | test("^[1-9][0-9]*$"))
@@ -680,8 +744,9 @@ layout_artifact() {
             and (.created_at | fromdateiso8601) >= ($step.started_at | fromdateiso8601)
             and (.created_at | fromdateiso8601) <= ($end | fromdateiso8601))]
         | if length == 1 then .[0].id else error("expected one layout, found \(length)") end' \
-        "${ARTIFACTS_FILE}")" ||
+        "${artifacts}")" ||
         fail "could not find the one layout the latest patch job for ${IMAGE} uploaded"
+    rm -f "${jobs}" "${artifacts}"
     [[ "${artifact}" =~ ^[1-9][0-9]*$ ]] || fail "invalid layout artifact ID: ${artifact}"
     printf '%s\n' "${artifact}"
 }
@@ -697,6 +762,26 @@ chart_key() {
         ucpd) echo ucp ;;
         pre-upgrade) echo preupgrade ;;
     esac
+}
+
+# Prints how to roll a patched Argo CD plugin image into Argo CD, which the
+# Radius chart doesn't install.
+argocd_summary() {
+    local image="$1"
+
+    echo
+    echo "#### Argo CD plugin"
+    echo
+    echo "The Radius chart doesn't install the Argo CD plugin sidecar. Update the radius-bicep container in Argo CD's repo server to the patched image:"
+    echo
+    echo '```text'
+    echo "${image}"
+    echo '```'
+    echo
+    echo "- Helm installs: set the radius-bicep entry's image under repoServer.extraContainers in your own Argo CD values file, then run helm upgrade with that file. Don't use --set repoServer.extraContainers[0].image=..., because Helm replaces the whole list item and drops the rest of the sidecar's settings."
+    echo "- Manifest or Kustomize installs: run kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}, or set the image in your Kustomize patch."
+    echo
+    echo "The Argo CD install files attached to the release stay pinned to the original release image."
 }
 
 # Prints the round tag to publish a digest under, followed by "existing" or
@@ -901,6 +986,7 @@ summarize_published() {
     local rounds
     local readiness_note=""
     local unsigned_file
+    local argocd_image=""
     local -a unmapped=()
 
     : > "${SUMMARY_OUTPUT}"
@@ -928,7 +1014,10 @@ summarize_published() {
                 ucpd) ucpd_published=true ;;
             esac
             key="$(chart_key "${name}")"
-            if [[ -n "${key}" ]]; then
+            if [[ "${name}" == "argocd-plugin" ]]; then
+                argocd_image="$(jq -er '.imageRegistry' "${TARGETS_FILE}")/${name}:${tag}@${digest}" ||
+                    fail "targets file has no imageRegistry"
+            elif [[ -n "${key}" ]]; then
                 command+=" --set ${key}.tag=${tag}"
             else
                 unmapped+=("${name}")
@@ -984,6 +1073,9 @@ summarize_published() {
         if [[ -n "${readiness_note}" ]]; then
             echo
             echo "${readiness_note}"
+        fi
+        if [[ -n "${argocd_image}" ]]; then
+            argocd_summary "${argocd_image}"
         fi
         if [[ ${#unmapped[@]} -gt 0 ]]; then
             echo

@@ -73,6 +73,7 @@ func Test_LoadConfig_AuthorizationMode(t *testing.T) {
 		{name: "dryRun", input: "authorization:\n  mode: dryRun\n", want: authz.ModeDryRun},
 		{name: "enforce", input: "authorization:\n  mode: enforce\n", want: authz.ModeEnforce},
 		{name: "invalid", input: "authorization:\n  mode: audit\n", wantErr: true},
+		{name: "invalid gitops source", input: "authorization:\n  controlPlaneNamespace: custom-radius\n  gitopsSources:\n  - {namespace: flux-system, name: platform, url: 'https://github.com/example/platform', revision: 1, destinations: [custom-radius]}\n", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -104,6 +105,18 @@ func Test_LoadConfig_AWS(t *testing.T) {
 
 	_, err = LoadConfig([]byte("aws:\n  unknown: true\n"))
 	require.Error(t, err)
+}
+
+func Test_LoadConfig_ExecutionModeFence(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte("executionModeFence:\n  confirmNonEnforceStopped: \"3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f\"\n"))
+	require.NoError(t, err)
+	require.Equal(t, "3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f", config.ExecutionModeFence.ConfirmNonEnforceStopped)
+
+	config, err = LoadConfig([]byte("logging:\n  level: info\n"))
+	require.NoError(t, err)
+	require.Empty(t, config.ExecutionModeFence.ConfirmNonEnforceStopped)
 }
 
 func Test_LoadConfig_CallerAuthentication(t *testing.T) {

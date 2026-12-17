@@ -316,6 +316,92 @@ func (transport coordinatorHTTPTransport) Do(req *http.Request) (*http.Response,
 	return transport(req)
 }
 
+func TestCoordinatorLostOperation(t *testing.T) {
+	const target = "/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/output"
+	for _, tc := range []struct {
+		name, method, header       string
+		poll, deployment           int
+		pollBody, inventory, phase string
+	}{
+		{"missing PUT and deployment", "PUT", "Azure-AsyncOperation", 204, 404, "", "", coordinatorBlocked},
+		{"recover PUT by ID", "PUT", "Azure-AsyncOperation", 404, 200, "", `{"properties":{"provisioningState":"Succeeded","outputResources":[]}}`, coordinatorIdle},
+		{"empty final GET", "PUT", "Azure-AsyncOperation", 200, 204, `{"status":"Succeeded"}`, "", coordinatorBlocked},
+		{"successful result without properties", "PUT", "Azure-AsyncOperation", 200, 200, `{"status":"Succeeded"}`, `{}`, coordinatorPutRunning},
+		{"successful result without outputs", "PUT", "Azure-AsyncOperation", 200, 200, `{"status":"Succeeded"}`, `{"properties":{"provisioningState":"Succeeded"}}`, coordinatorPutRunning},
+		{"failed inventory lost", "PUT", "Azure-AsyncOperation", 200, 404, `{"status":"Failed"}`, "", coordinatorBlocked},
+		{"missing DELETE status", "DELETE", "Azure-AsyncOperation", 204, 0, "", "", coordinatorBlocked},
+		{"missing DELETE Location", "DELETE", "Location", 404, 0, "", "", coordinatorBlocked},
+		{"completed DELETE Location", "DELETE", "Location", 204, 0, "", "", coordinatorIdle},
+		{"empty 200 is not missing", "DELETE", "Azure-AsyncOperation", 200, 0, "", "", coordinatorDeleteRunning},
+		{"transient PUT", "PUT", "Azure-AsyncOperation", 503, 0, "", "", coordinatorPutRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, owner, sdk, _ := coordinatorFixture(t)
+			state := outputCurrent
+			if tc.method == "DELETE" {
+				state = outputPendingDelete
+			}
+			owner.Status.Coordinator.Outputs = []radappiov1alpha3.DeploymentOutputStatus{{ID: target, State: state}}
+			owner.Status.OutputResources = []string{target}
+			owner.Status.AppliedInputRevision = "previous-success"
+			owner.Status.StatusHash = ""
+			require.NoError(t, r.Client.Status().Update(t.Context(), owner))
+			var deploymentPath string
+			options := &arm.ClientOptions{}
+			options.Retry.MaxRetries = -1
+			options.DisableRPRegistration = true
+			options.Transport = coordinatorHTTPTransport(func(req *http.Request) (*http.Response, error) {
+				h := http.Header{}
+				code, body := 0, ""
+				switch {
+				case req.Method == tc.method:
+					require.Empty(t, deploymentPath, "must not replay mutations")
+					deploymentPath = req.URL.Path
+					h.Set(tc.header, "https://radius.invalid/status")
+					code = http.StatusAccepted
+				case req.Method == "GET" && req.URL.Path == "/status":
+					code, body = tc.poll, tc.pollBody
+				default:
+					require.Equal(t, "GET", req.Method)
+					require.Equal(t, deploymentPath, req.URL.Path)
+					require.NotZero(t, tc.deployment)
+					code, body = tc.deployment, tc.inventory
+				}
+				return &http.Response{StatusCode: code, Header: h, Request: req, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			var err error
+			sdk.ResourceDeploymentsClient, err = sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{BaseURI: "https://radius.invalid", Cred: &aztoken.AnonymousCredential{}, ARMClientOptions: options})
+			require.NoError(t, err)
+			coordinatorStep(t, r, owner)
+			require.NotNil(t, owner.Status.Operation)
+			token := owner.Status.Operation.ResumeToken
+			require.NotEmpty(t, token)
+			require.Empty(t, owner.Status.Operation.DeploymentID)
+			require.NoError(t, r.Client.Delete(t.Context(), owner))
+			coordinatorStep(t, r, owner)
+			if tc.deployment != 0 {
+				coordinatorStep(t, r, owner)
+			}
+			require.Equal(t, tc.phase, owner.Status.Coordinator.Phase)
+			if tc.phase != coordinatorIdle {
+				if tc.deployment != 0 && tc.phase == coordinatorPutRunning {
+					require.Equal(t, deploymentPath, owner.Status.Operation.DeploymentID)
+					require.Equal(t, []string{target}, owner.Status.OutputResources)
+					require.Equal(t, "previous-success", owner.Status.AppliedInputRevision)
+				}
+				require.Equal(t, token, owner.Status.Operation.ResumeToken)
+				require.Equal(t, state, findOutput(owner, target).State)
+				require.Contains(t, owner.Finalizers, DeploymentTemplateFinalizer)
+				require.Equal(t, deploymentPath, owner.Status.Coordinator.ResourceID)
+			} else if tc.method == "PUT" {
+				require.Equal(t, outputPendingDelete, findOutput(owner, target).State)
+			} else {
+				require.Nil(t, findOutput(owner, target))
+			}
+		})
+	}
+}
+
 func Test_CoordinatorSDKDoesNotRetryUncertainMutations(t *testing.T) {
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {

@@ -55,15 +55,14 @@ const (
 	uninstallTimeout = time.Duration(5) * time.Minute
 	rollbackTimeout  = time.Duration(5) * time.Minute
 
-	// FieldManager is the server-side apply field manager for every change Radius makes through Helm.
+	// FieldManager identifies direct Kubernetes writes made by Radius outside Helm.
 	FieldManager = "rad"
 )
 
-// Helm 4 otherwise names the field manager after the running executable, so the same CLI saved as
-// rad and as rad_linux_amd64 owns fields as two managers, and an upgrade that changes those fields
-// fails with a conflict. See https://github.com/radius-project/radius/issues/13454.
+// Helm 4 defaults to the executable basename. Use the standalone Helm identity for
+// chart operations regardless of the rad binary name so either client can upgrade.
 func init() {
-	kube.ManagedFieldsManager = FieldManager
+	kube.ManagedFieldsManager = "helm"
 }
 
 //go:generate go tool mockgen -typed -source=helmclient.go -destination=./mock_helmclient.go -package=helm -imports helm=helm.sh/helm/v4/pkg/action,chart=helm.sh/helm/v4/pkg/chart/v2,release=helm.sh/helm/v4/pkg/release,releasev1=helm.sh/helm/v4/pkg/release/v1
@@ -89,7 +88,7 @@ type HelmClient interface {
 	// A non-positive timeout falls back to DefaultInstallTimeout.
 	RunHelmUpgrade(helmConf *helm.Configuration, helmChart *chart.Chart, vals map[string]any, releaseName, namespace string, wait bool, reuseValues bool, timeout time.Duration) (*releasev1.Release, error)
 
-	// MigrateControllerStrategy prepares an existing Radius controller for a Recreate upgrade.
+	// MigrateControllerStrategy prepares the controller strategy and legacy dynamic-rp container port for upgrade.
 	// It renders the effective upgrade before changing the live Deployment, and does nothing for a new release.
 	MigrateControllerStrategy(ctx context.Context, helmConf *helm.Configuration, helmChart *chart.Chart, vals map[string]any, releaseName, namespace string, reuseValues bool) error
 

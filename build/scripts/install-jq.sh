@@ -142,7 +142,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the jq version to install"
 
-    if command -v jq >/dev/null 2>&1 && jq --version 2>/dev/null | grep -q "^jq-${version}$"; then
+    if command -v jq >/dev/null 2>&1 && jq --version 2>/dev/null | grep "^jq-${version}$" >/dev/null; then
         log "jq ${version} already installed: $(command -v jq)"
         return 0
     fi

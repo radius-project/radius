@@ -25,6 +25,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/worker"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
@@ -32,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/resourcegroups"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/resourceproviders"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
 
 // Service is a service to run AsyncReqeustProcessWorker.
@@ -54,6 +56,14 @@ func NewService(options *ucp.Options) *Service {
 // Name returns the service name.
 func (w *Service) Name() string {
 	return "ucp async worker"
+}
+
+func (w *Service) awsExecutionBinder() *execution.Runtime {
+	if runtime := ucp.ExecutionRuntimeOrFallback(w.options); runtime != nil {
+		return runtime
+	}
+	// Queued work may still carry a binding from before authorization was turned off.
+	return execution.NewRuntime(execution.RuntimeOptions{ComponentMode: authz.ModeOff})
 }
 
 // Run starts the background worker.
@@ -103,7 +113,7 @@ func (w *Service) Run(ctx context.Context) error {
 
 	// AWS resource operations, which wait for AWS Cloud Control and update the resource records.
 	if w.options.AWSClients.CloudControl != nil {
-		if err := awsresources.Register(w.Controllers(), w.options.AWSClients, opts); err != nil {
+		if err := awsresources.Register(w.Controllers(), w.options.AWSClients, w.awsExecutionBinder(), opts); err != nil {
 			return err
 		}
 	}

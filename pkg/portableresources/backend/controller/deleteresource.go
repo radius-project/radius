@@ -31,7 +31,9 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/util"
 	"github.com/radius-project/radius/pkg/resourceutil"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
 // SkippedRecipeDeploymentsProperty is the operation status property that lists the recipe deployments a forced
@@ -65,7 +67,11 @@ func NewDeleteResource[P interface {
 // Run retrieves a resource from the database, parses the resource ID, gets the data model, deletes the output
 // resources, and deletes the resource from the database. It returns an error if any of these steps fail.
 func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	obj, err := c.DatabaseClient().Get(ctx, request.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	obj, err := store.Get(ctx, request.ResourceID)
 	if err != nil {
 		return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
 	}
@@ -115,11 +121,20 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 				status.OutputResources = slices.Clone(outputs)
 				status.PendingRecipeDeployments = slices.Clone(pending)
 				metadata.SetResourceStatus(status)
-				update := &database.Object{ID: request.ResourceID, Data: data}
-				if err := c.DatabaseClient().Save(ctx, update, database.WithETag(obj.ETag)); err != nil {
-					return err
+				// A held delete may update only this inventory, not replace the resource.
+				if cleanup, ok := store.(dataaccess.CleanupInventoryStore); ok {
+					etag, err := cleanup.SaveCleanupInventory(ctx, request.ResourceID, obj.ETag, status.OutputResources, status.PendingRecipeDeployments)
+					if err != nil {
+						return err
+					}
+					obj.ETag = etag
+				} else {
+					update := &database.Object{ID: request.ResourceID, Data: data}
+					if err := store.Save(ctx, update, database.WithETag(obj.ETag)); err != nil {
+						return err
+					}
+					obj.ETag = update.ETag
 				}
-				obj.ETag = update.ETag
 				unresolved = slices.Clone(pending)
 				return nil
 			}
@@ -134,7 +149,7 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 	}
 
 	// Load details about the runtime for the processor to access.
-	runtimeConfiguration, err := c.loadRuntimeConfiguration(ctx, data.ResourceMetadata().EnvironmentID(), data.ResourceMetadata().ApplicationID(), data.GetBaseResource().ID)
+	runtimeConfiguration, err := c.loadRuntimeConfiguration(ctx, data.ResourceMetadata().EnvironmentID(), runtimeApplicationID(ctx, data.ResourceMetadata().ApplicationID()), data.GetBaseResource().ID)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -147,7 +162,7 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
+	err = store.Delete(ctx, request.ResourceID, database.WithETag(obj.ETag))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -157,6 +172,22 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 		return ctrl.Result{Properties: map[string]any{SkippedRecipeDeploymentsProperty: unresolved}}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// runtimeApplicationID returns applicationID, or "" when it isn't a resource ID. Loading configuration either ignores
+// such an ID or fails on it. When it fails, the create or update that stored the ID failed at the same step, before the
+// processor ran, and built-in types can't change application, so the processor has nothing in the application's
+// namespace to delete. The recipe engine still gets the stored ID, because a Terraform recipe's state is keyed by the
+// application name.
+func runtimeApplicationID(ctx context.Context, applicationID string) string {
+	if applicationID == "" {
+		return ""
+	}
+	if _, err := resources.ParseResource(applicationID); err != nil {
+		ucplog.FromContextOrDiscard(ctx).Info("Ignoring an application ID that isn't a resource ID while deleting the resource", "applicationID", applicationID, "reason", err.Error())
+		return ""
+	}
+	return applicationID
 }
 
 func (c *DeleteResource[P, T]) loadRuntimeConfiguration(ctx context.Context, environmentID string, applicationID string, resourceID string) (*recipes.RuntimeConfiguration, error) {

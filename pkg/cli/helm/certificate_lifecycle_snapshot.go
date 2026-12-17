@@ -102,57 +102,92 @@ func (snapshot certificateIssuerSnapshot) validate(namespace string) error {
 }
 
 func (s *rotationStore) snapshotCertificateIssuer(ctx context.Context, ref certificateIssuerReference) (certificateIssuerSnapshot, error) {
+	_, snapshot, err := s.readCertificateIssuer(ctx, ref)
+	return snapshot, err
+}
+
+// readCertificateIssuer returns the live issuer with the snapshot taken from
+// that same read, so a caller can judge readiness of the pinned revision.
+func (s *rotationStore) readCertificateIssuer(ctx context.Context, ref certificateIssuerReference) (*unstructured.Unstructured, certificateIssuerSnapshot, error) {
 	snapshot := certificateIssuerSnapshot{Reference: ref, Namespace: s.namespace}
 	if ref.Group != "cert-manager.io" {
-		return snapshot, errors.New("unsupported issuer snapshot group")
+		return nil, snapshot, errors.New("unsupported issuer snapshot group")
 	}
 	if _, err := parseCertificateIssuer(ref.Kind + "/" + ref.Name); err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
 	resource := rotationIssuerResource
 	if ref.Kind == "ClusterIssuer" {
 		resource.Resource, snapshot.Namespace = "clusterissuers", ""
 	}
 	if err := ctx.Err(); err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
 	issuer, err := s.dynamic.Resource(resource).Namespace(snapshot.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
 	if err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
 	if issuer.GetDeletionTimestamp() != nil {
-		return snapshot, errors.New("cannot snapshot a terminating issuer")
+		return nil, snapshot, errors.New("cannot snapshot a terminating issuer")
 	}
 	snapshot.UID, snapshot.ResourceVersion = issuer.GetUID(), issuer.GetResourceVersion()
 	snapshot.SpecSHA256, err = rotationIssuerSpecDigest(issuer)
 	if err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
 	snapshot.SigningSecret, _, err = unstructured.NestedString(issuer.Object, "spec", "ca", "secretName")
 	if err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
 	if err := snapshot.validate(s.namespace); err != nil {
-		return snapshot, err
+		return nil, snapshot, err
 	}
-	return snapshot, ctx.Err()
+	return issuer, snapshot, ctx.Err()
 }
 
 func (s *rotationStore) checkCertificateIssuerSnapshot(ctx context.Context, expected certificateIssuerSnapshot, phase rotationPhase) error {
-	if err := expected.validate(s.namespace); err != nil {
-		return err
-	}
-	current, err := s.snapshotCertificateIssuer(ctx, expected.Reference)
+	_, current, err := s.readPinnedCertificateIssuer(ctx, expected)
 	if err != nil {
 		return err
-	}
-	if current.UID != expected.UID || current.SpecSHA256 != expected.SpecSHA256 || current.SigningSecret != expected.SigningSecret {
-		return errors.New("pinned issuer identity or configuration changed; out-of-band signer replacement cannot be recovered as a staged transition")
 	}
 	if phase != rotationComplete && current.ResourceVersion != expected.ResourceVersion {
 		return errors.New("pinned issuer revision changed during the active lifecycle")
 	}
 	return nil
+}
+
+// checkBootstrapIssuerSnapshot accepts a new issuer revision during an unfinished
+// bootstrap, such as a cert-manager status write, only when the issuer is Ready
+// with unchanged identity and configuration. It returns the current snapshot.
+func (s *rotationStore) checkBootstrapIssuerSnapshot(ctx context.Context, expected certificateIssuerSnapshot) (certificateIssuerSnapshot, error) {
+	issuer, current, err := s.readPinnedCertificateIssuer(ctx, expected)
+	if err != nil || current.ResourceVersion == expected.ResourceVersion {
+		return expected, err
+	}
+	ready, err := certificateResourceReady(issuer)
+	if err != nil {
+		return expected, fmt.Errorf("pinned issuer changed during the unfinished bootstrap: %w", err)
+	}
+	if !ready {
+		return expected, errors.New("pinned issuer changed during the unfinished bootstrap and is not Ready; retry identical install settings after it is Ready")
+	}
+	return current, nil
+}
+
+// readPinnedCertificateIssuer refuses any replacement or configuration change
+// of a pinned issuer, whatever its revision.
+func (s *rotationStore) readPinnedCertificateIssuer(ctx context.Context, expected certificateIssuerSnapshot) (*unstructured.Unstructured, certificateIssuerSnapshot, error) {
+	if err := expected.validate(s.namespace); err != nil {
+		return nil, expected, err
+	}
+	issuer, current, err := s.readCertificateIssuer(ctx, expected.Reference)
+	if err != nil {
+		return nil, current, err
+	}
+	if current.UID != expected.UID || current.SpecSHA256 != expected.SpecSHA256 || current.SigningSecret != expected.SigningSecret {
+		return nil, current, errors.New("pinned issuer identity or configuration changed; out-of-band signer replacement cannot be recovered as a staged transition")
+	}
+	return issuer, current, nil
 }
 
 func (s *rotationStore) snapshotCertificatePlane(ctx context.Context, name, mode string, ref certificateIssuerReference) (certificatePlaneSnapshot, error) {

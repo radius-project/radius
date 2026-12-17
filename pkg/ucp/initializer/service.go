@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/cli/manifest"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/hosting"
@@ -169,11 +170,23 @@ const deploymentEngineNamespace = "Microsoft.Resources"
 // manifest keeps the address earlier releases registered, so only opted-in installs, whose engine
 // authenticates UCP, move to the release-namespace endpoint the downstream transport recognizes.
 func deploymentEngineEndpoint(config *ucp.Config) (string, error) {
-	for _, plane := range config.Initialization.Planes {
-		if strings.EqualFold(plane.ID, "/planes/radius/local") {
-			if endpoint := plane.Properties.ResourceProviders[deploymentEngineNamespace]; endpoint != "" {
-				return endpoint, nil
+	var local *ucp.Plane
+	for i := range config.Initialization.Planes {
+		plane := &config.Initialization.Planes[i]
+		if model.SameID(plane.ID, "/planes/radius/local") {
+			if local != nil {
+				return "", fmt.Errorf("routing.authenticateDeploymentEngine declares /planes/radius/local more than once")
 			}
+			local = plane
+		}
+	}
+	if local != nil {
+		endpoint, ambiguous := ucp.EngineEndpoint(*local)
+		if ambiguous {
+			return "", fmt.Errorf("routing.authenticateDeploymentEngine: /planes/radius/local declares %s under more than one spelling", deploymentEngineNamespace)
+		}
+		if endpoint != "" {
+			return endpoint, nil
 		}
 	}
 	return "", fmt.Errorf("routing.authenticateDeploymentEngine requires a %s endpoint on /planes/radius/local", deploymentEngineNamespace)

@@ -30,10 +30,24 @@ spec:
         radius.io/profiler-enabled: {{ .Values.ucp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
-        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | sha256sum }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "root" . "component" "ucp" "env" "POSTGRES_PASSWORD") | sha256sum }}
         {{- end }}
         checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
+        checksum/execution-mode-fence: {{ dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp | sha256sum }}
+        {{- /* UCP reads the ownership table only at startup, so adding or removing a type must roll it. */}}
+        {{- if ne (include "radius.authz.mode" .) "off" }}
+        {{- with .Values.dynamicrp.ownedResourceTypes }}
+        checksum/component-owners: {{ toJson . | sha256sum }}
+        {{- end }}
+        {{- end }}
+        {{- with include "radius.authz.namespaceMappingsConfig" . | trim }}
+        checksum/namespace-mappings: {{ sha256sum . }}
+        {{- end }}
+        {{- if include "radius.targetCluster.mounted" (dict "root" . "component" "ucp") }}
+        {{- /* UCP builds its remote-target issuer at startup from ucp-config; roll it when that changes. */}}
+        checksum/target-cluster: {{ pick .Values.global.targetCluster "secretName" "secretKey" "mountPath" "identityNamespace" | toJson | sha256sum }}
+        {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -73,17 +87,17 @@ spec:
           value: '/var/tls/cert'
         - name: PORT
           value: '9443'
-        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
-        - name: POSTGRES_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "radius.database.secretName" . | quote }}
-              key: POSTGRES_PASSWORD
+        {{- if .Values.database.enabled }}
+        {{- with include "radius.database.passwordEnvEntry" (dict "root" $ "component" "ucp" "env" "POSTGRES_PASSWORD") }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- end }}
         {{- if .Values.global.rootCA.cert }}
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
+        {{- /* The broker's cluster identity check compares kube-system UIDs only when this is set. */}}
+        {{- with include "radius.targetCluster.env" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
         ports:
         - containerPort: 9443
           name: ucp
@@ -150,9 +164,13 @@ spec:
         - name: aws-fingerprint-key
           mountPath: /var/secrets/aws-fingerprint
           readOnly: true
+        - name: execution-slot-key
+          mountPath: /var/secrets/execution-slot
+          readOnly: true
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.targetCluster.volumeMount" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
       volumes:
         - name: config-volume
           configMap:
@@ -191,6 +209,13 @@ spec:
             secretName: radius-aws-fingerprint-key
             defaultMode: 0444
             optional: true
+        # Optional for the same reason; without it only runtime slots that read secret outputs are denied.
+        - name: execution-slot-key
+          secret:
+            secretName: radius-execution-slot-key
+            defaultMode: 0444
+            optional: true
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.targetCluster.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}

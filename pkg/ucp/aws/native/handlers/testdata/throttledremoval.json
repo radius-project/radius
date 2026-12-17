@@ -1,0 +1,38 @@
+{
+  "source": "api-reference",
+  "interactions": [
+    {
+      "service": "Chime SDK Voice",
+      "operation": "DeleteVoiceConnectorTerminationCredentials",
+      "request": "{\"Usernames\":[\"ana\"]}",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ServiceUnavailableException:"
+      },
+      "body": "{\"Code\":\"ServiceUnavailable\",\"Message\":\"Service unavailable\",\"RequestId\":\"9c3f4e5a-0001-4d7c-8e9f-2a3b4c5d6e01\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "DeleteVoiceConnectorTerminationCredentials",
+      "request": "{\"Usernames\":[\"ana\"]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottledClientException:"
+      },
+      "body": "{\"Code\":\"ThrottledClientException\",\"Message\":\"Rate exceeded\",\"RequestId\":\"9c3f4e5a-0002-4d7c-8e9f-2a3b4c5d6e02\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "DeleteVoiceConnectorTerminationCredentials",
+      "request": "{\"Usernames\":[\"ana\"]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottledClientException:"
+      },
+      "body": "{\"Code\":\"ThrottledClientException\",\"Message\":\"Rate exceeded\",\"RequestId\":\"9c3f4e5a-0003-4d7c-8e9f-2a3b4c5d6e03\"}"
+    }
+  ]
+}

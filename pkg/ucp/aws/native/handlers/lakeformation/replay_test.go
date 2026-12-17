@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -80,6 +81,104 @@ func Test_Replay_Permissions(t *testing.T) {
 		Properties: properties,
 		Update:     with(properties, map[string]any{"Permissions": list("DESCRIBE")}),
 	}.Run(t)
+}
+
+// Test_Replay_Permissions_LostGrant replays the same calls, but the update's grant of DESCRIBE reaches AWS and loses
+// its response, and Lake Formation denies the SDK's retry. It may have granted DESCRIBE, so the alias owns it, and
+// ALTER, whose revoke it confirmed, is no longer the alias's. The principal also has ALL, granted outside Radius,
+// which the alias never owns.
+func Test_Replay_Permissions_LostGrant(t *testing.T) {
+	s := awsreplay.New(t, "testdata/permissions.json")
+	cfg := s.Config(t.Context())
+	api := lakeformation.NewFromConfig(cfg)
+	database := map[string]any{"DatabaseResource": map[string]any{"Name": s.Input("RADIUS_REC_GLUE_DATABASE")}}
+	properties := map[string]any{
+		"DataLakePrincipal": map[string]any{"DataLakePrincipalIdentifier": s.Input("RADIUS_REC_LAKE_PRINCIPAL_ARN")},
+		"Resource":          database,
+		"Permissions":       list("ALTER"),
+	}
+	nativetest.Lifecycle{
+		Handler:    NewPermissions(api, sts.NewFromConfig(cfg)),
+		Session:    s,
+		Properties: properties,
+		Update:     with(properties, map[string]any{"Permissions": list("DESCRIBE")}),
+		LoseUpdate: "GrantPermissions",
+		UpdateFailed: func(t testing.TB, err error) {
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomePartial, failure.Outcome)
+			require.False(t, failure.ClientError, "Lake Formation denied only a retry of a call that may have applied: %v", err)
+			require.Contains(t, failure.Message, "an earlier attempt may have reached AWS", "the SDK retried the call after its response was lost")
+			perms, grants := managedOf(failure.Owned)
+			require.Equal(t, []string{"DESCRIBE"}, perms)
+			require.Empty(t, grants)
+		},
+	}.Run(t)
+}
+
+// Test_Replay_PermissionsGrantOption checks, against AWS's recorded responses, how Lake Formation treats grant options,
+// which the handler relies on to own a permission and its grant option apart. The principal has DROP on the database,
+// granted outside Radius. The handler grants DESCRIBE with grant option, which ListPermissions then lists in both
+// Permissions and PermissionsWithGrantOption. A revoke of DESCRIBE alone removes its grant option too. A grant option
+// of DROP added outside Radius, and revoked as the handler revokes a grant option it owns without its permission, with
+// no permissions, leaves DROP. The test revokes DROP at the end.
+func Test_Replay_PermissionsGrantOption(t *testing.T) {
+	s := awsreplay.New(t, "testdata/permissions-grant-option.json")
+	cfg := s.Config(t.Context())
+	api := lakeformation.NewFromConfig(cfg)
+	h := NewPermissions(api, sts.NewFromConfig(cfg))
+	ctx := t.Context()
+	database := map[string]any{"DatabaseResource": map[string]any{"Name": s.Input("RADIUS_REC_GLUE_DATABASE")}}
+	principal := map[string]any{"DataLakePrincipalIdentifier": s.Input("RADIUS_REC_LAKE_PRINCIPAL_ARN")}
+	target, err := targetOf("", map[string]any{"DataLakePrincipal": principal, "Resource": database})
+	require.NoError(t, err)
+	// held returns the principal's permissions and grant options. A query by principal also lists ALL, which the
+	// database's default grant to IAM_ALLOWED_PRINCIPALS gives every principal, so held leaves it out.
+	held := func() ([]string, []string) {
+		t.Helper()
+		perms, grants, err := h.list(ctx, awsreplay.Region, target)
+		require.NoError(t, err)
+		perms = minus(perms, []string{"ALL"})
+		slices.Sort(perms)
+		slices.Sort(grants)
+		return perms, grants
+	}
+
+	require.NoError(t, h.grant(ctx, awsreplay.Region, target, []string{"DROP"}, nil), "DROP, granted outside Radius")
+	if s.Recording() {
+		t.Cleanup(func() {
+			if t.Failed() {
+				// A revoke fails when it names a grant option the principal doesn't have, so revoke each permission alone.
+				for _, p := range []string{"DESCRIBE", "DROP"} {
+					_ = h.revoke(context.WithoutCancel(ctx), awsreplay.Region, target, []string{p}, nil)
+				}
+			}
+		})
+	}
+
+	properties := map[string]any{"DataLakePrincipal": principal, "Resource": database, "PermissionsWithGrantOption": list("DESCRIBE")}
+	_, err = h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	require.NoError(t, err)
+	perms, grants := held()
+	require.Equal(t, []string{"DESCRIBE", "DROP"}, perms, "a permission with grant option is listed in Permissions too")
+	require.Equal(t, []string{"DESCRIBE"}, grants)
+
+	require.NoError(t, h.revoke(ctx, awsreplay.Region, target, []string{"DESCRIBE"}, nil))
+	perms, grants = held()
+	require.Equal(t, []string{"DROP"}, perms)
+	require.Empty(t, grants, "a revoke of a permission removes its grant option too")
+
+	require.NoError(t, h.grant(ctx, awsreplay.Region, target, []string{"DROP"}, []string{"DROP"}), "the grant option of DROP")
+	_, grants = held()
+	require.Equal(t, []string{"DROP"}, grants)
+	require.NoError(t, h.revoke(ctx, awsreplay.Region, target, []string{}, []string{"DROP"}), "a revoke of only a grant option")
+	perms, grants = held()
+	require.Equal(t, []string{"DROP"}, perms, "a revoke of only a grant option leaves the permission")
+	require.Empty(t, grants)
+
+	require.NoError(t, h.revoke(ctx, awsreplay.Region, target, []string{"DROP"}, nil))
+	perms, _ = held()
+	require.Empty(t, perms)
 }
 
 // Test_Replay_Resource registers an S3 location with a role, turns on hybrid access, and deregisters it, against AWS's

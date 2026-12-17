@@ -81,7 +81,7 @@ func Test_Suite_Package(t *testing.T) {
 			api := newPkgFake(store)
 			// AWS may not list a package it just made, which the lost-create cases must still find.
 			api.listLag = 3
-			return pkgWithoutWait(NewPackage(api, api))
+			return NewPackage(api, api)
 		},
 		IdentifierProperty: "PackageID",
 		WriteOnly:          []string{"PackageSource", "PackageConfiguration", "PackageEncryptionOptions", "PackageVendingOptions"},
@@ -105,7 +105,8 @@ func Test_Suite_Package(t *testing.T) {
 				"ConfigurationRequirement": "NONE", "LicenseRequirement": "REQUIRED", "LicenseFilepath": "licenses/../key",
 			}}),
 		},
-		API: packageAPI,
+		API:           packageAPI,
+		EmptyRejected: []string{"PackageType"},
 	})
 }
 
@@ -123,7 +124,7 @@ func Test_Suite_PackageAssociation(t *testing.T) {
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			api := newPkgFake(store)
 			api.listLag = 3
-			return pkgWithoutWait(NewPackageAssociation(api))
+			return NewPackageAssociation(api)
 		},
 		Properties: properties,
 		Identifier: "logs|F111111111",
@@ -152,7 +153,7 @@ func Test_Suite_PackageAssociation(t *testing.T) {
 
 func newPackageHandler() (*Package, *pkgFake) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	return pkgWithoutWait(NewPackage(api, api)), api
+	return NewPackage(api, api), api
 }
 
 // pkgWait polls the progress of op until it is done, and fails the test if it never is.
@@ -194,7 +195,7 @@ func packageUpdate(t *testing.T, h *Package, id string, desired map[string]any) 
 // updatePackage updates the package as UCP does, saving its state first, and waits for the update to end.
 func updatePackage(t *testing.T, h *Package, request native.UpdateRequest) native.Progress {
 	t.Helper()
-	state, err := h.UpdateState(t.Context(), pkgRegion, request.Identifier)
+	state, err := h.UpdateState(t.Context(), pkgRegion, request.Identifier, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -298,7 +299,7 @@ func Test_Package_UpdateWaitsForNewVersion(t *testing.T) {
 	h, _ := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -337,7 +338,7 @@ func Test_Package_UpdateDescription(t *testing.T) {
 	api.echoOptional = true
 	id := createPackage(t, h, dictionaryTemplate())
 	updates := &updateInputs{pkgFake: api}
-	h = pkgWithoutWait(NewPackage(updates, updates))
+	h = NewPackage(updates, updates)
 
 	require.Nil(t, updatePackage(t, h, packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageDescription": "Synonyms 2"}))).Failure)
 	require.Equal(t, "synonyms.txt", aws.ToString(updates.inputs[0].PackageSource.S3Key))
@@ -394,7 +395,7 @@ func Test_Package_Busy(t *testing.T) {
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	pkgWait(t, h, id, native.OperationCreate)
 
-	associations := pkgWithoutWait(NewPackageAssociation(api))
+	associations := NewPackageAssociation(api)
 	association := createAssociation(t, associations, map[string]any{"DomainName": "logs", "PackageID": id})
 	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "dependsOn")
 	require.NoError(t, associations.Delete(t.Context(), pkgRegion, association))
@@ -477,7 +478,7 @@ func Test_Package_AWSErrors(t *testing.T) {
 	require.ErrorContains(t, err, "describe down")
 	requirePkgRejectedBefore(t, h.Update(t.Context(), request), "describe down")
 	requirePkgRejectedBefore(t, h.Delete(t.Context(), pkgRegion, id), "describe down")
-	_, err = h.UpdateState(t.Context(), pkgRegion, id)
+	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgRejectedBefore(t, err, "describe down")
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	delete(api.errs, "DescribePackages")
@@ -533,9 +534,9 @@ func (o *pkgOddAnswers) DescribePackages(ctx context.Context, in *opensearch.Des
 
 func Test_Package_OddAnswers(t *testing.T) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	id := createPackage(t, pkgWithoutWait(NewPackage(api, api)), dictionaryTemplate())
+	id := createPackage(t, NewPackage(api, api), dictionaryTemplate())
 	o := &pkgOddAnswers{pkgFake: api, status: types.PackageStatusDeleteFailed}
-	h := pkgWithoutWait(NewPackage(o, o))
+	h := NewPackage(o, o)
 
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
 	require.ErrorContains(t, err, "returned no ID")
@@ -556,7 +557,7 @@ func Test_Package_OddAnswers(t *testing.T) {
 
 	// Packages AWS returns that the filter didn't ask for are left out.
 	o.status, o.noFilter = "", true
-	other := createPackage(t, pkgWithoutWait(NewPackage(api, api)), withProps(dictionaryTemplate(), map[string]any{"PackageName": "dictionary-2"}))
+	other := createPackage(t, NewPackage(api, api), withProps(dictionaryTemplate(), map[string]any{"PackageName": "dictionary-2"}))
 	read, err := h.Read(t.Context(), pkgRegion, other)
 	require.NoError(t, err)
 	require.Equal(t, other, read["PackageID"])
@@ -599,7 +600,7 @@ func Test_Package_UpdateResent(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -638,19 +639,19 @@ func Test_Package_NewUpdateWhileImporting(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	first := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	first.State, _ = h.UpdateState(t.Context(), pkgRegion, id)
+	first.State, _ = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, h.Update(t.Context(), first))
 	for range 2 {
 		_, err := h.Read(t.Context(), pkgRegion, id)
 		require.NoError(t, err)
 	}
 
-	_, err := h.UpdateState(t.Context(), pkgRegion, id)
+	_, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgConflict(t, err, "still importing")
 	require.Equal(t, 1, api.calls["UpdatePackage"])
 
 	api.changes[id].status = types.PackageStatusDeleting
-	_, err = h.UpdateState(t.Context(), pkgRegion, id)
+	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgRejected(t, err)
 }
 
@@ -664,7 +665,7 @@ func Test_Package_FindAccountFails(t *testing.T) {
 	_, err := h.Find(t.Context(), request)
 	require.ErrorContains(t, err, "expired credentials")
 
-	_, err = pkgWithoutWait(NewPackage(api, noAccount{})).Find(t.Context(), request)
+	_, err = NewPackage(api, noAccount{}).Find(t.Context(), request)
 	require.ErrorContains(t, err, "no account ID")
 }
 

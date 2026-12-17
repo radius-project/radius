@@ -250,7 +250,14 @@ Radius runs on Kubernetes.
   object and using optimistic concurrency (Kubernetes resource versions) with
   retry logic (up to 10 retries).
 - Queries use Kubernetes label selectors as "hints" and then post-filter results
-  in-process against the full query criteria.
+  in-process against the full query criteria. A query returns every match in
+  one page, because Kubernetes continue tokens expire within minutes. Only a
+  sweep page (`database.WithSweepPaging`) honors the page size: it reads that
+  many Kubernetes objects with a list limit and continue token. The pages of a
+  sweep read one snapshot, and a legacy copy is checked against its current
+  object at the resource version of that snapshot, so the pages return the
+  same copies as one unpaged query. When a token expires, the sweep continues
+  in the latest snapshot.
 
 **Configuration:**
 
@@ -732,7 +739,7 @@ RADIUS_DB_AZURE_OBJECT_ID=<identity object (principal) ID> \
   deploy/init-db/init-external-db.sh
 ```
 
-In this mode the script maps the role to the identity with `pgaadauth_create_principal_with_oid`, creates the three databases and `resources` tables, and grants the role `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on each table. It also revokes `CREATE` on the `public` schema from `PUBLIC`, so the role can't create objects. Re-running it is safe, and it fails if the role already exists for a different identity. Use databases that weren't prepared in `password` mode: their tables are owned by the service users, and the script fails unless the administrator has those users' privileges. `make test-init-external-db` runs this mode against a local PostgreSQL container that replaces the Azure functions with stand-ins, so it requires Docker.
+In this mode the script maps the role to the identity with `pgaadauth_create_principal_with_oid`, creates the three databases and `resources` tables, and grants the role `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on each table. It also revokes `CREATE` on the `public` schema from `PUBLIC`, so the role can't create objects. Re-running it is safe, and it fails if the role already exists for a different identity. Use databases that weren't prepared in `password` mode: their tables are owned by the service users, and the script fails unless the administrator has those users' privileges. `make test-init-external-db` runs this mode against a local PostgreSQL container that replaces the Azure functions with stand-ins, so it requires Docker and GNU `timeout`.
 
 On AKS, use workload identity. Add a federated credential to the identity for each of the `ucp`, `applications-rp`, and `dynamic-rp` service accounts in `radius-system`, then install:
 

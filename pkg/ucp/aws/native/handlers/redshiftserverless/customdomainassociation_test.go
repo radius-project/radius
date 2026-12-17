@@ -188,5 +188,7 @@ func Test_CustomDomain_CreateConflictUnconfirmed(t *testing.T) {
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.True(t, failure.Throttled, "AWS throttled the read, which isn't the request's fault")
+	require.False(t, failure.ClientError)
 	require.Contains(t, failure.Message, "ThrottlingException")
 }

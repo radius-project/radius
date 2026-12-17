@@ -252,7 +252,7 @@ func initialControllerFixture(t *testing.T, mode, provider string) (*initialCert
 			settings["issuerRef"] = map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "operator-issuer"}
 			_, err := store.dynamic.Resource(rotationIssuerResource).Namespace(store.namespace).Create(t.Context(), &unstructured.Unstructured{
 				Object: map[string]any{"apiVersion": "cert-manager.io/v1", "kind": "Issuer",
-					"metadata": map[string]any{"name": "operator-issuer", "namespace": store.namespace},
+					"metadata": map[string]any{"name": "operator-issuer", "namespace": store.namespace, "generation": int64(1)},
 					"spec":     map[string]any{"ca": map[string]any{"secretName": "unread-external-key"}}},
 			}, metav1.CreateOptions{})
 			require.NoError(t, err)
@@ -912,6 +912,8 @@ func TestBootstrapPurgeRetriesPinnedDelete(t *testing.T) {
 			require.ErrorContains(t, err, "changed or unconfirmed")
 			var removed *RadiusRemovedError
 			require.False(t, errors.As(err, &removed))
+			var refused *PurgeRefusedAfterRemovalError
+			require.ErrorAs(t, err, &refused)
 			require.Equal(t, 1, deletes)
 		} else {
 			require.NoError(t, err)
@@ -1260,6 +1262,75 @@ func TestCompletedOperatorCertificateMetadataUpdate(t *testing.T) {
 	}
 }
 
+// A cert-manager status write between durable publication and completion
+// changes only the issuer's resourceVersion. It must not strand the bootstrap,
+// while replacement, configuration and readiness loss still stop it.
+func TestUnfinishedIssuerRefBootstrapIssuerStatusUpdate(t *testing.T) {
+	for _, change := range []string{"status before retry", "status during run", "not ready", "changed spec", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			b, retry := initialControllerFixture(t, "issuerRef", "external")
+			ctx := t.Context()
+			issuers := b.store.dynamic.Resource(rotationIssuerResource).Namespace(b.store.namespace)
+			changeIssuer := func() {
+				issuer, err := issuers.Get(ctx, "operator-issuer", metav1.GetOptions{})
+				require.NoError(t, err)
+				status := "True"
+				switch change {
+				case "not ready":
+					status = "False"
+				case "changed spec":
+					issuer.Object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-external-key"}}
+				case "replacement":
+					issuer.SetUID("replacement")
+				}
+				issuer.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+					"type": "Ready", "status": status, "observedGeneration": issuer.GetGeneration(),
+				}}}
+				issuer.SetResourceVersion(issuer.GetResourceVersion() + "-status")
+				_, err = issuers.Update(ctx, issuer, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+			if change == "status during run" {
+				b.applyFixture = func(ctx context.Context) error {
+					changeIssuer()
+					return b.checkMaterial(ctx)
+				}
+				require.NoError(t, b.run(ctx))
+			} else {
+				b.applyFixture = func(context.Context) error { return errors.New("fixture pause") }
+				require.ErrorContains(t, b.run(ctx), "fixture pause")
+				changeIssuer()
+				resumed := retry()
+				kube := b.store.kube.(*kubefake.Clientset)
+				kube.ClearActions()
+				preflight := resumed.checkPrepared(ctx)
+				for _, action := range kube.Actions() {
+					require.Contains(t, []string{"get", "list"}, action.GetVerb(), "preflight must not refresh the pin without the Lease")
+				}
+				err := resumed.run(ctx)
+				switch change {
+				case "not ready":
+					require.ErrorContains(t, preflight, "is not Ready")
+					require.ErrorContains(t, err, "is not Ready")
+					return
+				case "changed spec", "replacement":
+					require.ErrorContains(t, preflight, "pinned issuer identity or configuration changed")
+					require.ErrorContains(t, err, "pinned issuer identity or configuration changed")
+					return
+				}
+				require.NoError(t, preflight)
+				require.NoError(t, err)
+			}
+			_, state, err := readInitialCertificateJournal(ctx, b.store)
+			require.NoError(t, err)
+			require.Equal(t, "complete", state.Phase)
+			live, err := issuers.Get(ctx, "operator-issuer", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, live.GetResourceVersion(), state.Issuers["aggregation"].ResourceVersion)
+		})
+	}
+}
+
 func TestInitialCertificateRecoveryRejectsChangedMaterial(t *testing.T) {
 	for _, change := range []string{"source bytes", "source mode", "signer revision", "namespace UID", "journal unknown field"} {
 		t.Run(change, func(t *testing.T) {
@@ -1486,6 +1557,57 @@ func TestUninstallExclusionBeforeHelm(t *testing.T) {
 			err = b.impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", CertManagerRelease{})
 			require.NotErrorIs(t, err, stop)
 			require.ErrorContains(t, err, identityProviderJournal)
+		})
+	}
+}
+
+// Helm returns from the uninstall before the garbage collector deletes the Pods of the Deployments it removed, and a
+// UCP Pod that has no deletionTimestamp yet still mounts the bootstrap CA. A purge waits for it to go instead of
+// failing with "cannot purge namespace containing referenced Secret", and still refuses a Pod that stays.
+func TestBootstrapPurgeWaitsForRemovedPods(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		listsLeft int
+	}{{"goes", 3}, {"remains", -1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "caSecret", "radius")
+			require.NoError(t, b.run(t.Context()))
+			b.impl.logger = func(string, ...any) {}
+			b.impl.purgeReferenceTimeout, b.impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+			kube := b.store.kube.(*kubefake.Clientset)
+			lists := 0
+			initialUninstallFixture(t, b, func() {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ucp-old", Namespace: b.store.namespace}}
+				for _, pin := range b.state.Sources {
+					volume := corev1.Volume{Name: pin.Name}
+					if pin.Kind == "ConfigMap" {
+						volume.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: pin.Name}}
+					} else {
+						volume.Secret = &corev1.SecretVolumeSource{SecretName: pin.Name}
+					}
+					pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
+				}
+				_, err := kube.CoreV1().Pods(b.store.namespace).Create(t.Context(), pod, metav1.CreateOptions{})
+				require.NoError(t, err)
+				kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					lists++
+					if tc.listsLeft >= 0 && lists > tc.listsLeft {
+						return true, &corev1.PodList{}, nil
+					}
+					return false, nil, nil
+				})
+			})
+			options := NewDefaultClusterOptions()
+			options.Purge = true
+			err := b.impl.UninstallRadius(t.Context(), options, "", CertManagerRelease{})
+			if tc.listsLeft < 0 {
+				require.ErrorContains(t, err, "Pod ucp-old still uses it")
+				return
+			}
+			require.NoError(t, err)
+			require.Greater(t, lists, tc.listsLeft, "the purge must recheck the reference until it goes")
+			_, err = kube.CoreV1().ConfigMaps(b.store.namespace).Get(t.Context(), initialCertificateJournal, metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "got %v", err)
 		})
 	}
 }

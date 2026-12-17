@@ -54,12 +54,30 @@ write_fake_gh() {
 set -euo pipefail
 case "$*" in
     *"/git/trees/"*)
-        [[ "$2" == *"/git/trees/${FAKE_BASE_COMMIT:?}?recursive=1" ]] || exit 1
+        github_tree="cccccccccccccccccccccccccccccccccccccccc"
+        scripts_tree="dddddddddddddddddddddddddddddddddddddddd"
+        truncated=false
+        path=".github/scripts/parse-version.sh"
+        case "${2##*/}" in
+            "${FAKE_BASE_COMMIT:?}?recursive=1")
+                [[ "${FAKE_TREE:-}" != omitted ]] || { echo '{"truncated":true,"tree":[]}'; exit; }
+                [[ "${FAKE_TREE:-}" != listed ]] || truncated=true
+                ;;
+            "${FAKE_BASE_COMMIT}")
+                [[ "${FAKE_TREE:-}" == omitted ]] || exit 1
+                printf '{"tree":[{"path":".github","type":"tree","sha":"%s"}]}\n' "${github_tree}"
+                exit ;;
+            "${github_tree}")
+                printf '{"tree":[{"path":"scripts","type":"tree","sha":"%s"}]}\n' "${scripts_tree}"
+                exit ;;
+            "${scripts_tree}") path="parse-version.sh" ;;
+            *) exit 1 ;;
+        esac
         if [[ "${FAKE_PARSER_MODE:-}" == missing ]]; then
             echo '{"truncated":false,"tree":[]}'
         else
-            printf '{"truncated":false,"tree":[{"path":".github/scripts/parse-version.sh","mode":"%s","type":"blob"}]}\n' \
-                "${FAKE_PARSER_MODE:-100755}"
+            printf '{"truncated":%s,"tree":[{"path":"%s","mode":"%s","type":"blob"}]}\n' \
+                "${truncated}" "${path}" "${FAKE_PARSER_MODE:-100755}"
         fi
         ;;
     *"/contents/.github/scripts/require-unused-tag.sh?ref="*)
@@ -309,15 +327,18 @@ YAML
     fi
     export FAKE_PUBLISHER
     FAKE_PUBLISHER="${workflow}"
-    run_script --require-publisher --allow-absent main v0.61.0
-    expect_outputs "${COMMIT_B}" absent "new tag at transferred publisher" || return
-    local mode
-    for mode in missing 100644; do
-        export FAKE_PARSER_MODE="${mode}"
-        run_script --require-publisher --allow-absent main v0.61.0
-        unset FAKE_PARSER_MODE
-        expect_failure "parse-version.sh is missing or not executable at ${COMMIT_B}" "parser: ${mode}" || return
-        [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "invalid parser emitted tag state"; return; }
+    local listing mode
+    for listing in complete listed omitted; do
+        FAKE_TREE="${listing}" \
+            run_script --require-publisher --allow-absent main v0.61.0
+        expect_outputs "${COMMIT_B}" absent "executable parser: ${listing}" || return
+        for mode in missing 100644; do
+            [[ "${listing}:${mode}" != listed:missing ]] || continue
+            FAKE_TREE="${listing}" FAKE_PARSER_MODE="${mode}" \
+                run_script --require-publisher --allow-absent main v0.61.0
+            expect_failure "parse-version.sh is missing or not executable at ${COMMIT_B}" "parser: ${listing}/${mode}" || return
+            [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "invalid parser emitted tag state"; return; }
+        done
     done
     local error expected
     for error in 'Not Found (HTTP 404)' 'Service Unavailable (HTTP 503)'; do
@@ -338,6 +359,12 @@ YAML
     build_checkout='(.jobs.build.steps[] | select(.uses // "" | test("^actions/checkout@")))'
     container_checkout='(.jobs.container.steps[] | select(.uses // "" | test("^actions/checkout@")))'
     login='(.jobs.container.steps[] | select(.uses // "" | test("^docker/login-action@")))'
+    local token
+    for token in github.token secrets.GITHUB_TOKEN; do
+        FAKE_PUBLISHER="$(yq "${login}.with.password = \"\${{ ${token} }}\"" <<< "${workflow}")"
+        run_script --require-publisher --allow-absent main v0.61.0
+        expect_outputs "${COMMIT_B}" absent "GHCR login with ${token}" || return
+    done
     FAKE_PUBLISHER="$(yq "${build_checkout}.with.ref = \"\${{ github.sha }}\" | ${container_checkout}.with.ref = \"\${{ github.sha }}\"" <<< "${workflow}")"
     run_script --require-publisher --allow-absent main v0.61.0
     expect_outputs "${COMMIT_B}" absent "both jobs check out the push SHA" || return
@@ -356,6 +383,7 @@ YAML
         "del(${build_checkout})" \
         "del(${container_checkout})" \
         "del(${login})" \
+        "${login}.with.password = \"\${{ secrets.OTHER_TOKEN }}\"" \
         "${login}.with.registry = \"example.com\"" \
         '.jobs.build.permissions = {} | .permissions.contents = "read"' \
         'del(.jobs.container.permissions.contents) | .permissions.contents = "read"' \

@@ -26,6 +26,7 @@ import (
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	codebuildsdk "github.com/aws/aws-sdk-go-v2/service/codebuild"
+	connectsdk "github.com/aws/aws-sdk-go-v2/service/connect"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
 	daxsdk "github.com/aws/aws-sdk-go-v2/service/dax"
 	docdbsdk "github.com/aws/aws-sdk-go-v2/service/docdb"
@@ -55,6 +56,7 @@ import (
 	servicecatalogsdk "github.com/aws/aws-sdk-go-v2/service/servicecatalog"
 	sessdk "github.com/aws/aws-sdk-go-v2/service/ses"
 	sesv2sdk "github.com/aws/aws-sdk-go-v2/service/sesv2"
+	snssdk "github.com/aws/aws-sdk-go-v2/service/sns"
 	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	transfersdk "github.com/aws/aws-sdk-go-v2/service/transfer"
 
@@ -67,6 +69,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/connect"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/docdb"
@@ -94,6 +97,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/servicecatalog"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ses"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sns"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/transfer"
 )
 
@@ -115,6 +119,7 @@ func All(cfg aws.Config) []native.Handler {
 	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
 	redshiftAPI := redshiftsdk.NewFromConfig(cfg)
 	redshiftServerlessAPI := redshiftserverlesssdk.NewFromConfig(cfg)
+	sagemakerAPI := sagemakersdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
 		docdb.NewInstance(docdbAPI),
@@ -137,7 +142,8 @@ func All(cfg aws.Config) []native.Handler {
 		appsync.NewGraphQLSchema(appsyncsdk.NewFromConfig(cfg), s3API),
 		cloudwatch.NewAnomalyDetector(cloudwatchAPI, stsAPI),
 		cloudwatch.NewManagedInsightRule(cloudwatchAPI, stsAPI),
-		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
+		sagemaker.NewTrialComponent(sagemakerAPI),
+		sagemaker.NewHubContentReference(sagemakerAPI),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
@@ -154,6 +160,7 @@ func All(cfg aws.Config) []native.Handler {
 		redshiftserverless.NewUsageLimit(redshiftServerlessAPI),
 		redshiftserverless.NewEndpointAccess(redshiftServerlessAPI),
 		redshiftserverless.NewCustomDomainAssociation(redshiftServerlessAPI),
+		redshiftserverless.NewScheduledAction(redshiftServerlessAPI),
 		s3.NewBucketRequestPayment(s3API),
 		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
@@ -173,9 +180,16 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
 		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
+		redshift.NewDataShareAuthorization(redshiftAPI),
+		redshift.NewDataShareConsumerAssociation(redshiftAPI),
 		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
 		redshift.NewPartnerIntegration(redshiftAPI),
 		redshift.NewAuthenticationProfile(redshiftAPI),
+		redshift.NewCustomDomainAssociation(redshiftAPI),
+		redshift.NewSnapshotAuthorization(redshiftAPI),
+		redshift.NewRedshiftIdcApplication(redshiftAPI),
+		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
+		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
 	}
 }
 

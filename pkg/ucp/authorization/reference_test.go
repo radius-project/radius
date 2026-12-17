@@ -459,3 +459,80 @@ func TestReferenceBoundaryDecisions(t *testing.T) {
 		}
 	}
 }
+
+// upperKeys returns value with every object member name upper-cased.
+func upperKeys(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		result := map[string]any{}
+		for name, member := range typed {
+			result[strings.ToUpper(name)] = upperKeys(member)
+		}
+		return result
+	case []any:
+		result := make([]any, len(typed))
+		for i, item := range typed {
+			result[i] = upperKeys(item)
+		}
+		return result
+	}
+	return value
+}
+
+// Providers decode members case-insensitively, so a reference whose member
+// names below properties are spelled in another case is checked exactly as
+// the canonical spelling, and two spellings of one member fail closed.
+func TestReferenceChecksCaseVariantMembers(t *testing.T) {
+	catalog, err := NewCatalog([]Registration{{Type: "Team.Data/widgets"}})
+	require.NoError(t, err)
+	store := teamB + "/providers/Applications.Core/secretStores/s"
+	planes := ReferenceOptions{CloudPlanes: map[string]string{"azure": "/planes/azure/production", "aws": "/planes/aws/local"}}
+	for _, tc := range []struct {
+		name, target string
+		properties   map[string]any
+		options      ReferenceOptions
+		want         int
+	}{
+		{"environment, application and connection source", teamA + "/providers/Applications.Core/containers/c", map[string]any{
+			"environment": envA, "application": appA,
+			"connections": map[string]any{"db": map[string]any{"source": teamB + "/providers/Applications.Datastores/mongoDatabases/m"}},
+		}, ReferenceOptions{}, 3},
+		{"container secret and volume", teamA + "/providers/Applications.Core/containers/c", map[string]any{"container": map[string]any{
+			"env":     map[string]any{"TOKEN": map[string]any{"valueFrom": map[string]any{"secretRef": map[string]any{"source": store}}}},
+			"volumes": map[string]any{"data": map[string]any{"kind": "persistent", "source": teamB + "/providers/Applications.Core/volumes/v"}},
+		}}, ReferenceOptions{}, 2},
+		{"environment settings, packs and providers", envA, map[string]any{
+			"recipePacks":       []any{plane + "/providers/Radius.Core/recipePacks/pack"},
+			"terraformSettings": plane + "/providers/Radius.Core/terraformSettings/tf",
+			"bicepSettings":     plane + "/providers/Radius.Core/bicepSettings/bicep",
+			"providers":         map[string]any{"azure": map[string]any{}, "aws": map[string]any{}},
+		}, planes, 5},
+		{"legacy environment recipe secrets", teamA + "/providers/Applications.Core/environments/legacy", map[string]any{
+			"recipeConfig": map[string]any{"envSecrets": map[string]any{"T": map[string]any{"source": store}}},
+		}, ReferenceOptions{}, 1},
+		{"schema-declared reference", teamA + "/providers/Team.Data/widgets/w", map[string]any{
+			"databases": []any{map[string]any{"source": teamB + "/providers/Applications.Datastores/mongoDatabases/m"}},
+		}, ReferenceOptions{References: []ReferenceDescriptor{{
+			Path: []string{"properties", "databases", "*", "source"}, ResourceType: "Applications.Datastores/mongoDatabases", Required: true,
+		}}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := catalog.ReferenceChecks("PUT", tc.target, map[string]any{"properties": tc.properties}, tc.options)
+			require.NoError(t, err)
+			require.Len(t, want, tc.want)
+			variant := upperKeys(tc.properties).(map[string]any)
+			for _, method := range []string{"PUT", "PATCH"} {
+				got, err := catalog.ReferenceChecks(method, tc.target, map[string]any{"properties": variant}, tc.options)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+		})
+	}
+	for _, properties := range []map[string]any{
+		{"environment": envA, "Environment": teamB + "/providers/Radius.Core/environments/other"},
+		{"connections": map[string]any{"db": map[string]any{"source": appA, "SOURCE": appA}}},
+	} {
+		_, err := catalog.ReferenceChecks("PUT", teamA+"/providers/Applications.Core/containers/c", map[string]any{"properties": properties}, ReferenceOptions{})
+		require.ErrorContains(t, err, "ambiguous field")
+	}
+}

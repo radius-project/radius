@@ -185,10 +185,10 @@ type pkgFake struct {
 	// default it leaves them out.
 	echoOptional bool
 
-	// listLag is how many DescribePackages or ListPackagesForDomain calls leave out a package or association AWS just
-	// made, and unlisted holds how many more calls leave out each one, by package ID or DomainName|PackageID.
+	// listLag is how many DescribePackages or ListPackagesForDomain calls, within lagTime, leave out a package or
+	// association AWS just made, and unlisted holds each one they still leave out, by package ID or DomainName|PackageID.
 	listLag  int
-	unlisted map[string]int
+	unlisted map[string]*createLag
 
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
@@ -228,7 +228,7 @@ func newPkgFake(store *awsfake.CloudControl) *pkgFake {
 		clock:        pkgEpoch,
 		assocChanges: map[string]*pkgAssocChange{},
 		processing:   map[string]int{},
-		unlisted:     map[string]int{},
+		unlisted:     map[string]*createLag{},
 		calls:        map[string]int{},
 		errs:         map[string]error{},
 	}
@@ -534,7 +534,7 @@ func (f *pkgFake) CreatePackage(ctx context.Context, in *opensearch.CreatePackag
 	f.store.Put(packageType, id, properties)
 	f.updated[id] = f.clock
 	if f.listLag > 0 {
-		f.unlisted[id] = f.listLag
+		f.unlisted[id] = newCreateLag(f.listLag)
 	}
 	f.changes[id] = &pkgChange{status: types.PackageStatusCopying, next: importSteps(in.PackageSource), version: "v1"}
 	return &opensearch.CreatePackageOutput{PackageDetails: f.lookup(id)}, nil
@@ -578,7 +578,7 @@ func (f *pkgFake) DescribePackages(ctx context.Context, in *opensearch.DescribeP
 	list := []types.PackageDetails{}
 	defer f.listed()
 	for _, id := range f.packageIDs() {
-		if f.unlisted[id] > 0 {
+		if f.unlisted[id].hides() {
 			continue
 		}
 		var p *types.PackageDetails
@@ -905,7 +905,7 @@ func (f *pkgFake) AssociatePackage(ctx context.Context, in *opensearch.Associate
 		properties["AssociationConfiguration"] = config
 	}
 	if f.listLag > 0 && f.store.Resource(packageAssociationType, key) == nil {
-		f.unlisted[key] = f.listLag
+		f.unlisted[key] = newCreateLag(f.listLag)
 	}
 	f.store.Put(packageAssociationType, key, properties)
 	end := types.DomainPackageStatusActive
@@ -971,7 +971,7 @@ func (f *pkgFake) ListPackagesForDomain(ctx context.Context, in *opensearch.List
 	list := []types.DomainPackageDetails{}
 	defer f.listed()
 	for _, key := range f.associations(domain) {
-		if f.unlisted[key] > 0 {
+		if f.unlisted[key].hides() {
 			continue
 		}
 		list = append(list, f.assocDetails(key))
@@ -985,11 +985,9 @@ func (f *pkgFake) ListPackagesForDomain(ctx context.Context, in *opensearch.List
 
 // listed counts a list call against every package and association AWS doesn't list yet.
 func (f *pkgFake) listed() {
-	for key, n := range f.unlisted {
-		if n <= 1 {
+	for key, l := range f.unlisted {
+		if l.reads--; !l.hides() {
 			delete(f.unlisted, key)
-		} else {
-			f.unlisted[key] = n - 1
 		}
 	}
 }

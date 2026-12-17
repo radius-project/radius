@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
 	aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
@@ -44,6 +45,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	radius_frontend "github.com/radius-project/radius/pkg/ucp/frontend/radius"
 	"github.com/radius-project/radius/pkg/ucp/frontend/versions"
+	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
@@ -60,6 +63,13 @@ type Service struct {
 	aggregationSource          *mtls.Source
 	aggregationProof           *mtls.AggregationProof
 	aggregationPodUID          string
+	dataAccess                 http.Handler
+	credentialBroker           http.Handler
+	// componentStores routes component records to the owning component's store. Data access
+	// and the credential broker share it so they read the same records.
+	componentStores *dataaccess.Backends
+	// kubernetesClients builds UCP's in-cluster clients for the broker's Kubernetes issuer.
+	kubernetesClients func() (kubernetesClients, error)
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -78,6 +88,7 @@ func NewService(options *ucp.Options) *Service {
 	return &Service{
 		options:                    options,
 		loadRequestHeaderConfigMap: loadRequestHeaderConfigMap,
+		kubernetesClients:          inClusterKubernetesClients,
 	}
 }
 
@@ -132,10 +143,13 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 
 	app := http.Handler(r)
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
+	// Internal components may call only the routes in their standing permissions.
+	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase)(app)
 	app = middleware.WithLogger(app)
 	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authenticator.Middleware(app)
+	app = execution.StripInboundHeaders(app)
 
 	app = otelhttp.NewHandler(
 		middleware.NormalizePath(app),
@@ -287,6 +301,12 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.initializeDataAccess(ctx); err != nil {
+		return fmt.Errorf("initialize internal data access: %w", err)
+	}
+	if err := s.initializeCredentialBroker(ctx); err != nil {
+		return fmt.Errorf("initialize credential broker: %w", err)
+	}
 	// Capture shared routes before adding aggregation-only identity headers or
 	// TLS policy. Internal component traffic must not attest the API-server route.
 	internal := s.internalServer(service)
@@ -350,9 +370,37 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	// Even a certificate trusted by both CAs cannot assert user identity here.
 	// Component token authentication remains the responsibility of mtls.Serve.
 	componentBoundary := &authorization.RequestHeaderAuthenticator{}
+	sharedHandler := aggregation.Handler
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.options.Config.Authorization.EffectiveMode() == authz.ModeEnforce && dataaccess.IsPath(r.URL.Path) {
+			if s.dataAccess == nil {
+				http.Error(w, "Data access is not initialized", http.StatusServiceUnavailable)
+				return
+			}
+			s.dataAccess.ServeHTTP(w, r)
+			return
+		}
+		if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff && credentialbroker.IsPath(r.URL.Path) {
+			// Only enforce claims operations. Components keep standing credentials in dryRun,
+			// so the broker refuses there even for a lease left by an earlier enforce epoch.
+			if s.options.Config.Authorization.EffectiveMode() != authz.ModeEnforce {
+				w.Header().Set("Cache-Control", "no-store")
+				response := execution.ErrorResponse(r.Context(), execution.ErrEnforcementRequired, r.Method, r.URL.Path)
+				_ = response.Apply(r.Context(), w, r)
+				return
+			}
+			if s.credentialBroker == nil {
+				http.Error(w, "Credential broker is not enabled", http.StatusServiceUnavailable)
+				return
+			}
+			s.credentialBroker.ServeHTTP(w, r)
+			return
+		}
+		sharedHandler.ServeHTTP(w, r)
+	})
 	return &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:           componentBoundary.Middleware(mtls.WithInternalIdentityHandler(aggregation.Handler, s.options.Config.Authorization, "ucp")),
+		Handler:           componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp")),
 		BaseContext:       aggregation.BaseContext,
 		ReadHeaderTimeout: 10 * time.Second,
 	}

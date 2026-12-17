@@ -39,7 +39,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // TestUCPAPIServerPublicSourceProjection_APIServer checks real cainjector
@@ -62,8 +61,7 @@ func TestUCPAPIServerPublicSourceProjection_APIServer(t *testing.T) {
 	require.NoError(t, err, "the test renders the chart with the helm binary")
 
 	kubeconfig, client := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -123,8 +121,7 @@ func TestUCPOffTrustPatch_APIServer(t *testing.T) {
 	ucpAPIServiceTimeout = 10 * time.Second
 
 	kubeconfig, _ := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	ctx := t.Context()

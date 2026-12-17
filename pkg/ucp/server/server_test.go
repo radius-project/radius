@@ -45,10 +45,11 @@ func Test_NewServer(t *testing.T) {
 	t.Run("keeps the AWS clients that are set", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		cc := ucp_aws.NewMockAWSCloudControlClient(ctrl)
-		options := &ucp.Options{Config: &ucp.Config{}, AWSClients: ucp_aws.Clients{CloudControl: cc, CloudFormation: ucp_aws.NewMockAWSCloudFormationClient(ctrl), Kafka: ucp_aws.NewMockAWSKafkaClient(ctrl)}}
+		options := &ucp.Options{Config: &ucp.Config{}, AWSClients: ucp_aws.Clients{CloudControl: cc, CloudFormation: ucp_aws.NewMockAWSCloudFormationClient(ctrl), Kafka: ucp_aws.NewMockAWSKafkaClient(ctrl)},
+			Controller: &execution.ControllerHost{}}
 		host, err := NewServer(t.Context(), options)
 		require.NoError(t, err)
-		require.NotEmpty(t, host.Services)
+		require.Contains(t, host.Services, options.Controller, "the controller authority is hosted")
 		require.Same(t, cc, options.AWSClients.CloudControl)
 	})
 
@@ -163,7 +164,7 @@ func TestNewServerExecutionCleanup(t *testing.T) {
 					}
 				}
 				if mode == "" || mode == authz.ModeOff {
-					require.Zero(t, count, "Off must retain the existing service set")
+					require.Zero(t, count, "Off runs no cleanup")
 					require.Len(t, host.Services, expectedServices)
 				} else {
 					require.Equal(t, 1, count)

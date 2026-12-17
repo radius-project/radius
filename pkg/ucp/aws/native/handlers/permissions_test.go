@@ -38,6 +38,7 @@ var iamPrefixes = map[string]string{
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
+	"connect":                  "connect",
 	"databasemigrationservice": "dms",
 	"dax":                      "dax",
 	"docdb":                    "rds",
@@ -67,6 +68,7 @@ var iamPrefixes = map[string]string{
 	"servicecatalog":           "servicecatalog",
 	"ses":                      "ses",
 	"sesv2":                    "ses",
+	"sns":                      "sns",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
 }
@@ -74,12 +76,13 @@ var iamPrefixes = map[string]string{
 // operationsOf maps a handler method to the schema handler operations whose permissions must cover the AWS calls it
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
 // update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
-// (native.UpdatePreparer).
+// (native.UpdatePreparer). ReadScoped also runs before a create, to read which members the template lists the parent
+// already has (native.CreateRequest.Current).
 var operationsOf = map[string][]string{
 	"Create":     {"create"},
 	"Find":       {"create", "delete"},
 	"Read":       {"read"},
-	"ReadScoped": {"read"},
+	"ReadScoped": {"read", "create"},
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
@@ -190,7 +193,7 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 		"create": {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
-			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags",
 			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
 			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
@@ -221,6 +224,10 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
 	implied["read"] = append(implied["read"], "glue:GetTable")
 	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks that the caller of CreateScheduledAction may run the action's target, as a run against real AWS
+	// showed, and UpdateScheduledAction can change the target.
+	implied["create"] = append(implied["create"], "redshift-serverless:CreateSnapshot")
+	implied["update"] = append(implied["update"], "redshift-serverless:CreateSnapshot")
 	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
 	// endpoint it manages in the caller's VPC.
 	opensearchEC2 := []string{

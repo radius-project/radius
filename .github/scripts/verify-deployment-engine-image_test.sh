@@ -68,7 +68,12 @@ source="https://github.com/radius-project/deployment-engine"
 [[ "\${mode}" != "malformed-source" ]] || source="https://github.com//"
 labels="{\"org.opencontainers.image.source\":\"\${source}\",\"org.opencontainers.image.ref\":\"\${ref}\",\"org.opencontainers.image.revision\":\"\${revision}\"}"
 # Published Deployment Engine indexes carry BuildKit attestation manifests.
-cat <<JSON
+if [[ "\${mode}" == "missing-config" ]]; then
+    filter='del(.image["linux/arm/v7"])'
+else
+    filter='.'
+fi
+jq "\${filter}" <<JSON
 {"manifest":{"digest":"${DIGEST}","manifests":[
   {"platform":{"os":"linux","architecture":"amd64"}},
   {"platform":{"os":"linux","architecture":"arm64"}},
@@ -165,7 +170,7 @@ test_rejects_label_mismatches() {
 test_reports_stale_image() {
     local mode state outputs
 
-    for mode in wrong-ref wrong-revision bad-platforms; do
+    for mode in wrong-ref wrong-revision bad-platforms missing-config; do
         state="${TEST_ROOT}/${mode}-state.txt"
         outputs="${TEST_ROOT}/${mode}-outputs.txt"
         : >"${outputs}"
@@ -249,6 +254,12 @@ main() {
     fi
 
     test_rejects_label_mismatches
+    if run_verifier missing-config >"${TEST_ROOT}/missing-config.log" 2>&1 ||
+        ! grep -Fq 'missing or unexpected platform configs' "${TEST_ROOT}/missing-config.log"; then
+        fail_test "missing platform configuration was not rejected by the config check"
+    else
+        ((++PASS))
+    fi
     PUBLISHED_DE_DIGEST="${DIGEST}" run_verifier legacy-source \
         --expected-digest "${DIGEST}" >/dev/null ||
         fail_test "rejected the authenticated historical digest"

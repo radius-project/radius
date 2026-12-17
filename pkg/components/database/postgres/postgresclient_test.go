@@ -18,7 +18,10 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,96 @@ import (
 
 	shared "github.com/radius-project/radius/test/ucp/storetest"
 )
+
+func TestQueryContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rows      int
+		limit     int
+		wantToken bool
+	}{
+		{name: "unlimited", rows: 1},
+		{name: "unlimited empty"},
+		{name: "short page", rows: 1, limit: 2},
+		{name: "full page", rows: 2, limit: 2, wantToken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &queryAPI{rows: tc.rows}
+			opts := []database.QueryOptions{}
+			if tc.limit > 0 {
+				opts = append(opts, database.WithMaxQueryItemCount(tc.limit))
+			}
+			result, err := NewPostgresClient(api).Query(t.Context(), database.Query{
+				RootScope: "/planes/radius/local", ResourceType: "Applications.Test/tests",
+			}, opts...)
+			require.NoError(t, err)
+			require.Len(t, result.Items, tc.rows)
+			if tc.limit == 0 {
+				require.Nil(t, api.limit, "unlimited query binds LIMIT NULL")
+			} else {
+				require.Equal(t, tc.limit, *api.limit)
+			}
+			require.Equal(t, tc.wantToken, result.PaginationToken != "")
+			if tc.wantToken {
+				api.rows++
+				next, err := NewPostgresClient(api).Query(t.Context(), database.Query{
+					RootScope: "/planes/radius/local", ResourceType: "Applications.Test/tests",
+				}, database.WithPaginationToken(result.PaginationToken), database.WithMaxQueryItemCount(tc.limit))
+				require.NoError(t, err, "the full-page continuation must be consumable")
+				require.Len(t, next.Items, 1)
+				require.Equal(t, "/planes/radius/local/providers/Applications.Test/tests/3", next.Items[0].ID)
+				require.Empty(t, next.PaginationToken)
+				require.NotNil(t, api.cursorID)
+				require.Equal(t, "/planes/radius/local/providers/applications.test/tests/2", *api.cursorID)
+				require.NotNil(t, api.cursorTime)
+				require.Equal(t, time.Date(2026, 11, 29, 0, 0, 0, 2, time.UTC).Format(time.RFC3339Nano), *api.cursorTime)
+			}
+		})
+	}
+}
+
+type queryAPI struct {
+	PostgresAPI
+	rows                 int
+	limit                *int
+	cursorID, cursorTime *string
+}
+
+func (a *queryAPI) Query(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
+	a.limit = args[5].(*int)
+	a.cursorTime, a.cursorID = args[4].(*string), args[6].(*string)
+	start := 0
+	if a.cursorID != nil {
+		var err error
+		start, err = strconv.Atoi(strings.TrimPrefix(*a.cursorID, "/planes/radius/local/providers/applications.test/tests/"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	end := a.rows
+	if a.limit != nil {
+		end = min(end, start+*a.limit)
+	}
+	return &queryRows{count: end, index: start}, nil
+}
+
+type queryRows struct {
+	pgx.Rows
+	count, index int
+}
+
+func (r *queryRows) Next() bool { r.index++; return r.index <= r.count }
+func (r *queryRows) Err() error { return nil }
+func (r *queryRows) Close()     {}
+func (r *queryRows) Scan(dest ...any) error {
+	*dest[0].(*string) = fmt.Sprintf("/planes/radius/local/providers/Applications.Test/tests/%d", r.index)
+	*dest[1].(*string) = "etag"
+	*dest[2].(*any) = map[string]any{}
+	timestamp := time.Date(2026, 11, 29, 0, 0, 0, r.index, time.UTC)
+	*dest[3].(**time.Time) = &timestamp
+	*dest[4].(*string) = fmt.Sprintf("/planes/radius/local/providers/applications.test/tests/%d", r.index)
+	return nil
+}
 
 func Test_PostgresClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -92,6 +185,7 @@ func TestPostgresQueryTiedTimestamps(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_POSTGRES_URL is not set")
 	}
+
 	conn, err := pgx.Connect(t.Context(), url)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(t.Context()))) })
@@ -120,4 +214,28 @@ func TestPostgresQueryTiedTimestamps(t *testing.T) {
 	require.Len(t, second.Items, 1, "a timestamp tie across the page boundary must not be skipped")
 	require.Equal(t, "c", second.Items[0].ID)
 	require.Empty(t, second.PaginationToken)
+}
+
+func TestPostgresEnumerateWhileDeleting(t *testing.T) {
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, url)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close(context.WithoutCancel(ctx))) })
+	_, err = conn.Exec(ctx, `CREATE TEMP TABLE resources AS SELECT i::text AS id, i::text AS original_id,
+		'etag'::text AS etag, '{}'::jsonb AS resource_data FROM generate_series(1, 201) i`)
+	require.NoError(t, err)
+	count := 0
+	err = NewPostgresClient(conn).Enumerate(ctx, func(obj *database.Object) error {
+		result, err := conn.Exec(ctx, "DELETE FROM resources WHERE id = $1", obj.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, result.RowsAffected())
+		count++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 201, count)
 }

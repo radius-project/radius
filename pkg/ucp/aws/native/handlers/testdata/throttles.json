@@ -1,0 +1,230 @@
+{
+  "source": "api-reference",
+  "interactions": [
+    {
+      "service": "SNS",
+      "operation": "CreatePlatformApplication",
+      "request": "Action=CreatePlatformApplication&Attributes.entry.1.key=PlatformCredential&Attributes.entry.1.value=xxxxxxxxxxxxxxxxxx&Name=radius-rec-throttle&Platform=GCM&Version=2010-03-31",
+      "status": 429,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<ErrorResponse xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\">\n  <Error>\n    <Type>Sender</Type>\n    <Code>Throttled</Code>\n    <Message>Rate exceeded</Message>\n  </Error>\n  <RequestId>7a1d2c3e-0001-4b5a-9c8d-0e1f2a3b4c01</RequestId>\n</ErrorResponse>\n"
+    },
+    {
+      "service": "SNS",
+      "operation": "CreatePlatformApplication",
+      "request": "Action=CreatePlatformApplication&Attributes.entry.1.key=PlatformCredential&Attributes.entry.1.value=xxxxxxxxxxxxxxxxxx&Name=radius-rec-throttle&Platform=GCM&Version=2010-03-31",
+      "status": 500,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<ErrorResponse xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\">\n  <Error>\n    <Type>Receiver</Type>\n    <Code>InternalError</Code>\n    <Message>Internal error</Message>\n  </Error>\n  <RequestId>7a1d2c3e-0002-4b5a-9c8d-0e1f2a3b4c02</RequestId>\n</ErrorResponse>\n"
+    },
+    {
+      "service": "SNS",
+      "operation": "CreatePlatformApplication",
+      "request": "Action=CreatePlatformApplication&Attributes.entry.1.key=PlatformCredential&Attributes.entry.1.value=xxxxxxxxxxxxxxxxxx&Name=radius-rec-throttle&Platform=GCM&Version=2010-03-31",
+      "status": 429,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<ErrorResponse xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\">\n  <Error>\n    <Type>Sender</Type>\n    <Code>Throttled</Code>\n    <Message>Rate exceeded</Message>\n  </Error>\n  <RequestId>7a1d2c3e-0003-4b5a-9c8d-0e1f2a3b4c03</RequestId>\n</ErrorResponse>\n"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "PutVoiceConnectorTerminationCredentials",
+      "request": "{\"Credentials\":[{\"Password\":\"xxxxxxxxxxxxxxxxxx\",\"Username\":\"radius-rec-1\"}]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottledClientException:"
+      },
+      "body": "{\"Code\":\"ThrottledClientException\",\"Message\":\"Rate exceeded\",\"RequestId\":\"8b2e3d4f-0001-4c6b-8d9e-1f2a3b4c5d01\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "PutVoiceConnectorTerminationCredentials",
+      "request": "{\"Credentials\":[{\"Password\":\"xxxxxxxxxxxxxxxxxx\",\"Username\":\"radius-rec-1\"}]}",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ServiceUnavailableException:"
+      },
+      "body": "{\"Code\":\"ServiceUnavailable\",\"Message\":\"Service unavailable\",\"RequestId\":\"8b2e3d4f-0004-4c6b-8d9e-1f2a3b4c5d04\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "PutVoiceConnectorTerminationCredentials",
+      "request": "{\"Credentials\":[{\"Password\":\"xxxxxxxxxxxxxxxxxx\",\"Username\":\"radius-rec-1\"}]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottledClientException:"
+      },
+      "body": "{\"Code\":\"ThrottledClientException\",\"Message\":\"Rate exceeded\",\"RequestId\":\"8b2e3d4f-0005-4c6b-8d9e-1f2a3b4c5d05\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 500,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "InternalFailureException"
+      },
+      "body": "{\"message\":\"Internal failure\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "BadRequestException"
+      },
+      "body": "{\"message\":\"Backend environment radiusrec could not be created\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 500,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "InternalFailureException"
+      },
+      "body": "{\"message\":\"Internal failure\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "BadRequestException"
+      },
+      "body": "{\"message\":\"Backend environment radiusrec could not be created\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeVpcEndpoints",
+      "request": "{\"VpcEndpointIds\":[\"aos-0123456789abcdef\"]}",
+      "status": 500,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "InternalException"
+      },
+      "body": "{\"message\":\"Internal error\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeVpcEndpoints",
+      "request": "{\"VpcEndpointIds\":[\"aos-0123456789abcdef\"]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottlingException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeVpcEndpoints",
+      "request": "{\"VpcEndpointIds\":[\"aos-0123456789abcdef\"]}",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ThrottlingException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    }
+  ]
+}

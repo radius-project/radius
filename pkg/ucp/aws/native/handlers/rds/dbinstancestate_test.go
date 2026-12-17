@@ -223,7 +223,7 @@ func Test_DBInstanceState_Update(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api := newDBInstanceState(tt.status, nil)
-			before, err := h.UpdateState(t.Context(), dbRegion, testDBInstance)
+			before, err := h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
 			require.NoError(t, err)
 			require.Equal(t, tt.status, before)
 			if tt.status == "creating" {
@@ -437,7 +437,7 @@ func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 		api.store.Remove(dbInstanceStateType, testDBInstance)
 		_, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "available")
 		require.ErrorIs(t, err, native.ErrNotFound)
-		_, err = h.UpdateState(t.Context(), dbRegion, testDBInstance)
+		_, err = h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -464,7 +464,7 @@ func (describeDBErr) DescribeDBInstances(context.Context, *rds.DescribeDBInstanc
 
 func Test_DBInstanceState_DescribeFails(t *testing.T) {
 	h := NewDBInstanceState(describeDBErr{})
-	_, err := h.UpdateState(t.Context(), dbRegion, testDBInstance)
+	_, err := h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
 	require.ErrorContains(t, err, "RDS failed")
 	_, err = h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
 	require.ErrorContains(t, err, "RDS failed")

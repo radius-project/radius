@@ -111,7 +111,7 @@ func ValidateAndMutateRequest(ctx context.Context, newResource *datamodel.Secret
 
 	refResourceID := newResource.Properties.Resource
 	if _, _, err := fromResourceID(refResourceID); err != nil {
-		return nil, err
+		return rest.NewBadRequestResponse(err.Error()), nil
 	}
 
 	for k, secret := range newResource.Properties.Data {
@@ -220,7 +220,7 @@ func UpsertSecret(ctx context.Context, newResource, old *datamodel.SecretStore, 
 
 	ns, name, err := fromResourceID(ref)
 	if err != nil {
-		return nil, err
+		return rest.NewBadRequestResponse(err.Error()), nil
 	}
 
 	if ns == "" {

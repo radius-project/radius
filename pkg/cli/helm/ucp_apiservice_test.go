@@ -331,6 +331,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
 		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer", "apiservice-port-443", "apiservice-port-6443", "omitted-leaf-namespace", "changed-leaf-namespace", "changed-trust-namespace", "omitted-component-ca", "changed-component-ca-namespace", "external-provider", "foreign-ucp-cert-secret", "foreign-signer-certificate", "omitted-receiver-certificate", "external-provider-omitted-receiver-certificate", "engine-disabled", "engine-enabled-omitted-certificate", "omitted-managed-issuer"} {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
 				f.objects = append(f.objects, installedUCPConfig())

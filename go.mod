@@ -34,6 +34,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cloudformation v1.86.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1
+	github.com/aws/aws-sdk-go-v2/service/connect v1.219.0
 	github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10
 	github.com/aws/aws-sdk-go-v2/service/dax v1.38.16
 	github.com/aws/aws-sdk-go-v2/service/docdb v1.59.2
@@ -65,6 +66,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/servicecatalog v1.50.1
 	github.com/aws/aws-sdk-go-v2/service/ses v1.43.1
 	github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.1
+	github.com/aws/aws-sdk-go-v2/service/sns v1.48.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/transfer v1.86.9
 	github.com/aws/smithy-go v1.28.10
@@ -154,6 +156,7 @@ require (
 	oras.land/oras-go/v2 v2.7.0
 	sigs.k8s.io/controller-runtime v0.25.2
 	sigs.k8s.io/secrets-store-csi-driver v1.6.2
+	sigs.k8s.io/structured-merge-diff/v6 v6.4.2
 	sigs.k8s.io/yaml v1.6.0
 )
 
@@ -371,7 +374,6 @@ require (
 	sigs.k8s.io/kustomize/api v0.21.1 // indirect
 	sigs.k8s.io/kustomize/kyaml v0.21.2 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
-	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
 
 tool (

@@ -72,23 +72,47 @@ type ProxyController struct {
 
 	// updater is used to process tracked resources. Can be overridden for testing.
 	updater updater
+
+	// binder binds a delegated operation to the proxied request. It is nil when component
+	// authorization is off.
+	binder RequestBinder
+}
+
+// RequestBinder binds a delegated operation to a proxied request. It returns the request to
+// forward, or a response to return to the caller without forwarding.
+type RequestBinder interface {
+	BindProxyRequest(req *http.Request, escapedPath string) (*http.Request, armrpc_rest.Response)
+}
+
+// ProxyOption configures a ProxyController.
+type ProxyOption func(*ProxyController)
+
+// WithRequestBinder sets the binder that runs on every proxied request before it is forwarded.
+func WithRequestBinder(binder RequestBinder) ProxyOption {
+	return func(p *ProxyController) {
+		p.binder = binder
+	}
 }
 
 // NewProxyController creates a new ProxyPlane controller with the given options and returns it, or returns an error if the
 // controller cannot be created.
-func NewProxyController(opts armrpc_controller.Options, transport http.RoundTripper, defaultDownstream string) (armrpc_controller.Controller, error) {
+func NewProxyController(opts armrpc_controller.Options, transport http.RoundTripper, defaultDownstream string, options ...ProxyOption) (armrpc_controller.Controller, error) {
 	parsedDefaultDownstream, err := url.Parse(defaultDownstream)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse default downstream URL: %w", err)
 	}
 
 	updater := trackedresource.NewUpdater(opts.DatabaseClient, &http.Client{Transport: transport})
-	return &ProxyController{
+	controller := &ProxyController{
 		Operation:         armrpc_controller.NewOperation(opts, armrpc_controller.ResourceOptions[datamodel.RadiusPlane]{}),
 		transport:         transport,
 		defaultDownstream: parsedDefaultDownstream,
 		updater:           updater,
-	}, nil
+	}
+	for _, option := range options {
+		option(controller)
+	}
+	return controller, nil
 }
 
 // Run processes incoming HTTP requests by proxying them to a downstream resource provider or external system.
@@ -97,7 +121,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 
 	logger.V(ucplog.LevelDebug).Info("starting proxy request")
 	for key, value := range req.Header {
-		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", value)
+		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", ucplog.HeaderLogValue(key, value))
 	}
 
 	// NOTE: avoid using the request URL directly as the casing may have been normalized.
@@ -142,6 +166,14 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 	if err != nil {
 		return nil, err
 	}
+	if p.binder != nil {
+		var response armrpc_rest.Response
+		escapedPath := middleware.GetRelativePath(p.Options().PathBase, requestCtx.OriginalURL.EscapedPath())
+		proxyReq, response = p.binder.BindProxyRequest(proxyReq, escapedPath)
+		if response != nil {
+			return response, nil
+		}
+	}
 
 	interceptor := &responseInterceptor{Inner: p.transport}
 	sender := proxy.NewARMProxy(proxy.ReverseProxyOptions{RoundTripper: interceptor}, downstreamURL, nil)
@@ -155,7 +187,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 	// If we get here then we've successfully proxied the request. Now we interpret the response.
 	logger.V(ucplog.LevelDebug).Info("finished proxy request", "http.statuscode", interceptor.Response.StatusCode)
 	for key, value := range req.Header {
-		logger.V(ucplog.LevelDebug).Info("outgoing response header", "key", key, "value", value)
+		logger.V(ucplog.LevelDebug).Info("outgoing response header", "key", key, "value", ucplog.HeaderLogValue(key, value))
 	}
 
 	if !p.ShouldTrackRequest(req.Method, id, interceptor.Response) {

@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::RedshiftServerless::ScheduledAction",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

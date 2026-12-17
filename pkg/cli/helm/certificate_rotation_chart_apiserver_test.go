@@ -38,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 func installRotationTestCRDs(t *testing.T, store *rotationStore) {
@@ -90,8 +89,7 @@ func TestLifecycleShippingSnapshot(t *testing.T) {
 		t.Skip("Set KUBEBUILDER_ASSETS for isolated lifecycle projection tests.")
 	}
 	kubeconfig, kube := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	store := &rotationStore{kube: kube, dynamic: client, namespace: RadiusSystemNamespace, release: radiusReleaseName, now: time.Now}

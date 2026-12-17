@@ -15,6 +15,20 @@ To install the chart with the release name `radius` from a source checkout:
 helm upgrade --wait --install radius deploy/Chart -n radius-system
 ```
 
+### Changing values with standalone Helm 4 after a rad install
+
+New `rad` installs apply chart resources under the `helm` field manager, the default for a Helm 4 executable named `helm`. You can change chart values with an ordinary `helm upgrade`; conflicts with independent field owners still surface. Helm 3 client-side releases do not need a field-manager handoff.
+
+Older `rad` installs can leave chart fields owned by `rad`. An unchanged-values Helm upgrade does not transfer exclusive ownership. If a changed-value upgrade reports `conflict with "rad"`, either continue using `rad upgrade kubernetes` or hand off the named chart object before retrying standalone Helm. For example, from a source checkout with Bash, `kubectl` and `jq`:
+
+```bash
+bash deploy/migrate-helm-field-manager.sh "$CONTEXT" radius-system radius configmap/applications-rp-config
+```
+
+Set `CONTEXT` to the intended Kubernetes context; the helper rejects an empty context. It checks the release name and namespace and updates only the legacy `rad` apply entry, leaving values, direct updates, subresources and other managers alone. If `helm` already has an apply entry, the helper removes the old entry only when `helm` owns every field `rad` still owns. On refusal, or a conflict with another manager, inspect the ownership before proceeding; do not use `--force-conflicts` as a release-wide migration. If the object changed concurrently, review it and rerun. Repeat only for affected chart objects.
+
+When upgrading a v0.62.0 installation, `rad upgrade kubernetes` automatically hands off the old `dynamic-rp` Deployment port (TCP 5443) so Helm can replace it with TCP 8082. A plain Helm upgrade does not run this step. If another manager also owns the old port, coordinate with that owner before retrying; the automatic handoff does not remove its fields.
+
 ### Upgrading with component authorization settings
 
 The v0.62.0 chart described `global.rbac.enabled` and `global.rbac.dryRun` as reserved settings with no runtime effect. In this chart, setting either one to `true` creates cert-manager Issuers and Certificates, so an upgrade that retains either setting now requires cert-manager v1.20.0 or later. With both settings `false` (the default), the chart does not create these resources and does not require cert-manager.
@@ -41,7 +55,7 @@ Before applying the Radius chart, `rad` checks that the BYO action renders the s
 
 After a failed BYO workload upgrade, `rad` permits a retry or rollback only when the certificate settings, rendered public trust, APIService trust and cert-manager issuers in every newer attempt match the last deployed revision and the target. A new cert-manager object is allowed only when it is a chart receiver certificate, such as `bicep-de-spiffe` when `de.internalAuth.enabled` is turned on, issued like the receiver certificates already deployed. A pending operation or a changed issuer or CA still requires operator recovery; do not delete release history or public pins to bypass the check.
 
-`rad upgrade kubernetes` and `rad install kubernetes --reinstall` can confirm an established BYO selection with `--ca-secret`, `--ca-cert` and `--ca-key`, or `--cert-issuer` and its public `--ca-bundle`. Omitting those flags preserves the installed selection. The CLI validates the dedicated CA, the supplied signing chain and the key when available. It never writes a private key to Helm history. An imported signing Secret is create-only and retained outside Helm ownership. Use the certificate lifecycle to bootstrap or change BYO trust; ordinary staging cannot do that.
+`rad upgrade kubernetes` and `rad install kubernetes --reinstall` can confirm an established BYO selection with `--ca-secret`, `--ca-cert` and `--ca-key`, or `--cert-issuer` and its public `--ca-bundle`. Omitting those flags preserves the installed selection. The CLI validates the dedicated CA, the supplied signing chain and the key when available. It never writes a private key to Helm history: Helm stores every file of a local `--chart` in the release, so `rad` refuses a chart whose loaded files or values contain the `--ca-key` key. Keep the key outside the chart directory or exclude it with `.helmignore`. An imported signing Secret is create-only and retained outside Helm ownership. Use the certificate lifecycle to bootstrap or change BYO trust; ordinary staging cannot do that.
 
 `global.rbac.tls.provider=external` uses HTTP for internal component calls under operator-provided encryption. Both providers use the same receiver-scoped ServiceAccount tokens and caller checks; external components do not mount or read internal certificate Secrets or the Radius CA bundle. UCP's independent aggregated API TLS remains enabled and still requires cert-manager. The Helm key is `global.rbac.tls.provider`; it renders the runtime configuration field `authorization.tlsProvider` only for `external`, because omission means `radius` and older images reject unknown fields. Unknown providers, the retired `global.rbac.mtls` settings, and the unsupported Helm alias `global.rbac.tlsProvider` fail rendering rather than silently selecting Radius TLS.
 
@@ -49,7 +63,7 @@ The chart records the selected provider on the Helm-owned `ucp-config` ConfigMap
 
 ### Changing the authorization mode or upgrading from an mTLS build
 
-An installed Off release cannot switch to DryRun or Enforce until the certificate lifecycle can verify that consumers loaded the selected trust. A maintenance window, successful rollout, or available APIService does not establish that fact. Do not use plain Helm to bypass this check.
+An installed Off release cannot switch to DryRun or Enforce until the certificate lifecycle can verify that consumers loaded the selected trust. A maintenance window, successful rollout, or available APIService does not establish that fact. Do not use plain Helm to bypass this check. To enable authorization on an Off installation, including to run DryRun before Enforce, run `rad uninstall kubernetes --purge`, which deletes all Radius data, and then a fresh `rad install kubernetes --set global.rbac.enabled=true`; add `--set global.rbac.dryRun=true` for DryRun. `rad` reports this path when it refuses the switch.
 
 Fresh enabled CLI installations publish independent public trust before applying Radius. The Radius TLS provider needs internal and aggregation trust; the external provider needs aggregation trust only. The CLI records progress in the public-only `radius-certificate-bootstrap` journal under the identity operation Lease. Restrict write access to this ConfigMap and the Helm release records to trusted installation administrators. The Lease coordinates installers; it does not authenticate earlier checkpoint writes. Retry an interrupted install with the same chart and settings. If Helm already installed Radius, use `--reinstall` to resume verification. A retry cannot clear a pending Helm revision or take over the `radius-identity-operation` Lease. Check for an active installer and coordinate recovery before retrying. Static values are checked before writes, as is a leftover `ucp-config` with foreign ownership or a different provider record; external workloads and applicable hooks are checked in the connected action preview before Helm applies Radius. Dependencies can remain installed after a failure.
 
@@ -57,7 +71,7 @@ If the first Helm revision failed with authorization active, use `--reinstall` w
 
 For supported transitions to Off, `rad` stages the selected `ucp-cert` Secret and verifies the serving certificate before removing old aggregation trust. After a successful Helm action it retains declared Secrets and live Certificate targets. It removes only eligible, explicitly named orphans, including receiver `-spiffe` Secrets, generated `radius-ca`, and historical component `-mtls` Secrets. cert-manager's `cert-manager.io/certificate-name` annotation names the Certificate that produced a Secret, not its owner, so an orphan is eligible only when it also carries this release's `radapp.io` markers or Helm metadata. `rad` keeps an unmarked orphan, such as a `-mtls` Secret from a chart that predates the markers, and logs the `kubectl delete secret` command to run once you confirm nothing uses it. An uninstall with no release lists unmarked orphans for confirmation and deletes only the confirmed identities. A pre-token rollback uses the target revision's historical chart and values, but cleanup retains the declarations in the manifest that Helm actually applied for the rollback, which can differ from the stored target manifest when templates read live cluster state. Non-purge uninstall performs cleanup before dependency teardown. Each Secret deletion requires the observed UID and resource version; ambiguity or a concurrent replacement leaves the Secret in place. Operator and imported signing CAs are not cleanup targets.
 
-Off transitions refuse bootstrap, rotation and provider journals. Completed bootstrap uninstall can retire its pinned generated signers and public sources once no live workload, active ReplicaSet, or Pod references them; it removes the journal last so an interrupted cleanup can resume. A transient delete error does not by itself cancel an already confirmed `--purge`. If certificate ownership, identity, or a live Certificate target disputes cleanup, `rad` stops rather than deleting the namespace. An uninstall with no release removes only the leftovers you confirm; it cannot reconstruct a previous purge plan.
+Off transitions refuse bootstrap, rotation and provider journals. The bootstrap journal remains for the life of an installation that started with authorization enabled, so such an installation cannot switch to Off in place: run `rad uninstall kubernetes`, which retires the journal and the trust it pins, and then `rad install kubernetes` with authorization Off. Do not delete the journal by hand. Completed bootstrap uninstall can retire its pinned generated signers and public sources once no live workload, active ReplicaSet, or Pod references them; it removes the journal last so an interrupted cleanup can resume. A transient delete error does not by itself cancel an already confirmed `--purge`. If certificate ownership, identity, or a live Certificate target disputes cleanup, `rad` stops rather than deleting the namespace. An uninstall with no release removes only the leftovers you confirm; it cannot reconstruct a previous purge plan.
 
 New selfSigned installations project only `ca.crt` from the internal signer Secret. A retained schema-4 rotation journal can pin an internal ConfigMap instead. Keep that object and its UID: its CA set must exactly match the pinned signer Secret's `ca.crt`. A historical schema-1 bootstrap journal can likewise require the ConfigMap as its publication record even though its chart mounts the signer Secret. Retry that installation with the recorded chart and settings; do not replace the ConfigMap or edit the journal. Matching PEM does not authorize a source change. Automatic rotation remains blocked without observation that consumers loaded the new trust and authorization for the handoff.
 
@@ -65,21 +79,222 @@ New selfSigned installations project only `ca.crt` from the internal signer Secr
 
 `de.internalAuth.enabled` defaults to `false` independently of the global authorization mode. Enabling it requires a non-default `de.image` or an explicit `de.tag`; global registry and tag overrides alone do not qualify. The operator must verify that the selected engine implements the token/server-TLS contract in [azure-octo/deployment-engine#714](https://github.com/azure-octo/deployment-engine/pull/714). If the gate is enabled, set `de.internalAuth.enabled=false` in the same upgrade that turns authorization off; otherwise rendering fails. This chart does not select or claim a compatible published default image. Image publication, a paired image reference, and composed live deployment verification remain integration prerequisites; source tests and chart rendering do not establish them.
 
-Enabling the gate requires `global.rbac.dryRun=true` or `global.rbac.enabled=true`. The chart passes `RADIUS_INTERNAL_AUTH_MODE`, `RADIUS_INTERNAL_AUTH_NAMESPACE`, and `RADIUS_INTERNAL_TLS_PROVIDER` from the global mode, release namespace, and provider. Engine callbacks use `RADIUSBACKENDURL=https://ucp.<namespace>.svc:9444/apis/api.ucp.dev/v1alpha3` with the Radius provider, or the same URL with `http` for external. UCP routes engine requests to `https://bicep-de.<namespace>.svc:6443` or `http://bicep-de.<namespace>.svc:6443`, respectively. Port 6443 remains the engine's sole business listener.
+Enabling the gate requires `global.rbac.dryRun=true` or `global.rbac.enabled=true`. The chart passes `RADIUS_INTERNAL_AUTH_MODE` and `RADIUS_AUTHZ_MODE` from the global mode, and `RADIUS_INTERNAL_AUTH_NAMESPACE` and `RADIUS_INTERNAL_TLS_PROVIDER` from the release namespace and provider. Engine callbacks use `RADIUSBACKENDURL=https://ucp.<namespace>.svc:9444/apis/api.ucp.dev/v1alpha3` with the Radius provider, or the same URL with `http` for external, and the engine reaches the credential broker at `RADIUS_CREDENTIAL_BROKER_URL`, the same origin without the path. UCP routes engine requests to `https://bicep-de.<namespace>.svc:6443` or `http://bicep-de.<namespace>.svc:6443`, respectively. Port 6443 remains the engine's sole business listener.
 
 Both providers project a 600-second token for the bare audience `ucp` into the engine at `/var/run/radius/tokens/ucp/token`, passed as `RADIUS_INTERNAL_AUTH_UCP_TOKEN_FILE`. UCP receives its own token with audience `bicep-de` at `/var/run/radius/tokens/bicep-de/token`; `routing.authenticateDeploymentEngine` enables the matching downstream transport. Each sender replaces any incoming Authorization header with the receiver's token. Kubernetes API access uses separate credentials: `RADIUS_INTERNAL_AUTH_API_SERVER` (`https://kubernetes.default.svc:443` unless `de.internalAuth.apiServer` names another https endpoint the API server certificate covers), `RADIUS_INTERNAL_AUTH_API_CA_FILE=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`, and `RADIUS_INTERNAL_AUTH_API_TOKEN_FILE=/var/run/secrets/kubernetes.io/serviceaccount/token`. The API token must not be used for engine/UCP business or proof requests.
 
 For the Radius provider, the engine mounts only its own server certificate and key (`tls.crt`, `tls.key`) from the `bicep-de-spiffe` Secret at `/var/run/radius/spiffe`, and public `ca.crt` separately at `/var/run/radius/ca`. The chart sets `RADIUS_INTERNAL_TLS_CERTIFICATE_DIRECTORY`, `RADIUS_INTERNAL_TLS_CA_DIRECTORY`, and `RADIUS_INTERNAL_TLS_TRUST_DOMAIN` accordingly. Callers verify the dedicated CA and the receiver's exact URI-only SPIFFE identity, `spiffe://<trustDomain>/ns/<namespace>/sa/<receiver>`, without presenting client certificates. The external provider mounts neither internal certificate material nor the CA bundle. Neither provider falls back to the unauthenticated aggregation endpoint after failure. When signing keys are unavailable, DryRun logs the denial and serves the request without caller identity; Enforce returns 503. Managed TLS verification failures still fail closed.
 
-The scoped mount does not establish Kubernetes Secret isolation: the engine ServiceAccount retains its existing `cluster-admin` binding for resource provisioning and can therefore read other component Secrets through the Kubernetes API. Restricting that provisioning authority is separate from this transport wiring.
+In `enforce` with `de.internalAuth.enabled=true`, the chart does not bind the engine ServiceAccount to `cluster-admin`: the engine deploys only with tokens UCP's credential broker issues for each operation, and refuses Kubernetes extension hosts other than its own. Otherwise, the engine ServiceAccount keeps its `cluster-admin` binding for resource provisioning and can therefore read other component Secrets through the Kubernetes API; the scoped mount alone does not establish Kubernetes Secret isolation.
 
 When the gate is active, the chart removes the engine's legacy anonymous/plain-HTTP Prometheus scrape annotations. In Enforce mode, the engine accepts only the UCP ServiceAccount on `/metrics`; no supported Prometheus scrape identity exists. A token with audience `bicep-de` alone does not grant access. There is no anonymous health/metrics exception or second business listener. This layer does not configure proof observers or mint their tokens; authenticated observer integration and composed live evidence remain pending.
 
 Without the opt-in, the engine mounts no internal component credentials and calls the aggregation endpoint on port 443: `https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` with authorization off, or `https://ucp.<namespace>.svc:443/apis/api.ucp.dev/v1alpha3` in DryRun or Enforce. Explicitly enabled `de.ucpMTLS.enabled` is rejected with a migration diagnostic, not silently disabled. Select a compatible image and migrate during a maintenance window, since changing the provider or gate rolls UCP and the engine separately. UCP verifies aggregation-proxy credentials before trusting forwarded user headers, while its headerless engine compatibility path remains open pending verified migration. A component's TLS identity is not an aggregation-proxy credential. These settings alone do not complete execution authorization.
 
+### Namespace authority configuration
+
+Administrator-owned service configuration defines namespace authority under `authorization.namespaceMappings`, which the chart renders from [`global.rbac.namespaceMappings`](#controller-namespace-mappings); that section covers revisions and withdrawal. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
+
+### Target cluster prerequisites under component authorization
+
+With `global.targetCluster.enabled=true` and `global.rbac.enabled=true`, only UCP's [credential broker](../../docs/architecture/ucp.md#kubernetes-tokens-and-remote-targets) reads the target kubeconfig. This also requires `de.internalAuth.enabled=true`; the chart fails to render without it, because an engine without the broker client would deploy to the control-plane cluster. Applications RP, Dynamic RP and the Deployment Engine deploy with short-lived tokens that the broker requests on the target cluster: for the shared `radius-recipe` service account in `global.targetCluster.identityNamespace` (the release namespace when empty), and for each environment's template service account in `global.rbac.identities.templateNamespace` (`radius-deployers` by default). Apply the objects below before you enable enforcement, or deployments fail and UCP logs the missing object. [radius-project/radius#14118](https://github.com/radius-project/radius/issues/14118) tracks a migration path for existing target-cluster installations.
+
+Through the kubeconfig, UCP manages the rest on the target, as it does in-cluster:
+
+- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. In enforce, Radius creates a missing Applications.Core environment namespace. A Radius.Core environment's namespace must already exist with its `radius-template` RoleBinding: Radius rejects the environment when either is missing and never creates them. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
+- Applications RP asks UCP to create or validate environment and application namespaces, so they are created on the target, and records the UID of each namespace created for an application.
+- UCP compares the target's `kube-system` Namespace UID with the control-plane cluster's and refuses a kubeconfig that reaches the control-plane cluster.
+
+Radius never binds a namespace it did not create for that environment, including a pre-existing environment namespace such as `default`, a pre-existing `<environment namespace>-<application>` namespace, the namespace of an environment created before enforce was enabled, or one that was deleted and recreated (it has a new UID). Deployments there fail with `Forbidden` until you create RoleBinding `radius-template` from ClusterRole `radius-template` to the environment's service account, as in the last manifest below. A namespace another environment uses is rejected. Find an environment's service account with `kubectl get serviceaccounts -n radius-deployers -o custom-columns=NAME:.metadata.name,ENVIRONMENT:.metadata.annotations.radius\.dev/environment`. With a target cluster, gateway hostname discovery is skipped, so set `rp.publicEndpointOverride` or give each gateway a hostname.
+
+The following manifest matches the chart defaults. Replace `radius-system` if you set `identityNamespace`, `radius-deployers` if you set `templateNamespace`, and the `User` subject with the kubeconfig's identity (for example a `ServiceAccount` or `Group`). Add any `global.rbac.identities.templateAdditionalRules` to the `radius-template` ClusterRole, and bind `radius-recipe` to `global.rbac.identities.recipeClusterRole` if you changed it from `cluster-admin`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radius-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radius-deployers
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-recipe
+  namespace: radius-system
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-template
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups: [""]
+    resources:
+      - configmaps
+      - endpoints
+      - events
+      - persistentvolumeclaims
+      - pods
+      - pods/attach
+      - pods/eviction
+      - pods/exec
+      - pods/log
+      - pods/portforward
+      - podtemplates
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - secrets
+      - serviceaccounts
+      - serviceaccounts/token
+      - services
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups:
+      - apps
+      - autoscaling
+      - batch
+      - coordination.k8s.io
+      - discovery.k8s.io
+      - events.k8s.io
+      - networking.k8s.io
+      - policy
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radius-recipe
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: radius-recipe
+    namespace: radius-system
+---
+# Rules for the kubeconfig's identity.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-token-issuer
+  namespace: radius-system
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["radius-recipe"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-ucp-token-issuer
+  namespace: radius-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-ucp-token-issuer
+subjects:
+  - kind: User
+    name: radius-target-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-template-identities
+  namespace: radius-deployers
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-ucp-template-identities
+  namespace: radius-deployers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-ucp-template-identities
+subjects:
+  - kind: User
+    name: radius-target-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-ucp-target-identity
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create", "get", "list", "update", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["radius-template"]
+    verbs: ["bind"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radius-ucp-target-identity
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radius-ucp-target-identity
+subjects:
+  - kind: User
+    name: radius-target-deployer
+```
+
+To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. In enforce, a Radius.Core environment cannot be created until this binding exists. The service account is `radius-template-` followed by the first 20 hex characters of the SHA-256 of the lowercased environment ID, so you can compute it before creating the environment. For example, `printf '%s' '/planes/radius/local/resourcegroups/default/providers/radius.core/environments/dev' | shasum -a 256 | cut -c1-20` prints `8816ee8b8f751ae8e365`, giving `radius-template-8816ee8b8f751ae8e365`. The binding may have any name. Replace `my-namespace` and the service account name:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-template
+  namespace: my-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radius-template
+subjects:
+  - kind: ServiceAccount
+    name: radius-template-0123456789abcdef0123
+    namespace: radius-deployers
+```
+
+Tokens last until the operation record expires, at most one hour by default and at least 10 minutes. Revoking the Radius operation or its approval does not invalidate a Kubernetes token that was already issued; it stays valid until it expires. Deleting the service account invalidates every token issued for it. Removing a RoleBinding or ClusterRoleBinding removes its permissions from later requests, including requests made with tokens already issued. With authorization off or `global.rbac.dryRun=true`, nothing changes: the kubeconfig is mounted into the resource providers and the engine as before, and these objects are not used.
+
 ### Upgrading the controller rollout strategy
 
-The controller now uses `Recreate` to prevent old and new dispatchers from running concurrently during an upgrade. Existing installations, including v0.62.0, used the API-defaulted `RollingUpdate` strategy. Helm 4 server-side apply cannot remove those defaulted fields merely by applying `rollingUpdate: null`, so an unprepared upgrade fails with `rollingUpdate: Forbidden: may not be specified when strategy type is Recreate`.
+The controller now uses `Recreate` to prevent old and new dispatchers from running concurrently during an upgrade. Existing installations, including v0.62.0, used the API-defaulted `RollingUpdate` strategy. Helm 4 server-side apply cannot remove those defaulted fields, so an unprepared upgrade fails with `rollingUpdate: Forbidden: may not be specified when strategy type is Recreate`.
 
 The current `rad upgrade kubernetes` and `rad install kubernetes --reinstall` migrate the controller strategy automatically when the target chart requests `Recreate`. The migration preserves the Deployment, replica count, and pod template; `--preflight-only` does not perform it. A failed migration stops the upgrade, and retrying an already-migrated installation is safe.
 
@@ -144,6 +359,77 @@ Do not lower the global `workerServer.maxOperationConcurrency` to control image-
 UCP, Applications RP and Dynamic RP poll their queue for async operations. With the default API server queue, each poll is a request to the Kubernetes API server, so an idle installation polls about five times per second per component. Set `ucp.workerServer.dequeueInterval`, `rp.workerServer.dequeueInterval` or `dynamicrp.workerServer.dequeueInterval` to a duration such as `2s` to poll an empty queue less often. An empty value or a non-positive duration keeps the 200ms default.
 
 The interval applies only after a poll finds the queue empty or fails; a worker polls again immediately after it dequeues an operation. A longer interval therefore delays the start of the first operation after an idle period by up to that interval, but does not slow down a burst of operations. The components read the setting at startup, so restart their Deployments after changing it on an existing installation.
+
+### Controller namespace mappings
+
+`global.rbac.namespaceMappings` is the administrator-owned upper bound on controller (GitOps) execution. Each key is a source Kubernetes namespace, and each value has a required positive integer `revision` and lists the Radius resource-group IDs and exact environment IDs its `DeploymentTemplate`s may target. A namespace without an entry gets no controller authority, and controller authority never requires user-facing role assignments. Only administrators should be able to change these values or the rendered ConfigMaps.
+
+Enforce is deny-by-default: before switching to Enforce, run DryRun, review its would-deny logs and add a mapping for every namespace that holds `DeploymentTemplate`s. Flux GitOps in Enforce also needs a [GitOps source](#controller-gitops-sources) registration. An Off installation reaches DryRun only through a purge and a fresh install; see [changing the authorization mode](#changing-the-authorization-mode-or-upgrading-from-an-mtls-build). See [moving controller namespaces to Enforce](../../docs/architecture/controller.md#moving-controller-namespaces-to-enforce).
+
+```yaml
+global:
+  rbac:
+    enabled: true
+    namespaceMappings:
+      team-a:
+        revision: 1
+        resourceGroups:
+          - /planes/radius/local/resourceGroups/team-a
+        environments:
+          - /planes/radius/local/resourceGroups/team-a/providers/Applications.Core/environments/prod
+```
+
+Increment an entry's `revision` with every change to it; deleting the entry or lowering its revision makes the configuration stale. `rad upgrade kubernetes` merges new values into the stored release values by default, so an omitted list keeps its old targets. A plain `helm upgrade` does not reuse stored values: pass your complete values file, or add `--reuse-values`. A values file that holds only the withdrawal drops every other override, including `global.rbac.enabled` (rendering the mode off) and the other namespaces' entries (making the configuration stale). To withdraw a namespace's authority, raise its revision and clear both lists explicitly: `team-a: {revision: 2, resourceGroups: [], environments: []}` in a values file, or with `rad upgrade kubernetes`, `--set global.rbac.namespaceMappings.team-a.revision=2,global.rbac.namespaceMappings.team-a.resourceGroups=null,global.rbac.namespaceMappings.team-a.environments=null`. If a revision was already published with the old targets, publish the intended lists at a higher revision. The values schema rejects an entry without a positive integer `revision` or with unknown fields.
+
+When the authorization mode is not off, the chart renders the same mapping into the UCP and controller configs, adds a `checksum/namespace-mappings` pod annotation so a mapping-only upgrade restarts both, and grants UCP `get` on namespaces and `DeploymentTemplate`s; with the mode off, it renders none of these. A UCP whose mapping is older than, or conflicts with, the published one keeps controller authority unavailable and never republishes it. UCP publishes the first mapping state at startup, even if deployments already ran; if that state is later lost from the database, controller authority stays unavailable rather than republishing a possibly stale mapping ([#14239](https://github.com/radius-project/radius/issues/14239)). See the [UCP controller host](../../docs/architecture/controller.md#ucp-controller-host) for publication and current limits.
+
+### Controller GitOps sources
+
+`global.rbac.gitopsSources` lists the Flux `GitRepository` objects that the controller may process in Enforce. Each entry names the repository by namespace and name, pins its URL, requires a positive integer `revision` and lists the namespaces whose `DeploymentTemplate`s the repository's `radius-gitops-config.yaml` may create or update. Each destination also needs a `namespaceMappings` entry, and neither the source nor a destination may be the release namespace.
+
+```yaml
+global:
+  rbac:
+    enabled: true
+    gitopsSources:
+      - namespace: flux-system
+        name: platform
+        url: https://github.com/example/platform
+        revision: 1
+        destinations: [team-a, team-b]
+```
+
+In Enforce, the controller rejects an unregistered repository, a URL that differs from the registration (the path must match exactly, including any `.git`), a repository that uses `spec.include` and an artifact that is not `Ready` for the current generation before it fetches the artifact. It rejects a whole revision, with no partial apply, when any entry targets a namespace that is not a destination, is unmapped or is the release namespace, or when a Bicep file reads a file outside the artifact or names a module, import or extension path with an escape sequence or interpolation. Enforce never prunes: removing a template from the config, a source or a destination stops future Flux writes but never deletes existing templates or resources. Anyone who can push to a registered repository, or edit the `GitRepository`, is trusted for its destinations, so restrict those permissions to administrators and the Flux source-controller. Increment `revision` on every change to an entry.
+
+When the authorization mode is not off, the chart renders the sources into the controller config only and adds a `checksum/gitops-sources` pod annotation so a source-only upgrade restarts the controller. The values schema and the controller reject entries without destinations, without a positive integer `revision` or with unknown fields; the controller also rejects duplicates and invalid names or URLs at startup. Off ignores the list and DryRun logs what Enforce would deny. See [Flux GitOps sources](../../docs/architecture/controller.md#flux-gitops-sources).
+
+### Resuming Enforce after Off or DryRun
+
+A UCP that ran Off or DryRun logs a latch token, and UCP in Enforce rejects execution requests until an operator confirms it. Stop every Off or DryRun UCP and wait for all work it forwarded to resource providers and workers to finish; stopping UCP does not retract already-dispatched mutations. Revoke the resource providers' direct write access to the store and verify the revocation, then set `ucp.executionModeFence.confirmNonEnforceStopped` to the latest logged token in a supported change that switches to Enforce.
+
+The token is not proof of backend isolation. UCP also requires the live [provider revocation check](#store-queue-and-database-isolation) to pass before starting or reusing an enforce epoch; until it does, execution mutation APIs return `503 AuthorizationUnavailable` even with a correct confirmation token. `GET /status` remains available for inspection.
+
+### Dynamic RP resource type ownership
+
+When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
+
+```bash
+rad install kubernetes \
+  --set global.rbac.enabled=true \
+  --set 'dynamicrp.ownedResourceTypes={Contoso.Example/widgets}'
+```
+
+The list accepts exact types only, not namespaces or wildcards, and cannot name a type that another component owns, a type in the `System.*`, `Microsoft.*` or `AWS.*` namespaces, or the same type twice. Registering a resource type does not add it: UCP fails closed for an unlisted custom type until the list includes it. Changing the list rolls the UCP pods so the change takes effect. The setting has no effect when authorization is off.
+
+### Store, queue and database isolation
+
+When `global.rbac.enabled` is set, Applications RP and Dynamic RP hold no store or database credentials. They reach their data through UCP's internal listener, which the chart sets in `ucp.dataAccessEndpoint`, and UCP's configuration names each provider's store in `dataAccess.backends` and queue in `dataAccessQueues`. The providers' service accounts keep only `get`, `list`, `update` and `delete` on `queuemessages` and lose access to `ucp.dev` `resources`. Synchronous writes that have no execution record, such as `Applications.Core` application and environment PUTs, are denied. In DryRun they keep their own stores, queues and database credentials, because DryRun issues no execution records for them to hold. [Provider data access and backend isolation](../../docs/architecture/ucp.md#provider-data-access-and-backend-isolation) describes the design and its remaining gaps.
+
+With `database.enabled`, UCP, Applications RP and Dynamic RP each have their own PostgreSQL role and database. In Enforce, each role also has its own password Secret (`database-ucp`, `database-applications-rp` and `database-dynamic-rp`, key `password`), and `database-secret` holds only the superuser credential. In off and DryRun, every role keeps the shared `database-secret` password that earlier charts used, so rolling back to such a chart keeps database access. To roll back from Enforce, first upgrade with authorization off, which restores the shared password, and then roll back. Each role can use only its own database's `resources` rows, and the superuser owns each database and its `public` schema, so a component role cannot drop them. An upgrade keeps existing passwords, and the database pod reconciles roles on every start. In Enforce, the database pod sets the `applications_rp` and `dynamic_rp` roles to `NOLOGIN` and ends their sessions, and grants the `ucp` role row access to their databases so UCP's data-access service can serve them without the provider Secrets; off and DryRun restore the provider logins and remove that `ucp` access. Switching modes restarts the database pod. UCP's `providerRevocation` configuration and its SubjectAccessReview permission let it confirm that revocation before it activates Enforce.
+
+Applications RP and Dynamic RP keep cluster-wide Secret access in every mode, so recipes that read or list Secrets work as before. Outside off mode, on Kubernetes 1.30 and later, the `radius-control-plane-secrets` ValidatingAdmissionPolicy stops them from creating, updating or deleting the Radius control-plane Secrets in the release namespace (deny in Enforce, warn and audit in DryRun); they can still get and list them. In Enforce, the encryption-key rotation CronJob runs as its own `radius-key-rotation` ServiceAccount; otherwise it runs as `dynamic-rp`, so in DryRun its key writes produce policy warnings and audit entries.
+
+An external PostgreSQL server (`database.external.host`), with password or Azure Entra sign-in, is supported in off and DryRun. Rendering fails in Enforce, because the chart cannot give each component its own credentials or revoke provider logins on a server it does not manage.
 
 ### Custom Container Registry
 

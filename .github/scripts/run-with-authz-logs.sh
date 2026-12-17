@@ -124,6 +124,21 @@ observe() {
         select(test("^[a-z0-9][a-z0-9.-]*$"))' <<<"${pod}")"
     uid="$(jq -er '.metadata.uid |
         select(test("^[a-zA-Z0-9-]+$"))' <<<"${pod}")"
+    # Only Radius components log authorization decisions. Other pods in the
+    # namespace, such as Contour, are skipped so their missing logs cannot
+    # fail collection. Like authz-would-deny-check.sh, fail on a Radius
+    # component without the label rather than skip it silently.
+    if ! jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "radius"' \
+        <<<"${pod}" >/dev/null; then
+        container="$(jq -r '
+            [(.spec.containers // [])[].name,
+             (.status.containerStatuses // [])[].name] |
+            map(select(IN("ucp", "applications-rp", "dynamic-rp",
+                "controller"))) | first // empty' <<<"${pod}")"
+        [[ -z "${container}" ]] ||
+            die "pod ${name} runs Radius component ${container} without the app.kubernetes.io/part-of=radius label"
+        return 0
+    fi
     for i in "${!KEYS[@]}"; do
         if [[ "${KEYS[i]}" == "${uid}."* ]]; then
             ACTIVE[i]=false
@@ -193,8 +208,18 @@ limit_watch_input() {
             my $read = sysread(STDIN, my $chunk, 65536);
             defined($read) or die "cannot read pod watch: $!\n";
             last if $read == 0;
-            for my $char (split //, $chunk) {
-                next if !$size && $char =~ /[ \t\r\n]/;
+            # Count each run of bytes that cannot change the state at once,
+            # so large strings and padding do not cost one loop per byte.
+            while ($chunk =~ /\G(?:([ \t\r\n]+)|([^ \t\r\n"\\{}\[\]]+)|(.))/gs) {
+                my ($space, $plain, $char) = ($1, $2, $3);
+                if (!defined $char) {
+                    next if !$size && defined $space;
+                    ($size += length($space // $plain)) <= 16777216
+                        or die "pod watch object exceeded 16 MiB\n";
+                    # An escape applies only to the first byte of the run.
+                    $escape = 0;
+                    next;
+                }
                 ++$size <= 16777216
                     or die "pod watch object exceeded 16 MiB\n";
                 if ($string) {

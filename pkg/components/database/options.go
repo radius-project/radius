@@ -70,6 +70,9 @@ type DatabaseOptions struct {
 	// MaxQueryItemCount represents max items in query result.
 	MaxQueryItemCount int
 
+	// SweepPaging marks a query as one page of a sweep. See WithSweepPaging.
+	SweepPaging bool
+
 	// ETag represents the entity tag for optimistic consistency control.
 	ETag ETag
 
@@ -105,6 +108,19 @@ func WithMaxQueryItemCount(maxcnt int) QueryOptions {
 	return &queryOptions{
 		fn: func(cfg DatabaseOptions) DatabaseOptions {
 			cfg.MaxQueryItemCount = maxcnt
+			return cfg
+		},
+	}
+}
+
+// WithSweepPaging marks a Query as one page of a sweep: a maintenance pass that reads every page in order, without
+// pausing between pages, and tolerates entries that change during the pass. Backends that otherwise return every match
+// in one page, such as the Kubernetes API server store, honor MaxQueryItemCount only for such queries, because their
+// pagination tokens expire within minutes. Request handlers must not use it.
+func WithSweepPaging() QueryOptions {
+	return &queryOptions{
+		fn: func(cfg DatabaseOptions) DatabaseOptions {
+			cfg.SweepPaging = true
 			return cfg
 		},
 	}

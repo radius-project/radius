@@ -309,6 +309,35 @@ func Test_MetricMath(t *testing.T) {
 	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
 }
 
+// Test_MetricMath_EmptyEnum checks that a metric math detector's Unit set to "" is rejected before any AWS call, while
+// the paths that only name a detector read "" as before: the identifier of `existing` properties, the identifier an
+// `existing` lookup sends by ID, which UCP resolves, and a delete.
+func Test_MetricMath_EmptyEnum(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := newHandler(api)
+	empty := mathDetector("m1")
+	empty["MetricDataQueries"].([]any)[0].(map[string]any)["MetricStat"].(map[string]any)["Unit"] = ""
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": empty}})
+	require.ErrorContains(t, err, "MetricMathAnomalyDetector/MetricDataQueries/*/MetricStat/Unit can't be empty")
+	require.Empty(t, api.store.List(anomalyDetectorType), "nothing reaches AWS")
+
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": mathDetector("m1")}})
+	require.NoError(t, err)
+	lookup, err := h.Identifier(map[string]any{"MetricMathAnomalyDetector": empty})
+	require.NoError(t, err, "an existing lookup by properties")
+	require.Equal(t, identifier, lookup)
+
+	withEmpty, err := json.Marshal(map[string]any{"MetricDataQueries": empty["MetricDataQueries"]})
+	require.NoError(t, err)
+	// UCP resolves the identifier an `existing` lookup sends, by ID or by properties, before it reads AWS.
+	resolved, err := h.ResolveIdentifier(t.Context(), region, string(withEmpty))
+	require.NoError(t, err, "an existing lookup by ID")
+	require.Equal(t, identifier, resolved)
+
+	require.NoError(t, h.Delete(t.Context(), region, string(withEmpty)), "the delete reaches AWS")
+	require.Empty(t, api.store.List(anomalyDetectorType))
+}
+
 func Test_ReadMatchesExactly(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := newHandler(api)

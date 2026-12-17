@@ -14,8 +14,11 @@
 # limitations under the License.
 # ------------------------------------------------------------
 #
-# Strategic merge patch for the argocd-repo-server Deployment (for raw-manifest Argo CD installs):
-#   kubectl -n argocd patch deploy argocd-repo-server --patch-file deploy/argocd-plugin/argocd-repo-server-patch.yaml
+# Strategic merge patch for the argocd-repo-server Deployment (for manifest or Kustomize Argo CD installs).
+#
+# This copy is a template that tracks the edge plugin image. Each Radius release attaches a copy
+# with the sidecar image pinned to that release; use the one matching your Radius version:
+#   kubectl -n argocd patch deployment argocd-repo-server --patch-file argocd-repo-server-patch.yaml
 
 apiVersion: apps/v1
 kind: Deployment
@@ -26,8 +29,8 @@ spec:
     spec:
       containers:
         - name: radius-bicep
-          # Override this image/tag to match your Radius control-plane version or custom registry.
-          image: ghcr.io/radius-project/argocd-plugin:latest
+          # Release copies pin this image to the matching Radius release.
+          image: ghcr.io/radius-project/argocd-plugin:edge
           command:
             - /var/run/argocd/argocd-cmp-server
           securityContext:

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/test/rp"
@@ -376,6 +377,8 @@ func Test_BicepRecipe_WrongOutput(t *testing.T) {
 	test.Test(t)
 }
 
+// Test_BicepRecipe_ResourceCreationFailure covers a recipe that fails partway and leaves a Radius resource whose create
+// failed. Deleting the application must also delete that resource.
 func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 	template := "testdata/corerp-resources-recipe-bicep.bicep"
 	name := "corerp-resources-recipe-bicep-resourcecreationfailure"
@@ -432,5 +435,11 @@ func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 			K8sObjects: &validation.K8sObjectSet{},
 		},
 	})
+	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
+		_, err := ct.Options.ManagementClient.GetResource(ctx, "Applications.Core/extenders", name+"-failure")
+		require.Truef(t, clients.Is404Error(err), "the extender the recipe failed to create should be deleted, got: %v", err)
+	}
+	// Fast cleanup ignores delete errors, which hid that this delete failed.
+	test.FastCleanup = false
 	test.Test(t)
 }

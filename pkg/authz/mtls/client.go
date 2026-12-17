@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -92,8 +93,8 @@ func reloadContext() context.Context {
 // <options.TokenDirectory>/<receiver>/token as "Authorization: Bearer". The external provider
 // instead requires HTTP under operator encryption, without loading certificate material.
 // Both providers replace any Authorization header on the request. External HTTP
-// accepts only the configured authorities (host including port, compared without case or a
-// trailing dot) and dials the matching configured authority; an empty list denies all.
+// accepts only the configured authorities (host including effective HTTP port, compared without
+// case or a trailing dot) and dials the matching configured authority; an empty list denies all.
 func NewClientTransport(options authz.Options, receiver string, authorities ...string) (http.RoundTripper, error) {
 	if err := options.ValidateTLSProvider(); err != nil {
 		return nil, err
@@ -119,6 +120,9 @@ type externalTransport struct {
 	authorities []string
 	// targets, when set, holds the authority to dial for each entry of authorities.
 	targets []string
+	// refused holds spellings that name more than one configured endpoint. An exact configured
+	// authority still dials itself.
+	refused []string
 }
 
 // rejectRequest releases the body when the request never reaches the underlying transport.
@@ -129,11 +133,45 @@ func rejectRequest(req *http.Request, err error) (*http.Response, error) {
 	return nil, err
 }
 
+// target returns the authority to dial for authorities[i].
+func (t *externalTransport) target(i int) string {
+	if t.targets != nil {
+		return t.targets[i]
+	}
+	return t.authorities[i]
+}
+
+// match returns the index of the configured authority for host, or -1. A spelling configured
+// without regard to ASCII case wins. Otherwise host may differ by a trailing dot only when every such
+// authority dials one target and host is not an alias of several endpoints: a rooted name
+// skips the resolver search list, so it and its relative form can name different hosts.
+func (t *externalTransport) match(host string) int {
+	if i := slices.IndexFunc(t.authorities, func(a string) bool { return foldAuthorityCase(a) == foldAuthorityCase(host) }); i >= 0 {
+		return i
+	}
+	if slices.ContainsFunc(t.refused, func(a string) bool { return normalizeAuthority(a) == normalizeAuthority(host) }) {
+		return -1
+	}
+	match := -1
+	for i, a := range t.authorities {
+		if normalizeAuthority(a) != normalizeAuthority(host) {
+			continue
+		}
+		if match >= 0 && normalizeHTTPPort(t.target(match)) != normalizeHTTPPort(t.target(i)) {
+			return -1
+		}
+		if match < 0 {
+			match = i
+		}
+	}
+	return match
+}
+
 func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "http" {
 		return rejectRequest(req, fmt.Errorf("external token transport requires http, got %q", req.URL.Scheme))
 	}
-	match := slices.IndexFunc(t.authorities, func(host string) bool { return normalizeAuthority(host) == normalizeAuthority(req.URL.Host) })
+	match := t.match(req.URL.Host)
 	if req.URL.Hostname() == "" || req.URL.Opaque != "" || req.URL.User != nil ||
 		(req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host)) || match < 0 {
 		return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
@@ -146,10 +184,7 @@ func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	// Dial the configured spelling: a rooted short name ("svc.") skips the resolver search
 	// list that its configured relative form relies on, so it may name a different host.
 	u := *req.URL
-	u.Host = t.authorities[match]
-	if t.targets != nil {
-		u.Host = t.targets[match]
-	}
+	u.Host = t.target(match)
 	req.URL = &u
 	req.Host = ""
 	req.Header = bearerHeader(req.Header, value)
@@ -518,51 +553,65 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 	}
 
 	secure := map[string]http.RoundTripper{}
-	exact := map[string]bool{}
-	ambiguous := map[string]bool{}
 	for _, c := range components {
 		aliases := []string{c, c + "." + options.Namespace, c + "." + options.Namespace + ".svc"}
-		var authorities, targets []string
+		var authorities, targets, refused []string
 		if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
-			// Configured authorities come first and dial themselves. An alias dials the endpoint it
-			// was derived from only when it is not itself configured and names a single endpoint;
-			// an alias shared by endpoints is ambiguous and is refused.
-			var aliasHosts []string
-			aliasTargets := map[string]map[string]bool{}
-			aliasTarget := map[string]string{}
+			var configured []*url.URL
 			for _, endpoint := range endpoints {
 				u, err := url.Parse(endpoint)
-				if err != nil || u.Scheme != "http" || componentForHost(u.Hostname(), options.Namespace, []string{c}) == "" {
+				if err != nil || u.Scheme != "http" {
 					continue
 				}
+				if _, owner, err := NormalizeComponentHost(u.Hostname(), options.Namespace, []string{c}); err != nil || owner == "" {
+					continue
+				}
+				// NewRequest drops an empty port before the request reaches this transport.
+				u.Host = strings.TrimSuffix(u.Host, ":")
+				configured = append(configured, u)
 				authorities = append(authorities, u.Host)
 				targets = append(targets, u.Host)
-				exact[normalizeAuthority(u.Host)] = true
+			}
+			// A configured authority always dials itself. An alias is usable only when every
+			// matching spelling, including configured authorities, identifies one destination.
+			isConfigured := func(host string) bool {
+				return slices.ContainsFunc(authorities, func(a string) bool { return foldAuthorityCase(a) == foldAuthorityCase(host) })
+			}
+			var aliasHosts []string
+			aliasTargets := map[string]map[string]bool{}
+			addTarget := func(host, target string) {
+				key := normalizeAuthority(host)
+				if aliasTargets[key] == nil {
+					aliasTargets[key] = map[string]bool{}
+					aliasHosts = append(aliasHosts, host)
+				}
+				aliasTargets[key][normalizeHTTPPort(target)] = true
+			}
+			for _, u := range configured {
+				addTarget(u.Host, u.Host)
+			}
+			for _, u := range configured {
 				for _, alias := range aliases {
 					host := alias
 					if u.Port() != "" {
 						host = net.JoinHostPort(alias, u.Port())
 					}
-					// A short alias resolves through the search list and may name another host.
-					key := normalizeAuthority(host)
-					if aliasTargets[key] == nil {
-						aliasTargets[key] = map[string]bool{}
-						aliasHosts = append(aliasHosts, host)
-						aliasTarget[key] = u.Host
-					}
-					aliasTargets[key][normalizeAuthority(u.Host)] = true
+					addTarget(host, u.Host)
 				}
 			}
 			for _, host := range aliasHosts {
-				key := normalizeAuthority(host)
-				if len(aliasTargets[key]) > 1 {
-					ambiguous[key] = true
-				}
-				if exact[key] || len(aliasTargets[key]) != 1 {
+				if len(aliasTargets[normalizeAuthority(host)]) != 1 {
+					refused = append(refused, host)
 					continue
 				}
+				if isConfigured(host) {
+					continue
+				}
+				target := configured[slices.IndexFunc(configured, func(u *url.URL) bool {
+					return aliasTargets[normalizeAuthority(host)][normalizeHTTPPort(u.Host)]
+				})].Host
 				authorities = append(authorities, host)
-				targets = append(targets, aliasTarget[key])
+				targets = append(targets, target)
 			}
 		}
 		transport, err := NewClientTransport(options, c, authorities...)
@@ -571,11 +620,12 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 		}
 		if external, ok := transport.(*externalTransport); ok {
 			external.targets = targets
+			external.refused = refused
 		}
 
 		secure[c] = transport
 	}
-	return &upgradeTransport{plain: plain, secure: secure, namespace: options.Namespace, components: slices.Clone(components), external: options.EffectiveTLSProvider() == authz.TLSProviderExternal, exact: exact, ambiguous: ambiguous}, nil
+	return &upgradeTransport{plain: plain, secure: secure, namespace: options.Namespace, components: slices.Clone(components), external: options.EffectiveTLSProvider() == authz.TLSProviderExternal}, nil
 }
 
 type upgradeTransport struct {
@@ -585,51 +635,52 @@ type upgradeTransport struct {
 	namespace  string
 	components []string
 	external   bool
-	// exact holds the normalized configured external endpoint authorities.
-	exact map[string]bool
-	// ambiguous holds the normalized aliases that several configured external endpoints share.
-	ambiguous map[string]bool
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Classify the host net/http dials, so no spelling of a component address reaches plain.
-	host, err := dialHost(hostname(req.URL.Host))
+	host, component, err := NormalizeComponentHost(hostname(req.URL.Host), t.namespace, t.components)
 	if err != nil {
 		return rejectRequest(req, fmt.Errorf("upgrade transport refuses host %q: %w", req.URL.Hostname(), err))
 	}
-	component := componentForHost(host, t.namespace, t.components)
 	secure, ok := t.secure[component]
 	if !ok {
 		return t.plain.RoundTrip(req)
 	}
 
-	// A shallow copy keeps the caller's live req.Trailer; only the URL and Host are replaced.
-	original := req
-	req = req.WithContext(req.Context())
-	u := *req.URL
-	if t.external {
-		// A configured authority dials itself. Otherwise present the Service name without its
-		// cluster domain, so another spelling of the Service at a configured port dials the
-		// endpoint that alias names, if it names only one. The alias is checked for ambiguity
-		// before it is matched, since it may also be configured as an endpoint itself.
-		host = strings.TrimSuffix(strings.ToLower(host), ".")
-		port := req.URL.Port()
-		if svc := component + "." + t.namespace + ".svc"; strings.HasPrefix(host, svc+".") && !t.exact[normalizeAuthority(joinHostPort(host, port))] {
-			if t.ambiguous[normalizeAuthority(joinHostPort(svc, port))] {
-				return rejectRequest(original, fmt.Errorf("upgrade transport refuses unconfigured destination %q: it names several endpoints", original.URL.Host))
-			}
-			host = svc
+	if external, ok := secure.(*externalTransport); ok && external.match(req.URL.Host) < 0 {
+		// Classify IDNA aliases once, but preserve exact configured dial destinations.
+		alias := strings.TrimSuffix(strings.ToLower(host), ".")
+		if svc := component + "." + t.namespace + ".svc"; strings.HasPrefix(alias, svc+".") {
+			alias = svc
 		}
-		host = joinHostPort(host, port)
-		if original.Host != "" && normalizeAuthority(original.Host) == normalizeAuthority(original.URL.Host) {
-			req.Host = ""
+		if port := req.URL.Port(); port != "" {
+			alias = net.JoinHostPort(alias, port)
 		}
-		u.Host = host
-	} else if u.Scheme == "http" {
-		u.Scheme = "https"
+		if slices.ContainsFunc(external.refused, func(a string) bool {
+			return normalizeAuthority(a) == normalizeAuthority(req.URL.Host) ||
+				normalizeAuthority(a) == normalizeAuthority(alias)
+		}) {
+			return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
+		}
+		if req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host) {
+			return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
+		}
+		u := *req.URL
+		u.Host = alias
+		req = req.WithContext(req.Context())
+		req.URL = &u
+		req.Host = ""
 	}
-	req.URL = &u
+
+	if !t.external && req.URL.Scheme == "http" {
+		// A shallow copy keeps the caller's live req.Trailer; only the URL is replaced.
+		u := *req.URL
+		u.Scheme = "https"
+		req = req.WithContext(req.Context())
+		req.URL = &u
+	}
 	return secure.RoundTrip(req)
 }
 
@@ -642,6 +693,17 @@ func dialHost(host string) (string, error) {
 		}
 	}
 	return host, nil
+}
+
+// NormalizeComponentHost converts host to the ASCII form net/http dials and
+// returns its configured component, or "" when it names none. Invalid IDNA is
+// rejected before classification.
+func NormalizeComponentHost(host, namespace string, components []string) (string, string, error) {
+	host, err := dialHost(host)
+	if err != nil {
+		return "", "", err
+	}
+	return host, componentForHost(host, namespace, components), nil
 }
 
 // componentForHost returns the component whose Service DNS name host spells, or "" when host
@@ -662,22 +724,47 @@ func componentForHost(host, namespace string, components []string) string {
 	return ""
 }
 
-// normalizeAuthority lowercases an authority and drops the host's trailing dot, matching the
-// spellings componentForHost routes to the same component.
+// normalizeAuthority also drops the host's trailing dot, matching the spellings
+// componentForHost routes to the same component.
 func normalizeAuthority(authority string) string {
-	authority = strings.ToLower(authority)
+	authority = normalizeHTTPPort(authority)
 	if host, port, err := net.SplitHostPort(authority); err == nil {
 		return net.JoinHostPort(strings.TrimSuffix(host, "."), port)
 	}
 	return strings.TrimSuffix(authority, ".")
 }
 
-// joinHostPort joins host and port, or returns host when port is empty.
-func joinHostPort(host, port string) string {
-	if port == "" {
-		return host
+// normalizeHTTPPort compares effective HTTP ports without merging rooted and relative names.
+// Dial targets retain their configured spelling.
+func normalizeHTTPPort(authority string) string {
+	authority = foldAuthorityCase(authority)
+	host, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		return authority
 	}
-	return net.JoinHostPort(host, port)
+	if port == "" {
+		return strings.TrimSuffix(net.JoinHostPort(host, ""), ":")
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return authority
+	}
+	if number == 80 {
+		return strings.TrimSuffix(net.JoinHostPort(host, ""), ":")
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(number, 10))
+}
+
+// foldAuthorityCase preserves non-ASCII labels: Unicode case folding can merge different
+// IDNA destinations. The HTTP transport converts the selected configured spelling for the wire.
+func foldAuthorityCase(authority string) string {
+	folded := []byte(authority)
+	for i, c := range folded {
+		if c >= 'A' && c <= 'Z' {
+			folded[i] = c + ('a' - 'A')
+		}
+	}
+	return string(folded)
 }
 
 func hostname(hostport string) string {

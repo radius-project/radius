@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -36,6 +37,10 @@ import (
 
 // Now returns the current time. Tests replace it.
 var Now = time.Now
+
+// unseenPoll is how long the worker waits at least before it reads a create AWS doesn't show yet again. AWS shows such
+// a create within seconds, so reading it more often only adds calls.
+const unseenPoll = time.Second
 
 // timedOut means the handler's timeout passed before the operation finished.
 type timedOut struct {
@@ -50,8 +55,11 @@ func (t *timedOut) Error() string {
 // waitNative calls the native handler's Progress until the operation finishes, ctx ends, or the handler's timeout
 // passes. For an update of a handler that keeps state for it (native.UpdatePreparer), it calls UpdateProgress with
 // state, the record's. The timeout counts from when this worker started waiting, so a restarted worker waits it
-// again. Progress only reads AWS, so waiting again changes nothing in AWS.
-func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, identifier string, op string, state string) (native.Progress, error) {
+// again. Progress only reads AWS, so waiting again changes nothing in AWS. A create that Progress doesn't find while AWS
+// may not show it yet (records.CreateUnseen) is read again, at least unseenPoll apart, until AWS shows it or a read
+// that began after the handler's CreateVisibility passed misses, and only then fails.
+func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *datamodel.AWSResource, op string) (native.Progress, error) {
+	identifier, state := rec.Properties.AWSIdentifier, rec.Properties.UpdateState
 	t := c.clients.Native.Lookup(resources_aws.ToAWSResourceType(id))
 	if t == nil {
 		return native.Progress{}, &native.Failure{Message: fmt.Sprintf("A native handler started the operation on the AWS resource %q, but UCP has no native handler for %s. Deploy again.", id.Name(), resources_aws.ToAWSResourceType(id))}
@@ -66,6 +74,8 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 	deadline := Now().Add(timeout)
 	interval := ucp_aws.MinPollInterval
 	for {
+		// A read that misses counts as AWS not showing the create yet only when it began inside the window.
+		unseen := records.CreateUnseen(rec.Properties.CreateSentAt, t.Handler.Options().CreateVisibility)
 		var progress native.Progress
 		var err error
 		if preparer, ok := t.Handler.(native.UpdatePreparer); ok && nativeOp == native.OperationUpdate {
@@ -74,6 +84,13 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 			progress, err = t.Handler.Progress(ctx, region, identifier, nativeOp)
 		}
 		var other *native.OtherProductError
+		wait := interval
+		if errors.Is(err, native.ErrNotFound) && nativeOp == native.OperationCreate && unseen > 0 {
+			// AWS may not show the create yet (native.Options.CreateVisibility), so the worker reads again until it does
+			// or a read that began after the window misses. After the window, wait is zero.
+			wait = min(max(interval, unseenPoll), records.CreateUnseen(rec.Properties.CreateSentAt, t.Handler.Options().CreateVisibility))
+			err = nil
+		}
 		if errors.Is(err, native.ErrNotFound) {
 			if nativeOp == native.OperationDelete {
 				return native.Progress{Done: true}, nil
@@ -96,10 +113,8 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 			return progress, &timedOut{timeout: timeout, progress: progress}
 		}
 
-		select {
-		case <-ctx.Done():
-			return native.Progress{}, fmt.Errorf("stopped waiting for the AWS resource %q: %w", id.Name(), ctx.Err())
-		case <-time.After(interval):
+		if err := records.Sleep(ctx, wait); err != nil {
+			return native.Progress{}, fmt.Errorf("stopped waiting for the AWS resource %q: %w", id.Name(), err)
 		}
 		interval = min(interval*2, ucp_aws.MaxPollInterval)
 	}
@@ -107,7 +122,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 
 // cleanup lets a handler that puts on a resource what it needs only for a while (native.Cleaner) remove it, after
 // finishNative saved the finished create on the record. A failure is only logged: the next deploy asks again.
-func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifier string, createToken string) {
+func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, rec *datamodel.AWSResource) {
 	t := c.clients.Native.Lookup(resources_aws.ToAWSResourceType(id))
 	if t == nil {
 		return
@@ -116,7 +131,18 @@ func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifi
 	if !ok {
 		return
 	}
-	if err := cleaner.Cleanup(ctx, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
+	// Cleanup mutates AWS even when polling legacy accepted work was allowed unbound.
+	work := execution.AWSPlaneWork{ResourceID: strings.ToLower(id.String()), Action: execution.AWSPlaneAction(id, execution.AWSPlaneWrite)}
+	if saved := rec.Properties.Execution; saved != nil && saved.RequestToken == rec.Properties.RequestToken && saved.Action == work.Action {
+		work.RecordID = saved.RecordID
+	}
+	bound, err := c.bindWork(ctx, work)
+	if err != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(err, "Skipped mutating AWS cleanup without current write authority; the next deploy tries again", "alias", id.Name())
+		return
+	}
+	identifier, createToken := rec.Properties.AWSIdentifier, rec.Properties.ClientToken
+	if err := cleaner.Cleanup(bound, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to clean up the AWS resource after its create; the next deploy tries again", "alias", id.Name(), "awsIdentifier", identifier)
 	}
 }

@@ -5,9 +5,9 @@ types:
       The Radius.Storage/objectStorage Resource Type deploys an object storage
       container (an S3-style bucket / Azure Blob container / GCS bucket). To deploy
       one, add an objectStorage resource to the application definition Bicep file.
-      Unlike database types, no secret is required from the developer: Azure Storage
-      generates its own account keys, so the platform-engineer recipe needs no
-      injected credentials.
+      Developers do not supply account keys. Managed Azure Storage generates its
+      keys. For the Kubernetes Blob Bicep recipe, the platform engineer supplies
+      an existing Kubernetes Secret name; Terraform retains generated keys in state.
       ```bicep
       resource store 'Radius.Storage/objectStorage@2025-08-01-preview' = {
         name: 'store'
@@ -59,9 +59,22 @@ types:
       deployments, use `store.properties.secrets.name` as the `secretName` and the
       desired key in an explicitly authored `secretKeyRef`.
 
-      The schema is platform-neutral: the same developer-facing properties can be
-      backed by Azure Blob Storage, AWS S3, or a Kubernetes object-store recipe by
-      changing only the platform recipe's module source, parameters, and outputs.
+      The Azure and Kubernetes recipes expose the Azure Blob API. Kubernetes
+      recipes use Azurite, not managed Azure Storage. The AWS recipe creates an
+      Amazon S3 bucket and returns `protocol` `s3`. S3 uses a different API and
+      requires different application code; changing a recipe does not translate
+      requests or migrate data. Read `protocol` to tell them apart.
+
+      On Amazon S3 the connection injects these variables, and no keys:
+
+      - CONNECTION_STORAGE_PROTOCOL (`s3`)
+      - CONNECTION_STORAGE_CONTAINERNAME (the bucket name)
+      - CONNECTION_STORAGE_ENDPOINT
+      - CONNECTION_STORAGE_REGION
+
+      The container gets AWS credentials for the bucket from its own IAM role,
+      which an AWS SDK finds through its default credential chain. Pass the
+      bucket name and Region to the S3 client.
 
     apiVersions:
       '2025-08-01-preview':
@@ -77,14 +90,27 @@ types:
             containerName:
               type: string
               default: data
-              description: "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided."
+              description: "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided. The Amazon S3 recipe replaces it with the name of the bucket it creates, because S3 bucket names must be unique."
+            protocol:
+              type: string
+              enum: [azureBlob, s3]
+              readOnly: true
+              description: "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, and the Amazon S3 recipe returns s3. Older recipes can omit this property."
             endpoint:
               type: string
-              description: The object storage endpoint used to connect to the store. Mapped from the recipe module's `primaryBlobEndpoint` output.
+              description: "(Read Only) The Blob account endpoint, or the regional Amazon S3 endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output."
+              readOnly: true
+            region:
+              type: string
+              description: "(Read Only) The AWS Region of the Amazon S3 bucket. Set by the Amazon S3 recipe."
+              readOnly: true
+            awsIamPolicy:
+              type: string
+              description: "(Read Only) The JSON IAM policy that lets a connected container use the Amazon S3 bucket. Set by the Amazon S3 recipe. The AWS EKS containers recipe adds it to the container's IAM role."
               readOnly: true
             accountName:
               type: string
-              description: The Azure Storage account name. Mapped from the recipe module's `name` output.
+              description: "(Read Only) The Blob account name. Set by the recipe or mapped from the Azure module's name output."
               readOnly: true
             secrets:
               type: object
@@ -102,9 +128,9 @@ types:
                 connectionString:
                   type: string
                   readOnly: true
-                  description: The storage account connection string. Mapped from the recipe module's `primaryConnectionString` output; delivered via the managed secret.
+                  description: "(Read Only) The Azure Blob connection string, delivered through the managed secret. This is not an S3 connection string."
                 accountKey:
                   type: string
                   readOnly: true
-                  description: The Azure Storage account access key. Mapped from the recipe module's `primaryAccessKey` output; delivered via the managed secret.
+                  description: "(Read Only) The Blob account access key, delivered through the managed secret."
           required: [environment]

@@ -58,7 +58,7 @@ func (h *Termination) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *Termination) Options() native.Options {
-	return options()
+	return createOptions()
 }
 
 // Read returns the Voice Connector's termination settings, or ErrNotFound when it has none or AWS has no such Voice
@@ -139,12 +139,15 @@ func (h *Termination) List(ctx context.Context, region string) ([]native.Resourc
 	return nil, cantList(terminationType)
 }
 
-// Progress reports a create as done once a read finds the settings, after a few tries, an update as done, because the Put waited until a
-// read showed it, and a delete as done, with ErrNotFound, once a read no longer finds them.
+// Progress reports a create as done once a read finds the settings, and returns ErrNotFound while none does, an update
+// as done, because the Put waited until a read showed it, and a delete as done, with ErrNotFound, once a read no longer
+// finds them.
 func (h *Termination) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationCreate:
-		return createProgress(ctx, h.wait, h.Read, region, identifier)
+		if _, err := h.Read(ctx, region, identifier); err != nil {
+			return native.Progress{}, err
+		}
 	case native.OperationDelete:
 		return deleteProgress(ctx, h.Read, region, identifier)
 	}

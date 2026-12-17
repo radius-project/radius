@@ -3,7 +3,6 @@
 
 import { spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 
 const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const retryableCodes = new Set([
@@ -145,10 +144,14 @@ export async function login(
   run(["account", "set", "--subscription", env.AZURE_SUBSCRIPTION_ID]);
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// import.meta.main is true only when Node runs this file as its entry point, also through a
+// symlink or after the file is removed. Node before 22.18 leaves it undefined, which would
+// skip the script without an error.
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("This script needs Node.js 22.18 or later.");
+}
+
+if (import.meta.main) {
   login(process.env).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
