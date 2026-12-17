@@ -287,7 +287,12 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 			submissionRejected = responseErr.StatusCode >= 400 && responseErr.StatusCode < 500 &&
 				responseErr.StatusCode != http.StatusRequestTimeout && responseErr.StatusCode != http.StatusTooManyRequests
 		}
-		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
+		status := recipes_util.ExecutionError
+		if submissionRejected && opts.Recipe.ExecutionID != "" {
+			// No deployment exists to recover after a definitive rejection of a grouped request.
+			status = recipes_util.RecipeSetupError
+		}
+		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), status, recipes.GetErrorDetails(err))
 	}
 
 	resp, err := poller.PollUntilDone(ctx, &clients.PollUntilDoneOptions{Frequency: pollFrequency})

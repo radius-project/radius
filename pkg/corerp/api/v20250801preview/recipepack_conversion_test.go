@@ -138,6 +138,7 @@ func TestRecipePackDelegationRoundTrip(t *testing.T) {
 	var pack RecipePackResource
 	require.NoError(t, json.Unmarshal([]byte(`{"properties":{"recipes":{
 		"Radius.Compute/routes":{"kind":"delegated","delegatesTo":"Radius.Compute/containers"},
+		"Test.Network/routes":{"kind":"bicep","source":"http","delegateWhen":{"property":"kind","equals":"TCP","delegatesTo":"Radius.Compute/containers"}},
 		"Radius.Compute/containers":{"kind":"bicep","source":"module","acceptsDelegationFrom":["Radius.Compute/routes"]}
 	}}}`), &pack))
 	model, err := pack.ConvertTo()
@@ -152,11 +153,13 @@ func TestRecipePackDelegationRoundTrip(t *testing.T) {
 	require.NotContains(t, recipes["Radius.Compute/routes"], "plainHttp")
 	require.Equal(t, "Radius.Compute/containers", recipes["Radius.Compute/routes"]["delegatesTo"])
 	require.Equal(t, []any{"Radius.Compute/routes"}, recipes["Radius.Compute/containers"]["acceptsDelegationFrom"])
+	require.Equal(t, "http", recipes["Test.Network/routes"]["source"])
+	require.Equal(t, map[string]any{"property": "kind", "equals": "TCP", "delegatesTo": "Radius.Compute/containers"}, recipes["Test.Network/routes"]["delegateWhen"])
 }
 
 func TestRecipePackDelegationRejectsProvisioningFieldPresence(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{`"source":""`, `"plainHttp":false`, `"parameters":{}`, `"outputs":{}`, `"acceptsDelegationFrom":[]`} {
+	for _, field := range []string{`"source":""`, `"plainHttp":false`, `"parameters":{}`, `"outputs":{}`, `"acceptsDelegationFrom":[]`, `"delegateWhen":{}`} {
 		var pack RecipePackResource
 		require.NoError(t, json.Unmarshal([]byte(`{"properties":{"recipes":{"Radius.Compute/routes":{"kind":"delegated","delegatesTo":"Radius.Compute/containers",`+field+`}}}}`), &pack))
 		_, err := pack.ConvertTo()

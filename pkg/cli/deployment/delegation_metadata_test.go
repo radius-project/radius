@@ -18,13 +18,17 @@ package deployment
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	azfake "github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/clients"
+	corerp "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
@@ -32,6 +36,95 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+type delegationSchemaTransport struct{}
+
+func (delegationSchemaTransport) Do(req *http.Request) (*http.Response, error) {
+	body := `{"properties":{"schema":{"type":"object","properties":{
+		"kind":{"type":"string"},
+		"rules":{"type":"array","items":{"type":"object","properties":{"destinationContainer":{"type":"object","properties":{
+			"resourceId":{"type":"string","x-radius-resource-reference":"Radius.Compute/containers"}
+		}}}}}
+	}}}}`
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+func TestDelegationPlannerSelectsBeforeResolvingTypedDestinations(t *testing.T) {
+	t.Parallel()
+	const scope = "/planes/radius/local/resourceGroups/fixture"
+	const target, source = "Radius.Compute/containers", "Radius.Compute/routes"
+	ucp, err := v20231001preview.NewClientFactory(&aztoken.AnonymousCredential{}, &arm.ClientOptions{Transport: delegationSchemaTransport{}})
+	require.NoError(t, err)
+	loader := configloader.NewMockConfigurationLoader(gomock.NewController(t))
+	ordinary := &recipes.EnvironmentDefinition{Driver: "bicep", TemplatePath: "http", DelegateWhen: &corerp.DelegationCondition{
+		Property: "kind", Equals: "TCP", DelegatesTo: target,
+	}}
+	loader.EXPECT().LoadRecipe(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, m *recipes.ResourceMetadata) (*recipes.EnvironmentDefinition, error) {
+		if strings.Contains(m.ResourceID, source) {
+			return ordinary, nil
+		}
+		return &recipes.EnvironmentDefinition{Driver: "bicep", AcceptsDelegationFrom: []string{source}}, nil
+	}).AnyTimes()
+	var template map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"languageVersion":"2.0","contentVersion":"1.0.0.0",
+		"imports":{"radius":{"provider":"Radius","version":"latest"}},
+		"parameters":{"protocol":{"type":"string","defaultValue":"TCP"}},
+		"resources":{
+			"server":{"import":"radius","type":"Radius.Compute/containers@2025-08-01-preview","properties":{"name":"server","properties":{"image":"server"}}},
+			"peer":{"import":"radius","type":"Radius.Compute/containers@2025-08-01-preview","properties":{"name":"peer","properties":{"image":"peer"}}},
+			"tcp":{"import":"radius","type":"Radius.Compute/routes@2025-08-01-preview","dependsOn":["server"],"properties":{"name":"tcp","properties":{"kind":"[parameters('protocol')]","rules":[{"matches":[],"destinationContainer":{"resourceId":"[reference('server').id]","containerName":"cache","containerPort":6379}}]}}},
+			"http":{"import":"radius","type":"Radius.Compute/routes@2025-08-01-preview","dependsOn":["server","peer"],"properties":{"name":"http","properties":{"kind":"HTTP","rules":[{"destinationContainer":{"resourceId":"[reference('server').id]"}},{"destinationContainer":{"resourceId":"[reference('peer').id]"}}]}}},
+			"defaultHttp":{"import":"radius","type":"Radius.Compute/routes@2025-08-01-preview","properties":{"name":"defaultHttp","properties":{"rules":[]}}}
+		},
+		"outputs":{"listener":{"type":"object","value":"[reference('tcp').properties.listener]"}}
+	}`), &template))
+	options := clients.DeploymentOptions{Template: template, Providers: &clients.Providers{Radius: &clients.RadiusProvider{
+		EnvironmentID: scope + "/providers/Radius.Core/environments/env",
+	}}}
+	plan := NewDelegationPlanner(loader, ucp, nil)
+	got, err := plan(t.Context(), options, scope)
+	require.NoError(t, err)
+	before, after := template["resources"].(map[string]any), got["resources"].(map[string]any)
+	for _, name := range []string{"http", "defaultHttp"} {
+		require.Equal(t, before[name], after[name])
+	}
+	logical := after["tcp"].(map[string]any)
+	require.NotContains(t, logical, "existing")
+	require.Equal(t, []string{"server"}, logical["dependsOn"])
+	require.Equal(t, map[string]any{"__radiusDelegationRevision": "[reference('server').properties.status.delegationRevision]"},
+		logical["properties"].(map[string]any)["properties"])
+	require.Equal(t, template["outputs"], got["outputs"])
+	envelope := func(name string) string {
+		return after[name].(map[string]any)["properties"].(map[string]any)["properties"].(map[string]any)["__radiusDelegatingResources"].(string)
+	}
+	require.Contains(t, envelope("server"), "/routes/tcp")
+	require.NotContains(t, envelope("server"), "/routes/http")
+	require.NotContains(t, envelope("peer"), "/routes/")
+	require.Equal(t, "bicep", ordinary.Driver)
+	options.Parameters = clients.DeploymentParameters{"protocol": {"value": "HTTP"}}
+	got, err = plan(t.Context(), options, scope)
+	require.NoError(t, err)
+	require.Equal(t, before["tcp"], got["resources"].(map[string]any)["tcp"])
+	props := before["tcp"].(map[string]any)["properties"].(map[string]any)["properties"].(map[string]any)
+	props["kind"] = "[reference('server').properties.kind]"
+	_, err = plan(t.Context(), options, scope)
+	require.ErrorContains(t, err, "cannot resolve delegateWhen")
+	props["kind"] = "TCP"
+	before["tcp"].(map[string]any)["copy"] = map[string]any{"name": "tcp", "count": 2}
+	_, err = plan(t.Context(), options, scope)
+	require.ErrorContains(t, err, "single named source and target")
+	delete(before["tcp"].(map[string]any), "copy")
+	props["rules"] = append(props["rules"].([]any), map[string]any{"destinationContainer": map[string]any{"resourceId": "[reference('peer').id]"}})
+	_, err = plan(t.Context(), options, scope)
+	require.ErrorContains(t, err, `"tcp" reference[1]`)
+
+	module, definitions, schemas := delegationModuleFixture(t)
+	definitions["child/route"].DelegateWhen = &corerp.DelegationCondition{Property: "kind", Equals: "TCP", DelegatesTo: "Example.Compute/targets"}
+	_, err = PlanDelegatedResources(module, scope, definitions, schemas)
+	require.ErrorContains(t, err, "same module")
+}
 
 func TestDelegationPlannerUsesResourceEnvironment(t *testing.T) {
 	t.Parallel()

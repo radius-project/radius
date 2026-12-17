@@ -56,9 +56,15 @@ func (r *CreateOrUpdateRecipePack) Run(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return nil, err
 	}
-	for resourceType, definition := range newResource.Properties.Recipes {
-		if err := recipes.ValidateRecipeDefinition(resourceType, definition); err != nil {
-			return rest.NewBadRequestResponse(err.Error()), nil
+	if err := recipes.ValidateRecipePack(newResource.Properties.Recipes); err != nil {
+		return rest.NewBadRequestResponse(err.Error()), nil
+	}
+	for _, definition := range newResource.Properties.Recipes {
+		if definition.DelegateWhen != nil || definition.Kind == datamodel.RecipeKindDelegated || len(definition.AcceptsDelegationFrom) > 0 {
+			if err := recipes.CheckDelegationAccess(ctx, r.Options().Authorization.Mode, r.Options().DataAccess, serviceCtx.ResourceID.String()); err != nil {
+				return nil, err
+			}
+			break
 		}
 	}
 	old, etag, err := r.GetResource(ctx, serviceCtx.ResourceID)

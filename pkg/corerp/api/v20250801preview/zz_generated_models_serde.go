@@ -453,6 +453,41 @@ func (b *BicepSettingsResourceListResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON implements the json.Marshaller interface for type DelegationCondition.
+func (d DelegationCondition) MarshalJSON() ([]byte, error) {
+	objectMap := make(map[string]any)
+	populate(objectMap, "delegatesTo", d.DelegatesTo)
+	populate(objectMap, "equals", d.Equals)
+	populate(objectMap, "property", d.Property)
+	return json.Marshal(objectMap)
+}
+
+// UnmarshalJSON implements the json.Unmarshaller interface for type DelegationCondition.
+func (d *DelegationCondition) UnmarshalJSON(data []byte) error {
+	var rawMsg map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMsg); err != nil {
+		return fmt.Errorf("unmarshalling type %T: %s", d, err.Error())
+	}
+	for key, val := range rawMsg {
+		var err error
+		switch key {
+		case "delegatesTo":
+			err = unpopulate(val, "DelegatesTo", &d.DelegatesTo)
+			delete(rawMsg, key)
+		case "equals":
+			err = unpopulate(val, "Equals", &d.Equals)
+			delete(rawMsg, key)
+		case "property":
+			err = unpopulate(val, "Property", &d.Property)
+			delete(rawMsg, key)
+		}
+		if err != nil {
+			return fmt.Errorf("unmarshalling type %T: %s", d, err.Error())
+		}
+	}
+	return nil
+}
+
 // MarshalJSON implements the json.Marshaller interface for type EnvironmentCompute.
 func (e EnvironmentCompute) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
@@ -1014,6 +1049,7 @@ func (p *ProvidersKubernetes) UnmarshalJSON(data []byte) error {
 func (r RecipeDefinition) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
 	populate(objectMap, "acceptsDelegationFrom", r.AcceptsDelegationFrom)
+	populate(objectMap, "delegateWhen", r.DelegateWhen)
 	populate(objectMap, "delegatesTo", r.DelegatesTo)
 	populate(objectMap, "kind", r.Kind)
 	populate(objectMap, "outputs", r.Outputs)
@@ -1034,6 +1070,9 @@ func (r *RecipeDefinition) UnmarshalJSON(data []byte) error {
 		switch key {
 		case "acceptsDelegationFrom":
 			err = unpopulate(val, "AcceptsDelegationFrom", &r.AcceptsDelegationFrom)
+			delete(rawMsg, key)
+		case "delegateWhen":
+			err = unpopulate(val, "DelegateWhen", &r.DelegateWhen)
 			delete(rawMsg, key)
 		case "delegatesTo":
 			err = unpopulate(val, "DelegatesTo", &r.DelegatesTo)

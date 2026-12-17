@@ -166,6 +166,21 @@ model RecipeDefinition {
 
   @doc("(Optional for Bicep and Terraform Recipes) Radius Resource Types whose instances may contribute desired properties to this Recipe. Delegated Recipes cannot accept delegation.")
   acceptsDelegationFrom?: string[];
+
+  @doc("(Optional) Delegate matching resources to an accepting recipe in this pack. Other instances use this definition's normal source and parameters.")
+  delegateWhen?: DelegationCondition;
+}
+
+@doc("An exact match on a single resource input, evaluated before resolving a delegation target.")
+model DelegationCondition {
+  @doc("(Required) Name of a writable, non-sensitive top-level string property.")
+  property: string;
+
+  @doc("(Required) Literal string to match, case-sensitive.")
+  equals: string;
+
+  @doc("(Required) Resource type of the accepting recipe. The resource schema identifies the target instance.")
+  delegatesTo: string;
 }
 
 @doc("The type of recipe")

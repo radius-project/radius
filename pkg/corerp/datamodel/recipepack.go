@@ -50,6 +50,13 @@ type RecipePackProperties struct {
 	ReferencedBy []string `json:"referencedBy,omitempty"`
 }
 
+// DelegationCondition selects instances by one top-level resource input.
+type DelegationCondition struct {
+	Property    string `json:"property"`
+	Equals      string `json:"equals"`
+	DelegatesTo string `json:"delegatesTo"`
+}
+
 // RecipeDefinition represents a recipe definition in the datamodel.
 type RecipeDefinition struct {
 	// Kind is the type of recipe (e.g., terraform, bicep).
@@ -77,4 +84,7 @@ type RecipeDefinition struct {
 
 	// AcceptsDelegationFrom lists resource types accepted by this provisioning recipe.
 	AcceptsDelegationFrom []string `json:"acceptsDelegationFrom,omitempty"`
+
+	// DelegateWhen replaces this provisioning definition only for matching inputs.
+	DelegateWhen *DelegationCondition `json:"delegateWhen,omitempty"`
 }

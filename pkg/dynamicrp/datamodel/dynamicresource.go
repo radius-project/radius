@@ -48,11 +48,16 @@ type DynamicResource struct {
 	// DelegationTargetID is an internal cleanup binding, independent of mutable desired inputs.
 	DelegationTargetID string `json:"delegationTargetId,omitempty"`
 
+	// DelegationScope binds the saved owner and its members to the same parent instances.
+	DelegationScope *DelegationScope `json:"delegationScope,omitempty"`
+
 	// DelegatingResources is transient plaintext admission data and is never serialized.
 	DelegatingResources []DelegatingResource `json:"-"`
 	// DelegatingDesiredStates holds only protected members admitted with a target PUT.
 	// A nonnil empty slice is an authoritative initial group with no new members.
 	DelegatingDesiredStates *[]DynamicResource `json:"delegatingDesiredStates,omitempty"`
+	// DelegationRequestID identifies the current queue delivery, which may recover an older native operation.
+	DelegationRequestID string `json:"delegationRequestId,omitempty"`
 	// DelegationOperationID serializes target and bound member arrivals using target ETags.
 	DelegationOperationID string `json:"delegationOperationId,omitempty"`
 	// DelegationExecutionStarted prevents replay after an ambiguous native execution.

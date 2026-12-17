@@ -102,6 +102,9 @@ func planDelegationModules(template map[string]any, scope, path string, definiti
 			if target == "" {
 				continue
 			}
+			if definition.DelegateWhen != nil {
+				return nil, false, fmt.Errorf("conditional delegate %q and its target must be in the same module", source)
+			}
 			// All typed leaves must resolve to the same declared parent, not just one convenient leaf.
 			for _, value := range values {
 				if delegationModuleIdentity(value, child, arguments, childResources, declarations, scope, definition.DelegatesTo) != target {

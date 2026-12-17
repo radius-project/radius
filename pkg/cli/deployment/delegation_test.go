@@ -59,10 +59,13 @@ func TestPlanDelegatedResourcesPreservesLogicalOutputs(t *testing.T) {
 	require.Equal(t, []string{"application"}, server["dependsOn"])
 	require.Contains(t, server["properties"].(map[string]any)["properties"], "__radiusDelegatingResources")
 	route := resources["route"].(map[string]any)
-	require.Equal(t, true, route["existing"])
+	require.NotContains(t, route, "existing")
+	require.Equal(t, map[string]any{"name": "route", "properties": map[string]any{
+		"__radiusDelegationRevision": "[reference('server').properties.status.delegationRevision]",
+	}}, route["properties"])
 	require.Equal(t, []string{"server"}, route["dependsOn"])
 	originalRoute := template["resources"].(map[string]any)["route"].(map[string]any)
-	require.NotContains(t, originalRoute, "existing", "planning must not mutate the caller's template")
+	require.Contains(t, originalRoute["properties"].(map[string]any)["properties"], "destination", "planning must not mutate the caller's template")
 	expression := server["properties"].(map[string]any)["properties"].(map[string]any)["__radiusDelegatingResources"].(string)
 	require.Contains(t, expression, "'reference(''server'').id'", "literal text must not be rewritten as a reference")
 	require.Contains(t, expression, "parameters('port')")

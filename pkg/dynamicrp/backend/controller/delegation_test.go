@@ -33,6 +33,7 @@ import (
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	corerp "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/crypto/encryption"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
@@ -41,6 +42,7 @@ import (
 	recipesutil "github.com/radius-project/radius/pkg/recipes/util"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
@@ -173,6 +175,7 @@ func newDelegationFixture(t *testing.T) *delegationFixture {
 	target := &datamodel.DynamicResource{Properties: map[string]any{"application": delegationAppID, "environment": delegationEnvID, "image": "saved-image"}}
 	target.ID, target.Type, target.Name = delegationTargetID, "Test.Compute/containers", "target"
 	target.TenantID, target.UpdatedAPIVersion = "tenant", delegationVersion
+	target.DelegationScope = &datamodel.DelegationScope{Environment: "env-instance", Application: "app-instance", Target: "owner-instance"}
 	target.DelegationOperationID = request.OperationID.String()
 	target.SetProvisioningState(v1.ProvisioningStateAccepted)
 	target.DesiredState, err = datamodel.NewDesiredState(ctx, recipes.IncomingReference{ID: target.ID, Type: target.Type, APIVersion: delegationVersion,
@@ -181,6 +184,7 @@ func newDelegationFixture(t *testing.T) *delegationFixture {
 	member := datamodel.DynamicResource{Properties: map[string]any{}, DelegationTargetID: target.ID}
 	member.ID, member.Type, member.Name = delegationSourceID, "Test.Compute/routes", "route"
 	member.TenantID, member.UpdatedAPIVersion = target.TenantID, delegationVersion
+	member.DelegationScope = target.DelegationScope
 	member.DesiredState, err = datamodel.NewDesiredState(ctx, recipes.IncomingReference{ID: member.ID, Type: member.Type, APIVersion: delegationVersion,
 		Revision: "member-revision", Properties: map[string]any{"application": delegationAppID, "environment": delegationEnvID,
 			"target": delegationTargetID, "path": "/initial", "password": "private-password"}}, sourceSchema, handler)
@@ -188,7 +192,8 @@ func newDelegationFixture(t *testing.T) *delegationFixture {
 	members := []datamodel.DynamicResource{member}
 	target.DelegatingDesiredStates = &members
 	target.DelegationResourceTypes = []string{member.Type}
-	require.NoError(t, store.Save(ctx, &database.Object{ID: delegationAppID, Data: &v1.BaseResource{}}))
+	require.NoError(t, store.Save(ctx, &database.Object{ID: delegationAppID, Data: &v1.BaseResource{ID: delegationAppID, TenantID: "tenant", InstanceID: "app-instance"}}))
+	require.NoError(t, store.Save(ctx, &database.Object{ID: delegationEnvID, Data: &v1.BaseResource{ID: delegationEnvID, TenantID: "tenant", InstanceID: "env-instance"}}))
 	require.NoError(t, store.Save(ctx, &database.Object{ID: target.ID, Data: target}))
 	return &delegationFixture{runtime: &delegationRuntime{opts: ctrl.Options{DatabaseClient: store, KubeClient: kube, UcpClient: ucp}, loader: loader, engine: eng},
 		store: store, engine: eng, handler: handler, target: target, member: member, request: request, schema: sourceSchema}
@@ -219,6 +224,7 @@ func TestDelegationGroupedInitialAndIndependentLifecycle(t *testing.T) {
 	_, member, err := readDynamicResource(t.Context(), f.store, delegationSourceID)
 	require.NoError(t, err)
 	require.Equal(t, "http://target/initial", member.Properties["endpoint"])
+	require.Equal(t, delegationTargetID, member.Status()["delegationTarget"])
 	require.Nil(t, member.Properties["password"])
 	require.Empty(t, member.OutputResources())
 	_, target, err := readDynamicResource(t.Context(), f.store, delegationTargetID)
@@ -313,7 +319,10 @@ func TestDelegationInvalidProjectionPreservesPhysicalInventory(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, v1.ProvisioningStateFailed, member.ProvisioningState())
 			require.Equal(t, delegationTargetID, member.DelegationTargetID)
-			require.Empty(t, member.Properties)
+			require.NotContains(t, member.Properties, "endpoint")
+			require.NotContains(t, member.Properties, "password")
+			require.Equal(t, delegationTargetID, member.Status()["delegationTarget"])
+			require.Equal(t, delegationAppID, member.ResourceMetadata().ApplicationID())
 		})
 	}
 }
@@ -330,6 +339,81 @@ func TestDelegationAmbiguousExecutionCannotReplay(t *testing.T) {
 	_, err = f.runtime.put(t.Context(), f.request, f.target, "")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, f.engine.calls.Load())
+}
+
+func TestDelegationPendingInventoryIsNotACompletedResult(t *testing.T) {
+	t.Parallel()
+	f := newDelegationFixture(t)
+	original := f.engine.run
+	f.engine.run = func(engine.ExecuteOptions) (*recipes.RecipeOutput, error) {
+		return &recipes.RecipeOutput{PendingDeploymentID: "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/pending"},
+			recipes.NewRecipeError(recipes.RecipeDeploymentFailed, "acknowledgment lost", recipesutil.ExecutionError)
+	}
+	result, err := f.runtime.put(t.Context(), f.request, f.target, "")
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateFailed, result.ProvisioningState())
+	_, target, err := readDynamicResource(t.Context(), f.store, f.target.ID)
+	require.NoError(t, err)
+	require.Equal(t, f.request.OperationID.String(), target.DelegationOperationID)
+	f.engine.recover = func(options engine.ExecuteOptions) (*recipes.RecipeOutput, error) {
+		require.Equal(t, target.DelegationOperationID, options.Recipe.ExecutionID)
+		return original(options)
+	}
+	result, err = f.runtime.put(t.Context(), f.request, target, "")
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
+	require.EqualValues(t, 1, f.engine.calls.Load())
+}
+
+type failMemberPublication struct {
+	database.Client
+	failed bool
+}
+
+func (s *failMemberPublication) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
+	if member, ok := obj.Data.(*datamodel.DynamicResource); ok && obj.ID == delegationSourceID &&
+		member.ProvisioningState() == v1.ProvisioningStateSucceeded && !s.failed {
+		s.failed = true
+		return &database.ErrConcurrency{}
+	}
+	return s.Client.Save(ctx, obj, opts...)
+}
+
+func TestDelegationPublicationRetryDoesNotReplayNativeWrite(t *testing.T) {
+	t.Parallel()
+	f := newDelegationFixture(t)
+	f.runtime.opts.DatabaseClient = &failMemberPublication{Client: f.store}
+	result, err := f.runtime.put(t.Context(), f.request, f.target, "")
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateFailed, result.ProvisioningState())
+	_, failed, err := readDynamicResource(t.Context(), f.store, delegationSourceID)
+	require.NoError(t, err)
+	require.NotContains(t, failed.Properties, "endpoint")
+	_, owner, err := readDynamicResource(t.Context(), f.store, delegationTargetID)
+	require.NoError(t, err)
+	resultID, err := delegationResultID(owner)
+	require.NoError(t, err)
+	_, err = f.store.Get(t.Context(), resultID)
+	require.NoError(t, err)
+	result, err = f.runtime.put(t.Context(), f.request, owner, "")
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
+	require.EqualValues(t, 1, f.engine.calls.Load())
+	_, err = f.store.Get(t.Context(), resultID)
+	require.ErrorIs(t, err, &database.ErrNotFound{})
+}
+
+func TestDelegationLateWorkerCannotFinalizeNewerOperation(t *testing.T) {
+	t.Parallel()
+	current := &ctrl.Request{OperationID: uuid.New()}
+	obj := &database.Object{Data: map[string]any{"delegationRequestId": current.OperationID.String()}}
+	worker := &DynamicResourceController{}
+	owns, err := worker.OwnsResource(obj, &ctrl.Request{OperationID: uuid.New()})
+	require.NoError(t, err)
+	require.False(t, owns)
+	owns, err = worker.OwnsResource(obj, current)
+	require.NoError(t, err)
+	require.True(t, owns)
 }
 
 func TestDelegationNativeCompletionRecoveryUsesOriginalIdentityAndInputs(t *testing.T) {
@@ -411,7 +495,7 @@ func TestDelegationApplicationCleanupDoesNotReprovision(t *testing.T) {
 	result, err := f.runtime.put(t.Context(), f.request, f.target, "")
 	require.NoError(t, err)
 	require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
-	application := &v1.BaseResource{}
+	application := &v1.BaseResource{ID: delegationAppID, TenantID: "tenant", InstanceID: "app-instance"}
 	application.SetProvisioningState(v1.ProvisioningStateUpdating)
 	application.DeletionRequested = true
 	require.NoError(t, f.store.Save(t.Context(), &database.Object{ID: delegationAppID, Data: application}))
@@ -428,7 +512,7 @@ func TestDelegationTargetApplicationCleanupOwnsOnePhysicalDelete(t *testing.T) {
 	f := newDelegationFixture(t)
 	_, err := f.runtime.put(t.Context(), f.request, f.target, "")
 	require.NoError(t, err)
-	application := &v1.BaseResource{}
+	application := &v1.BaseResource{ID: delegationAppID, TenantID: "tenant", InstanceID: "app-instance"}
 	application.SetProvisioningState(v1.ProvisioningStateDeleting)
 	require.NoError(t, f.store.Save(t.Context(), &database.Object{ID: delegationAppID, Data: application}))
 	f.claim(t, f.target)
@@ -520,13 +604,36 @@ func TestDelegationInitialRunReceivesEverySuppliedMember(t *testing.T) {
 func TestDelegationActiveApplicationCannotBeRecreated(t *testing.T) {
 	t.Parallel()
 	f := newDelegationFixture(t)
-	application := &v1.BaseResource{}
+	application := &v1.BaseResource{ID: delegationAppID, TenantID: "tenant", InstanceID: "app-instance"}
 	application.SetProvisioningState(v1.ProvisioningStateUpdating)
 	require.NoError(t, f.store.Save(t.Context(), &database.Object{ID: delegationAppID, Data: application}))
 	_, err := f.runtime.put(t.Context(), f.request, f.target, "")
-	require.ErrorContains(t, err, "unambiguous application deletion state")
+	require.ErrorContains(t, err, "ready Radius.Core/applications")
 	require.Zero(t, f.engine.calls.Load())
 	require.Zero(t, f.engine.deletes.Load())
+}
+
+func TestDelegationRejectsRecreatedScopeBeforeExecution(t *testing.T) {
+	t.Parallel()
+	for id, parent := range map[string]v1.ResourceDataModel{
+		delegationAppID: &corerp.Application_v20250801preview{},
+		delegationEnvID: &corerp.Environment_v20250801preview{},
+	} {
+		f := newDelegationFixture(t)
+		arm := &v1.ARMRequestContext{HomeTenantID: "tenant"}
+		arm.ResourceID = resources.MustParse(id)
+		stored, err := database.GetResource[v1.BaseResource](t.Context(), f.store, id)
+		require.NoError(t, err)
+		parent.UpdateMetadata(arm, stored)
+		require.Equal(t, stored.InstanceID, parent.GetBaseResource().InstanceID)
+		parent.UpdateMetadata(arm, nil)
+		require.NotEqual(t, stored.InstanceID, parent.GetBaseResource().InstanceID)
+		require.NoError(t, f.store.Save(t.Context(), &database.Object{ID: id, Data: parent}))
+		_, err = f.runtime.put(t.Context(), f.request, f.target, "")
+		require.ErrorContains(t, err, "scope was replaced")
+		require.Zero(t, f.engine.calls.Load())
+		require.Zero(t, f.engine.deletes.Load())
+	}
 }
 
 func TestDelegationSourceDeletionAfterTargetGoneHasNoNativeWork(t *testing.T) {

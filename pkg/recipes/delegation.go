@@ -17,11 +17,32 @@ limitations under the License.
 package recipes
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
+
+// CheckDelegationAccess rejects grouped writes where UCP authorizes only a single resource.
+// A logical publication PUT cannot authorize earlier changes to the owner or its members.
+func CheckDelegationAccess(ctx context.Context, mode authz.Mode, resolver *dataaccess.Resolver, target string) error {
+	held, bound := dataaccess.OperationFromContext(ctx)
+	direct := func(m authz.Mode) bool { return m == "" || m == authz.ModeOff || m == authz.ModeDryRun }
+	if !bound && direct(mode) && (resolver == nil || direct(resolver.Mode)) {
+		return nil
+	}
+	action := "delegate"
+	if bound {
+		action, target = held.Work.Action, held.Work.ResourceID
+	}
+	return fmt.Errorf("grouped provisioning requires multi-resource authorization: %w", &authz.DeniedError{
+		Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target,
+	})
+}
 
 // IncomingReference supplies a delegating resource's desired inputs and revision to its target recipe.
 type IncomingReference struct {

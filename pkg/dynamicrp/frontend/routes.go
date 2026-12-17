@@ -72,8 +72,9 @@ func (s *Service) registerRoutes(
 		DeleteFilters:            []controller.DeleteFilter[datamodel.DynamicResource]{makeDelegationDeleteFilter()},
 	}
 	// Capture validated plaintext inputs before the existing property encryption/redaction lifecycle.
-	resourceOptions.UpdateFilters = slices.Insert(resourceOptions.UpdateFilters, 2,
+	resourceOptions.UpdateFilters = slices.Insert(resourceOptions.UpdateFilters, 3,
 		makeDesiredStateFilter(s.options.Recipes.ConfigurationLoader, ucpClient, handler))
+	resourceOptions.UpdateFilters = slices.Insert(resourceOptions.UpdateFilters, 0, publishDelegatedResource)
 	resourceOptions.UpdateFilters = append(resourceOptions.UpdateFilters, makeDelegationUpdateFilter())
 
 	r.Route(pathBase+"planes/radius/{planeName}", func(r chi.Router) {

@@ -52,7 +52,11 @@ func NewRecipeDeleteController(opts ctrl.Options, engine engine.Engine, configur
 // Run processes DELETE operations for dynamic resources deployed using recipes.
 // It creates and delegates the request to DeleteResource controller to handle the deletion.
 func (c *RecipeDeleteController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	_, resource, err := readDynamicResource(ctx, c.DatabaseClient(), request.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	_, resource, err := readDynamicResource(ctx, store, request.ResourceID)
 	if errors.Is(err, &database.ErrNotFound{ID: request.ResourceID}) {
 		return ctrl.Result{}, nil
 	}

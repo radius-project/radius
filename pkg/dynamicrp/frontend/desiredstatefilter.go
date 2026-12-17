@@ -72,7 +72,7 @@ func makeDesiredStateFilter(
 		}
 		for _, capability := range details.Properties.Capabilities {
 			if capability != nil && *capability == ucpmodel.CapabilityManualResourceProvisioning {
-				if resource.DelegatingResources != nil {
+				if resource.DelegatingResources != nil || (old != nil && old.DesiredState != nil) {
 					return rest.NewBadRequestResponse("a manual resource cannot accept delegatingResources"), nil
 				}
 				return nil, nil
@@ -86,14 +86,51 @@ func makeDesiredStateFilter(
 		if err != nil {
 			return nil, fmt.Errorf("failed to load desired-state recipe registration: %w", err)
 		}
+		var sourceSchema map[string]any
+		if definition.DelegateWhen != nil {
+			sourceSchema, err = schema.GetSchema(ctx, ucpClient, id.String(), id.Type(), request.APIVersion)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load delegation selector schema: %w", err)
+			}
+			definition, err = definition.SelectForResource(resource.Properties, sourceSchema)
+			if err != nil {
+				return rest.NewBadRequestResponse(err.Error()), nil
+			}
+		}
 		if definition.Driver != "delegated" && len(definition.AcceptsDelegationFrom) == 0 {
-			if old != nil && old.DesiredState != nil {
+			if old != nil && (old.DesiredState != nil || old.DelegationTargetID != "") {
 				return rest.NewBadRequestResponse("delete a delegation participant before changing it to a nondelegating recipe"), nil
 			}
 			if resource.DelegatingResources != nil {
 				return rest.NewBadRequestResponse("the recipe does not accept delegation"), nil
 			}
 			return nil, nil
+		}
+		if err := checkDelegationAccess(ctx, options); err != nil {
+			return nil, err
+		}
+		if options.DatabaseClient == nil {
+			return nil, fmt.Errorf("delegation requires the resource database")
+		}
+		if old != nil && (old.DelegationScope == nil || (old.DelegationTargetID != "") != (definition.Driver == "delegated")) {
+			return rest.NewBadRequestResponse("delete and recreate the resource before changing its delegation role"), nil
+		}
+		scope, deleting, err := datamodel.ReadDelegationScope(ctx, options.DatabaseClient, metadata, resource.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if deleting {
+			return rest.NewConflictResponse("the delegation scope is being removed"), nil
+		}
+		if definition.Driver != "delegated" {
+			scope.Target = request.OperationID.String()
+			if old != nil {
+				scope.Target = old.DelegationScope.Target
+				if !scope.SameDelegationScope(old.DelegationScope) {
+					return rest.NewConflictResponse("the delegation scope changed"), nil
+				}
+			}
+			resource.DelegationScope = &scope
 		}
 		if resource.DelegatingResources != nil {
 			if response, err := admitDelegatingResources(ctx, resource, old, definition, metadata, loader, ucpClient, handler, options); response != nil || err != nil {
@@ -102,9 +139,11 @@ func makeDesiredStateFilter(
 		} else if old == nil && len(definition.AcceptsDelegationFrom) > 0 {
 			return rest.NewBadRequestResponse("an initial accepting target requires an authoritative delegatingResources array"), nil
 		}
-		sourceSchema, err := schema.GetSchema(ctx, ucpClient, id.String(), id.Type(), request.APIVersion)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load desired-state schema: %w", err)
+		if sourceSchema == nil {
+			sourceSchema, err = schema.GetSchema(ctx, ucpClient, id.String(), id.Type(), request.APIVersion)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load desired-state schema: %w", err)
+			}
 		}
 		if err := captureDesiredState(ctx, resource, sourceSchema, request.OperationID.String(), handler); err != nil {
 			return nil, err
@@ -118,15 +157,9 @@ func makeDesiredStateFilter(
 			}
 		}
 		if definition.Driver == "delegated" {
-			if old != nil && old.DelegationTargetID == "" {
-				return rest.NewBadRequestResponse("an existing nondelegating resource cannot become a delegate"), nil
-			}
 			targetID, err := datamodel.SelectDelegationTarget(resource.Properties, sourceSchema, definition.DelegatesTo)
 			if err != nil {
 				return rest.NewBadRequestResponse(err.Error()), nil
-			}
-			if options == nil || options.DatabaseClient == nil {
-				return nil, fmt.Errorf("delegation binding requires the resource database")
 			}
 			object, err := options.DatabaseClient.Get(ctx, targetID.String())
 			if err != nil {
@@ -136,6 +169,14 @@ func makeDesiredStateFilter(
 			if err := object.As(&target); err != nil {
 				return nil, err
 			}
+			if target.DelegationScope == nil || target.DesiredState == nil || target.DelegationTargetID != "" {
+				return rest.NewBadRequestResponse("the target must already accept delegation"), nil
+			}
+			scope.Target = target.DelegationScope.Target
+			if !scope.SameDelegationScope(target.DelegationScope) || (old != nil && !scope.SameDelegationScope(old.DelegationScope)) {
+				return rest.NewConflictResponse("the delegation scope or owner changed"), nil
+			}
+			resource.DelegationScope = &scope
 			targetProvider, targetType, _ := strings.Cut(targetID.Type(), "/")
 			targetDetails, err := ucpClient.NewResourceTypesClient().Get(ctx, targetID.FindScope("radius"), targetProvider, targetType, nil)
 			if err != nil {
@@ -164,6 +205,7 @@ func makeDesiredStateFilter(
 				return rest.NewBadRequestResponse("a delegating resource cannot override recipe parameters"), nil
 			}
 			resource.DelegationTargetID = target.ID
+			resource.Properties[statusProperty] = map[string]any{"delegationTarget": target.ID}
 		}
 		return nil, nil
 	}
@@ -171,9 +213,12 @@ func makeDesiredStateFilter(
 
 func captureDesiredState(ctx context.Context, resource *datamodel.DynamicResource, sourceSchema map[string]any, revision string, handler *encryption.SensitiveDataHandler) error {
 	request := v1.ARMRequestContextFromContext(ctx)
+	// The update filter has already restored server-owned inventory. It is not desired input.
+	properties := maps.Clone(resource.Properties)
+	delete(properties, statusProperty)
 	snapshot, err := datamodel.NewDesiredState(ctx, recipes.IncomingReference{
 		ID: strings.ToLower(request.ResourceID.String()), Type: request.ResourceID.Type(), APIVersion: request.APIVersion,
-		Revision: revision, Properties: resource.Properties,
+		Revision: revision, Properties: properties,
 	}, sourceSchema, handler)
 	if err != nil {
 		return fmt.Errorf("failed to capture protected desired state: %w", err)

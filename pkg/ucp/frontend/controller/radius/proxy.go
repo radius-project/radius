@@ -176,7 +176,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 	}
 
 	interceptor := &responseInterceptor{Inner: p.transport}
-	if req.Method == http.MethodGet && len(id.TypeSegments()) > 0 && strings.EqualFold(id.TypeSegments()[0].Type, "Microsoft.Resources/deployments") {
+	if p.binder == nil && req.Method == http.MethodGet && len(id.TypeSegments()) > 0 && strings.EqualFold(id.TypeSegments()[0].Type, "Microsoft.Resources/deployments") {
 		interceptor.Rewrite = func(response *http.Response) error {
 			return expandDelegatedDeploymentOutputs(ctx, p.DatabaseClient(), response)
 		}
@@ -274,7 +274,7 @@ func (p *ProxyController) ShouldTrackRequest(httpMethod string, id resources.ID,
 		return false
 	}
 
-	if resp.StatusCode < 200 && resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false // Not a success
 	}
 

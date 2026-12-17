@@ -24,8 +24,20 @@ import (
 
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOnlyAcceptedLogicalWritesStartTracking(t *testing.T) {
+	t.Parallel()
+	p := &ProxyController{}
+	id := resources.MustParse("/planes/radius/local/resourceGroups/rg/providers/Radius.Compute/routes/route")
+	require.True(t, p.ShouldTrackRequest(http.MethodPut, id, &http.Response{StatusCode: http.StatusOK}))
+	require.True(t, p.ShouldTrackRequest(http.MethodDelete, id, &http.Response{StatusCode: http.StatusNoContent}))
+	for _, status := range []int{http.StatusConflict, http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable} {
+		require.False(t, p.ShouldTrackRequest(http.MethodPut, id, &http.Response{StatusCode: status}))
+	}
+}
 
 func TestDelegatedInventoryPreservesLogicalMembersOnly(t *testing.T) {
 	t.Parallel()

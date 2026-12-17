@@ -54,6 +54,43 @@ func Test_ResourceIDs(t *testing.T) {
 	require.Equal(t, testScope+"/providers/Radius.Core/environments/my-env", EnvironmentID(testScope, "my-env"))
 }
 
+func TestDelegationScopeDeleteDrainsMembersBeforeOwner(t *testing.T) {
+	t.Parallel()
+	for _, group := range []bool{false, true} {
+		for _, reject := range []bool{false, true} {
+			t.Run(fmt.Sprintf("group=%t/reject=%t", group, reject), func(t *testing.T) {
+				target, a, b := testResource("owner"), testResource("first"), testResource("last")
+				for _, member := range []*generated.GenericResource{&a, &b} {
+					member.Properties = map[string]any{"status": map[string]any{"delegationTarget": *target.ID}}
+				}
+				selected := []generated.GenericResource{target, a, b}
+				client := clients.NewMockApplicationsManagementClient(gomock.NewController(t))
+				removed := clients.DeleteResourceResult{Deleted: true}
+				first := client.EXPECT().DeleteResource(gomock.Any(), testResourceType, *a.ID, false).Return(removed, nil)
+				last := client.EXPECT().DeleteResource(gomock.Any(), testResourceType, *b.ID, false).After(first.Call)
+				if reject {
+					last.Return(clients.DeleteResourceResult{}, errors.New("owner busy"))
+				} else {
+					last.Return(removed, nil)
+					client.EXPECT().DeleteResource(gomock.Any(), testResourceType, *target.ID, false).After(last).Return(removed, nil)
+				}
+				out := &output.MockOutput{}
+				var err error
+				if group {
+					err = DeleteResourcesInTiers(t.Context(), client, out, GroupResourcesByDeleteTier(selected), false)
+				} else {
+					err = DeleteResourcesInParallel(t.Context(), client, out, selected, false)
+				}
+				if reject {
+					require.ErrorContains(t, err, "owner busy")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
 func Test_DeleteResourcesInParallel(t *testing.T) {
 	t.Run("deletes every resource and logs each one", func(t *testing.T) {
 		ctrl := gomock.NewController(t)

@@ -1646,6 +1646,29 @@
         ]
       }
     },
+    "DelegationCondition": {
+      "type": "object",
+      "description": "An exact match on a single resource input, evaluated before resolving a delegation target.",
+      "properties": {
+        "property": {
+          "type": "string",
+          "description": "(Required) Name of a writable, non-sensitive top-level string property."
+        },
+        "equals": {
+          "type": "string",
+          "description": "(Required) Literal string to match, case-sensitive."
+        },
+        "delegatesTo": {
+          "type": "string",
+          "description": "(Required) Resource type of the accepting recipe. The resource schema identifies the target instance."
+        }
+      },
+      "required": [
+        "property",
+        "equals",
+        "delegatesTo"
+      ]
+    },
     "Direction": {
       "type": "string",
       "description": "The direction of a connection.",
@@ -2082,6 +2105,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "delegateWhen": {
+          "$ref": "#/definitions/DelegationCondition",
+          "description": "(Optional) Delegate matching resources to an accepting recipe in this pack. Other instances use this definition's normal source and parameters."
         }
       },
       "required": [

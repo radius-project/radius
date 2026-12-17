@@ -24,9 +24,11 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/clients"
+	corerp "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/schema"
+	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
@@ -55,8 +57,12 @@ func NewDelegationPlanner(loader configloader.ConfigurationLoader, ucp *v2023100
 					arguments, _ := moduleProperties["parameters"].(map[string]any)
 					for name, raw := range arguments {
 						argument, _ := raw.(map[string]any)
-						if value, ok := deploymentMetadataString(argument["value"], template, parameters); ok {
+						if value, ok := deploymentMetadataString(argument["value"], template, parameters); ok &&
+							!delegationUsesSecureParameter(argument["value"], template, nil, nil, map[string]bool{}) {
 							childParameters[name] = bicep.NewParameter(value)
+						} else {
+							// A supplied but unresolved argument must not select the child's default.
+							childParameters[name] = nil
 						}
 					}
 					if err := load(child, path+symbol+"/", childParameters); err != nil {
@@ -132,14 +138,33 @@ func NewDelegationPlanner(loader configloader.ConfigurationLoader, ucp *v2023100
 					return fmt.Errorf("failed to load deployment recipe for %q: %w", resourceType, err)
 				}
 
-				definitions[path+symbol] = definition
-				if definition.Driver == "delegated" {
+				if definition.Driver == corerp.RecipeKindDelegated || definition.DelegateWhen != nil {
 					propertiesSchema, err := schema.GetSchema(ctx, ucp, metadata.ResourceID, resourceType, apiVersion)
 					if err != nil {
 						return fmt.Errorf("failed to load typed delegation relationships for %q: %w", resourceType, err)
 					}
-					schemas[path+symbol] = propertiesSchema
+					if condition := definition.DelegateWhen; condition != nil {
+						if properties == nil {
+							return fmt.Errorf("cannot resolve delegateWhen on expression-valued properties for %q", symbol)
+						}
+						input := map[string]any{}
+						if raw, supplied := properties[condition.Property]; supplied {
+							value, ok := deploymentMetadataString(raw, template, parameters)
+							if !ok || delegationUsesSecureParameter(raw, template, nil, nil, map[string]bool{}) {
+								return fmt.Errorf("cannot resolve delegateWhen property %q for %q from a non-secret literal or parameter", condition.Property, symbol)
+							}
+							input[condition.Property] = value
+						}
+						definition, err = definition.SelectForResource(input, propertiesSchema)
+						if err != nil {
+							return fmt.Errorf("cannot select recipe for %q: %w", symbol, err)
+						}
+					}
+					if definition.Driver == corerp.RecipeKindDelegated {
+						schemas[path+symbol] = propertiesSchema
+					}
 				}
+				definitions[path+symbol] = definition
 			}
 			return nil
 		}
@@ -251,6 +276,16 @@ func deploymentDeclaredRecipe(ctx context.Context, template map[string]any, envi
 					return nil, true, fmt.Errorf("cannot resolve declared recipe kind for %q", resourceType)
 				}
 				definition = &recipes.EnvironmentDefinition{Driver: kind}
+				if raw, exists := registration["delegateWhen"]; exists {
+					condition, _ := raw.(map[string]any)
+					property, propertyOK := deploymentMetadataString(condition["property"], template, parameters)
+					equals, equalsOK := deploymentMetadataString(condition["equals"], template, parameters)
+					target, targetOK := deploymentMetadataString(condition["delegatesTo"], template, parameters)
+					if !propertyOK || !equalsOK || !targetOK || delegationUsesSecureParameter(raw, template, nil, nil, map[string]bool{}) {
+						return nil, true, fmt.Errorf("cannot resolve declared delegateWhen for %q", resourceType)
+					}
+					definition.DelegateWhen = &corerp.DelegationCondition{Property: property, Equals: equals, DelegatesTo: target}
+				}
 				if target, exists := registration["delegatesTo"]; exists {
 					var ok bool
 					definition.DelegatesTo, ok = deploymentMetadataString(target, template, parameters)
@@ -299,6 +334,11 @@ func deploymentDeclaredRecipe(ctx context.Context, template map[string]any, envi
 				return nil, true, fmt.Errorf("recipe pack %q has no recipe kind for %q", id, resourceType)
 			}
 			definition = &recipes.EnvironmentDefinition{Driver: string(*registration.Kind)}
+			if condition := registration.DelegateWhen; condition != nil {
+				definition.DelegateWhen = &corerp.DelegationCondition{
+					Property: to.String(condition.Property), Equals: to.String(condition.Equals), DelegatesTo: to.String(condition.DelegatesTo),
+				}
+			}
 			if registration.DelegatesTo != nil {
 				definition.DelegatesTo = *registration.DelegatesTo
 			}

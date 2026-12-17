@@ -24,6 +24,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/test/testutil"
@@ -46,6 +47,31 @@ func enforcedOptions(t *testing.T, caller dataaccess.Caller) ctrl.Options {
 	return ctrl.Options{
 		DatabaseClient: database.NewMockClient(gomock.NewController(t)),
 		DataAccess:     &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: caller},
+	}
+}
+
+func TestDelegationDoesNotUseDirectStoreForHeldOperations(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"PUT", "DELETE"} {
+		caller, err := testutil.NewRecordingCaller(t.Context(), map[string]any{
+			dataAccessTarget: &datamodel.DynamicResource{DesiredState: &datamodel.DesiredState{Revision: "saved"}},
+		})
+		require.NoError(t, err)
+		opts := enforcedOptions(t, caller)
+		var c ctrl.Controller
+		if method == "PUT" {
+			c, err = NewRecipePutController(opts, nil, nil, nil)
+		} else {
+			c, err = NewRecipeDeleteController(opts, nil, nil, nil)
+		}
+		require.NoError(t, err)
+		ctx := dataaccess.WithOperation(t.Context(), testutil.HeldOperation(dataAccessTarget, method))
+		_, err = c.Run(ctx, &ctrl.Request{ResourceID: dataAccessTarget})
+		var denied *authz.DeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, v1.CodeAuthorizationUnavailable, denied.Code)
+		require.Len(t, caller.Reads, 1)
+		require.Empty(t, caller.Deletes)
 	}
 }
 

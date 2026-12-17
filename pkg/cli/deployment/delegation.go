@@ -86,7 +86,7 @@ func planDelegationScope(planned map[string]any, scope, path string, allDefiniti
 		properties, _ := body["properties"].(map[string]any)
 		values := annotatedValues(properties, schemas[symbol], definition.DelegatesTo)
 		target := ""
-		for _, value := range values {
+		for referenceIndex, value := range values {
 			id, ok := value.(string)
 			if !ok {
 				return false, fmt.Errorf("delegation reference for %q must be a string", symbol)
@@ -115,7 +115,7 @@ func planDelegationScope(planned map[string]any, scope, path string, allDefiniti
 				return false, fmt.Errorf("cannot identify the declared delegation target for %q from compiled identity metadata", symbol)
 			}
 			if target != "" && selected != target {
-				return false, fmt.Errorf("delegation requires exactly one distinct target resource")
+				return false, fmt.Errorf("delegating resource %q reference[%d]: delegation requires exactly one distinct target resource", symbol, referenceIndex)
 			}
 			if target != "" && targetIndexes[symbol] != index {
 				return false, fmt.Errorf("delegation resource %q requires exactly one distinct target instance expression", symbol)
@@ -147,6 +147,9 @@ func planDelegationScope(planned map[string]any, scope, path string, allDefiniti
 			return false, fmt.Errorf("delegation requires a typed target reference for %q", symbol)
 		}
 		targetDeclaration, _ := declarations[target].(map[string]any)
+		if definition.DelegateWhen != nil && (targetDeclaration["copy"] != nil || declaration["copy"] != nil) {
+			return false, fmt.Errorf("conditional delegate %q requires a single named source and target", symbol)
+		}
 		targetType, _, _ := strings.Cut(fmt.Sprint(targetDeclaration["type"]), "@")
 		if !strings.EqualFold(targetType, definition.DelegatesTo) {
 			return false, fmt.Errorf("declared delegation target for %q has the wrong resource type", symbol)
@@ -226,6 +229,15 @@ func planDelegationScope(planned map[string]any, scope, path string, allDefiniti
 			parts = append(parts, memberExpression)
 			dependencies = append(dependencies, stringValues(sourceDeclaration["dependsOn"])...)
 			sourceName := sourceBody["name"]
+			// DE can only bind a consumer's runtime output to a write, not an existing-resource read.
+			// Publish the already computed member at the owner's revision, without another recipe run.
+			if targetCopy == nil && sourceDeclaration["copy"] == nil {
+				sourceDeclaration["properties"] = map[string]any{"name": sourceName, "properties": map[string]any{
+					"__radiusDelegationRevision": "[reference('" + strings.ReplaceAll(target, "'", "''") + "').properties.status.delegationRevision]",
+				}}
+				sourceDeclaration["dependsOn"] = []string{target}
+				continue
+			}
 			if targetCopy != nil {
 				sourceName, err = indexedDelegationSourceName(sourceDeclaration, declaration, targetIndexes[source])
 				if err != nil {

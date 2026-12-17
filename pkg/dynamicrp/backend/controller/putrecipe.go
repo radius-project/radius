@@ -50,7 +50,11 @@ func NewRecipePutController(opts ctrl.Options, engine engine.Engine, configurati
 // Run processes PUT operations for dynamic resources deployed using recipes.
 // It creates and delegates the request to CreateOrUpdateResource controller to handle the operation.
 func (c *RecipePutController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	_, resource, err := readDynamicResource(ctx, c.DatabaseClient(), request.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	_, resource, err := readDynamicResource(ctx, store, request.ResourceID)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

@@ -42,7 +42,7 @@ func (c *recoveryDeploymentClient) Get(ctx context.Context, id, _ string) (clien
 func TestBicepRecoveryObservesNativeOperationWithoutSubmission(t *testing.T) {
 	t.Parallel()
 	const resourceID = "/planes/radius/local/resourceGroups/rg/providers/Test.Compute/containers/target"
-	for _, state := range []string{"Succeeded", "Running", "RunningThenSucceeded", "missing", "Failed", "unknown"} {
+	for _, state := range []string{"Succeeded", "Running", "RunningThenSucceeded", "missing", "no-content", "Failed", "unknown"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -53,6 +53,9 @@ func TestBicepRecoveryObservesNativeOperationWithoutSubmission(t *testing.T) {
 				require.Contains(t, id, "/deployments/recipeoriginal-operation")
 				if state == "missing" {
 					return clients.ClientCreateOrUpdateResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound}
+				}
+				if state == "no-content" {
+					return clients.ClientCreateOrUpdateResponse{}, &azcore.ResponseError{StatusCode: http.StatusNoContent}
 				}
 				if state == "Running" {
 					cancel()

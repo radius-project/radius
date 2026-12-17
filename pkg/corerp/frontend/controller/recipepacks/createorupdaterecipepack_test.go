@@ -30,6 +30,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
@@ -81,6 +82,27 @@ func TestRecipePackRejectsInvalidDelegationBeforeStorage(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, writer.Code)
 		})
 	}
+}
+
+func TestRecipePackRequiresGroupAuthorizationBeforeStorage(t *testing.T) {
+	t.Parallel()
+	ctl, err := NewCreateOrUpdateRecipePack(ctrl.Options{
+		DatabaseClient: database.NewMockClient(gomock.NewController(t)),
+		Authorization:  authz.Options{Mode: authz.ModeEnforce},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut,
+		"/planes/radius/local/resourceGroups/rg/providers/Radius.Core/recipePacks/test?api-version=2025-08-01-preview",
+		strings.NewReader(`{"location":"global","properties":{"recipes":{
+			"Radius.Compute/containers":{"kind":"bicep","source":"containers","acceptsDelegationFrom":["Radius.Compute/routes"]},
+			"Radius.Compute/routes":{"kind":"bicep","source":"routes","delegateWhen":{"property":"kind","equals":"TCP","delegatesTo":"Radius.Compute/containers"}}
+		}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ctl.Run(rpctest.NewARMRequestContext(req), httptest.NewRecorder(), req)
+	var denied *authz.DeniedError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, v1.CodeAuthorizationUnavailable, denied.Code)
+	require.Nil(t, resp)
 }
 
 func TestCreateOrUpdateRecipePackRun_CreateNew(t *testing.T) {

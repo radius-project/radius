@@ -401,6 +401,7 @@ func getRecipeDefinitionFromEnvironmentV20250801(ctx context.Context, environmen
 			SecretOutputs:         recipeDefinition.SecretOutputs,
 			DelegatesTo:           recipeDefinition.DelegatesTo,
 			AcceptsDelegationFrom: recipeDefinition.AcceptsDelegationFrom,
+			DelegateWhen:          recipeDefinition.DelegateWhen,
 		}
 		return definition, nil
 	}
@@ -487,10 +488,11 @@ func fetchRecipeDefinition(ctx context.Context, recipePackIDs []string, armOptio
 				if err != nil {
 					return nil, err
 				}
-				recipeDefinition := model.(*datamodel.RecipePack).Properties.Recipes[recipePackResourceType]
-				if err := recipes.ValidateRecipeDefinition(resourceType, recipeDefinition); err != nil {
+				registrations := model.(*datamodel.RecipePack).Properties.Recipes
+				if err := recipes.ValidateRecipePack(registrations); err != nil {
 					return nil, err
 				}
+				recipeDefinition := registrations[recipePackResourceType]
 				var plainHTTP bool
 				if definition.PlainHTTP != nil {
 					plainHTTP = *definition.PlainHTTP
@@ -505,6 +507,7 @@ func fetchRecipeDefinition(ctx context.Context, recipePackIDs []string, armOptio
 					SecretOutputs:         secretOutputs,
 					DelegatesTo:           recipeDefinition.DelegatesTo,
 					AcceptsDelegationFrom: recipeDefinition.AcceptsDelegationFrom,
+					DelegateWhen:          recipeDefinition.DelegateWhen,
 				}, nil
 			}
 		}

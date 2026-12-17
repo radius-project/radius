@@ -93,6 +93,8 @@ type EnvironmentDefinition struct {
 	DelegatesTo string
 	// AcceptsDelegationFrom lists resource types accepted by this recipe.
 	AcceptsDelegationFrom []string
+	// DelegateWhen selects a delegated definition before resolving the target.
+	DelegateWhen *datamodel.DelegationCondition
 }
 
 // ResourceMetadata represents recipe details provided while deploying a portable or a user-defined resource.
@@ -208,6 +210,8 @@ type RecipeDefinition struct {
 	DelegatesTo string
 	// AcceptsDelegationFrom lists resource types accepted by this recipe.
 	AcceptsDelegationFrom []string
+	// DelegateWhen selects a delegated definition before resolving the target.
+	DelegateWhen *datamodel.DelegationCondition
 }
 
 // PrepareRecipeOutput populates the recipe output from the recipe deployment output stored in the "result" object.

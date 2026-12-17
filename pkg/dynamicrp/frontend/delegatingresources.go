@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/crypto/encryption"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
+	"github.com/radius-project/radius/pkg/dynamicrp/datamodel/converter"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/schema"
@@ -39,6 +40,53 @@ import (
 	ucpmodel "github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
+
+func checkDelegationAccess(ctx context.Context, options *controller.Options) error {
+	if options == nil {
+		return fmt.Errorf("missing delegation controller options")
+	}
+	return recipes.CheckDelegationAccess(ctx, options.Authorization.Mode, options.DataAccess, v1.ARMRequestContextFromContext(ctx).ResourceID.String())
+}
+
+// publishDelegatedResource acknowledges only a completed member of the exact owner operation.
+// It never accepts desired inputs, persists state, or schedules a second target write.
+func publishDelegatedResource(ctx context.Context, resource, old *datamodel.DynamicResource, options *controller.Options) (rest.Response, error) {
+	if resource == nil {
+		return nil, nil
+	}
+	value, present := resource.Properties["__radiusDelegationRevision"]
+	if !present {
+		return nil, nil
+	}
+	if err := checkDelegationAccess(ctx, options); err != nil {
+		return nil, err
+	}
+	revision, ok := value.(string)
+	if !ok || revision == "" || len(resource.Properties) != 1 || resource.DelegatingResources != nil || len(resource.Tags) != 0 {
+		return rest.NewBadRequestResponse("delegation publication requires only a completed revision"), nil
+	}
+	request := v1.ARMRequestContextFromContext(ctx)
+	if old == nil || old.DelegationTargetID == "" || old.DesiredState == nil ||
+		!strings.EqualFold(old.ID, request.ResourceID.String()) || !strings.EqualFold(old.TenantID, request.HomeTenantID) ||
+		old.UpdatedAPIVersion != request.APIVersion || old.DesiredState.Revision != revision ||
+		old.ProvisioningState() != v1.ProvisioningStateSucceeded || old.DeletionRequested {
+		return rest.NewConflictResponse("the delegated result is missing, stale or not ready"), nil
+	}
+	target, err := database.GetResource[datamodel.DynamicResource](ctx, options.DatabaseClient, old.DelegationTargetID)
+	if err != nil {
+		return nil, err
+	}
+	if !old.DelegationScope.SameDelegationScope(target.DelegationScope) || !strings.EqualFold(target.ID, old.DelegationTargetID) ||
+		!strings.EqualFold(target.TenantID, old.TenantID) || target.ProvisioningState() != v1.ProvisioningStateSucceeded ||
+		target.DeletionRequested || delegationBusy(target) || target.Status()["delegationRevision"] != revision {
+		return rest.NewConflictResponse("the delegation owner no longer publishes this revision"), nil
+	}
+	versioned, err := converter.DynamicResourceDataModelToVersioned(old, request.APIVersion)
+	if err != nil {
+		return nil, err
+	}
+	return rest.NewOKResponse(versioned), nil
+}
 
 func admitDelegatingResources(ctx context.Context, target, old *datamodel.DynamicResource, definition *recipes.EnvironmentDefinition, targetMetadata recipes.ResourceMetadata,
 	loader configloader.ConfigurationLoader, ucp *v20231001preview.ClientFactory, handler *encryption.SensitiveDataHandler, options *controller.Options,
@@ -87,6 +135,10 @@ func admitDelegatingResources(ctx context.Context, target, old *datamodel.Dynami
 		if err != nil {
 			return nil, fmt.Errorf("failed to load delegating resource registration: %w", err)
 		}
+		sourceDefinition, err = sourceDefinition.SelectForResource(member.Properties, sourceSchema)
+		if err != nil {
+			return rest.NewBadRequestResponse(err.Error()), nil
+		}
 		if sourceDefinition.Driver != "delegated" || len(sourceDefinition.AcceptsDelegationFrom) > 0 || len(member.GetRecipe().Parameters) > 0 {
 			return rest.NewBadRequestResponse("a group member requires a delegated recipe without source parameters or delegation chaining"), nil
 		}
@@ -104,7 +156,7 @@ func admitDelegatingResources(ctx context.Context, target, old *datamodel.Dynami
 			if err := existing.As(&previous); err != nil {
 				return nil, err
 			}
-			if !strings.EqualFold(previous.TenantID, target.TenantID) || previous.DelegationTargetID == "" {
+			if !strings.EqualFold(previous.TenantID, target.TenantID) || previous.DelegationTargetID == "" || !target.DelegationScope.SameDelegationScope(previous.DelegationScope) {
 				return rest.NewBadRequestResponse("an existing nondelegating resource cannot become a group member"), nil
 			}
 			previousBinding = previous.DelegationTargetID
@@ -120,6 +172,8 @@ func admitDelegatingResources(ctx context.Context, target, old *datamodel.Dynami
 			return rest.NewBadRequestResponse(err.Error()), nil
 		}
 		member.DesiredState, member.DelegationTargetID = snapshot, targetMetadata.ResourceID
+		member.DelegationScope = target.DelegationScope
+		member.DelegationRequestID = request.OperationID.String()
 		// Pending members contain no supplied properties. Only protected snapshots cross storage.
 		member.Properties = map[string]any{}
 		members = append(members, member)
@@ -145,6 +199,7 @@ func makeDelegationUpdateFilter() controller.UpdateFilter[datamodel.DynamicResou
 			old.DesiredState != nil && old.DesiredState.Revision == old.DelegationOperationID {
 			// Recovery uses the original protected inputs and operation identity.
 			*resource = *old
+			resource.DelegationRequestID = v1.ARMRequestContextFromContext(ctx).OperationID.String()
 			resource.DelegationFailedOperationID = old.DelegationOperationID
 			return nil, nil
 		}
@@ -155,6 +210,7 @@ func makeDelegationUpdateFilter() controller.UpdateFilter[datamodel.DynamicResou
 			return claimDelegationTarget(ctx, resource, options, true)
 		}
 		resource.DelegationOperationID = v1.ARMRequestContextFromContext(ctx).OperationID.String()
+		resource.DelegationRequestID = resource.DelegationOperationID
 		resource.DelegationExecutionStarted = false
 		resource.DelegationFailedOperationID = ""
 		resource.DelegationResult = nil
@@ -168,24 +224,29 @@ func makeDelegationDeleteFilter() controller.DeleteFilter[datamodel.DynamicResou
 		if resource.DesiredState == nil {
 			return nil, nil
 		}
+		if err := checkDelegationAccess(ctx, options); err != nil {
+			return nil, err
+		}
 		if delegationBusy(resource) {
 			return rest.NewConflictResponse("the delegation target has an active operation"), nil
 		}
 		if resource.DelegationTargetID != "" {
 			response, err := claimDelegationTarget(ctx, resource, options, false)
 			if errors.Is(err, &database.ErrNotFound{ID: resource.DelegationTargetID}) {
+				resource.DelegationRequestID = v1.ARMRequestContextFromContext(ctx).OperationID.String()
 				return nil, nil
 			}
 			return response, err
 		}
 		resource.DelegationOperationID = v1.ARMRequestContextFromContext(ctx).OperationID.String()
+		resource.DelegationRequestID = resource.DelegationOperationID
 		resource.DelegationDeleting = true
 		trackDelegationClaim(ctx, resource.ID)
 		return nil, nil
 	}
 }
 
-func claimDelegationTarget(ctx context.Context, source *datamodel.DynamicResource, options *controller.Options, allowRecovery bool) (rest.Response, error) {
+func claimDelegationTarget(ctx context.Context, source *datamodel.DynamicResource, options *controller.Options, updating bool) (rest.Response, error) {
 	object, err := options.DatabaseClient.Get(ctx, source.DelegationTargetID)
 	if err != nil {
 		return nil, err
@@ -194,19 +255,22 @@ func claimDelegationTarget(ctx context.Context, source *datamodel.DynamicResourc
 	if err := object.As(&target); err != nil {
 		return nil, err
 	}
+	if !source.DelegationScope.SameDelegationScope(target.DelegationScope) || !strings.EqualFold(source.TenantID, target.TenantID) {
+		return rest.NewConflictResponse("the delegation owner changed before admission"), nil
+	}
+	requestID := v1.ARMRequestContextFromContext(ctx).OperationID.String()
 	if delegationBusy(&target) || target.DelegationDeleting {
-		if allowRecovery && !target.DelegationDeleting && target.DelegationExecutionStarted && target.ProvisioningState() == v1.ProvisioningStateFailed {
-			previousObject, err := options.DatabaseClient.Get(ctx, source.ID)
+		if !target.DelegationDeleting && target.DelegationExecutionStarted && target.ProvisioningState() == v1.ProvisioningStateFailed {
+			previous, err := database.GetResource[datamodel.DynamicResource](ctx, options.DatabaseClient, source.ID)
 			if err != nil {
 				return nil, err
 			}
-			var previous datamodel.DynamicResource
-			if err := previousObject.As(&previous); err != nil {
-				return nil, err
-			}
-			if previous.DesiredState != nil && previous.DesiredState.Revision == target.DelegationOperationID &&
+			sameUpdate := updating && !previous.DeletionRequested && previous.DesiredState != nil && previous.DesiredState.Revision == target.DelegationOperationID
+			sameRemoval := !updating && previous.DeletionRequested && previous.DelegationRequestID != "" && previous.DelegationRequestID == target.DelegationRequestID
+			if (sameUpdate || sameRemoval) && previous.DelegationScope.SameDelegationScope(target.DelegationScope) &&
 				strings.EqualFold(previous.DelegationTargetID, target.ID) {
-				*source = previous
+				*source = *previous
+				source.DelegationRequestID, target.DelegationRequestID = requestID, requestID
 				target.DelegationFailedOperationID = target.DelegationOperationID
 				object.Data = &target
 				if err := options.DatabaseClient.Save(ctx, object, database.WithETag(object.ETag)); err != nil {
@@ -217,7 +281,8 @@ func claimDelegationTarget(ctx context.Context, source *datamodel.DynamicResourc
 		}
 		return rest.NewConflictResponse("the delegation target has an active operation"), nil
 	}
-	target.DelegationOperationID = v1.ARMRequestContextFromContext(ctx).OperationID.String()
+	source.DelegationRequestID, target.DelegationRequestID = requestID, requestID
+	target.DelegationOperationID = requestID
 	target.DelegationExecutionStarted = false
 	target.DelegationFailedOperationID = ""
 	target.DelegationResult = nil

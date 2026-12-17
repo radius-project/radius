@@ -25,7 +25,9 @@ import (
 	"testing"
 
 	armpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/policy"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
+	"github.com/radius-project/radius/pkg/authz"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
@@ -78,8 +80,11 @@ func TestDesiredStateAdmissionPreservesSensitiveInputs(t *testing.T) {
 			}
 			loader.EXPECT().LoadRecipe(gomock.Any(), gomock.Any()).Return(definition, nil).Times(calls)
 			store := database.NewMockClient(gomock.NewController(t))
+			store.EXPECT().Get(gomock.Any(), environment).Return(&database.Object{ID: environment, Data: &v1.BaseResource{
+				ID: environment, InstanceID: "env-instance",
+			}}, nil)
 			if definition.Driver == "delegated" {
-				target := &datamodel.DynamicResource{Properties: map[string]any{"environment": environment}}
+				target := &datamodel.DynamicResource{Properties: map[string]any{"environment": environment}, DelegationScope: testDelegationScope(), DesiredState: &datamodel.DesiredState{}}
 				target.ID = targetID
 				target.Type = "Radius.Compute/containers"
 				store.EXPECT().Get(gomock.Any(), targetID).Return(&database.Object{ID: targetID, Data: target}, nil)
@@ -95,8 +100,9 @@ func TestDesiredStateAdmissionPreservesSensitiveInputs(t *testing.T) {
 				"environment": environment, "target": targetID,
 				"password": "private-input", "image": "saved-image",
 			}}
-			old := &datamodel.DynamicResource{DelegationTargetID: targetID}
+			old := &datamodel.DynamicResource{DelegationScope: testDelegationScope()}
 			if definition.Driver == "delegated" {
+				old.DelegationTargetID = targetID
 				previous := &datamodel.DynamicResource{Properties: map[string]any{"status": map[string]any{"outputResources": []any{"owned-platform-resource"}}}}
 				response, err := makeDesiredStateFilter(loader, client, handler)(ctx, resource, previous, &controller.Options{DatabaseClient: store})
 				require.NoError(t, err)
@@ -119,6 +125,33 @@ func TestDesiredStateAdmissionPreservesSensitiveInputs(t *testing.T) {
 			require.Equal(t, "saved-image", materialized.Properties["image"])
 		})
 	}
+}
+
+func TestEnforcedGroupAdmissionStopsBeforeSnapshotOrTargetClaim(t *testing.T) {
+	t.Parallel()
+	client, err := v20231001preview.NewClientFactory(&aztoken.AnonymousCredential{}, &armpolicy.ClientOptions{
+		Transport: desiredStateTestTransport(func(request *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"properties":{"capabilities":[]}}`)), Request: request}, nil
+		}),
+	})
+	require.NoError(t, err)
+	loader := configloader.NewMockConfigurationLoader(gomock.NewController(t))
+	loader.EXPECT().LoadRecipe(gomock.Any(), gomock.Any()).Return(&recipes.EnvironmentDefinition{
+		Driver: "bicep", AcceptsDelegationFrom: []string{"Test.Compute/routes"},
+	}, nil)
+	target := &datamodel.DynamicResource{
+		Properties:          map[string]any{"environment": "/planes/radius/local/resourceGroups/test-group/providers/Radius.Core/environments/env"},
+		DelegatingResources: []datamodel.DelegatingResource{{Type: "Test.Compute/routes"}},
+	}
+	_, err = makeDesiredStateFilter(loader, client, nil)(createTestContext(t), target, nil, &controller.Options{
+		Authorization: authz.Options{Mode: authz.ModeEnforce}, DatabaseClient: database.NewMockClient(gomock.NewController(t)),
+	})
+	var denied *authz.DeniedError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, v1.CodeAuthorizationUnavailable, denied.Code)
+	require.Nil(t, target.DesiredState)
+	require.Nil(t, target.DelegatingDesiredStates)
 }
 
 func TestDesiredStateAdmissionLeavesLegacyResourcesUnchanged(t *testing.T) {

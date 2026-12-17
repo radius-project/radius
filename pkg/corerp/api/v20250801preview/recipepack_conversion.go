@@ -31,7 +31,7 @@ func (src *RecipePackResource) ConvertTo() (v1.DataModelInterface, error) {
 			continue
 		}
 		if recipe.Kind != nil && *recipe.Kind == RecipeKindDelegated {
-			if recipe.Source != nil || recipe.PlainHTTP != nil || recipe.Parameters != nil || recipe.Outputs != nil || recipe.AcceptsDelegationFrom != nil {
+			if recipe.Source != nil || recipe.PlainHTTP != nil || recipe.Parameters != nil || recipe.Outputs != nil || recipe.AcceptsDelegationFrom != nil || recipe.DelegateWhen != nil {
 				return nil, &v1.ErrClientRP{
 					Code:    v1.CodeInvalidRequestContent,
 					Message: fmt.Sprintf("delegated recipe for resource type %q cannot specify provisioning fields or accept delegation", resourceType),
@@ -112,6 +112,11 @@ func toRecipesDataModel(recipes map[string]*RecipeDefinition) map[string]*datamo
 				PlainHTTP:   to.Bool(recipe.PlainHTTP),
 				DelegatesTo: to.String(recipe.DelegatesTo),
 			}
+			if condition := recipe.DelegateWhen; condition != nil {
+				definition.DelegateWhen = &datamodel.DelegationCondition{
+					Property: to.String(condition.Property), Equals: to.String(condition.Equals), DelegatesTo: to.String(condition.DelegatesTo),
+				}
+			}
 			for _, accepted := range recipe.AcceptsDelegationFrom {
 				definition.AcceptsDelegationFrom = append(definition.AcceptsDelegationFrom, to.String(accepted))
 			}
@@ -145,6 +150,11 @@ func fromRecipesDataModel(recipes map[string]*datamodel.RecipeDefinition) map[st
 			}
 			if recipe.DelegatesTo != "" {
 				definition.DelegatesTo = new(recipe.DelegatesTo)
+			}
+			if condition := recipe.DelegateWhen; condition != nil {
+				definition.DelegateWhen = &DelegationCondition{
+					Property: new(condition.Property), Equals: new(condition.Equals), DelegatesTo: new(condition.DelegatesTo),
+				}
 			}
 			if outputs := mergeRecipeOutputs(recipe.Outputs, recipe.SecretOutputs); outputs != nil {
 				definition.Outputs = outputs

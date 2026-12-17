@@ -92,6 +92,35 @@ func TestEngineDelegationValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestConditionalDelegationRejectsWrongDriverAndPolicyOverrides(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		kind, key, message string
+	}{
+		{"TCP", "", "through its target recipe"},
+		{"HTTP", "AllowHTTPRoutes", "cannot override"},
+		{"HTTP", "tcpIngress", "cannot override"},
+	} {
+		t.Run(tt.kind+tt.key, func(t *testing.T) {
+			e, loader, _, _, _ := setup(t)
+			metadata := recipes.ResourceMetadata{Properties: map[string]any{"kind": tt.kind}}
+			if tt.key != "" {
+				metadata.Parameters = map[string]any{tt.key: true}
+			}
+			loader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(&recipes.Configuration{}, nil)
+			loader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(&recipes.EnvironmentDefinition{
+				Driver:       recipes.TemplateKindBicep,
+				Parameters:   map[string]any{"allowHttpRoutes": false, "tcpIngress": []any{}},
+				DelegateWhen: &datamodel.DelegationCondition{Property: "kind", Equals: "TCP", DelegatesTo: "Radius.Compute/containers"},
+			}, nil)
+			result, err := e.Execute(t.Context(), ExecuteOptions{Recipe: metadata})
+			require.ErrorContains(t, err, tt.message)
+			require.Nil(t, result)
+		})
+	}
+}
+
 func Test_Engine_Execute_Success(t *testing.T) {
 	recipeMetadata := recipes.ResourceMetadata{
 		Name:          "mongo-azure",

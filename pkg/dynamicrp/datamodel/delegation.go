@@ -17,12 +17,67 @@ limitations under the License.
 package datamodel
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
+
+// DelegationScope records the server-assigned lifetimes, not the mutable resource ETags.
+type DelegationScope struct {
+	Environment string `json:"environment"`
+	Application string `json:"application,omitempty"`
+	Target      string `json:"target"`
+}
+
+// SameDelegationScope requires a positive match, including the specific target instance.
+func (s *DelegationScope) SameDelegationScope(other *DelegationScope) bool {
+	return s != nil && other != nil && s.Environment != "" && s.Target != "" && *s == *other
+}
+
+// ReadDelegationScope checks the parent instances and reports whether they are being removed.
+func ReadDelegationScope(ctx context.Context, store database.Client, metadata recipes.ResourceMetadata, tenant string) (DelegationScope, bool, error) {
+	var scope DelegationScope
+	for _, parent := range []struct {
+		id, kind string
+		token    *string
+	}{
+		{metadata.EnvironmentID, "Radius.Core/environments", &scope.Environment},
+		{metadata.ApplicationID, "Radius.Core/applications", &scope.Application},
+	} {
+		if parent.id == "" && parent.kind == "Radius.Core/applications" {
+			continue
+		}
+		id, err := resources.ParseResource(parent.id)
+		if err != nil || !strings.EqualFold(id.Type(), parent.kind) {
+			return scope, false, fmt.Errorf("delegation requires a valid %s ID", parent.kind)
+		}
+		record, err := database.GetResource[v1.BaseResource](ctx, store, parent.id)
+		if errors.Is(err, &database.ErrNotFound{}) && parent.kind == "Radius.Core/applications" {
+			return scope, true, nil
+		}
+		if err != nil {
+			return scope, false, err
+		}
+		if !strings.EqualFold(record.ID, parent.id) || !strings.EqualFold(record.TenantID, tenant) || record.InstanceID == "" {
+			return scope, false, fmt.Errorf("delegation requires a verified %s instance", parent.kind)
+		}
+		*parent.token = record.InstanceID
+		if record.DeletionRequested || record.ProvisioningState() == v1.ProvisioningStateDeleting {
+			return scope, true, nil
+		}
+		if state := record.ProvisioningState(); state != "" && state != v1.ProvisioningStateSucceeded {
+			return scope, false, fmt.Errorf("delegation requires a ready %s instance", parent.kind)
+		}
+	}
+	return scope, false, nil
+}
 
 // SelectDelegationTarget normalizes only schema-annotated identities for the existing selector.
 // Desired values remain unchanged, including secrets, arbitrary strings and opaque revisions.

@@ -92,6 +92,18 @@ func (e *engine) executeCore(ctx context.Context, opts ExecuteOptions) (*recipes
 	if err != nil {
 		return nil, nil, err
 	}
+	if condition := definition.DelegateWhen; condition != nil && recipe.Properties[condition.Property] == condition.Equals {
+		return nil, definition, recipes.NewRecipeError(recipes.RecipeValidationFailed, "a matching delegate must be provisioned through its target recipe", util.RecipeSetupError, nil)
+	}
+	if definition.DelegateWhen != nil || len(definition.AcceptsDelegationFrom) > 0 {
+		for name := range recipe.Parameters {
+			for operator := range definition.Parameters {
+				if strings.EqualFold(name, operator) {
+					return nil, definition, recipes.NewRecipeError(recipes.RecipeValidationFailed, "a delegation participant cannot override a registered recipe parameter", util.RecipeSetupError, nil)
+				}
+			}
+		}
+	}
 	if len(definition.AcceptsDelegationFrom) > 0 && recipe.IncomingReferences == nil {
 		err := fmt.Errorf("a recipe accepting delegation requires the complete related desired inputs before provisioning")
 		return nil, definition, recipes.NewRecipeError(recipes.RecipeValidationFailed, err.Error(), util.RecipeSetupError, recipes.GetErrorDetails(err))

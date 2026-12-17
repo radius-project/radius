@@ -272,6 +272,7 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 			d := &bicepDriver{DeploymentClient: client, RegistryClient: ts.TestServer.Client()}
 			output, err := d.Execute(t.Context(), driver.ExecuteOptions{
 				Recipe: recipes.ResourceMetadata{
+					ExecutionID:   "grouped-operation",
 					Name:          "test-resource",
 					ResourceID:    "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource",
 					EnvironmentID: "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/env",
@@ -282,12 +283,14 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 			require.ErrorAs(t, err, &recipeErr)
 			require.Equal(t, recipes.RecipeDeploymentFailed, recipeErr.ErrorDetails.Code)
 			if tt.rejected {
+				require.Equal(t, recipes_util.RecipeSetupError, recipeErr.DeploymentStatus)
 				require.Nil(t, output)
 				require.Zero(t, client.getCalls)
 			} else if tt.recover {
 				require.Len(t, output.Resources, 1)
 				require.Empty(t, output.PendingDeploymentID)
 			} else {
+				require.Equal(t, recipes_util.ExecutionError, recipeErr.DeploymentStatus)
 				require.Equal(t, client.deploymentID, output.PendingDeploymentID)
 				require.Equal(t, 1, client.getCalls)
 			}

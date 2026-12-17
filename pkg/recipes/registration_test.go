@@ -61,6 +61,49 @@ func TestDelegationRegistration(t *testing.T) {
 	}
 }
 
+func TestConditionalDelegation(t *testing.T) {
+	t.Parallel()
+	condition := &datamodel.DelegationCondition{Property: "kind", Equals: "TCP", DelegatesTo: "Radius.Compute/containers"}
+	source := &datamodel.RecipeDefinition{Kind: "bicep", Source: "http", DelegateWhen: condition}
+	pack := map[string]*datamodel.RecipeDefinition{"Radius.Compute/routes": source}
+	require.ErrorContains(t, ValidateRecipePack(pack), "same recipe pack")
+	pack[condition.DelegatesTo] = &datamodel.RecipeDefinition{Kind: "bicep", Source: "app", AcceptsDelegationFrom: []string{"radius.compute/routes"}}
+	require.NoError(t, ValidateRecipePack(pack))
+	source.AcceptsDelegationFrom = []string{"Test.Other/inputs"}
+	require.ErrorContains(t, ValidateRecipePack(pack), "cannot accept")
+	source.AcceptsDelegationFrom = nil
+	for _, field := range []string{"", "properties.kind", "rules[0]"} {
+		condition.Property = field
+		require.ErrorContains(t, ValidateRecipePack(pack), "top-level")
+	}
+	condition.Property = "kind"
+	ordinary := &EnvironmentDefinition{Driver: "bicep", TemplatePath: "http", Parameters: map[string]any{"expose": true}, DelegateWhen: condition}
+	field := map[string]any{"type": "string"}
+	resourceSchema := map[string]any{"type": "object", "properties": map[string]any{"kind": field}}
+	for _, props := range []map[string]any{{}, {"kind": "HTTP"}, {"kind": "tcp"}} {
+		selected, err := ordinary.SelectForResource(props, resourceSchema)
+		require.NoError(t, err)
+		require.Same(t, ordinary, selected)
+	}
+	field["default"] = "TCP"
+	for _, props := range []map[string]any{{}, {"kind": "TCP"}} {
+		selected, err := ordinary.SelectForResource(props, resourceSchema)
+		require.NoError(t, err)
+		require.Equal(t, &EnvironmentDefinition{Driver: "delegated", DelegatesTo: condition.DelegatesTo, DelegateWhen: condition}, selected)
+		require.Equal(t, "http", ordinary.TemplatePath)
+	}
+	for _, props := range []map[string]any{{"kind": nil}, {"kind": 1}} {
+		_, err := ordinary.SelectForResource(props, resourceSchema)
+		require.ErrorContains(t, err, "must be a string")
+	}
+	for _, flag := range []string{"x-radius-sensitive", "readOnly"} {
+		field[flag] = true
+		_, err := ordinary.SelectForResource(nil, resourceSchema)
+		require.ErrorContains(t, err, "writable, non-sensitive")
+		delete(field, flag)
+	}
+}
+
 func TestSelectDelegationTarget(t *testing.T) {
 	t.Parallel()
 	const target = "/planes/radius/local/resourceGroups/rg/providers/Radius.Compute/containers/cache"

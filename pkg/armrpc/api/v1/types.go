@@ -173,6 +173,8 @@ type TrackedResource struct {
 
 // InternalMetadata represents internal DataModel specific metadata.
 type InternalMetadata struct {
+	// InstanceID distinguishes successive lifetimes of a resource used as a delegation scope.
+	InstanceID string `json:"instanceId,omitempty"`
 	// TenantID is the tenant id of the resource.
 	TenantID string `json:"tenantId"`
 	// CreatedAPIVersion is an api-version used when creating this model.

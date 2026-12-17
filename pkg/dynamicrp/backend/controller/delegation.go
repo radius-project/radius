@@ -146,8 +146,15 @@ func (r *delegationRuntime) target(ctx context.Context, request *ctrl.Request, s
 	if err != nil {
 		return nil, nil, err
 	}
+	if !source.DelegationScope.SameDelegationScope(target.DelegationScope) || !strings.EqualFold(source.TenantID, target.TenantID) {
+		return nil, nil, fmt.Errorf("the operation no longer owns this delegation scope")
+	}
+	if target.DelegationRequestID != "" && target.DelegationRequestID != request.OperationID.String() {
+		return nil, nil, fmt.Errorf("the request no longer holds the delegation target")
+	}
+	recoveringRemoval := source.DeletionRequested && source.DelegationTargetID != "" && source.DelegationRequestID == request.OperationID.String()
 	if target.DelegationOperationID != request.OperationID.String() &&
-		(source.DesiredState == nil || source.DesiredState.Revision != target.DelegationOperationID || !target.DelegationExecutionStarted) {
+		(!target.DelegationExecutionStarted || source.DesiredState == nil || (!recoveringRemoval && source.DesiredState.Revision != target.DelegationOperationID)) {
 		return nil, nil, fmt.Errorf("the operation does not own the delegation target")
 	}
 	if target.DelegationExecutionStarted && target.DelegationResult == nil {
@@ -219,7 +226,8 @@ func (r *delegationRuntime) loadMembers(ctx context.Context, target *datamodel.D
 					continue
 				}
 				seen[strings.ToLower(member.ID)] = true
-				if !strings.EqualFold(member.DelegationTargetID, target.ID) || !strings.EqualFold(member.TenantID, target.TenantID) {
+				if !strings.EqualFold(member.DelegationTargetID, target.ID) || !strings.EqualFold(member.TenantID, target.TenantID) ||
+					!target.DelegationScope.SameDelegationScope(member.DelegationScope) {
 					return nil, fmt.Errorf("stored delegate binding does not match target ownership")
 				}
 				incoming, sourceSchema, err := member.DesiredState.Materialize(ctx, handler)
@@ -231,6 +239,10 @@ func (r *delegationRuntime) loadMembers(ctx context.Context, target *datamodel.D
 				}
 				metadata := desiredMetadata(&member, incoming)
 				sourceDefinition, err := r.loader.LoadRecipe(ctx, &metadata)
+				if err != nil {
+					return nil, err
+				}
+				sourceDefinition, err = sourceDefinition.SelectForResource(incoming.Properties, sourceSchema)
 				if err != nil {
 					return nil, err
 				}
@@ -265,13 +277,15 @@ func (r *delegationRuntime) persistSuppliedMembers(ctx context.Context, target *
 		return nil
 	}
 	for _, member := range *target.DelegatingDesiredStates {
-		if !strings.EqualFold(member.DelegationTargetID, target.ID) || member.DesiredState == nil || len(member.Properties) != 0 {
+		if !strings.EqualFold(member.DelegationTargetID, target.ID) || member.DesiredState == nil || len(member.Properties) != 0 ||
+			!target.DelegationScope.SameDelegationScope(member.DelegationScope) {
 			return fmt.Errorf("group admission contains an unprotected or incorrectly bound member")
 		}
 		object, previous, err := readDynamicResource(ctx, r.opts.DatabaseClient, member.ID)
 		options := []database.SaveOptions{database.WithCreateOnly()}
 		if err == nil {
-			if !strings.EqualFold(previous.DelegationTargetID, target.ID) || !strings.EqualFold(previous.TenantID, target.TenantID) {
+			if !strings.EqualFold(previous.DelegationTargetID, target.ID) || !strings.EqualFold(previous.TenantID, target.TenantID) ||
+				!target.DelegationScope.SameDelegationScope(previous.DelegationScope) {
 				return fmt.Errorf("an existing group member has incompatible ownership")
 			}
 			member.CreatedAPIVersion = previous.CreatedAPIVersion
@@ -291,6 +305,9 @@ func (r *delegationRuntime) persistSuppliedMembers(ctx context.Context, target *
 }
 
 func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, source *datamodel.DynamicResource, exclude string) (result ctrl.Result, err error) {
+	if err := recipes.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
+		return ctrl.Result{}, err
+	}
 	object, target, err := r.target(ctx, request, source)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -331,7 +348,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		return ctrl.Result{}, fmt.Errorf("the target snapshot does not match its resource identity and API version")
 	}
 	metadata := desiredMetadata(target, own)
-	deleting, err := r.applicationDeleting(ctx, metadata.ApplicationID)
+	deleting, err := r.scopeDeleting(ctx, target, metadata)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -341,6 +358,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		}
 		target.DelegationDeleting = true
 		delete(target.Status(), "delegatedResources")
+		delete(target.Status(), "delegationRevision")
 		return r.removeSource(ctx, source, target, object)
 	}
 	definition, err := r.loader.LoadRecipe(ctx, &metadata)
@@ -419,13 +437,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 			return fmt.Errorf("native result protection returned an invalid envelope")
 		}
 		// Keep the checkpoint separate from the target ETag held by shared orchestration.
-		if err := r.opts.DatabaseClient.Save(ctx, &database.Object{ID: resultID, Data: map[string]any{"payload": protected}}, database.WithCreateOnly()); err != nil {
-			if errors.Is(err, &database.ErrConcurrency{}) && wrapper.restoredOutput != nil {
-				return nil
-			}
-			return err
-		}
-		return nil
+		return r.opts.DatabaseClient.Save(ctx, &database.Object{ID: resultID, Data: map[string]any{"payload": protected}}, database.WithCreateOnly())
 	}
 	controller, err := recipecontroller.NewCreateOrUpdateResource(r.opts, &delegationTargetProcessor{DynamicProcessor: &processor.DynamicProcessor{SecretMaterializer: r.secret}}, wrapper, r.loader)
 	if err != nil {
@@ -436,7 +448,9 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 	preparing = false
 	result, runErr := controller.Run(ctx, &targetRequest)
 	if runErr != nil || result.ProvisioningState() != v1.ProvisioningStateSucceeded {
-		if err := r.recordFailure(ctx, target.ID, members, wrapper.output, wrapper.executed && !wrapper.preNativeFailure, request.OperationID.String()); err != nil {
+		// A pending inventory is not a completed execution. Observe it by its original ID on retry.
+		hold := wrapper.completed || (wrapper.executed && !wrapper.preNativeFailure && (wrapper.output == nil || wrapper.output.PendingDeploymentID != ""))
+		if err := r.recordFailure(ctx, target.ID, members, wrapper.output, hold, request.OperationID.String()); err != nil {
 			return ctrl.Result{}, err
 		}
 		if runErr != nil {
@@ -445,6 +459,9 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 		return result, runErr
 	}
 	if !wrapper.executed || wrapper.output == nil {
+		if err := r.recordFailure(ctx, target.ID, members, nil, false, operationID); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, fmt.Errorf("the accepting target did not execute a recipe with complete member inputs")
 	}
 	executionTargetID := target.ID
@@ -453,6 +470,11 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 			return ctrl.Result{}, err
 		}
 		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalidRequestContent, Message: cause.Error()}), nil
+	}
+	if deleting, err := r.scopeDeleting(ctx, target, metadata); err != nil {
+		return publicationFailure(err)
+	} else if deleting {
+		return publicationFailure(fmt.Errorf("the delegation scope was deleted during provisioning"))
 	}
 	for i := range members {
 		member := &members[i]
@@ -464,6 +486,7 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 			return publicationFailure(err)
 		}
 		schema.RedactFields(member.resource.Properties, schema.ExtractSensitiveFieldPaths(member.schema, ""))
+		member.resource.Status()["delegationTarget"] = target.ID
 		member.resource.SetProvisioningState(v1.ProvisioningStateUpdating)
 		member.object.Data = &member.resource
 		if err := r.opts.DatabaseClient.Save(ctx, member.object, database.WithETag(member.object.ETag)); err != nil {
@@ -483,11 +506,19 @@ func (r *delegationRuntime) put(ctx context.Context, request *ctrl.Request, sour
 	if err != nil {
 		return publicationFailure(err)
 	}
+	if target.DelegationOperationID != operationID || !source.DelegationScope.SameDelegationScope(target.DelegationScope) {
+		return ctrl.Result{}, fmt.Errorf("the delegation owner changed during publication")
+	}
 	logical := make([]map[string]any, 0, len(members))
 	for _, member := range members {
 		logical = append(logical, map[string]any{"id": member.resource.ID, "type": member.resource.Type, "apiVersion": member.resource.UpdatedAPIVersion})
 	}
 	target.Status()["delegatedResources"] = logical
+	if len(members) > 0 {
+		target.Status()["delegationRevision"] = operationID
+	} else {
+		delete(target.Status(), "delegationRevision")
+	}
 	target.DelegatingDesiredStates = nil
 	target.DelegationOperationID, target.DelegationExecutionStarted = "", false
 	target.DelegationFailedOperationID = ""
@@ -521,6 +552,7 @@ type delegationEngine struct {
 	output           *recipes.RecipeOutput
 	values           map[string]map[string]any
 	executed         bool
+	completed        bool
 	restoredOutput   *recipes.RecipeOutput
 	checkpoint       func(*recipes.RecipeOutput) error
 	executionID      string
@@ -562,11 +594,6 @@ func (e *delegationEngine) Execute(ctx context.Context, options engine.ExecuteOp
 		e.preNativeFailure = true
 	}
 	e.output = output
-	if e.checkpoint != nil {
-		if checkpointErr := e.checkpoint(output); checkpointErr != nil {
-			return output, checkpointErr
-		}
-	}
 	if err != nil {
 		return output, err
 	}
@@ -586,6 +613,12 @@ func (e *delegationEngine) Execute(ctx context.Context, options engine.ExecuteOp
 				return output, err
 			}
 			e.values[strings.ToLower(member.resource.ID)] = projection.Values
+		}
+	}
+	e.completed = true
+	if e.checkpoint != nil && e.restoredOutput == nil {
+		if err := e.checkpoint(output); err != nil {
+			return output, err
 		}
 	}
 	return output, nil
@@ -630,7 +663,7 @@ func validateProjection(ctx context.Context, member delegationMember, values map
 	return nil
 }
 
-func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, members []delegationMember, output *recipes.RecipeOutput, executed bool, operationID string) error {
+func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, members []delegationMember, output *recipes.RecipeOutput, holdOperation bool, operationID string) error {
 	object, target, err := readDynamicResource(ctx, r.opts.DatabaseClient, targetID)
 	if err != nil {
 		return err
@@ -643,15 +676,23 @@ func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, 
 		if err != nil {
 			return err
 		}
-		delete(target.Status(), "outputResources")
-		if err := target.ApplyDeploymentOutput(rpv1.DeploymentOutput{DeployedOutputResources: inventory}); err != nil {
+		// A failed operation can return partial inventory. Never drop the previous owner's cleanup obligations.
+		for _, previous := range target.OutputResources() {
+			if !slices.ContainsFunc(inventory, func(resource rpv1.OutputResource) bool {
+				return resources.IDEquals(resource.ID, previous.ID)
+			}) {
+				inventory = append(inventory, previous)
+			}
+		}
+		previousValues, _ := target.Status()["computedValues"].(map[string]any)
+		if err := target.ApplyDeploymentOutput(rpv1.DeploymentOutput{DeployedOutputResources: inventory, ComputedValues: previousValues}); err != nil {
 			return err
 		}
-
 	}
 	target.SetProvisioningState(v1.ProvisioningStateFailed)
 	target.DelegationFailedOperationID = operationID
 	delete(target.Status(), "delegatedResources")
+	delete(target.Status(), "delegationRevision")
 	object.Data = target
 	if err := r.opts.DatabaseClient.Save(ctx, object, database.WithETag(object.ETag)); err != nil {
 		return err
@@ -664,14 +705,22 @@ func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, 
 		if err != nil {
 			return err
 		}
+		if !current.DelegationScope.SameDelegationScope(target.DelegationScope) || !strings.EqualFold(current.DelegationTargetID, target.ID) ||
+			current.DesiredState == nil || member.resource.DesiredState == nil || current.DesiredState.Revision != member.resource.DesiredState.Revision {
+			continue
+		}
 		current.SetProvisioningState(v1.ProvisioningStateFailed)
-		current.Properties = map[string]any{}
+		// Keep failed delegates discoverable by application and environment deletion without retaining a stale listener.
+		current.Properties = map[string]any{
+			"application": target.ResourceMetadata().ApplicationID(), "environment": target.ResourceMetadata().EnvironmentID(),
+			"status": map[string]any{"delegationTarget": target.ID},
+		}
 		object.Data = current
 		if err := r.opts.DatabaseClient.Save(ctx, object, database.WithETag(object.ETag)); err != nil {
 			return err
 		}
 	}
-	if output != nil || !executed {
+	if !holdOperation {
 		object, target, err := readDynamicResource(ctx, r.opts.DatabaseClient, targetID)
 		if err != nil {
 			return err
@@ -689,31 +738,16 @@ func (r *delegationRuntime) recordFailure(ctx context.Context, targetID string, 
 	return nil
 }
 
-func (r *delegationRuntime) applicationDeleting(ctx context.Context, applicationID string) (bool, error) {
-	if applicationID == "" {
-		return false, nil
-	}
-	object, err := r.opts.DatabaseClient.Get(ctx, applicationID)
-	if errors.Is(err, &database.ErrNotFound{ID: applicationID}) {
-		// A removed application must never be recreated indirectly by a bound member.
-		return true, nil
-	}
+func (r *delegationRuntime) scopeDeleting(ctx context.Context, target *datamodel.DynamicResource, metadata recipes.ResourceMetadata) (bool, error) {
+	current, deleting, err := datamodel.ReadDelegationScope(ctx, r.opts.DatabaseClient, metadata, target.TenantID)
 	if err != nil {
 		return false, err
 	}
-	var application v1.BaseResource
-	if err := object.As(&application); err != nil {
-		return false, err
+	if current.Environment != target.DelegationScope.Environment ||
+		(current.Application != target.DelegationScope.Application && !(deleting && current.Application == "")) {
+		return false, fmt.Errorf("the delegation scope was replaced")
 	}
-	if application.DeletionRequested || application.ProvisioningState() == v1.ProvisioningStateDeleting {
-		return true, nil
-	}
-	if !application.ProvisioningState().IsTerminal() {
-		// The shared worker represents both PUT and DELETE as Updating. Without a deletion
-		// marker, treating an active application as live could resurrect its infrastructure.
-		return false, fmt.Errorf("the application has an active operation; provisioning and cleanup require an unambiguous application deletion state")
-	}
-	return false, nil
+	return deleting, nil
 }
 
 func (r *delegationRuntime) removeSource(ctx context.Context, source, target *datamodel.DynamicResource, targetObject *database.Object) (ctrl.Result, error) {
@@ -733,6 +767,12 @@ func (r *delegationRuntime) removeSource(ctx context.Context, source, target *da
 }
 
 func (r *delegationRuntime) delete(ctx context.Context, request *ctrl.Request, source *datamodel.DynamicResource) (ctrl.Result, error) {
+	if err := recipes.CheckDelegationAccess(ctx, "", r.opts.DataAccess, request.ResourceID); err != nil {
+		return ctrl.Result{}, err
+	}
+	if source.DelegationRequestID != "" && source.DelegationRequestID != request.OperationID.String() {
+		return ctrl.Result{}, fmt.Errorf("the request no longer owns this deletion")
+	}
 	if source.DelegationTargetID != "" {
 		_, err := r.opts.DatabaseClient.Get(ctx, source.DelegationTargetID)
 		if errors.Is(err, &database.ErrNotFound{ID: source.DelegationTargetID}) {
@@ -774,13 +814,14 @@ func (r *delegationRuntime) delete(ctx context.Context, request *ctrl.Request, s
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	deleting, err := r.applicationDeleting(ctx, metadata.ApplicationID)
+	deleting, err := r.scopeDeleting(ctx, target, metadata)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if len(members) > 0 && !deleting {
 		target.DelegationOperationID = ""
 		target.DelegationDeleting = false
+		target.DeletionRequested = false
 		object.Data = target
 		if err := r.opts.DatabaseClient.Save(ctx, object, database.WithETag(object.ETag)); err != nil {
 			return ctrl.Result{}, err

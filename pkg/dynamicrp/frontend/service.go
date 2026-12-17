@@ -88,6 +88,7 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 		PathBase:       s.options.Config.Server.PathBase,
 		DatabaseClient: databaseClient,
 		StatusManager:  s.options.StatusManager,
+		Authorization:  s.options.Config.Authorization,
 		DataAccess:     s.options.DataAccess,
 
 		KubeClient:   nil, // Unused by DynamicRP

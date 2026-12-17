@@ -18,6 +18,7 @@ package recipes
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
@@ -31,6 +32,9 @@ func ValidateRecipeDefinition(resourceType string, definition *datamodel.RecipeD
 		return fmt.Errorf("recipe for resource type %q is missing its definition", resourceType)
 	}
 	if definition.Kind == datamodel.RecipeKindDelegated {
+		if definition.DelegateWhen != nil {
+			return fmt.Errorf("a delegated recipe cannot specify delegateWhen")
+		}
 		if definition.Source != "" || definition.Parameters != nil || definition.Outputs != nil || definition.SecretOutputs != nil || definition.PlainHTTP {
 			return fmt.Errorf("delegated recipe for resource type %q cannot specify provisioning fields", resourceType)
 		}
@@ -59,6 +63,20 @@ func ValidateRecipeDefinition(resourceType string, definition *datamodel.RecipeD
 		if definition.DelegatesTo != "" {
 			return fmt.Errorf("only a delegated recipe can specify delegatesTo")
 		}
+		if condition := definition.DelegateWhen; condition != nil {
+			if len(definition.AcceptsDelegationFrom) != 0 {
+				return fmt.Errorf("a conditional delegate cannot accept delegation")
+			}
+			if strings.TrimSpace(condition.Property) == "" || strings.ContainsAny(condition.Property, ".[]/\\") || strings.TrimSpace(condition.Equals) == "" {
+				return fmt.Errorf("delegateWhen requires a top-level property and a nonempty literal equals value")
+			}
+			if err := validateDelegationResourceType(condition.DelegatesTo); err != nil {
+				return fmt.Errorf("invalid delegateWhen target: %w", err)
+			}
+			if strings.EqualFold(resourceType, condition.DelegatesTo) {
+				return fmt.Errorf("a resource type cannot delegate provisioning to itself")
+			}
+		}
 	}
 	seen := make(map[string]struct{}, len(definition.AcceptsDelegationFrom))
 	for _, accepted := range definition.AcceptsDelegationFrom {
@@ -72,6 +90,66 @@ func ValidateRecipeDefinition(resourceType string, definition *datamodel.RecipeD
 		seen[key] = struct{}{}
 	}
 	return nil
+}
+
+// ValidateRecipePack checks consent in the same pack for conditional delegation.
+func ValidateRecipePack(definitions map[string]*datamodel.RecipeDefinition) error {
+	byType := make(map[string]*datamodel.RecipeDefinition, len(definitions))
+	for resourceType, definition := range definitions {
+		if err := ValidateRecipeDefinition(resourceType, definition); err != nil {
+			return err
+		}
+		key := strings.ToLower(resourceType)
+		if byType[key] != nil {
+			return fmt.Errorf("duplicate recipe for resource type %q", resourceType)
+		}
+		byType[key] = definition
+	}
+	for resourceType, definition := range definitions {
+		if condition := definition.DelegateWhen; condition != nil {
+			target := byType[strings.ToLower(condition.DelegatesTo)]
+			if target == nil || !slices.ContainsFunc(target.AcceptsDelegationFrom, func(t string) bool {
+				return strings.EqualFold(t, resourceType)
+			}) {
+				return fmt.Errorf("delegateWhen for %q requires target consent in the same recipe pack", resourceType)
+			}
+		}
+	}
+	return nil
+}
+
+// SelectForResource resolves a registration before inspecting any target references.
+// Never mutate the shared registration or copy the ordinary driver's settings to a delegate.
+func (d *EnvironmentDefinition) SelectForResource(properties, resourceSchema map[string]any) (*EnvironmentDefinition, error) {
+	c := d.DelegateWhen
+	if c == nil {
+		return d, nil
+	}
+	fields, _ := resourceSchema["properties"].(map[string]any)
+	field, _ := fields[c.Property].(map[string]any)
+	if field["type"] != "string" || field["readOnly"] == true || field["x-radius-sensitive"] == true {
+		return nil, fmt.Errorf("delegateWhen property %q must be a writable, non-sensitive string in the resource schema", c.Property)
+	}
+	value, supplied := properties[c.Property]
+	if !supplied {
+		defaults := map[string]any{}
+		schema.ApplyDefaults(defaults, resourceSchema)
+		value, supplied = defaults[c.Property]
+		if !supplied {
+			return d, nil
+		}
+	}
+	text, ok := value.(string)
+	if !ok {
+		return nil, fmt.Errorf("delegateWhen property %q must be a string", c.Property)
+	}
+	if text != c.Equals {
+		return d, nil
+	}
+	return &EnvironmentDefinition{
+		Driver: datamodel.RecipeKindDelegated, DelegatesTo: c.DelegatesTo, ResourceType: d.ResourceType, Name: d.Name,
+		DelegateWhen: c,
+	}, nil
 }
 
 func validateDelegationResourceType(resourceType string) error {

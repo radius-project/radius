@@ -295,6 +295,18 @@ type BicepSettingsResourceListResult struct {
 	NextLink *string
 }
 
+// DelegationCondition - An exact match on a single resource input, evaluated before resolving a delegation target.
+type DelegationCondition struct {
+	// REQUIRED; (Required) Resource type of the accepting recipe. The resource schema identifies the target instance.
+	DelegatesTo *string
+
+	// REQUIRED; (Required) Literal string to match, case-sensitive.
+	Equals *string
+
+	// REQUIRED; (Required) Name of a writable, non-sensitive top-level string property.
+	Property *string
+}
+
 // EnvironmentCompute - Represents backing compute resource
 type EnvironmentCompute struct {
 	// REQUIRED; Discriminator property for EnvironmentCompute.
@@ -630,6 +642,10 @@ type RecipeDefinition struct {
 	// (Optional for Bicep and Terraform Recipes) Radius Resource Types whose instances may contribute desired properties to this
 	// Recipe. Delegated Recipes cannot accept delegation.
 	AcceptsDelegationFrom []*string
+
+	// (Optional) Delegate matching resources to an accepting recipe in this pack. Other instances use this definition's normal
+	// source and parameters.
+	DelegateWhen *DelegationCondition
 
 	// (Required for delegated Recipes; omitted for provisioning Recipes) Radius Resource Type whose instance owns provisioning.
 	// Resource-type relationship metadata identifies the target instance.

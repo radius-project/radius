@@ -124,5 +124,10 @@ func (d *DynamicResource) RestoreDesiredInputs(ctx context.Context, provider enc
 	if !strings.EqualFold(incoming.ID, d.ID) || !strings.EqualFold(incoming.Type, d.Type) || incoming.APIVersion != d.UpdatedAPIVersion {
 		return nil, fmt.Errorf("protected desired inputs do not match the resource identity and API version")
 	}
+	// Some target recipes use their own previous computed values for stable names.
+	// Keep them out of protected desired inputs and never source them from the caller.
+	if status, ok := d.Properties["status"].(map[string]any); ok && d.DelegationTargetID == "" && status["computedValues"] != nil {
+		incoming.Properties["status"] = map[string]any{"computedValues": status["computedValues"]}
+	}
 	return incoming.Properties, nil
 }
