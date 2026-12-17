@@ -36,12 +36,15 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	azruntime "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	corerp_datamodel "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/portableresources/processors"
@@ -50,9 +53,11 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/recipes/recipecontext"
 	recipes_util "github.com/radius-project/radius/pkg/recipes/util"
+	"github.com/radius-project/radius/pkg/rp/util"
 	"github.com/radius-project/radius/pkg/rp/util/registrytest"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	clients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_kubernetes "github.com/radius-project/radius/pkg/ucp/resources/kubernetes"
 	"k8s.io/client-go/rest"
@@ -73,6 +78,7 @@ type deploymentClientSpy struct {
 	getCalls            int
 	deploymentID        string
 	createErr           error
+	createCtx           context.Context
 	// earlier holds the GET results of earlier deployments, keyed by deployment ID.
 	earlier map[string]deploymentGet
 }
@@ -109,8 +115,9 @@ func (s *clusterAccessResolverStub) ResolveKubeconfigSource(context.Context, *re
 	return clusteraccess.KubeconfigSource{}, errors.New("unexpected ResolveKubeconfigSource call")
 }
 
-func (s *deploymentClientSpy) CreateOrUpdate(_ context.Context, deployment clients.Deployment, deploymentID, _ string) (clients.Poller[clients.ClientCreateOrUpdateResponse], error) {
+func (s *deploymentClientSpy) CreateOrUpdate(ctx context.Context, deployment clients.Deployment, deploymentID, _ string) (clients.Poller[clients.ClientCreateOrUpdateResponse], error) {
 	s.createOrUpdateCalls++
+	s.createCtx = ctx
 	s.deployment = deployment
 	s.deploymentID = deploymentID
 	if s.createErr != nil {
@@ -712,6 +719,83 @@ func testAWSOwnerRecipe() recipes.ResourceMetadata {
 
 func Test_awsOwner(t *testing.T) {
 	require.Equal(t, testAWSOwner, awsOwner(testAWSOwnerRecipe()))
+}
+
+// sentHeaders sends one request through an azcore pipeline with ctx and
+// returns its headers and how many times the transport was called. Each
+// attempt gets status, so a retryable status shows whether ctx retries.
+// policyHeader returns the headers an SDK request sent with ctx carries.
+func policyHeader(t *testing.T, ctx context.Context) http.Header {
+	t.Helper()
+	var header http.Header
+	transport := transportFunc(func(req *http.Request) (*http.Response, error) {
+		header = req.Header.Clone()
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+	})
+	pipeline := azruntime.NewPipeline("test", "v1", azruntime.PipelineOptions{}, &policy.ClientOptions{Transport: transport})
+	req, err := azruntime.NewRequest(ctx, http.MethodPut, "http://ucp.invalid/deployments/recipe")
+	require.NoError(t, err)
+	_, err = pipeline.Do(req)
+	require.NoError(t, err)
+	return header
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// Test_Bicep_Execute_ProviderRequestHeaders checks that the recipe deployment
+// PUT carries the held operation's headers and the resolved recipe's
+// declaration; dataaccess.ProviderRequestContext's own test covers the rest.
+func Test_Bicep_Execute_ProviderRequestHeaders(t *testing.T) {
+	op := dataaccess.Operation{
+		Envelope: execution.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 2, Proof: strings.Repeat("A", 43)},
+	}
+	wantEnvelope, err := op.Envelope.MarshalHeader()
+	require.NoError(t, err)
+
+	for _, held := range []bool{true, false} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			ts := registrytest.NewFakeRegistryServer(t)
+			t.Cleanup(ts.CloseServer)
+			definition := recipes.EnvironmentDefinition{
+				Name:         "redis",
+				Driver:       recipes.TemplateKindBicep,
+				ResourceType: "Applications.Datastores/redisCaches",
+				TemplatePath: ts.TestImageURL,
+			}
+			wantDigest, err := util.ReadFromRegistryWithDigest(t.Context(), definition, &map[string]any{}, ts.TestServer.Client())
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if held {
+				ctx = dataaccess.WithOperation(ctx, op)
+			}
+			deploymentClient := &deploymentClientSpy{}
+			d := &bicepDriver{DeploymentClient: deploymentClient, RegistryClient: ts.TestServer.Client()}
+			_, err = d.Execute(ctx, driver.ExecuteOptions{BaseOptions: driver.BaseOptions{Recipe: testAWSOwnerRecipe(), Definition: definition}})
+			require.Error(t, err)
+			require.Equal(t, 1, deploymentClient.createOrUpdateCalls)
+
+			header := policyHeader(t, deploymentClient.createCtx)
+			if !held {
+				require.Empty(t, header.Get(execution.EnvelopeHeader))
+				require.Empty(t, header.Get(execution.RecipeHeader))
+				return
+			}
+			require.Equal(t, wantEnvelope, header.Get(execution.EnvelopeHeader))
+			declaration, err := execution.ParseRecipeHeader(header.Get(execution.RecipeHeader))
+			require.NoError(t, err)
+			require.Equal(t, execution.RecipeDeclaration{
+				Environment:  testAWSOwnerEnvID,
+				ResourceType: definition.ResourceType,
+				Name:         definition.Name,
+				TemplatePath: definition.TemplatePath,
+				Digest:       wantDigest,
+			}, declaration)
+		})
+	}
 }
 
 func Test_Bicep_Execute_SetsAWSOwnerInProviderConfig(t *testing.T) {

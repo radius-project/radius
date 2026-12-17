@@ -111,7 +111,7 @@ func requireResponse(t *testing.T, response rest.Response, status int, code stri
 // never treats it as authority and never forwards it.
 func withStrayAttempt(t *testing.T, req *http.Request) *http.Request {
 	t.Helper()
-	value, err := FormatAttemptHeader(model.Attempt{ID: uuid.NewString(), Generation: 1, Proof: strings.Repeat("A", 43)})
+	value, err := model.FormatAttemptHeader(model.Attempt{ID: uuid.NewString(), Generation: 1, Proof: strings.Repeat("A", 43)})
 	require.NoError(t, err)
 	req.Header.Set(AttemptHeader, value)
 	req.Header["x-radius-execution-attempt"] = []string{value}

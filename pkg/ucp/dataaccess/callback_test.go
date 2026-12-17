@@ -126,7 +126,7 @@ func TestRoutedCallbackReachesProviderIngress(t *testing.T) {
 	callback := httptest.NewRequestWithContext(submitter, http.MethodPut,
 		"http://"+applicationsRP+".radius-system.svc"+ingressPath+"?api-version="+ingressVersion, strings.NewReader(ingressBody))
 	anchor := h.rootAnchor(t, record.ID)
-	attemptHeader, err := executionstore.FormatAttemptHeader(anchor.Attempt)
+	attemptHeader, err := model.FormatAttemptHeader(anchor.Attempt)
 	require.NoError(t, err)
 	callback.Header.Set(model.EnvelopeHeader, header(t, anchor.Envelope))
 	callback.Header.Set(executionstore.AttemptHeader, attemptHeader)

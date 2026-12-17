@@ -102,6 +102,9 @@ type fixtureConfig struct {
 	expiresIn   time.Duration
 	deleteOnly  bool
 	recipe      *model.RecipeReference
+	// approval edits the record's approval and work's action before the
+	// record is created.
+	approval func(*model.Approval, *model.RoutedWork)
 	// options edits the broker options before the broker is built.
 	options func(*Options)
 }
@@ -157,6 +160,9 @@ func newFixture(t *testing.T, config fixtureConfig) *brokerFixture {
 		Actions: []string{action}, Targets: []string{config.target},
 		Bounds: []model.ActionTarget{{Action: action, Target: config.target}}, Routes: []model.ActionTarget{{Action: action, Target: config.target}},
 		Recipe: config.recipe,
+	}
+	if config.approval != nil {
+		config.approval(&approval, &work)
 	}
 	var r recordAndETag
 	if config.deleteOnly {

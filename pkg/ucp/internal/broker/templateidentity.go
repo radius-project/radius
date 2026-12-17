@@ -266,6 +266,31 @@ func (t templateIdentities) reconcileBinding(ctx context.Context, namespace, ser
 	return nil
 }
 
+// hasBinding reports whether namespace has a RoleBinding, of any name, that grants
+// ClusterRole TemplateClusterRole to environment's template service account. It only
+// reads, so an administrator's binding is accepted and none is ever created. It returns
+// the service account as <namespace>/<name>.
+func (t templateIdentities) hasBinding(ctx context.Context, namespace, environment string) (string, bool, error) {
+	serviceAccount := TemplateServiceAccountName(environment)
+	qualified := t.namespace + "/" + serviceAccount
+	roleRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: TemplateClusterRole}
+	bindings, err := t.client.RbacV1().RoleBindings(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return qualified, false, fmt.Errorf("read the RoleBindings in namespace %s: %w", namespace, err)
+	}
+	for _, binding := range bindings.Items {
+		if binding.RoleRef != roleRef {
+			continue
+		}
+		for _, subject := range binding.Subjects {
+			if subject.Kind == rbacv1.ServiceAccountKind && subject.Name == serviceAccount && subject.Namespace == t.namespace {
+				return qualified, true, nil
+			}
+		}
+	}
+	return qualified, false, nil
+}
+
 func (t templateIdentities) isTemplateSubject(subject rbacv1.Subject) bool {
 	return subject.Kind == rbacv1.ServiceAccountKind && subject.Namespace == t.namespace &&
 		strings.HasPrefix(subject.Name, TemplateServiceAccountPrefix)

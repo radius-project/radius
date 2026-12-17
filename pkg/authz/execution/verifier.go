@@ -210,13 +210,38 @@ func (v *AssignedCallerVerifier) VerifyAssignedCompletion(ctx context.Context, e
 	return v.verifyHolder(ctx, envelope, attempt, work, true)
 }
 
+// VerifyHeldOperation is VerifyAssignedCaller for a request the holder makes
+// under its operation rather than about it: a provider request (see
+// ProviderRequest). It checks everything VerifyAssignedCaller does but the
+// operation's input, which the caller does not resend; the operation's own
+// resource and action stand for its work. method and path name the request
+// in denials.
+func (v *AssignedCallerVerifier) VerifyHeldOperation(ctx context.Context, envelope Envelope, attempt Attempt, method, path string) (*OperationRead, error) {
+	work := RoutedWork{Input: Input{Method: method, Path: path}}
+	if _, err := verifiedCaller(ctx, v.identity, work); err != nil {
+		return nil, err
+	}
+	read, err := v.check.reader.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
+	if err != nil || read == nil || read.Operation == nil {
+		// verify maps the read error to its denial.
+		return v.holder(ctx, envelope, attempt, work, false, true)
+	}
+	work.ResourceID, work.Action = read.Operation.Approval.ResourceID, read.Operation.Approval.Action
+	return v.holder(ctx, envelope, attempt, work, false, true)
+}
+
 func (v *AssignedCallerVerifier) verifyHolder(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork, completion bool) (*OperationRead, error) {
+	return v.holder(ctx, envelope, attempt, work, completion, false)
+}
+
+func (v *AssignedCallerVerifier) holder(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork, completion, held bool) (*OperationRead, error) {
 	caller, err := verifiedCaller(ctx, v.identity, work)
 	if err != nil {
 		return nil, err
 	}
 	check := v.check
 	check.completion = completion
+	check.held = held
 	read, err := check.verify(ctx, envelope, work, caller)
 	if err != nil {
 		return nil, err
@@ -235,6 +260,8 @@ type inputCheck struct {
 	inventory OwnedOutputGetter
 	now       func() time.Time
 	self      string
+	// held skips the input comparison for VerifyHeldOperation.
+	held bool
 	// completion admits a holder's FinishedDelete operation under replay
 	// scope for status publication only.
 	completion bool
@@ -274,9 +301,12 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	}
 	// Hash what was received before any lookup, so malformed input never
 	// depends on stored state.
-	received, err := work.Input.Hash()
-	if err != nil {
-		return nil, deny(work, v1.CodeOperationInputMismatch, err)
+	var received string
+	if !c.held {
+		var err error
+		if received, err = work.Input.Hash(); err != nil {
+			return nil, deny(work, v1.CodeOperationInputMismatch, err)
+		}
 	}
 	read, err := c.reader.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
 	if err != nil {
@@ -328,7 +358,7 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	if !ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
 		return nil, deny(work, v1.CodeGrantScopeExceeded, fmt.Errorf("%w: the operation is not an executable route of its record", ErrOutsideBounds))
 	}
-	if op.Approval.InputHash != received {
+	if !c.held && op.Approval.InputHash != received {
 		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
 	}
 	return read, nil

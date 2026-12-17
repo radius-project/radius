@@ -570,46 +570,6 @@ func TestPathBodyRoundTrip(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestAttemptHeader(t *testing.T) {
-	t.Parallel()
-	proof := strings.Repeat("A", 43)
-	attempt := model.Attempt{ID: uuid.NewString(), Generation: 7, Proof: proof}
-	value, err := FormatAttemptHeader(attempt)
-	require.NoError(t, err)
-	require.Equal(t, "v=2;attemptId="+attempt.ID+";generation=7;proof="+proof, value)
-	parsed, err := ParseAttemptHeader(value)
-	require.NoError(t, err)
-	require.Equal(t, attempt, parsed)
-
-	for _, bad := range []string{
-		"",
-		"v=1;attemptId=" + attempt.ID + ";generation=7",
-		"v=1;attemptId=" + attempt.ID + ";generation=7;proof=" + proof,
-		"v=2;attemptId=" + attempt.ID + ";generation=7",
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=",
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=" + proof[:42],
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=" + proof[:42] + "B",
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=" + proof[:42] + "=",
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=" + proof + ";proof=" + proof,
-		"attemptId=" + attempt.ID + ";generation=7;proof=" + proof,
-		"v=3;attemptId=" + attempt.ID + ";generation=7;proof=" + proof,
-		"v=2;generation=7;attemptId=" + attempt.ID + ";proof=" + proof,
-		"v=2;proof=" + proof + ";attemptId=" + attempt.ID + ";generation=7",
-		"v=2;attemptId=" + strings.ToUpper(attempt.ID) + ";generation=7;proof=" + proof,
-		"v=2;attemptId=" + attempt.ID + ";generation=0;proof=" + proof,
-		"v=2;attemptId=" + attempt.ID + ";generation=07;proof=" + proof,
-		"v=2;attemptId=" + attempt.ID + ";generation=7;proof=" + proof + ";x=1",
-		"v=2; attemptId=" + attempt.ID + ";generation=7;proof=" + proof,
-	} {
-		_, err := ParseAttemptHeader(bad)
-		require.Error(t, err, bad)
-	}
-	_, err = FormatAttemptHeader(model.Attempt{ID: strings.ToUpper(attempt.ID), Generation: 1, Proof: proof})
-	require.Error(t, err)
-	_, err = FormatAttemptHeader(model.Attempt{ID: attempt.ID, Generation: 1})
-	require.Error(t, err, "a proofless attempt has no canonical header")
-}
-
 // The proxy accepts a callback only with exactly the headers the contract
 // names, strips them before forwarding, and serializes a route per record.
 func TestBindProxyRequestCallbackHeaders(t *testing.T) {
@@ -633,15 +593,15 @@ func TestBindProxyRequestCallbackHeaders(t *testing.T) {
 		"two attempts":      func(h http.Header) { h.Add(AttemptHeader, h.Get(AttemptHeader)) },
 		"malformed attempt": func(h http.Header) { h.Set(AttemptHeader, "generation=1") },
 		"proofless v1 attempt": func(h http.Header) {
-			a, err := ParseAttemptHeader(h.Get(AttemptHeader))
+			a, err := model.ParseAttemptHeader(h.Get(AttemptHeader))
 			require.NoError(t, err)
 			h.Set(AttemptHeader, fmt.Sprintf("v=1;attemptId=%s;generation=%d", a.ID, a.Generation))
 		},
 		"wrong proof": func(h http.Header) {
-			a, err := ParseAttemptHeader(h.Get(AttemptHeader))
+			a, err := model.ParseAttemptHeader(h.Get(AttemptHeader))
 			require.NoError(t, err)
 			a.Proof = strings.Repeat("B", 42) + "A"
-			v, err := FormatAttemptHeader(a)
+			v, err := model.FormatAttemptHeader(a)
 			require.NoError(t, err)
 			h.Set(AttemptHeader, v)
 		},
