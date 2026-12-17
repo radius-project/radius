@@ -23,8 +23,10 @@ import (
 	"maps"
 	"os"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/kubernetes"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -135,27 +137,55 @@ var ErrTargetUnidentified = errors.New("failed to identify deployment-target clu
 // DeploymentTargetAuthorization scopes namespace admission and Pod Security labels to the
 // deployment target. A kubeconfig can point back at the control-plane cluster through a
 // different address, so only different live kube-system namespace UIDs establish separation.
-// Identity is needed only for a namespace that would otherwise be protected.
-func DeploymentTargetAuthorization(ctx context.Context, opts authz.Options, controlPlane, target runtime_client.Client, namespace string) (authz.Options, error) {
-	if opts.EffectiveMode() == authz.ModeOff || !opts.IsControlPlaneNamespace(namespace) || os.Getenv(TargetKubeconfigEnvVar) == "" {
+// Identity is needed only for a namespace that would otherwise be protected. action and target
+// identify the request for logging.
+//
+// When the target cannot be identified, enforce returns the error. dryRun must not change the
+// outcome, so it logs a would-deny and returns opts unchanged: the target is treated as the
+// control-plane cluster, which only logs further would-denies and adds no Pod Security labels.
+func DeploymentTargetAuthorization(ctx context.Context, opts authz.Options, controlPlane, target runtime_client.Client, action, resource, namespace string) (authz.Options, error) {
+	mode := opts.EffectiveMode()
+	if mode == authz.ModeOff || !opts.IsControlPlaneNamespace(namespace) || os.Getenv(TargetKubeconfigEnvVar) == "" {
 		return opts, nil
 	}
+
+	distinct, err := targetClusterIsDistinct(ctx, controlPlane, target)
+	if err != nil {
+		if mode != authz.ModeDryRun {
+			return opts, err
+		}
+		ucplog.FromContextOrDiscard(ctx).Info("authorization check would deny request",
+			authz.LogFieldWouldDeny, true,
+			authz.LogFieldCode, v1.CodeAuthorizationUnavailable,
+			authz.LogFieldAction, action,
+			authz.LogFieldTarget, resource,
+			authz.LogFieldRule, authz.RuleControlPlaneNamespace,
+			"namespace", namespace,
+			"reason", err.Error())
+		return opts, nil
+	}
+
+	opts.TargetClusterIsDistinct = distinct
+	return opts, nil
+}
+
+// targetClusterIsDistinct reports whether the live kube-system namespace UIDs of the two clusters differ.
+func targetClusterIsDistinct(ctx context.Context, controlPlane, target runtime_client.Client) (bool, error) {
 	if controlPlane == nil || target == nil {
-		return opts, fmt.Errorf("cannot identify deployment target without both Kubernetes clients")
+		return false, fmt.Errorf("cannot identify deployment target without both Kubernetes clients")
 	}
 
 	controlPlaneSystem := &corev1.Namespace{}
 	if err := controlPlane.Get(ctx, runtime_client.ObjectKey{Name: "kube-system"}, controlPlaneSystem); err != nil {
-		return opts, fmt.Errorf("failed to identify control-plane cluster: %w", err)
+		return false, fmt.Errorf("failed to identify control-plane cluster: %w", err)
 	}
 	targetSystem := &corev1.Namespace{}
 	if err := target.Get(ctx, runtime_client.ObjectKey{Name: "kube-system"}, targetSystem); err != nil {
-		return opts, fmt.Errorf("%w: %w", ErrTargetUnidentified, err)
+		return false, fmt.Errorf("%w: %w", ErrTargetUnidentified, err)
 	}
 	if controlPlaneSystem.UID == "" || targetSystem.UID == "" {
-		return opts, fmt.Errorf("cannot identify deployment target: kube-system namespace UID is empty")
+		return false, fmt.Errorf("cannot identify deployment target: kube-system namespace UID is empty")
 	}
 
-	opts.TargetClusterIsDistinct = controlPlaneSystem.UID != targetSystem.UID
-	return opts, nil
+	return controlPlaneSystem.UID != targetSystem.UID, nil
 }

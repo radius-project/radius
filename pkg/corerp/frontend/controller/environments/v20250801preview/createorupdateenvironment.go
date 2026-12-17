@@ -164,7 +164,7 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 			if err != nil {
 				return nil, err
 			}
-			authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, namespace)
+			authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String(), namespace)
 			if err != nil {
 				return nil, err
 			}

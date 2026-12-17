@@ -168,7 +168,7 @@ func ensureApplicationNamespace(ctx context.Context, opt *controller.Options, ac
 	if err != nil {
 		return "", false, err
 	}
-	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, namespace)
+	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, action, application, namespace)
 	if err != nil {
 		return "", false, err
 	}

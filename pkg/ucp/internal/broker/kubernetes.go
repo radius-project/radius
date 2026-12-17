@@ -208,9 +208,9 @@ func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_c
 // passes no clients, so a mounted target kubeconfig fails closed.
 func (r *RemoteTarget) authorize(ctx context.Context, opts authz.Options, namespace string) (authz.Options, error) {
 	if r == nil {
-		return kubeutil.DeploymentTargetAuthorization(ctx, opts, nil, nil, namespace)
+		return kubeutil.DeploymentTargetAuthorization(ctx, opts, nil, nil, "", "", namespace)
 	}
-	return kubeutil.DeploymentTargetAuthorization(ctx, opts, r.controlPlane, r.target, namespace)
+	return kubeutil.DeploymentTargetAuthorization(ctx, opts, r.controlPlane, r.target, "", "", namespace)
 }
 
 // IssueKubernetes requests a token for the identity's service account for the

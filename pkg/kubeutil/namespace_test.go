@@ -22,10 +22,15 @@ import (
 	"maps"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/zapr"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/scheme"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,44 +46,80 @@ import (
 )
 
 func Test_DeploymentTargetAuthorization(t *testing.T) {
+	forbidden := func(ctx context.Context, c runtime_client.WithWatch, key runtime_client.ObjectKey, obj runtime_client.Object, opts ...runtime_client.GetOption) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, key.Name, errors.New("no get"))
+	}
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		for _, tt := range []struct {
-			name         string
-			targetUID    types.UID
-			missingCP    bool
-			missing      bool
-			wantError    string
-			wantDistinct bool
+			name            string
+			targetUID       types.UID
+			missingCP       bool
+			missing         bool
+			forbiddenTarget bool
+			nilClients      bool
+			wantError       string
+			wantDistinct    bool
+			wantNotFound    bool
+			wantForbidden   bool
 		}{
 			{name: "different cluster same namespace name", targetUID: "external", wantDistinct: true},
 			{name: "same cluster through another client", targetUID: "control-plane"},
 			{name: "empty UID", wantError: "UID is empty"},
-			{name: "target identity read fails", missing: true, wantError: "failed to identify deployment-target cluster"},
-			{name: "control-plane identity read fails", missingCP: true, targetUID: "external", wantError: "failed to identify control-plane cluster"},
+			{name: "target identity read fails", missing: true, wantError: "failed to identify deployment-target cluster", wantNotFound: true},
+			{name: "target identity read forbidden", forbiddenTarget: true, wantError: "failed to identify deployment-target cluster", wantForbidden: true},
+			{name: "control-plane identity read fails", missingCP: true, targetUID: "external", wantError: "failed to identify control-plane cluster", wantNotFound: true},
+			{name: "missing clients", nilClients: true, wantError: "without both Kubernetes clients"},
 		} {
 			t.Run(string(mode)+"/"+tt.name, func(t *testing.T) {
 				t.Setenv(TargetKubeconfigEnvVar, "configured-target")
-				controlPlane := k8sutil.NewFakeKubeClient(nil)
-				if !tt.missingCP {
-					require.NoError(t, controlPlane.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "control-plane"}}))
-				}
-				target := k8sutil.NewFakeKubeClient(nil)
-				if !tt.missing {
-					require.NoError(t, target.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: tt.targetUID}}))
-				}
-				opts := authz.Options{Mode: mode}
-				got, err := DeploymentTargetAuthorization(t.Context(), opts, controlPlane, target, "radius-system")
-				if mode != authz.ModeOff && tt.wantError != "" {
-					require.ErrorContains(t, err, tt.wantError)
-					require.False(t, got.TargetClusterIsDistinct)
-					if tt.missing || tt.missingCP {
-						require.True(t, apierrors.IsNotFound(err))
+				var controlPlane, target runtime_client.Client
+				if !tt.nilClients {
+					cp := k8sutil.NewFakeKubeClient(nil)
+					if !tt.missingCP {
+						require.NoError(t, cp.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "control-plane"}}))
 					}
+					tc := k8sutil.NewFakeKubeClient(nil)
+					if !tt.missing {
+						require.NoError(t, tc.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: tt.targetUID}}))
+					}
+					controlPlane, target = cp, tc
+					if tt.forbiddenTarget {
+						target = interceptor.NewClient(tc, interceptor.Funcs{Get: forbidden})
+					}
+				}
+
+				core, logs := observer.New(zap.DebugLevel)
+				ctx := logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core)))
+				opts := authz.Options{Mode: mode}
+				got, err := DeploymentTargetAuthorization(ctx, opts, controlPlane, target, "Radius.Core/environments/write", "/env", "radius-system")
+				wouldDeny := logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
+
+				if mode == authz.ModeEnforce && tt.wantError != "" {
+					require.ErrorContains(t, err, tt.wantError)
+					require.Equal(t, tt.wantNotFound, apierrors.IsNotFound(err))
+					require.Equal(t, tt.wantForbidden, apierrors.IsForbidden(err))
+					require.False(t, got.TargetClusterIsDistinct)
 					return
 				}
 				require.NoError(t, err)
-				require.Equal(t, mode != authz.ModeOff && tt.wantDistinct, got.TargetClusterIsDistinct)
 				require.False(t, opts.TargetClusterIsDistinct, "request-scoped resolution must not alter shared configuration")
+
+				if mode == authz.ModeDryRun && tt.wantError != "" {
+					// dryRun must not change the outcome: it logs and treats the target as the control-plane cluster.
+					require.Equal(t, opts, got)
+					require.Equal(t, 1, wouldDeny.Len())
+					fields := wouldDeny.All()[0].ContextMap()
+					require.Equal(t, v1.CodeAuthorizationUnavailable, fields[authz.LogFieldCode])
+					require.Equal(t, "Radius.Core/environments/write", fields[authz.LogFieldAction])
+					require.Equal(t, "/env", fields[authz.LogFieldTarget])
+					require.Equal(t, authz.RuleControlPlaneNamespace, fields[authz.LogFieldRule])
+					require.Equal(t, "radius-system", fields["namespace"])
+					require.Contains(t, fields["reason"], tt.wantError)
+					require.Nil(t, got.PodSecurityLabels("radius-system"))
+					return
+				}
+				require.Zero(t, wouldDeny.Len())
+				require.Equal(t, mode != authz.ModeOff && tt.wantDistinct, got.TargetClusterIsDistinct)
 
 				labels := got.PodSecurityLabels("radius-system")
 				if mode != authz.ModeOff && tt.wantDistinct {
@@ -96,22 +137,16 @@ func Test_DeploymentTargetAuthorization(t *testing.T) {
 	t.Run("ordinary namespace needs no identity read", func(t *testing.T) {
 		t.Setenv(TargetKubeconfigEnvVar, "configured-target")
 		opts := authz.Options{Mode: authz.ModeEnforce}
-		got, err := DeploymentTargetAuthorization(t.Context(), opts, nil, nil, "application")
+		got, err := DeploymentTargetAuthorization(t.Context(), opts, nil, nil, "", "", "application")
 		require.NoError(t, err)
 		require.Equal(t, opts, got)
 	})
 	t.Run("single-cluster needs no identity read", func(t *testing.T) {
 		t.Setenv(TargetKubeconfigEnvVar, "")
 		opts := authz.Options{Mode: authz.ModeEnforce}
-		got, err := DeploymentTargetAuthorization(t.Context(), opts, nil, nil, "radius-system")
+		got, err := DeploymentTargetAuthorization(t.Context(), opts, nil, nil, "", "", "radius-system")
 		require.NoError(t, err)
 		require.Equal(t, opts, got)
-	})
-	t.Run("missing clients cannot establish separation", func(t *testing.T) {
-		t.Setenv(TargetKubeconfigEnvVar, "configured-target")
-		got, err := DeploymentTargetAuthorization(t.Context(), authz.Options{Mode: authz.ModeEnforce}, nil, nil, "radius-system")
-		require.ErrorContains(t, err, "without both Kubernetes clients")
-		require.False(t, got.TargetClusterIsDistinct)
 	})
 }
 

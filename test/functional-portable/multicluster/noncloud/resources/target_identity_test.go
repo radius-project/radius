@@ -62,14 +62,14 @@ func Test_MultiCluster_TargetIdentity(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("external cluster is separate", func(t *testing.T) {
-		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(externalConfig), namespace)
+		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(externalConfig), "", "", namespace)
 		require.NoError(t, err)
 		require.True(t, got.TargetClusterIsDistinct)
 		require.False(t, got.IsControlPlaneNamespace(namespace))
 	})
 
 	t.Run("alias of the control-plane cluster stays protected", func(t *testing.T) {
-		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(aliasConfig(t, controlPlaneConfig)), namespace)
+		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(aliasConfig(t, controlPlaneConfig)), "", "", namespace)
 		require.NoError(t, err)
 		require.False(t, got.TargetClusterIsDistinct)
 		require.True(t, got.IsControlPlaneNamespace(namespace))
@@ -78,7 +78,7 @@ func Test_MultiCluster_TargetIdentity(t *testing.T) {
 	t.Run("unreadable target identity is not separation", func(t *testing.T) {
 		anonymous := rest.AnonymousClientConfig(externalConfig)
 		anonymous.BearerToken = "not-a-valid-token"
-		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(anonymous), namespace)
+		got, err := kubeutil.DeploymentTargetAuthorization(ctx, opts, controlPlane, newClient(anonymous), "", "", namespace)
 		require.Error(t, err)
 		require.True(t, got.IsControlPlaneNamespace(namespace))
 	})
