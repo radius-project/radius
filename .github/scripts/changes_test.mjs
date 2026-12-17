@@ -302,7 +302,7 @@ for (const [files, expected] of [
       ...context,
       authzChanged: authzChanged !== "false"
     });
-    assert.equal(matrix.include.length, expected ? 18 : 10);
+    assert.equal(matrix.include.length, expected ? 19 : 10);
     assert.equal(
       matrix.include.some(({ authzDryRun }) => authzDryRun),
       expected

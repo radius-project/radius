@@ -57,6 +57,8 @@ func TestCreateOrUpdateEnvironment_ControlPlaneNamespace(t *testing.T) {
 		wantWouldDeny bool
 		targetUID     types.UID
 		wantError     string
+		// wantUnavailable expects dryRun to log that it could not identify the target cluster.
+		wantUnavailable bool
 	}{
 		{name: "off", opts: authz.Options{ControlPlaneNamespace: "default"}},
 		{name: "dryRun", opts: authz.Options{Mode: authz.ModeDryRun, ControlPlaneNamespace: "default"}, wantWouldDeny: true},
@@ -68,7 +70,7 @@ func TestCreateOrUpdateEnvironment_ControlPlaneNamespace(t *testing.T) {
 		{name: "enforce same-cluster alias", opts: authz.Options{Mode: authz.ModeEnforce, ControlPlaneNamespace: "default"}, targetUID: "control-plane", wantCode: v1.CodeAdmissionPolicyDenied},
 		{name: "dryRun same-cluster alias", opts: authz.Options{Mode: authz.ModeDryRun, ControlPlaneNamespace: "default"}, targetUID: "control-plane", wantWouldDeny: true},
 		{name: "enforce target identity error", opts: authz.Options{Mode: authz.ModeEnforce, ControlPlaneNamespace: "default"}, targetUID: "unreadable", wantError: "failed to identify deployment-target cluster"},
-		{name: "dryRun target identity error", opts: authz.Options{Mode: authz.ModeDryRun, ControlPlaneNamespace: "default"}, targetUID: "unreadable", wantError: "failed to identify deployment-target cluster"},
+		{name: "dryRun target identity error", opts: authz.Options{Mode: authz.ModeDryRun, ControlPlaneNamespace: "default"}, targetUID: "unreadable", wantWouldDeny: true, wantUnavailable: true},
 	}
 
 	for _, tt := range tests {
@@ -141,6 +143,11 @@ func TestCreateOrUpdateEnvironment_ControlPlaneNamespace(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, resp.Apply(ctx, w, req))
 			require.Equal(t, http.StatusOK, w.Result().StatusCode)
+			if tt.wantUnavailable {
+				ns := &corev1.Namespace{}
+				require.NoError(t, namespaceClient.Get(ctx, client.ObjectKey{Name: "default"}, ns))
+				require.Empty(t, ns.Labels, "an unidentified target must be treated as in off mode")
+			}
 			if tt.targetUID == "external" {
 				ns := &corev1.Namespace{}
 				require.NoError(t, namespaceClient.Get(ctx, client.ObjectKey{Name: "default"}, ns))
@@ -150,7 +157,8 @@ func TestCreateOrUpdateEnvironment_ControlPlaneNamespace(t *testing.T) {
 			}
 
 			wouldDeny := logs.FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneNamespace)).FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
-			require.Equal(t, tt.wantWouldDeny, wouldDeny.Len() == 1)
+			require.Equal(t, tt.wantWouldDeny, wouldDeny.FilterField(zap.String(authz.LogFieldCode, v1.CodeAdmissionPolicyDenied)).Len() == 1)
+			require.Equal(t, tt.wantUnavailable, wouldDeny.FilterField(zap.String(authz.LogFieldCode, v1.CodeAuthorizationUnavailable)).Len() == 1)
 		})
 	}
 }

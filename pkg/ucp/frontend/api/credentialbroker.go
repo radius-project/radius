@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/radius-project/radius/pkg/authz"
@@ -20,6 +21,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	runtime_client "sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,7 +78,54 @@ func (s *Service) initializeCredentialBroker(ctx context.Context) error {
 	if options.ControlPlane != nil || options.RemoteTarget != nil {
 		go sweepTemplateIdentities(ctx, b, templateSweepInterval)
 	}
+	if options.RemoteTarget != nil {
+		go prepareRemoteTarget(ctx, b, remoteTargetPrepareBackoff)
+	}
 	return nil
+}
+
+// remoteTargetPrepareBackoff bounds how often UCP retries preparing a remote target at startup.
+var remoteTargetPrepareBackoff = wait.Backoff{Duration: 5 * time.Second, Factor: 2, Jitter: 0.1, Cap: 5 * time.Minute, Steps: math.MaxInt32}
+
+// prepareRemoteTarget provisions the remote target's identities and checks the target kubeconfig's
+// permissions at startup, retrying with backoff until it succeeds or ctx ends. It doesn't block
+// readiness: requests run the same check, and fail with TargetClusterNotReady until it passes.
+func prepareRemoteTarget(ctx context.Context, b *broker.Broker, backoff wait.Backoff) {
+	logger := ucplog.FromContextOrDiscard(ctx)
+	for {
+		err := b.PrepareRemoteTarget(ctx)
+		if err == nil {
+			logger.Info("Remote target cluster is ready for component authorization")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		logger.Error(err, "Remote target cluster is not ready for component authorization; retrying")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff.Step()):
+		}
+	}
+}
+
+// targetProvisioning converts the configured target RBAC into the broker's form.
+func targetProvisioning(config *ucp.RemoteTargetProvisioningConfig) broker.TargetProvisioning {
+	if config == nil {
+		return broker.TargetProvisioning{}
+	}
+	rules := make([]rbacv1.PolicyRule, 0, len(config.TemplateRules))
+	for _, rule := range config.TemplateRules {
+		rules = append(rules, rbacv1.PolicyRule{
+			APIGroups:       rule.APIGroups,
+			Resources:       rule.Resources,
+			ResourceNames:   rule.ResourceNames,
+			NonResourceURLs: rule.NonResourceURLs,
+			Verbs:           rule.Verbs,
+		})
+	}
+	return broker.TargetProvisioning{RecipeClusterRole: config.RecipeClusterRole, TemplateRules: rules}
 }
 
 // templateSweepInterval is how often UCP removes the template identities of deleted environments.
@@ -175,9 +225,11 @@ func (s *Service) kubernetesIssuers(config *ucp.KubernetesIssuerConfig, options 
 	templateNamespace := cmp.Or(config.TemplateNamespace, broker.DefaultTemplateNamespace)
 	if remote != nil {
 		options.RemoteTarget, err = broker.NewRemoteTargetFromKubeconfig(remote.Kubeconfig, clients.Runtime, broker.TargetIdentities{
-			Namespace:            remote.Namespace,
-			RecipeServiceAccount: broker.RecipeServiceAccount,
-			TemplateNamespace:    templateNamespace,
+			Namespace:             remote.Namespace,
+			RecipeServiceAccount:  broker.RecipeServiceAccount,
+			TemplateNamespace:     templateNamespace,
+			Provisioning:          targetProvisioning(remote.Provisioning),
+			ControlPlaneNamespace: s.options.Config.Authorization.EffectiveControlPlaneNamespace(),
 		})
 		return err
 	}

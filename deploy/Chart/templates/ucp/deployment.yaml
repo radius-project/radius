@@ -47,6 +47,7 @@ spec:
         {{- if include "radius.targetCluster.mounted" (dict "root" . "component" "ucp") }}
         {{- /* UCP builds its remote-target issuer at startup from ucp-config; roll it when that changes. */}}
         checksum/target-cluster: {{ pick .Values.global.targetCluster "secretName" "secretKey" "mountPath" "identityNamespace" | toJson | sha256sum }}
+        checksum/target-provisioning: {{ printf "%s\n%s" (((.Values.global.rbac | default dict).identities | default dict).recipeClusterRole | default "cluster-admin") (include "radius.authz.templateRules" .) | sha256sum }}
         {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"

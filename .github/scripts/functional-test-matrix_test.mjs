@@ -125,7 +125,7 @@ for (const { name, context, profile } of [
       for (const name of legacyNames) {
         assert.deepEqual(
           result.matrix.include.filter((leg) => leg.name === name),
-          [{ os: "ubuntu-24.04", name, authzDryRun: false }]
+          [{ os: "ubuntu-24.04", name, authzDryRun: false, enforceTests: "" }]
         );
       }
     }
@@ -158,7 +158,20 @@ test("full runs preserve all base suites and authorization dry runs", () => {
       "corerp-noncloud",
       "dynamicrp-noncloud",
       "kubernetes-noncloud",
+      "multicluster-noncloud",
       "ucp-noncloud"
+    ]
+  );
+});
+
+test("only the authorization installs of the authz and multicluster suites move to enforce", () => {
+  assert.deepEqual(
+    full
+      .filter(({ enforceTests }) => enforceTests)
+      .map(({ name, authzDryRun }) => [name, authzDryRun]),
+    [
+      ["authz-noncloud", false],
+      ["multicluster-noncloud", true]
     ]
   );
 });

@@ -18,9 +18,11 @@ import (
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
+	"github.com/radius-project/radius/pkg/ucp/internal/broker"
 	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/stretchr/testify/require"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	controller_fake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -224,4 +226,15 @@ contexts:
 current-context: target
 `), 0600))
 	return path
+}
+
+func TestTargetProvisioning(t *testing.T) {
+	require.Equal(t, broker.TargetProvisioning{}, targetProvisioning(nil))
+	require.Equal(t, broker.TargetProvisioning{
+		RecipeClusterRole: "cluster-admin",
+		TemplateRules:     []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"a"}, Verbs: []string{"get"}}},
+	}, targetProvisioning(&ucp.RemoteTargetProvisioningConfig{
+		RecipeClusterRole: "cluster-admin",
+		TemplateRules:     []ucp.PolicyRuleConfig{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"a"}, Verbs: []string{"get"}}},
+	}))
 }

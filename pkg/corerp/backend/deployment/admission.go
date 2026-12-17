@@ -51,7 +51,7 @@ func (dp *deploymentProcessor) admitOutputResources(ctx context.Context, id reso
 			continue
 		}
 		var err error
-		opts, err = kubeutil.DeploymentTargetAuthorization(ctx, opts, dp.controlPlaneClient, dp.k8sClient, namespace)
+		opts, err = kubeutil.DeploymentTargetAuthorization(ctx, opts, dp.controlPlaneClient, dp.k8sClient, id.Type()+"/write", id.String(), namespace)
 		if err != nil {
 			return err
 		}
