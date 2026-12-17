@@ -101,7 +101,7 @@ Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product 
 3. Final only: review the frozen sources.
    - `docsSourceCommit` and `samplesSourceCommit` are the commits the last RC validated; the final publishes exactly those.
    - `recipeSourceCommit` (in `resource-types-contrib`) is frozen from its `main` during final preparation, so it can include changes made after the RC and is not RC-validated. Confirm its `main` push published the signed recipe inventory.
-4. Mark ready, get approval, and **squash-merge** into `main`. A frozen first RC does not need regeneration because `main` advanced.
+4. Mark ready, get approval from both PMs (release notes and docs) and engineers, and **squash-merge** into `main`. A frozen first RC does not need regeneration because `main` advanced.
 5. Existing channel only: also **rebase-merge** the generated metadata backport PR into `release/X.Y`.
 
 ### 4. Approve reconciliation
