@@ -72,7 +72,11 @@ func NewCreateOrUpdateResource[P interface {
 // processes the resource, cleans up any obsolete output resources, and saves the updated resource.
 func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Request) (ctrl.Result, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
-	storedResource, err := c.DatabaseClient().Get(ctx, req.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	storedResource, err := store.Get(ctx, req.ResourceID)
 	if errors.Is(&database.ErrNotFound{ID: req.ResourceID}, err) {
 		return ctrl.Result{}, err
 	} else if err != nil {
@@ -146,7 +150,7 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 					ID:   req.ResourceID,
 					Data: resource,
 				}
-				if err = c.DatabaseClient().Save(ctx, update, database.WithETag(currentETag)); err != nil {
+				if err = store.Save(ctx, update, database.WithETag(currentETag)); err != nil {
 					logger.Error(err, "Failed to persist redacted resource", "resourceID", req.ResourceID)
 					return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
 				}
@@ -179,7 +183,7 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 	// The new output is still saved, and the operation fails after the save.
 	var cleanupErr *recipes.RecipeError
 	if supportsRecipes && recipeDataModel.GetRecipe() != nil {
-		recipeOutput, err = c.executeRecipeIfNeeded(ctx, resource, recipeDataModel, previousOutputResources, config.Simulated, recipeProperties)
+		recipeOutput, err = c.executeRecipeIfNeeded(ctx, store, resource, recipeDataModel, previousOutputResources, config.Simulated, recipeProperties)
 		if recipeErr, ok := errors.AsType[*recipes.RecipeError](err); ok && recipeOutput != nil && recipeErr.ErrorDetails.Code == recipes.RecipeGarbageCollectionFailed {
 			cleanupErr = recipeErr
 		} else if err != nil {
@@ -188,7 +192,7 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 					return ctrl.Result{}, fmt.Errorf("failed to retain cleanup inventory after recipe failure (%v): %w", err, inventoryErr)
 				}
 			}
-			return c.handleRecipeError(ctx, err, recipeDataModel, req.ResourceID, currentETag, logger, redactionCompleted)
+			return c.handleRecipeError(ctx, store, err, recipeDataModel, req.ResourceID, currentETag, logger, redactionCompleted)
 		}
 	}
 
@@ -199,7 +203,7 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 		err = c.processor.Process(ctx, resource, processors.Options{RecipeOutput: recipeOutput, RuntimeConfiguration: config.Runtime, UcpClient: c.BaseController.UcpClient()})
 		if err != nil {
 			if recipeOutput != nil {
-				c.saveRecipeOutputResources(ctx, resource, recipeDataModel, recipeOutput, previousOutputs, cleanupErr != nil, req.ResourceID, currentETag, logger)
+				c.saveRecipeOutputResources(ctx, store, resource, recipeDataModel, recipeOutput, previousOutputs, cleanupErr != nil, req.ResourceID, currentETag, logger)
 			}
 			if redactionCompleted {
 				return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
@@ -232,7 +236,7 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 		ID:   req.ResourceID,
 		Data: recipeDataModel.(rpv1.RadiusResourceModel),
 	}
-	err = c.DatabaseClient().Save(ctx, update, database.WithETag(currentETag))
+	err = store.Save(ctx, update, database.WithETag(currentETag))
 	if err != nil {
 		if redactionCompleted {
 			return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
@@ -290,7 +294,7 @@ func withoutResolvedDeployments(pending, resolved []string) []string {
 // best-effort status persistence fails, so the real recipe failure is never masked. For non-RecipeError failures,
 // when redactionCompleted is true the failure is made terminal (NewFailedResult) to prevent a retry that would fail
 // because sensitive data has already been nullified from the database.
-func (c *CreateOrUpdateResource[P, T]) handleRecipeError(ctx context.Context, err error, recipeDataModel datamodel.RecipeDataModel, resourceID string, etag string, logger logr.Logger, redactionCompleted bool) (ctrl.Result, error) {
+func (c *CreateOrUpdateResource[P, T]) handleRecipeError(ctx context.Context, store database.Client, err error, recipeDataModel datamodel.RecipeDataModel, resourceID string, etag string, logger logr.Logger, redactionCompleted bool) (ctrl.Result, error) {
 	if recipeErr, ok := errors.AsType[*recipes.RecipeError](err); ok {
 		logger.Error(recipeErr, fmt.Sprintf("failed to execute recipe. Encountered error while processing %s ", recipeErr.ErrorDetails.Target))
 
@@ -308,7 +312,7 @@ func (c *CreateOrUpdateResource[P, T]) handleRecipeError(ctx context.Context, er
 		// original recipe error to the caller rather than masking it with the save error (for
 		// example a spurious ErrConcurrency). The operation is terminal either way, so there is
 		// nothing to be gained by returning the save error instead of the real recipe failure.
-		if saveErr := c.DatabaseClient().Save(ctx, update, database.WithETag(etag)); saveErr != nil {
+		if saveErr := store.Save(ctx, update, database.WithETag(etag)); saveErr != nil {
 			logger.Error(saveErr, "failed to persist recipe error status; returning the original recipe error")
 		}
 
@@ -332,7 +336,7 @@ func (c *CreateOrUpdateResource[P, T]) copyOutputResources(resource P) []string 
 	return previousOutputResources
 }
 
-func (c *CreateOrUpdateResource[P, T]) executeRecipeIfNeeded(ctx context.Context, resource P, recipeDataModel datamodel.RecipeDataModel, prevState []string, simulated bool, recipeProperties map[string]any) (*recipes.RecipeOutput, error) {
+func (c *CreateOrUpdateResource[P, T]) executeRecipeIfNeeded(ctx context.Context, store database.Client, resource P, recipeDataModel datamodel.RecipeDataModel, prevState []string, simulated bool, recipeProperties map[string]any) (*recipes.RecipeOutput, error) {
 	// Caller ensures recipeDataModel supports recipes and has a non-nil recipe
 	recipe := recipeDataModel.GetRecipe()
 
@@ -353,14 +357,14 @@ func (c *CreateOrUpdateResource[P, T]) executeRecipeIfNeeded(ctx context.Context
 
 	// If there are connected resources, we need to fetch their properties and add them to the recipe context.
 	for connName, connectedResourceID := range connectionsAndSourceIDs {
-		connectedResource, err := c.DatabaseClient().Get(ctx, connectedResourceID)
+		connectedResource, err := store.Get(ctx, connectedResourceID)
 		if errors.Is(err, &database.ErrNotFound{ID: connectedResourceID}) {
 			return nil, fmt.Errorf("connected resource %s not found: %w", connectedResourceID, err)
 		} else if err != nil {
 			return nil, fmt.Errorf("failed to get connected resource %s: %w", connectedResourceID, err)
 		}
 
-		connectedResourceMetadata, err := buildConnectedResource(ctx, c.DatabaseClient(), connectedResource.Data)
+		connectedResourceMetadata, err := buildConnectedResource(ctx, store, connectedResource.Data)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get metadata from connected resource %s: %w", connectedResourceID, err)
 		}
@@ -496,7 +500,7 @@ func setRecipeStatus[P rpv1.RadiusResourceModel](data P, recipeStatus rpv1.Recip
 // saveRecipeOutputResources saves the output resources of a recipe that deployed when processing its output failed,
 // so a later deployment or delete still finds them. When cleanupFailed is true, the previous output resources that
 // the recipe failed to delete are kept too. Saving is best effort: the caller returns the processing error either way.
-func (c *CreateOrUpdateResource[P, T]) saveRecipeOutputResources(ctx context.Context, resource P, recipeDataModel datamodel.RecipeDataModel, output *recipes.RecipeOutput, previous []rpv1.OutputResource, cleanupFailed bool, resourceID string, etag string, logger logr.Logger) {
+func (c *CreateOrUpdateResource[P, T]) saveRecipeOutputResources(ctx context.Context, store database.Client, resource P, recipeDataModel datamodel.RecipeDataModel, output *recipes.RecipeOutput, previous []rpv1.OutputResource, cleanupFailed bool, resourceID string, etag string, logger logr.Logger) {
 	// Parse each ID on its own: processing may have failed on an invalid ID, and the valid ones must still be kept.
 	outputResources := []rpv1.OutputResource{}
 	for _, id := range output.Resources {
@@ -523,7 +527,7 @@ func (c *CreateOrUpdateResource[P, T]) saveRecipeOutputResources(ctx context.Con
 	recipe.DeploymentStatus = util.ExecutionError
 	recipeDataModel.SetRecipe(recipe)
 
-	if err := c.DatabaseClient().Save(ctx, &database.Object{ID: resourceID, Data: resource}, database.WithETag(etag)); err != nil {
+	if err := store.Save(ctx, &database.Object{ID: resourceID, Data: resource}, database.WithETag(etag)); err != nil {
 		logger.Error(err, "failed to save the output resources of the recipe")
 	}
 }

@@ -26,10 +26,17 @@ The script is idempotent. It creates or verifies a harmless `bootstrap` version,
 
 ## Run the test
 
-The workflow runs daily at 04:17 UTC from the default branch. For manual testing, dispatch another ref and optionally select a different precreated package under that repository owner:
+The workflow runs daily at 04:17 UTC. In `radius-project/radius`, both the lifecycle and cleanup jobs require protected `main`; dispatching another ref skips both jobs. To run it manually:
 
 ```bash
-$ gh workflow run repo-radius-state-e2e.yaml \
+gh workflow run repo-radius-state-e2e.yaml --repo radius-project/radius --ref main
+```
+
+To test a branch, dispatch the workflow in your fork and select a precreated private or internal package linked to the fork under its owner's namespace:
+
+```bash
+gh workflow run repo-radius-state-e2e.yaml \
+    --repo <fork-owner>/radius \
     --ref <branch> \
     -f state_package=<package-name>
 ```

@@ -35,6 +35,7 @@ import (
 	"github.com/go-logr/logr"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/aws/arnproperties"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	"github.com/radius-project/radius/pkg/components/metrics"
@@ -52,6 +53,7 @@ import (
 	"github.com/radius-project/radius/pkg/rp/util/authclient"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
@@ -71,18 +73,25 @@ var _ driver.Driver = (*bicepDriver)(nil)
 
 // NewBicepDriver creates a new bicep driver instance with the given ARM client options, deployment client, resource client factory, and options.
 func NewBicepDriver(armOptions *arm.ClientOptions, deploymentClient clients.ResourceDeploymentsClient, resourceClientFactory processors.ResourceClientFactory, options BicepOptions) driver.Driver {
+	resolver := options.ClusterAccessResolver
+	if resolver == nil {
+		resolver = clusteraccess.NewResolver()
+	}
 	return &bicepDriver{
 		ArmClientOptions:      armOptions,
 		DeploymentClient:      deploymentClient,
 		resourceClientFactory: resourceClientFactory,
 		options:               options,
-		clusterAccessResolver: clusteraccess.NewResolver(),
+		clusterAccessResolver: resolver,
 	}
 }
 
 type BicepOptions struct {
 	DeleteRetryCount        int
 	DeleteRetryDelaySeconds int
+	// ClusterAccessResolver reaches the recipe's target cluster to delete Kubernetes outputs and
+	// read registry Secrets. Nil uses clusteraccess.NewResolver, which is correct only outside enforce mode.
+	ClusterAccessResolver clusteraccess.ClusterAccessResolver
 }
 
 type bicepDriver struct {
@@ -118,7 +127,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		registryClient = authClient
 	}
 
-	err = util.ReadFromRegistry(ctx, opts.Definition, &recipeData, registryClient)
+	manifestDigest, err := util.ReadFromRegistryWithDigest(ctx, opts.Definition, &recipeData, registryClient)
 	if err != nil {
 		metrics.DefaultRecipeEngineMetrics.RecordRecipeDownloadDuration(ctx, downloadStartTime,
 			metrics.NewRecipeAttributes(metrics.RecipeEngineOperationDownloadRecipe, opts.Recipe.Name, &opts.Definition, recipes.RecipeDownloadFailed))
@@ -240,8 +249,17 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		output.PendingDeploymentID = ""
 	}()
 
+	// In component-authorization enforce mode the deployment is a request the
+	// provider makes under the operation it holds, so UCP can approve it for
+	// the environment's registered recipe.
+	submitCtx, err := recipeRequestContext(ctx, opts, manifestDigest)
+	if err != nil {
+		submissionRejected = true
+		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
+	}
+
 	poller, err := d.DeploymentClient.CreateOrUpdate(
-		ctx,
+		submitCtx,
 		clients.Deployment{
 			Properties: &clients.DeploymentProperties{
 				Mode:           armdeployments.DeploymentModeIncremental,
@@ -854,6 +872,29 @@ func createRecipeParameters(devParams, operatorParams map[string]any, isCxtSet b
 		}
 	}
 	return parameters
+}
+
+// recipeRequestContext returns ctx carrying, when ctx holds a claimed
+// operation, the headers that make the recipe deployment PUT a provider
+// request under that operation (see dataaccess.ProviderRequestContext) and
+// the recipe the provider resolved from the environment, with the digest of
+// the manifest its template was read from. Only the PUT carries them; UCP
+// removes them before forwarding.
+func recipeRequestContext(ctx context.Context, opts driver.ExecuteOptions, manifestDigest string) (context.Context, error) {
+	return dataaccess.ProviderRequestContext(ctx, func(header http.Header) error {
+		declaration, err := execution.RecipeDeclaration{
+			Environment:  opts.Recipe.EnvironmentID,
+			ResourceType: opts.Definition.ResourceType,
+			Name:         opts.Definition.Name,
+			TemplatePath: opts.Definition.TemplatePath,
+			Digest:       manifestDigest,
+		}.MarshalHeader()
+		if err != nil {
+			return fmt.Errorf("failed to declare the recipe deployment's recipe: %w", err)
+		}
+		header.Set(execution.RecipeHeader, declaration)
+		return nil
+	})
 }
 
 func createDeploymentID(resourceID string, deploymentName string) (resources.ID, error) {

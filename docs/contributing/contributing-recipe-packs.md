@@ -19,7 +19,7 @@ flowchart LR
 ## Prerequisites
 
 - Write access to `radius-project/resource-types-contrib`, `radius-project/radius`, and `radius-project/ai-extensions`, and permission to run `workflow_dispatch` workflows in `resource-types-contrib`.
-- If the pack needs new Recipe images: write access to the `radius-project` GHCR packages, plus [`oras`](https://oras.land/docs/installation) to tag them.
+- If the pack needs new Recipe images: a `radius-project` organization admin who can make their GHCR packages public.
 - A test account on the target platform, plus CI credentials for it if `resource-types-contrib` doesn't already validate that platform.
 - To run `make update-recipe-packs` locally: Bash 4 or later (macOS ships Bash 3.2; install a newer one with `brew install bash`) and [`yq`](https://github.com/mikefarah/yq).
 
@@ -37,24 +37,14 @@ Write any new Recipes by following the [`resource-types-contrib` contributing gu
 
 ### 3. Publish new Recipe images
 
-Skip this step if every image and tag the pack references already exists. Only in-repo Recipes referenced by `:latest` need the steps below. Versioned references, such as Azure Verified Modules (for example `redis-enterprise:0.5.1`), don't need a `latest` tag.
+Skip this step if the pack adds no new in-repo Recipes. Versioned references, such as Azure Verified Modules (for example `redis-enterprise:0.5.1`), need nothing here.
 
 1. Add one step per new Recipe to `.github/workflows/publish-bicep-recipes.yaml`, using a platform-specific registry, for example `REGISTRY=ghcr.io/radius-project/azure-aci-recipes`. After it merges, the push to `main` publishes each image with a commit-SHA tag and `edge`.
 2. Make sure each new GHCR package can be pulled anonymously. A `radius-project` organization admin must make private packages public.
-3. Add a `latest` tag to each **new** image. The pack references `:latest`, which normally moves only during the final Radius release ([Publish Bicep Recipes](./contributing-releases/README.md#monitor-and-approve-publication)). Packs are released earlier, during the RC, and **Release Recipe Pack** fails its Recipe source check if a `:latest` image is missing. Point `latest` at the commit-SHA tag from step 1. List the tags first, and tag only when the listing succeeds and `latest` isn't in it, so a registry error never replaces an existing `latest`:
 
-   ```bash
-   IMAGE=ghcr.io/radius-project/<registry>/<recipe>
-   if ! tags="$(oras repo tags "$IMAGE")"; then
-     echo "Could not list tags for $IMAGE; not tagging." >&2
-   elif grep -qx latest <<<"$tags"; then
-     echo "$IMAGE:latest already exists; skipping."
-   else
-     oras tag "$IMAGE:<commit-sha>" latest
-   fi
-   ```
+Don't create `latest` for new images by hand. The pack references in-repo images as `:latest`, which normally moves only during the final Radius release ([Publish Bicep Recipes](./contributing-releases/README.md#monitor-and-approve-publication)), after packs are released. **Release Recipe Pack** creates `latest` for each image that has never had one ([resource-types-contrib#583](https://github.com/radius-project/resource-types-contrib/pull/583)). It points `latest` at the image's commit-SHA tag for the commit being released, only when that tag holds the digest **Publish Bicep Recipes** signed for that commit, and it never moves an existing `latest`. So release the pack from a `main` commit that **Publish Bicep Recipes** has already published. A dry run lists the `latest` tags the release will create.
 
-Don't run **Publish Bicep Recipes** with an existing `release_version` to create these tags. It republishes every Recipe from `main`, which overwrites that version's released images and moves `latest` for every existing Recipe.
+Don't run **Publish Bicep Recipes** with an existing `release_version` to create `latest` for new images. It republishes every Recipe from `main`, which overwrites that version's released images and moves `latest` for every existing Recipe.
 
 ### 4. Add the pack to `resource-types-contrib`
 
@@ -93,7 +83,7 @@ Also document the pack for users in [`radius-project/docs`](https://github.com/r
 
 The pack is ready to ship when:
 
-- `RECIPE_PACK=<pack> .github/scripts/release/verify-recipe-pack-sources.sh` in `resource-types-contrib` reports that every Recipe source resolves.
+- A **Release Recipe Pack** dry run for the pack succeeds: every Recipe source resolves, or is listed as a planned `latest` for a new image.
 - The **Verify resource type copies are in sync** check passes on the `radius` PR that registers the pack.
 - `recipe-pack/<pack>/vX.Y.Z` exists and the merged `defaults.yaml` entry has that `tag`.
 - On a test cluster with the platform's provider configured, the pack deploys and attaches, and a test application deploys:
@@ -106,7 +96,7 @@ The pack is ready to ship when:
 
 ## Troubleshooting
 
-- **Release Recipe Pack fails the Recipe source check.** A referenced image or tag can't be pulled anonymously. Make the GHCR package public, or add the missing `latest` tag as described in [step 3](#3-publish-new-recipe-images).
+- **Release Recipe Pack fails the Recipe source check.** A referenced image or tag can't be pulled anonymously. Make the GHCR package public. For a new image without `latest`, check that **Publish Bicep Recipes** succeeded for the commit you released from, since the release creates `latest` from that commit's signed SHA tag ([step 3](#3-publish-new-recipe-images)).
 - **A pack release didn't update `defaults.yaml`.** The pack isn't listed under `recipePacks`; Radius skips names it doesn't know. Register it ([step 5](#5-register-the-pack-in-radius)); `make update-recipe-packs RECIPE_PACKS_NAME=<pack>` then pins the existing stable release.
 - **`make update-recipe-packs` fails with `declare: -A: invalid option`.** The script needs Bash 4 or later. Run it with a newer Bash, or edit the entry by hand and rely on the CI check.
 - **The sync check fails with "must pin a full commit SHA" or "uses edge ref …, but stable release … exists".** Use a 40-character SHA. Once a pack has a stable release, an edge pin can no longer be used for it; run `make update-recipe-packs RECIPE_PACKS_NAME=<pack>` to pin the latest stable release.

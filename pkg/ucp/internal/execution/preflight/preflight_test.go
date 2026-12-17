@@ -707,6 +707,11 @@ type deVectors struct {
 		Body     string `json:"body"`
 		Response string `json:"response"`
 	} `json:"properties"`
+	Kubernetes []struct {
+		Name     string `json:"name"`
+		Body     string `json:"body"`
+		Response string `json:"response"`
+	} `json:"kubernetes"`
 }
 
 func TestDeploymentEngineVectors(t *testing.T) {
@@ -771,6 +776,20 @@ func TestDeploymentEngineVectors(t *testing.T) {
 		case "property-secure":
 			require.False(t, r.Complete, "a secure-derived id is unknown")
 			require.Equal(t, "secureValue", ref.Unknown.Reason)
+		}
+	}
+	require.Len(t, vectors.Kubernetes, 1)
+	for _, v := range vectors.Kubernetes {
+		input, err := preflight.ParseInput([]byte(v.Body))
+		require.NoError(t, err, v.Name)
+		r, err := preflight.DecodeResult([]byte(v.Response))
+		require.NoError(t, err, v.Name)
+		require.Equal(t, input.Digest, r.InputDigest, v.Name)
+		for _, op := range r.Deployment.Operations {
+			require.NotNil(t, op.ID, v.Name)
+			require.True(t, strings.HasPrefix(*op.ID, "/planes/kubernetes/local/namespaces/env-ns/providers/core/ConfigMap/"), *op.ID)
+			require.Equal(t, "Kubernetes", *op.Extension, v.Name)
+			require.Equal(t, op.Kind == preflight.KindWrite, op.Body != nil, "only the write reports a body")
 		}
 	}
 	for _, v := range vectors.Digests {

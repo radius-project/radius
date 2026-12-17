@@ -1,0 +1,88 @@
+{
+  "source": "api-reference",
+  "inputs": {
+    "RADIUS_REC_DAX_CLUSTER": "radius-rec-dax"
+  },
+  "interactions": [
+    {
+      "service": "DAX",
+      "operation": "DeleteCluster",
+      "request": "{\"ClusterName\":\"radius-rec-dax\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidClusterStateFault\",\"message\":\"Cluster radius-rec-dax is not in a valid state for this operation.\"}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DescribeClusters",
+      "request": "{\"ClusterNames\":[\"radius-rec-dax\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Clusters\":[{\"ActiveNodes\":1,\"ClusterArn\":\"arn:aws:dax:us-west-2:123456789012:cache/radius-rec-dax\",\"ClusterEndpointEncryptionType\":\"NONE\",\"ClusterName\":\"radius-rec-dax\",\"IamRoleArn\":\"arn:aws:iam::123456789012:role/radius-rec-dax\",\"NetworkType\":\"ipv4\",\"NodeType\":\"dax.t3.small\",\"Nodes\":[{\"AvailabilityZone\":\"us-west-2b\",\"NodeId\":\"radius-rec-dax-a\",\"NodeStatus\":\"available\",\"ParameterGroupStatus\":\"in-sync\"}],\"ParameterGroup\":{\"NodeIdsToReboot\":[],\"ParameterApplyStatus\":\"in-sync\",\"ParameterGroupName\":\"default.dax1.0\"},\"PreferredMaintenanceWindow\":\"mon:13:00-mon:14:00\",\"SSEDescription\":{\"Status\":\"DISABLED\"},\"SecurityGroups\":[{\"SecurityGroupIdentifier\":\"sg-025abd55fc53a734b\",\"Status\":\"active\"}],\"Status\":\"modifying\",\"SubnetGroup\":\"radius-rec-dax\",\"TotalNodes\":1}]}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DeleteCluster",
+      "request": "{\"ClusterName\":\"radius-rec-dax\"}",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ServiceUnavailable\",\"message\":\"Service unavailable.\"}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DeleteCluster",
+      "request": "{\"ClusterName\":\"radius-rec-dax\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidClusterStateFault\",\"message\":\"Cluster radius-rec-dax is not in a valid state for this operation.\"}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DescribeClusters",
+      "request": "{\"ClusterNames\":[\"radius-rec-dax\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Clusters\":[{\"ActiveNodes\":1,\"ClusterArn\":\"arn:aws:dax:us-west-2:123456789012:cache/radius-rec-dax\",\"ClusterEndpointEncryptionType\":\"NONE\",\"ClusterName\":\"radius-rec-dax\",\"IamRoleArn\":\"arn:aws:iam::123456789012:role/radius-rec-dax\",\"NetworkType\":\"ipv4\",\"NodeType\":\"dax.t3.small\",\"Nodes\":[{\"AvailabilityZone\":\"us-west-2b\",\"NodeId\":\"radius-rec-dax-a\",\"NodeStatus\":\"available\",\"ParameterGroupStatus\":\"in-sync\"}],\"ParameterGroup\":{\"NodeIdsToReboot\":[],\"ParameterApplyStatus\":\"in-sync\",\"ParameterGroupName\":\"default.dax1.0\"},\"PreferredMaintenanceWindow\":\"mon:13:00-mon:14:00\",\"SSEDescription\":{\"Status\":\"DISABLED\"},\"SecurityGroups\":[{\"SecurityGroupIdentifier\":\"sg-025abd55fc53a734b\",\"Status\":\"active\"}],\"Status\":\"modifying\",\"SubnetGroup\":\"radius-rec-dax\",\"TotalNodes\":1}]}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DescribeClusters",
+      "request": "{\"ClusterNames\":[\"radius-rec-dax\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Clusters\":[{\"ActiveNodes\":1,\"ClusterArn\":\"arn:aws:dax:us-west-2:123456789012:cache/radius-rec-dax\",\"ClusterEndpointEncryptionType\":\"NONE\",\"ClusterName\":\"radius-rec-dax\",\"IamRoleArn\":\"arn:aws:iam::123456789012:role/radius-rec-dax\",\"NetworkType\":\"ipv4\",\"NodeType\":\"dax.t3.small\",\"Nodes\":[{\"AvailabilityZone\":\"us-west-2b\",\"NodeId\":\"radius-rec-dax-a\",\"NodeStatus\":\"available\",\"ParameterGroupStatus\":\"in-sync\"}],\"ParameterGroup\":{\"NodeIdsToReboot\":[],\"ParameterApplyStatus\":\"in-sync\",\"ParameterGroupName\":\"default.dax1.0\"},\"PreferredMaintenanceWindow\":\"mon:13:00-mon:14:00\",\"SSEDescription\":{\"Status\":\"DISABLED\"},\"SecurityGroups\":[{\"SecurityGroupIdentifier\":\"sg-025abd55fc53a734b\",\"Status\":\"active\"}],\"Status\":\"available\",\"SubnetGroup\":\"radius-rec-dax\",\"TotalNodes\":1}]}"
+    },
+    {
+      "service": "DAX",
+      "operation": "UpdateCluster",
+      "request": "{\"ClusterName\":\"radius-rec-dax\",\"Description\":\"new\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidClusterStateFault\",\"message\":\"Cluster radius-rec-dax is not in a valid state for this operation.\"}"
+    },
+    {
+      "service": "DAX",
+      "operation": "DescribeClusters",
+      "request": "{\"ClusterNames\":[\"radius-rec-dax\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Clusters\":[{\"ActiveNodes\":1,\"ClusterArn\":\"arn:aws:dax:us-west-2:123456789012:cache/radius-rec-dax\",\"ClusterEndpointEncryptionType\":\"NONE\",\"ClusterName\":\"radius-rec-dax\",\"IamRoleArn\":\"arn:aws:iam::123456789012:role/radius-rec-dax\",\"NetworkType\":\"ipv4\",\"NodeType\":\"dax.t3.small\",\"Nodes\":[{\"AvailabilityZone\":\"us-west-2b\",\"NodeId\":\"radius-rec-dax-a\",\"NodeStatus\":\"available\",\"ParameterGroupStatus\":\"in-sync\"}],\"ParameterGroup\":{\"NodeIdsToReboot\":[],\"ParameterApplyStatus\":\"in-sync\",\"ParameterGroupName\":\"default.dax1.0\"},\"PreferredMaintenanceWindow\":\"mon:13:00-mon:14:00\",\"SSEDescription\":{\"Status\":\"DISABLED\"},\"SecurityGroups\":[{\"SecurityGroupIdentifier\":\"sg-025abd55fc53a734b\",\"Status\":\"active\"}],\"Status\":\"modifying\",\"SubnetGroup\":\"radius-rec-dax\",\"TotalNodes\":1}]}"
+    }
+  ]
+}

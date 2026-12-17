@@ -22,8 +22,9 @@ limitations under the License.
 //
 // SES doesn't say when a change shows in a read. So a call that changes something reads until a read shows the
 // change, for up to confirmReads reads, and a delete waits until a read no longer finds it. Without that, a deploy
-// right after another could read the earlier value and send the same change again, and a create's progress could
-// report a create AWS already has as lost.
+// right after another could read the earlier value and send the same change again. A create's progress reads once,
+// and the policy and notification topic handlers declare how long a read may miss a new one
+// (native.Options.CreateVisibility), such as after a create whose response was lost.
 package ses
 
 import (
@@ -52,6 +53,11 @@ const (
 
 	// timeout is how long UCP waits for any operation. Each takes effect in about a second.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a create a read of a policy or a notification topic may still miss it
+	// (native.Options.CreateVisibility). AWS doesn't document how soon SES shows a new policy or topic in a read; not
+	// verified against AWS.
+	createVisibility = 30 * time.Second
 )
 
 // V2API is the part of the SES v2 client the handlers use.
@@ -193,8 +199,9 @@ func later(calls ...func() error) []func() error {
 	return out
 }
 
-// createProgress reads how far a create has got: it is done once read finds the resource. It returns ErrNotFound when
-// read doesn't find it, so UCP sends a lost create again. The create already waited until a read showed it.
+// createProgress reads how far a create has got: it is done once read finds the resource. It reads once, and returns
+// ErrNotFound when read doesn't find it. UCP reads again while AWS may not show the create yet
+// (native.Options.CreateVisibility), and otherwise sends a lost create again.
 func createProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
 	if _, err := read(ctx, region, identifier); err != nil {
 		return native.Progress{}, err

@@ -13,15 +13,15 @@ git cat-file -e "${commit}:.github/scripts/aws-pin-receipt.mjs" ||
     fail "missing the signed receipt reader"
 
 git show "${commit}:.github/scripts/stage-release-bicep.mjs" |
-    grep -Fq 'plan = await tagPlan({ github, context });' ||
+    grep -F 'plan = await tagPlan({ github, context });' > /dev/null ||
     fail ".github/scripts/stage-release-bicep.mjs does not use the receipt-resolved plan"
 
 git show "${commit}:.github/scripts/verify-release-publication.sh" |
-    grep -Fq 'RELEASE_VERIFY_PLAN_FILE' ||
+    grep -F 'RELEASE_VERIFY_PLAN_FILE' > /dev/null ||
     fail ".github/scripts/verify-release-publication.sh does not read the receipt-resolved plan"
 
 git show "${commit}:.github/scripts/verify-release-manifest.mjs" |
-    grep -Fq 'process.argv[4]' ||
+    grep -F 'process.argv[4]' > /dev/null ||
     fail ".github/scripts/verify-release-manifest.mjs does not read the receipt-resolved plan"
 
 workflow="$(git show "${commit}:.github/workflows/build-release.yaml" | yq -o=json '.')" ||

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 const (
@@ -82,8 +84,8 @@ func login(name string) string {
 //   - After a service account is created or deleted, the workspace is busy for the next call to it, which fails with
 //     ConflictException, as do calls while busy holds a count for it, such as while the workspace is updating.
 //   - A deleted service account stays in the list for settleReads lists of its workspace, and a created one stays out
-//     of it for listLag lists, 2 by default, so the first lists after a create never show it (see
-//     Test_WorkspaceServiceAccount_ListLag).
+//     of it for listLag lists, 2 by default, within listSettleTime, so the first lists after a create never show it
+//     (see Test_WorkspaceServiceAccount_CreateLooksOnce).
 //   - A name that gives the same login as another service account's, such as one that differs only in case or in spaces
 //     for dashes, is taken, as in Grafana, and a create with a taken name fails with ConflictException.
 type fakeAPI struct {
@@ -95,19 +97,30 @@ type fakeAPI struct {
 	// busy holds how many more calls to each workspace fail with ConflictException.
 	busy map[string]int
 
-	// pending holds how many more lists a created service account stays out of, and ghosts how many more lists show a
+	// pending holds the created service accounts the list doesn't show yet, and ghosts how many more lists show a
 	// deleted one, by identifier. listLag is how many lists a new service account stays out of.
-	pending map[string]int
+	pending map[string]*pendingAccount
 	ghosts  map[string]*ghost
 	listLag int
 
 	nextID int
 
 	// calls counts the calls that reached the fake, by method, and errs maps a method name to an error the call
-	// returns instead of acting. onList, when set, runs at the start of every ListWorkspaceServiceAccounts.
-	calls  map[string]int
-	errs   map[string]error
-	onList func()
+	// returns instead of acting.
+	calls map[string]int
+	errs  map[string]error
+}
+
+// listSettleTime is how long after a create the list may still not show the new service account, however few lists
+// came in between. AWS's list lags behind a create in time, so a service account shows after listLag lists or
+// listSettleTime, whichever comes first, and a lag UCP waits out in time never adds lists to it.
+const listSettleTime = 5 * time.Second
+
+// pendingAccount is a created service account the list doesn't show yet: the next lists lists of its workspace don't,
+// until shownAt.
+type pendingAccount struct {
+	lists   int
+	shownAt time.Time
 }
 
 // ghost is a deleted service account the list still shows.
@@ -122,7 +135,7 @@ func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 	return &fakeAPI{
 		store:   store,
 		busy:    map[string]int{},
-		pending: map[string]int{},
+		pending: map[string]*pendingAccount{},
 		ghosts:  map[string]*ghost{},
 		listLag: 2,
 		nextID:  1,
@@ -228,7 +241,7 @@ func (f *fakeAPI) CreateWorkspaceServiceAccount(ctx context.Context, in *grafana
 			"WorkspaceId": ws, "Id": id, "Name": name, "GrafanaRole": string(in.GrafanaRole), "IsDisabled": "false",
 		})
 		if f.listLag > 0 {
-			f.pending[identifier] = f.listLag
+			f.pending[identifier] = &pendingAccount{lists: f.listLag, shownAt: records.Now().Add(listSettleTime)}
 		}
 		f.busy[ws] = 1
 	})
@@ -241,9 +254,6 @@ func (f *fakeAPI) CreateWorkspaceServiceAccount(ctx context.Context, in *grafana
 func (f *fakeAPI) ListWorkspaceServiceAccounts(ctx context.Context, in *grafana.ListWorkspaceServiceAccountsInput, _ ...func(*grafana.Options)) (*grafana.ListWorkspaceServiceAccountsOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.onList != nil {
-		f.onList()
-	}
 	if err := f.begin("ListWorkspaceServiceAccounts"); err != nil {
 		return nil, err
 	}
@@ -256,7 +266,7 @@ func (f *fakeAPI) ListWorkspaceServiceAccounts(ctx context.Context, in *grafana.
 	ws := aws.ToString(in.WorkspaceId)
 	list := []types.ServiceAccountSummary{}
 	for _, identifier := range f.accounts(ws) {
-		if f.pending[identifier] == 0 {
+		if !f.unlisted(identifier) {
 			list = append(list, summary(f.store.Resource(serviceAccountType, identifier)))
 		}
 	}
@@ -288,14 +298,22 @@ func (f *fakeAPI) ListWorkspaceServiceAccounts(ctx context.Context, in *grafana.
 	return out, nil
 }
 
+// unlisted reports whether the list doesn't show the created service account with the identifier yet.
+func (f *fakeAPI) unlisted(identifier string) bool {
+	p, ok := f.pending[identifier]
+	if ok && !records.Now().Before(p.shownAt) {
+		delete(f.pending, identifier)
+		return false
+	}
+	return ok
+}
+
 // settle counts a list of the workspace toward the changes the list doesn't show yet.
 func (f *fakeAPI) settle(ws string) {
-	for identifier, n := range f.pending {
+	for identifier, p := range f.pending {
 		if strings.HasPrefix(identifier, ws+"|") {
-			if n <= 1 {
+			if p.lists--; p.lists <= 0 {
 				delete(f.pending, identifier)
-			} else {
-				f.pending[identifier] = n - 1
 			}
 		}
 	}

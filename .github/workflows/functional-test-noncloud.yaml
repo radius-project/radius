@@ -425,8 +425,7 @@ jobs:
           # cluster. The Radius control plane stays on the first ("kind") cluster;
           # application resources must land on this "external" cluster. This runs
           # before "Install Radius" so the control plane can be installed with the
-          # target-cluster mount enabled (avoiding a post-install helm upgrade,
-          # which conflicts with the field manager rad install uses).
+          # target-cluster mount enabled, avoiding an extra post-install upgrade.
           kind create cluster --name external
 
           # Two kubeconfigs are derived from the same external cluster:
@@ -502,18 +501,37 @@ jobs:
         # that every component reads the mode from the Helm values. The authz dry-run legs use it
         # so the "Check for authorization would-deny logs" step can find false positives. The authz
         # leg also maps the namespace that Test_Boundary_ControllerNamespaceMapping uses; the
-        # enforce-mode reinstall keeps that stored value.
+        # enforce-mode reinstall keeps that stored value. The kubernetes dry-run leg maps the
+        # DeploymentTemplate and Flux fixture namespaces to their resource groups and registers
+        # the Flux fixture GitRepositories, as an administrator would before moving to enforce.
+        # The URLs must match test/functional-portable/kubernetes/noncloud/flux_test.go exactly.
         if: matrix.name == 'authz-noncloud' || matrix.authzDryRun
         run: |
           args="--set global.rbac.dryRun=true"
+          # Bracketed keys are quoted because the install step runs the command through eval.
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
-            # Quoted because the install step runs the command through eval.
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
+          fi
+          if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" && "${AUTHZ_DRY_RUN}" == "true" ]]; then
+            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
+              namespace="${mapping%%:*}"
+              args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"
+              args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${mapping#*:}'"
+            done
+            index=0
+            for source in flux-basic flux-complex; do
+              prefix="global.rbac.gitopsSources[${index}]"
+              args+=" --set '${prefix}.namespace=flux-system' --set '${prefix}.name=${source}-repo'"
+              args+=" --set '${prefix}.url=http://git-http.git-http-backend.svc.cluster.local:3000/${source}-repo.git'"
+              args+=" --set '${prefix}.revision=1' --set '${prefix}.destinations[0]=${source}'"
+              index=$((index + 1))
+            done
           fi
           echo "AUTHZ_INSTALL_ARGS=${args}" >> "${GITHUB_ENV}"
         env:
           MATRIX_NAME: ${{ matrix.name }}
+          AUTHZ_DRY_RUN: ${{ matrix.authzDryRun }}
 
       - name: Wait for Deployment Engine image to be available
         # When this run was triggered by deployment-engine's publish dispatch, DE_TAG
@@ -796,17 +814,29 @@ jobs:
       - name: Run authz enforce-mode tests
         # The authz leg installs dryRun above. Switch the same installation to enforce and rerun
         # the internal authentication boundary tests, the controller namespace mapping boundary,
-        # the admission policy rules, and the shared Applications.Core regression suite.
+        # the template and recipe identity boundary, the admission policy rules, and the shared
+        # Applications.Core regression suite.
         id: authz-enforce-tests
         if: ${{ !cancelled() && matrix.name == 'authz-noncloud' && steps.functional-tests.outcome == 'success' }}
         run: |
           set -euo pipefail
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
-          # Keep rad's field manager and stored image/registry values from the initial install.
+          # The dryRun UCP latched the execution mode fence, which keeps enforce-mode execution
+          # APIs closed until its token is confirmed. Confirm the latest logged token in the switch
+          # to enforce, as deploy/Chart/README.md documents; the switch replaces the dryRun UCP.
+          token="$(kubectl logs deployment/ucp -n radius-system --tail=-1 \
+            | grep 'Published the non-enforce execution mode latch' \
+            | sed -nE 's/.*"token": ?"([0-9a-f-]{36})".*/\1/p' | tail -n 1)"
+          if [[ -z "${token}" ]]; then
+            echo "::error::UCP did not log a non-enforce execution mode latch token"
+            exit 1
+          fi
+          # Keep the stored image/registry values from the initial install.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
-            --set global.rbac.dryRun=false --set global.rbac.enabled=true
+            --set global.rbac.dryRun=false --set global.rbac.enabled=true \
+            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
           kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ControllerNamespaceMapping)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
+          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
         env:
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}

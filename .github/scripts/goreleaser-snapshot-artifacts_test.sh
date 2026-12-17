@@ -22,7 +22,16 @@ cat >"${TEST_ROOT}/bin/docker" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 printf 'docker %s\n' "$*" >>"${COMMAND_LOG}"
-[[ "${FAIL_PUSH:-false}" != true || "$1" != push ]]
+if [[ "${FAIL_PUSH:-false}" == true && "$1" == push ]]; then exit 1; fi
+if [[ "$1" == push && "$2" == "${UNKNOWN_BLOB_ONCE:-}" && ! -e "${COMMAND_LOG}.unknown-blob" ]]; then
+    : >"${COMMAND_LOG}.unknown-blob"
+    echo "unknown blob" >&2
+    exit 1
+fi
+EOF
+cat >"${TEST_ROOT}/bin/sleep" <<'EOF'
+#!/bin/bash
+printf 'sleep %s\n' "$*" >>"${COMMAND_LOG}"
 EOF
 cat >"${TEST_ROOT}/bin/oras" <<'EOF'
 #!/bin/bash
@@ -57,6 +66,15 @@ DOCKER_TAG_VERSION=edge bash -c 'enable -n mapfile readarray && source "$@"' _ \
     "${SCRIPT_DIR}/goreleaser-snapshot-artifacts.sh" push-edge
 cmp -s "${TEST_ROOT}/push-edge.log" "${COMMAND_LOG}"
 
+# GHCR can briefly report a blob it just accepted as unknown; only that push is retried.
+: >"${COMMAND_LOG}"
+DOCKER_TAG_VERSION=edge UNKNOWN_BLOB_ONCE=registry.example/radius/dynamic-rp:edge-linux-arm64 \
+    bash "${SCRIPT_DIR}/goreleaser-snapshot-artifacts.sh" push-edge
+[[ "$(grep -c '^docker push registry.example/radius/dynamic-rp:edge-linux-arm64$' "${COMMAND_LOG}")" == 2 ]]
+[[ "$(grep -c '^docker push ' "${COMMAND_LOG}")" == 16 ]]
+[[ "$(grep -c '^sleep ' "${COMMAND_LOG}")" == 1 ]]
+[[ "$(grep -c '^docker buildx imagetools create ' "${COMMAND_LOG}")" == 5 ]]
+
 for mutation in '.[1:]' '. + [.[0]]' '.[0].extra.Platforms = ["linux/386"]' '.[0].path = "unexpected/image:tag"'; do
     jq "${mutation}" "${TEST_ROOT}/complete.json" >"${GORELEASER_DIST_DIR}/artifacts.json"
     : >"${COMMAND_LOG}"
@@ -66,6 +84,7 @@ done
 cp "${TEST_ROOT}/complete.json" "${GORELEASER_DIST_DIR}/artifacts.json"
 : >"${COMMAND_LOG}"
 if DOCKER_TAG_VERSION=edge FAIL_PUSH=true bash "${SCRIPT_DIR}/goreleaser-snapshot-artifacts.sh" push-edge; then exit 1; fi
-if grep -q 'imagetools create' "${COMMAND_LOG}"; then exit 1; fi
+[[ "$(grep -c '^docker push ' "${COMMAND_LOG}")" == 1 ]]
+if grep -Eq '^sleep |imagetools create' "${COMMAND_LOG}"; then exit 1; fi
 if DOCKER_TAG_VERSION=latest bash "${SCRIPT_DIR}/goreleaser-snapshot-artifacts.sh" push-edge; then exit 1; fi
 echo "GoReleaser snapshot artifact tests passed"

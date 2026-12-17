@@ -645,13 +645,13 @@ func TestCreateOrUpdateResource_Run_RetainsFailedRecipeCleanupInventory(t *testi
 			if laterSetupFailure {
 				saved.Properties.Recipe.DeploymentStatus = recipeutil.RecipeSetupError
 			}
-			db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: saved}, nil)
+			db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Metadata: database.Metadata{ETag: "incarnation-etag"}, Data: saved}, nil)
 			eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
 				require.Equal(t, saved.OutputResources(), opts.OutputResources)
 				require.Equal(t, saved.Properties.Status.PendingRecipeDeployments, opts.PendingDeployments)
 				return nil
 			})
-			db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+			db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).Return(nil)
 			remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db}, successProcessorReference, eng, cfg)
 			require.NoError(t, err)
 			_, err = remove.Run(t.Context(), &ctrl.Request{ResourceID: TestResourceID})
@@ -1656,12 +1656,15 @@ func TestCreateOrUpdateResource_Run_RedeployClearsResolvedPendingDeployments(t *
 	require.Equal(t, []string{"unreachable-deployment"}, saved.Properties.Status.PendingRecipeDeployments)
 
 	saved.Properties.Status.PendingRecipeDeployments = nil
-	db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: saved}, nil)
+	db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Metadata: database.Metadata{ETag: "redeployed-etag"}, Data: saved}, nil)
 	eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
 		require.Empty(t, opts.PendingDeployments)
 		return nil
 	})
-	db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+	db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).DoAndReturn(func(_ context.Context, _ string, opts ...database.DeleteOptions) error {
+		require.Equal(t, "redeployed-etag", database.NewDeleteConfig(opts...).ETag)
+		return nil
+	})
 	remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db}, successProcessorReference, eng, cfg)
 	require.NoError(t, err)
 	result, err := remove.Run(t.Context(), &ctrl.Request{ResourceID: TestResourceID})
@@ -1708,7 +1711,14 @@ func TestDeleteResource_Run_ReportsSkippedRecipeDeployments(t *testing.T) {
 			eng := engine.NewMockEngine(mctrl)
 			cfg := configloader.NewMockConfigurationLoader(mctrl)
 			db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: pendingTestResource("lost-deployment", "recoverable-deployment"), ETag: "etag"}, nil)
-			db.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			// A save replaces the ETag, so the final delete must use the latest one.
+			latestETag := "etag"
+			db.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, obj *database.Object, opts ...database.SaveOptions) error {
+				require.Equal(t, latestETag, database.NewSaveConfig(opts...).ETag)
+				latestETag = "etag-after-cleanup"
+				obj.ETag = latestETag
+				return nil
+			}).AnyTimes()
 			cfg.EXPECT().LoadConfiguration(gomock.Any(), gomock.Any()).Return(&recipes.Configuration{}, nil)
 			eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, opts engine.DeleteOptions) error {
 				require.Equal(t, tt.force, opts.Force)
@@ -1717,7 +1727,10 @@ func TestDeleteResource_Run_ReportsSkippedRecipeDeployments(t *testing.T) {
 				}
 				return nil
 			})
-			db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+			db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).DoAndReturn(func(_ context.Context, _ string, opts ...database.DeleteOptions) error {
+				require.Equal(t, latestETag, database.NewDeleteConfig(opts...).ETag)
+				return nil
+			})
 			processor := &forceRecordingProcessor{}
 			remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db}, processors.ResourceProcessor[*TestResource, TestResource](processor), eng, cfg)
 			require.NoError(t, err)

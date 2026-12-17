@@ -229,6 +229,29 @@ func Test_Run_RadiusReceiver(t *testing.T) {
 	require.Equal(t, int32(2), requests.Load())
 }
 
+func Test_Run_RadiusReceiverExternalProvider(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer external-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "tokens", "ucp"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tokens", "ucp", "token"), []byte("external-token"), 0o600))
+
+	// No CA bundle exists: the external provider sends the token over HTTP to the request host.
+	code, stdout, stderr := run(t, "request", "--radius-receiver", "ucp", "--radius-dir", dir,
+		"--radius-namespace", "radius-system", "--radius-tls-provider", "external", server.URL)
+	require.Equal(t, ExitOK, code, stderr)
+	require.Equal(t, StatusMarker+"200", stdout)
+}
+
 func Test_Run_UsageErrors(t *testing.T) {
 	t.Parallel()
 
@@ -246,7 +269,9 @@ func Test_Run_UsageErrors(t *testing.T) {
 		{name: "missing CA file", args: []string{"request", "--cacert", "/does/not/exist", "http://x"}, wantErr: "reading CA"},
 		{name: "receiver without directory", args: []string{"request", "--radius-receiver", "ucp", "--radius-namespace", "ns", "https://x"}, wantErr: "--radius-dir"},
 		{name: "receiver with -k", args: []string{"request", "--radius-receiver", "ucp", "--radius-dir", "/d", "--radius-namespace", "ns", "-k", "https://x"}, wantErr: "cannot be combined"},
-		{name: "token directory without receiver", args: []string{"request", "--radius-token-dir", "/t", "https://x"}, wantErr: "--radius-token-dir requires --radius-receiver"},
+		{name: "token directory without receiver", args: []string{"request", "--radius-token-dir", "/t", "https://x"}, wantErr: "--radius-token-dir and --radius-tls-provider require --radius-receiver"},
+		{name: "TLS provider without receiver", args: []string{"request", "--radius-tls-provider", "external", "http://x"}, wantErr: "require --radius-receiver"},
+		{name: "unknown TLS provider", args: []string{"request", "--radius-receiver", "ucp", "--radius-dir", "/d", "--radius-namespace", "ns", "--radius-tls-provider", "bogus", "https://x"}, wantErr: "Radius client transport"},
 		{name: "receiver without CA bundle", args: []string{"request", "--radius-receiver", "ucp", "--radius-dir", "/does/not/exist", "--radius-namespace", "ns", "https://x"}, wantErr: "Radius client transport"},
 	}
 

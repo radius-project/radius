@@ -32,7 +32,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
-const customDomainType = "AWS::RedshiftServerless::CustomDomainAssociation"
+const (
+	customDomainType = "AWS::RedshiftServerless::CustomDomainAssociation"
+
+	// customDomainCreateVisibility is how long after CreateCustomDomainAssociation GetCustomDomainAssociation may still
+	// not show the new association (native.Options.CreateVisibility). AWS doesn't document how soon Redshift Serverless
+	// shows a new custom domain association; not verified against AWS.
+	customDomainCreateVisibility = 30 * time.Second
+)
 
 var (
 	_ native.Handler           = (*CustomDomainAssociation)(nil)
@@ -65,7 +72,7 @@ func (h *CustomDomainAssociation) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *CustomDomainAssociation) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier, CreateVisibility: customDomainCreateVisibility}
 }
 
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns

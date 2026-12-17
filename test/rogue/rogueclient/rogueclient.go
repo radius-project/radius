@@ -108,6 +108,7 @@ type requestOptions struct {
 	namespace   string
 	trustDomain string
 	tokenDir    string
+	tlsProvider string
 }
 
 func request(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -155,6 +156,7 @@ func parseRequest(args []string, stderr io.Writer) (requestOptions, error) {
 	fs.StringVar(&opts.namespace, "radius-namespace", "", "Radius namespace in the receiver's SPIFFE ID")
 	fs.StringVar(&opts.trustDomain, "radius-trust-domain", "", "SPIFFE trust domain of the receiver")
 	fs.StringVar(&opts.tokenDir, "radius-token-dir", "", "directory holding <receiver>/token (default <radius-dir>/tokens)")
+	fs.StringVar(&opts.tlsProvider, "radius-tls-provider", "", "Radius TLS provider: radius (default) or external, which sends the token over HTTP")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
@@ -172,8 +174,8 @@ func parseRequest(args []string, stderr io.Writer) (requestOptions, error) {
 		if opts.cert != "" || opts.caCert != "" || opts.insecure {
 			return opts, errors.New("--radius-receiver cannot be combined with --cert, --cacert, or -k")
 		}
-	} else if opts.tokenDir != "" {
-		return opts, errors.New("--radius-token-dir requires --radius-receiver")
+	} else if opts.tokenDir != "" || opts.tlsProvider != "" {
+		return opts, errors.New("--radius-token-dir and --radius-tls-provider require --radius-receiver")
 	}
 	return opts, nil
 }
@@ -206,7 +208,8 @@ func buildRequest(ctx context.Context, opts requestOptions) (*http.Request, *htt
 			TokenDirectory:       tokenDir,
 			TrustDomain:          opts.trustDomain,
 			Namespace:            opts.namespace,
-		}, opts.receiver)
+			TLSProvider:          authz.TLSProvider(opts.tlsProvider),
+		}, opts.receiver, req.URL.Host) // The external transport only dials configured authorities.
 		if err != nil {
 			return nil, nil, fmt.Errorf("creating Radius client transport: %w", err)
 		}

@@ -399,15 +399,19 @@ func Test_ReadFromRegistry_References(t *testing.T) {
 	setFastRegistryBackoff(t, 0)
 	server, first := newMovedTagRegistry(t)
 
+	secondLayer := digest.FromBytes([]byte(`{"recipe":"second"}`))
+	second := digest.FromBytes([]byte(`{"layers":[{"digest":"` + secondLayer.String() + `"}]}`))
+
 	tests := []struct {
 		name       string
 		path       string
 		wantRecipe string
+		wantDigest digest.Digest
 		wantErr    string
 	}{
-		{name: "tag", path: "/test:v1", wantRecipe: "second"},
-		{name: "digest", path: "/test@" + first.String(), wantRecipe: "first"},
-		{name: "digest wins over moved tag", path: "/test:v1@" + first.String(), wantRecipe: "first"},
+		{name: "tag", path: "/test:v1", wantRecipe: "second", wantDigest: second},
+		{name: "digest", path: "/test@" + first.String(), wantRecipe: "first", wantDigest: first},
+		{name: "digest wins over moved tag", path: "/test:v1@" + first.String(), wantRecipe: "first", wantDigest: first},
 		{name: "missing digest", path: "/test@" + digest.FromString("missing").String(), wantErr: "not found"},
 		{name: "missing digest does not fall back to tag", path: "/test:v1@" + digest.FromString("missing").String(), wantErr: "not found"},
 	}
@@ -415,14 +419,17 @@ func Test_ReadFromRegistry_References(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			data := map[string]any{}
-			err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: server.URL + tc.path, PlainHTTP: true}, &data, server.Client())
+			manifest, err := ReadFromRegistryWithDigest(t.Context(), recipes.EnvironmentDefinition{TemplatePath: server.URL + tc.path, PlainHTTP: true}, &data, server.Client())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Empty(t, data)
+				require.Empty(t, manifest)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantRecipe, data["recipe"])
+			// The manifest digest, not the layer's, names what was read.
+			require.Equal(t, tc.wantDigest.String(), manifest)
 		})
 	}
 }

@@ -217,7 +217,7 @@ setup() {
             exit 1
         }
     fi
-    openssl req -help 2>&1 | grep -q -- "-addext" || {
+    openssl req -help 2>&1 | grep -- "-addext" >/dev/null || {
         echo "The installed OpenSSL must support 'openssl req -addext'." >&2
         exit 1
     }

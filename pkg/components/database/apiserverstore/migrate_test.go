@@ -331,6 +331,19 @@ func Test_APIServerClient_MigrateLegacyNames(t *testing.T) {
 			},
 		},
 		{
+			name: "identical data with distinct write versions",
+			objects: func(t *testing.T) []*ucpv1alpha1.Resource {
+				currentBucket := fallbackTestResource(t, migrateNamespace, current, "same", []resources.ID{migrateTarget})
+				legacyBucket := fallbackTestResource(t, migrateNamespace, legacy, "same", []resources.ID{migrateTarget})
+				legacyBucket.Entries[0].ETag = etag.NewVersion(legacyBucket.Entries[0].Data.Raw)
+				return []*ucpv1alpha1.Resource{currentBucket, legacyBucket}
+			},
+			expected: hashmigration.Result{Conflicts: 1},
+			verify: func(t *testing.T, buckets map[string]*ucpv1alpha1.Resource) {
+				require.ElementsMatch(t, []string{current, legacy}, bucketNames(buckets), "a write version is never dropped for identical data")
+			},
+		},
+		{
 			name: "conflicting duplicate",
 			objects: func(t *testing.T) []*ucpv1alpha1.Resource {
 				return []*ucpv1alpha1.Resource{
@@ -889,7 +902,7 @@ func Test_APIServerClient_Delete_DuringWrites(t *testing.T) {
 			var client *APIServerClient
 			saved := false
 			save := func(ctx context.Context) {
-				// The same value has the same ETag as the one the delete removed.
+				// The same value is saved again; it gets a fresh version, not the ETag the delete removed.
 				saved = true
 				require.NoError(t, client.Save(ctx, &database.Object{ID: migrateTarget.String(), Data: map[string]any{"format": "legacy"}}, database.WithCreateOnly()))
 			}
@@ -926,7 +939,8 @@ func Test_APIServerClient_Delete_DuringWrites(t *testing.T) {
 			require.True(t, saved)
 			obj, err := client.Get(t.Context(), migrateTarget.String())
 			require.NoError(t, err, "a value saved after the delete removed the entry must be kept")
-			require.Equal(t, valueETag, obj.ETag)
+			require.Equal(t, map[string]any{"format": "legacy"}, obj.Data)
+			require.NotEqual(t, valueETag, obj.ETag, "a recreated value must not reuse the deleted incarnation's ETag")
 			require.Equal(t, map[string]migrationRecord{recordKey(migrateTarget): tombstone}, recordsOf(t, listBuckets(t, raw)[current]), "a migrator that read the legacy copy before the delete must still find the tombstone")
 		})
 	}
@@ -1138,7 +1152,8 @@ func Test_APIServerClient_Save_ReconcilesLegacyWrite(t *testing.T) {
 		{name: "copy saved by another writer", copied: "other", conditional: true, wantErr: &database.ErrConcurrency{}, stored: "other", objects: []string{current}},
 		{name: "copy saved by another writer, unconditional save", copied: "other", stored: "other", objects: []string{current}},
 		{name: "copy saved by another writer after the migration made it", copied: "other", cleared: true, conditional: true, wantErr: &database.ErrConcurrency{}, stored: "other", objects: []string{current}},
-		{name: "copy saved by another writer with the written value", copied: "updated", conditional: true, stored: "updated", objects: []string{current, legacy}, migrated: hashmigration.Result{Deduplicated: 1}},
+		// The other writer's save has its own version, so this write is ordered before it like any other value.
+		{name: "copy saved by another writer with the written value", copied: "updated", conditional: true, wantErr: &database.ErrConcurrency{}, stored: "updated", objects: []string{current}},
 		{name: "legacy write replaced by a later write", copied: "other", later: true, conditional: true, stored: "other", objects: []string{current, legacy}, migrated: hashmigration.Result{Conflicts: 1}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1390,13 +1405,15 @@ func Test_APIServerClient_Save_ConcurrentReconciles(t *testing.T) {
 				earlierSaved <- earlier.Save(background, valueOf("earlier"), database.WithETag(etag.New([]byte(`{"format":"legacy"}`))))
 			}()
 			<-earlierPoints.wrote.reached
+			// Every write gets a fresh storage version, so the later save conditions on the version the earlier save wrote.
+			earlierETag := listBuckets(t, raw)[legacy].Entries[0].ETag
 
 			// The later save reads both objects before the migrator writes its copy, and writes the value it copies.
 			laterClient, laterPoints := pausingSaver(raw)
 			skip(laterPoints.reread)
 			later, laterSaved := valueOf("legacy"), make(chan error, 1)
 			go func() {
-				laterSaved <- laterClient.Save(background, later, database.WithETag(etag.New([]byte(`{"format":"earlier"}`))))
+				laterSaved <- laterClient.Save(background, later, database.WithETag(earlierETag))
 			}()
 			<-laterPoints.write.reached
 
@@ -1417,7 +1434,7 @@ func Test_APIServerClient_Save_ConcurrentReconciles(t *testing.T) {
 				obj, err := NewAPIServerClient(raw, migrateNamespace).Get(t.Context(), migrateTarget.String())
 				require.NoError(t, err)
 				require.Equal(t, later.Data, obj.Data, "the later value must be kept")
-				require.Equal(t, later.ETag, obj.ETag)
+				require.Equal(t, later.ETag, obj.ETag, "the version the later save returned must be the stored one")
 			}
 			if tt.migratorFirst {
 				finishMigrator()
