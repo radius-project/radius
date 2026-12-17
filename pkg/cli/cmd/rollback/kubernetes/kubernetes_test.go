@@ -431,22 +431,21 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
 				helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "test-context").Return(tc.revisions, tc.err)
 
-				// rad sets no Cobra output writer, so Cobra messages such as flag deprecation notices go to stderr,
-				// not to the stdout that carries the JSON result.
-				var stdout, stderr, cobraOutput bytes.Buffer
+				var stdout, stderr bytes.Buffer
 				cmd, _ := NewCommand(&framework.Impl{
 					HelmInterface: helmMock,
 					Output:        &output.OutputWriter{Writer: &stdout, LogWriter: &stderr},
 				})
-				cmd.SetOut(&cobraOutput)
-				cmd.SetErr(&cobraOutput)
+				cmd.SetOut(&stderr)
+				cmd.SetErr(&stderr)
 				cmd.SilenceUsage = true
 				cmd.SilenceErrors = true
 				cmd.SetArgs([]string{"--list-revisions", "--output", "json", contextFlag, "test-context"})
 				err := cmd.ExecuteContext(t.Context())
 				require.NotContains(t, stdout.String(), "deprecated")
 				if contextFlag == "--kubecontext" {
-					require.Contains(t, cobraOutput.String(), "Flag --kubecontext has been deprecated, use --context instead")
+					require.Contains(t, stderr.String(), "Flag --kubecontext has been deprecated, use --context instead")
+					require.NotContains(t, stdout.String(), "Flag --kubecontext")
 				}
 				if tc.err != nil {
 					require.ErrorIs(t, err, tc.err)

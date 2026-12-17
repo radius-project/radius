@@ -32,28 +32,36 @@ func TestAddKubeContextFlagVar(t *testing.T) {
 		args           []string
 		wantContext    string
 		wantDeprecated bool
+		wantError      string
 	}{
 		{name: "context", args: []string{"--context", "my-context"}, wantContext: "my-context"},
 		{name: "shorthand", args: []string{"-c", "my-context"}, wantContext: "my-context"},
 		{name: "deprecated kubecontext", args: []string{"--kubecontext", "my-context"}, wantContext: "my-context", wantDeprecated: true},
 		{name: "omitted", args: []string{}, wantContext: ""},
+		{name: "missing value", args: []string{"--context"}, wantError: "flag needs an argument: --context"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var kubeContext string
-			var output bytes.Buffer
+			var stdout, stderr bytes.Buffer
 			cmd := &cobra.Command{Use: "test", RunE: func(*cobra.Command, []string) error { return nil }}
-			cmd.SetOut(&output)
-			cmd.SetErr(&output)
+			cmd.SetOut(&stderr)
+			cmd.SetErr(&stderr)
 			AddKubeContextFlagVar(cmd, &kubeContext)
 			cmd.SetArgs(tc.args)
 
-			require.NoError(t, cmd.Execute())
+			err := cmd.Execute()
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tc.wantContext, kubeContext)
 			if tc.wantDeprecated {
-				require.Contains(t, output.String(), deprecation)
+				require.Contains(t, stderr.String(), deprecation)
+				require.NotContains(t, stdout.String(), deprecation)
 			} else {
-				require.NotContains(t, output.String(), "deprecated")
+				require.NotContains(t, stdout.String()+stderr.String(), "deprecated")
 			}
 		})
 	}
