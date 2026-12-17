@@ -180,14 +180,20 @@ func logEvents(events []corev1.Event, logf func(string, ...any)) {
 		events = events[len(events)-diagnosticsMaxEvents:]
 	}
 	for _, event := range events {
+		count := max(event.Count, 1)
+		if event.Series != nil && event.Series.Count > 0 {
+			count = event.Series.Count
+		}
 		logf("Event %s %s %s/%s count=%d first=%s last=%s: %s",
-			event.Type, event.Reason, event.InvolvedObject.Kind, event.InvolvedObject.Name, event.Count,
+			event.Type, event.Reason, event.InvolvedObject.Kind, event.InvolvedObject.Name, count,
 			formatTime(&event.FirstTimestamp), eventTime(event).UTC().Format(time.RFC3339Nano), event.Message)
 	}
 }
 
 func eventTime(event corev1.Event) time.Time {
 	switch {
+	case event.Series != nil && !event.Series.LastObservedTime.IsZero():
+		return event.Series.LastObservedTime.Time
 	case !event.LastTimestamp.IsZero():
 		return event.LastTimestamp.Time
 	case !event.EventTime.IsZero():

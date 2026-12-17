@@ -439,7 +439,7 @@ For PRs targeting `main` or `features/*` and the `main` merge queue, changes mat
 
 Default jobs test existing behavior with authorization off; `corerp-noncloud` also verifies each component's startup mode. Ordinary groups cover Off and DryRun. The dedicated authorization job additionally reruns the shared Applications.Core regression suite and selected internal authentication boundaries in Enforce, not the deployment-engine-based resource-provider tests or user-facing RBAC. Relevant controller, model, conversion, shared helper, and regression-suite changes are included in the `authz` path filter. Preserve explicit both-disabled coverage when user-facing RBAC lands.
 
-The Dapr Redis-helper unit tests still run on every PR through `make test-dapr-helpers`. `make test` checks the legacy suites' inventory so new tests require a coverage decision.
+The Dapr Redis readiness and startup diagnostics unit tests run on every PR through `make test-dapr-helpers`. `make test` checks the legacy suites' inventory so new tests require a coverage decision.
 
 Scheduled runs (01:00, 13:00, and 19:00 UTC), release PRs, deployment-engine dispatches, and manual runs retain full coverage. Manual runs lack a comparison base, so even `test-profile: pr` runs all jobs. Regressions outside the `authz` paths may escape reduced PR coverage until a scheduled run. Local Make targets still run their complete groups.
 

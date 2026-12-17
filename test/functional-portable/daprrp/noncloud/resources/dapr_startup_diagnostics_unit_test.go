@@ -96,7 +96,7 @@ func TestCollectDaprStartupDiagnostics(t *testing.T) {
 		&corev1.Event{
 			ObjectMeta:     metav1.ObjectMeta{Name: "earlier", Namespace: "test"},
 			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "consumer"},
-			Type:           corev1.EventTypeNormal, Reason: "Started", Count: 1,
+			Type:           corev1.EventTypeNormal, Reason: "Started",
 			LastTimestamp: metav1.NewTime(base),
 		},
 	)
@@ -120,11 +120,42 @@ func TestCollectDaprStartupDiagnostics(t *testing.T) {
 		require.NotContains(t, output, secret)
 	}
 
-	started := strings.Index(output, "Event Normal Started")
+	started := strings.Index(output, "Event Normal Started Pod/consumer count=1")
 	backOff := strings.Index(output, "Event Warning BackOff Pod/consumer count=2")
 	require.NotEqual(t, -1, started)
 	require.NotEqual(t, -1, backOff)
 	require.Less(t, started, backOff, "events must be in time order")
+}
+
+func TestCollectDaprStartupDiagnosticsEventSeries(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 16, 16, 54, 0, 0, time.UTC)
+	events := make([]corev1.Event, diagnosticsMaxEvents+1)
+	for i := range events {
+		events[i] = corev1.Event{
+			Type:      corev1.EventTypeNormal,
+			Reason:    "Scheduled",
+			EventTime: metav1.NewMicroTime(base),
+		}
+	}
+	events[0] = corev1.Event{
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "consumer"},
+		Type:           corev1.EventTypeWarning, Reason: "BackOff", Count: 2,
+		LastTimestamp: metav1.NewTime(base.Add(-time.Minute)),
+		Series: &corev1.EventSeries{
+			Count:            4,
+			LastObservedTime: metav1.NewMicroTime(base.Add(time.Minute)),
+		},
+	}
+
+	var lines []string
+	logEvents(events, func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+
+	require.Len(t, lines, diagnosticsMaxEvents+1)
+	require.Contains(t, lines[len(lines)-1], "Event Warning BackOff Pod/consumer count=4")
+	require.Contains(t, lines[len(lines)-1], "last=2026-12-16T16:55:00Z")
 }
 
 func TestCollectDaprStartupDiagnosticsListErrors(t *testing.T) {

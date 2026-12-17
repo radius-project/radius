@@ -46,6 +46,9 @@ func TestLegacyFunctionalSuiteInventory(t *testing.T) {
 			"Test_DaprStateStore_Manual",
 			"Test_DaprStateStore_Manual_Secret",
 			"Test_DaprStateStore_Recipe",
+			"TestCollectDaprStartupDiagnostics",
+			"TestCollectDaprStartupDiagnosticsEventSeries",
+			"TestCollectDaprStartupDiagnosticsListErrors",
 			"TestWaitForRedis",
 			"TestWaitForRedisPingDeadline",
 			"TestWaitForRedisRetriesUntilPong",
@@ -100,7 +103,7 @@ func TestLegacyFunctionalSuiteInventory(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.ElementsMatch(t, expectedIDs, actual,
-				"Review changed tests for PR coverage before updating this legacy suite inventory; TestWaitForRedis* runs per PR via make test-dapr-helpers")
+				"Review changed tests for PR coverage before updating this legacy suite inventory; Dapr helper unit tests run per PR via make test-dapr-helpers")
 		})
 	}
 }
