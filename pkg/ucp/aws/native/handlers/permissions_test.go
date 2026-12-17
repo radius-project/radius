@@ -193,7 +193,7 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 		"create": {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
-			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags",
 			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
 			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
@@ -224,6 +224,10 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
 	implied["read"] = append(implied["read"], "glue:GetTable")
 	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks that the caller of CreateScheduledAction may run the action's target, as a run against real AWS
+	// showed, and UpdateScheduledAction can change the target.
+	implied["create"] = append(implied["create"], "redshift-serverless:CreateSnapshot")
+	implied["update"] = append(implied["update"], "redshift-serverless:CreateSnapshot")
 	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
 	// endpoint it manages in the caller's VPC.
 	opensearchEC2 := []string{

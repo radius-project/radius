@@ -91,6 +91,7 @@ func TestNamespacedIssuerSharedSignerMount(t *testing.T) {
 			global := f.values["global"].(map[string]any)
 			global["rbac"].(map[string]any)["tls"] = map[string]any{"provider": provider}
 			global["targetCluster"] = map[string]any{"enabled": true, "secretName": "operator-key"}
+			enableTokenEngine(f)
 			_, err := f.renderChart(t)
 			require.ErrorContains(t, err, "operator-key")
 		})
@@ -323,4 +324,9 @@ func installedUCPConfig() *unstructured.Unstructured {
 			"annotations": map[string]any{helmReleaseNameAnnotation: radiusReleaseName,
 				helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": "radius"}},
 	}}
+}
+
+// enableTokenEngine selects a token-capable engine, which Enforce requires before the chart mounts a target cluster.
+func enableTokenEngine(f *certificateChartFixture) {
+	f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
 }

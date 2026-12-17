@@ -19,9 +19,11 @@ package kubeutil
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -311,10 +313,19 @@ func Test_CreateNamespace_PodSecurityLabels(t *testing.T) {
 
 			ns := &corev1.Namespace{}
 			require.NoError(t, client.Get(t.Context(), runtime_client.ObjectKey{Name: tt.namespace}, ns))
-			if len(tt.wantLabels) == 0 {
+			wantLabels := maps.Clone(tt.wantLabels)
+			if tt.wantCreated {
+				// Only a namespace that Radius created carries the marker, so rad uninstall kubernetes --purge never
+				// deletes a namespace that existed before Radius used it.
+				if wantLabels == nil {
+					wantLabels = map[string]string{}
+				}
+				wantLabels[kubernetes.LabelCreatedBy] = kubernetes.LabelCreatedByRadius
+			}
+			if len(wantLabels) == 0 {
 				require.Empty(t, ns.Labels)
 			} else {
-				require.Equal(t, tt.wantLabels, ns.Labels)
+				require.Equal(t, wantLabels, ns.Labels)
 			}
 		})
 	}

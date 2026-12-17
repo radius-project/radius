@@ -44,6 +44,7 @@ import (
 	msg_dm "github.com/radius-project/radius/pkg/messagingrp/datamodel"
 	msg_ctrl "github.com/radius-project/radius/pkg/messagingrp/frontend/controller"
 	"github.com/radius-project/radius/pkg/portableresources"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
@@ -62,8 +63,10 @@ type DeploymentProcessor interface {
 }
 
 // NewDeploymentProcessor creates a new instance of the DeploymentProcessor struct with the given parameters.
-func NewDeploymentProcessor(appmodel model.ApplicationModel, databaseClient database.Client, k8sClient controller_runtime.Client, k8sClientSet kubernetes.Interface, controlPlaneClient controller_runtime.Client, authorization authz.Options) DeploymentProcessor {
-	return &deploymentProcessor{appmodel: appmodel, databaseClient: databaseClient, k8sClient: k8sClient, k8sClientSet: k8sClientSet, controlPlaneClient: controlPlaneClient, authorization: authorization}
+// Resource reads go through dataAccess: the direct store when authorization is off, and UCP data access
+// bound to the operation held in the request context otherwise.
+func NewDeploymentProcessor(appmodel model.ApplicationModel, dataAccess *dataaccess.Resolver, k8sClient controller_runtime.Client, k8sClientSet kubernetes.Interface, controlPlaneClient controller_runtime.Client, authorization authz.Options) DeploymentProcessor {
+	return &deploymentProcessor{appmodel: appmodel, dataAccess: dataAccess, k8sClient: k8sClient, k8sClientSet: k8sClientSet, controlPlaneClient: controlPlaneClient, authorization: authorization}
 }
 
 // NewFailedDeploymentProcessor returns a DeploymentProcessor whose operations all
@@ -100,7 +103,9 @@ func (f *failedDeploymentProcessor) FetchSecrets(context.Context, ResourceData) 
 var _ DeploymentProcessor = (*deploymentProcessor)(nil)
 
 type deploymentProcessor struct {
-	appmodel       model.ApplicationModel
+	appmodel model.ApplicationModel
+	// dataAccess resolves the store for record-bound reads. When nil, databaseClient is used directly.
+	dataAccess     *dataaccess.Resolver
 	databaseClient database.Client
 	// k8sClient is the Kubernetes controller runtime client.
 	k8sClient controller_runtime.Client
@@ -266,14 +271,18 @@ func (dp *deploymentProcessor) getApplicationAndEnvironmentForResourceID(ctx con
 	if res.AppID == nil {
 		return nil, nil, fmt.Errorf("application ID is not set for the resource %q", id.String())
 	}
-	err = rp_util.FetchScopeResource(ctx, dp.databaseClient, res.AppID.String(), app)
+	store, err := dp.store(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	err = rp_util.FetchScopeResource(ctx, store, res.AppID.String(), app)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// 3. fetch the environment resource from the db to get the Namespace
 	env := &corerp_dm.Environment{}
-	err = rp_util.FetchScopeResource(ctx, dp.databaseClient, app.Properties.Environment, env)
+	err = rp_util.FetchScopeResource(ctx, store, app.Properties.Environment, env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -524,12 +533,24 @@ func (dp *deploymentProcessor) getAppOptions(appProp *corerp_dm.ApplicationPrope
 	return appOpts, nil
 }
 
+// store returns the database client for the operation held in ctx.
+func (dp *deploymentProcessor) store(ctx context.Context) (database.Client, error) {
+	if dp.dataAccess == nil {
+		return dp.databaseClient, nil
+	}
+	return dp.dataAccess.Store(ctx)
+}
+
 // getResourceDataByID fetches resource for the provided id from the data store
 func (dp *deploymentProcessor) getResourceDataByID(ctx context.Context, resourceID resources.ID) (ResourceData, error) {
 	errMsg := "failed to fetch the resource %q. Err: %w"
-	resource, err := dp.databaseClient.Get(ctx, resourceID.String())
+	store, err := dp.store(ctx)
 	if err != nil {
-		if errors.Is(&database.ErrNotFound{ID: resourceID.String()}, err) {
+		return ResourceData{}, err
+	}
+	resource, err := store.Get(ctx, resourceID.String())
+	if err != nil {
+		if errors.Is(err, &database.ErrNotFound{}) {
 			return ResourceData{}, v1.NewClientErrInvalidRequest(fmt.Sprintf("resource %q does not exist", resourceID.String()))
 		}
 		return ResourceData{}, fmt.Errorf(errMsg, resourceID.String(), err)

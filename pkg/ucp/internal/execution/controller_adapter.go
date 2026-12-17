@@ -323,18 +323,42 @@ func (a *ControllerAuthority) checkApprovalSource(approval model.Approval) error
 
 // checkApprovalTargets admits the expanded application, environment and
 // targets under the source namespace's mapping.
+//
+// A source may deploy any number of applications and environments. Every
+// application's resource group and every environment must be mapped. A
+// deployment of no application is checked against its targets' groups, which
+// the mapping must admit as references anyway.
 func checkApprovalTargets(policy *authz.NamespacePolicy, approval model.Approval) error {
 	const action = "controller/reconcile"
-	app, err := resources.Parse(approval.Application)
-	if err != nil {
-		return deny(v1.CodeGrantScopeExceeded, action, approval.Application, err)
+	applications := approval.ApplicationIDs()
+	scoped := applications
+	if len(scoped) == 0 {
+		scoped = approval.Targets
 	}
-	decision := policy.Check(approval.Provenance.Namespace.Name, action, authz.NamespaceTargets{
-		ResourceGroup: app.RootScope(), Environment: approval.Environment,
-		References: append([]string{approval.Application}, approval.Targets...),
-	})
-	if !decision.Allowed {
-		return deny(v1.CodeAuthorizationFailed, action, decision.Target, nil)
+	groups := make([]string, 0, len(scoped))
+	for _, id := range scoped {
+		parsed, err := resources.Parse(id)
+		if err != nil {
+			return deny(v1.CodeGrantScopeExceeded, action, id, err)
+		}
+		if group := strings.ToLower(parsed.RootScope()); !slices.Contains(groups, group) {
+			groups = append(groups, group)
+		}
+	}
+	environments := approval.EnvironmentIDs()
+	if len(environments) == 0 {
+		environments = []string{""}
+	}
+	references := append(slices.Clone(applications), approval.Targets...)
+	for _, group := range groups {
+		for _, environment := range environments {
+			decision := policy.Check(approval.Provenance.Namespace.Name, action, authz.NamespaceTargets{
+				ResourceGroup: group, Environment: environment, References: references,
+			})
+			if !decision.Allowed {
+				return deny(v1.CodeAuthorizationFailed, action, decision.Target, nil)
+			}
+		}
 	}
 	return nil
 }

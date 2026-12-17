@@ -1,0 +1,181 @@
+// Copyright 2026 The Radius Authors.
+// Licensed under the Apache License, Version 2.0.
+
+package dataaccess
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
+)
+
+// FrontendIngress admits writes UCP routes to a provider in enforce mode. It verifies the
+// execution envelope UCP attached against the request the provider received, claims the operation
+// through UCP and runs the controller under the sole held operation. Reads pass through. A
+// request without a verifiable envelope never reaches a controller, so writes fail closed until
+// UCP attaches envelopes.
+type FrontendIngress struct {
+	client *Client
+	ucp    string
+	self   string
+	now    func() time.Time
+}
+
+// NewFrontendIngress returns the ingress for component, the provider's short name such as
+// "applications-rp". The namespace comes from the client's trusted configuration.
+func NewFrontendIngress(client *Client, component string) (*FrontendIngress, error) {
+	if client == nil || client.namespace == "" {
+		return nil, errors.New("frontend ingress requires a data-access client with a namespace")
+	}
+	self, ucp := component+"."+client.namespace+".svc", "ucp."+client.namespace+".svc"
+	if !execution.ValidComponentName(self) || self == ucp {
+		return nil, errors.New("frontend ingress requires a canonical provider component")
+	}
+	return &FrontendIngress{client: client, ucp: ucp, self: self, now: time.Now}, nil
+}
+
+type capturedInputKey struct{}
+
+type capturedInput struct {
+	input execution.Input
+	err   error
+}
+
+// Capture reads a write's input exactly as received, before the path is lowercased, because UCP
+// hashed the request it sent with its original path.
+func (i *FrontendIngress) Capture(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isWrite(r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		input, err := execution.InputFromRequest(r, "", execution.MaxRoutedBodyBytes)
+		ctx := context.WithValue(r.Context(), capturedInputKey{}, capturedInput{input: input, err: err})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// Admit verifies, claims and dispatches a routed write. It must run after the ARM request context
+// is installed.
+func (i *FrontendIngress) Admit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isWrite(r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := r.Context()
+		captured, ok := ctx.Value(capturedInputKey{}).(capturedInput)
+		arm := v1.ARMRequestContextFromContext(ctx)
+		if !ok || arm == nil {
+			i.fail(w, r, errors.New("frontend ingress is not fully installed"))
+			return
+		}
+		if captured.err != nil {
+			writeIngressError(w, r, http.StatusBadRequest, v1.ErrorDetails{Code: v1.CodeInvalidRequestContent, Message: "The request cannot be verified as routed input."})
+			return
+		}
+		work, err := routedWork(r, arm, captured.input)
+		if err != nil {
+			writeIngressError(w, r, http.StatusBadRequest, v1.ErrorDetails{Code: v1.CodeInvalidRequestContent, Message: err.Error()})
+			return
+		}
+		verifier, err := execution.NewUCPRequestVerifier(NewAuthorityReader(i.client), execution.ContextIdentity{}, i.now, i.ucp, i.self)
+		if err != nil {
+			i.fail(w, r, err)
+			return
+		}
+		if _, err := verifier.VerifyRequestFromUCP(ctx, r.Header, work); err != nil {
+			i.fail(w, r, err)
+			return
+		}
+		envelope, err := execution.EnvelopeFromHeader(r.Header)
+		if err != nil {
+			i.fail(w, r, err)
+			return
+		}
+		claimed, claim, err := i.client.ClaimFrontend(ctx, ClaimRequest{Envelope: envelope, Work: work})
+		if err != nil {
+			i.fail(w, r, err)
+			return
+		}
+		if claim.Outcome == "completed" {
+			result := claim.Result
+			if len(result) == 0 {
+				result = json.RawMessage(`{}`)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(result)
+			return
+		}
+		execution.RemoveEnvelopeHeader(r.Header)
+		next.ServeHTTP(w, r.WithContext(claimed))
+	})
+}
+
+// routedWork names the work the provider received. ClaimFrontend requires the ARM context's
+// resource ID; the action follows UCP's request mapping, compared case-insensitively.
+func routedWork(r *http.Request, arm *v1.ARMRequestContext, input execution.Input) (execution.RoutedWork, error) {
+	typ := arm.ResourceID.Type()
+	if typ == "" || arm.ResourceID.Name() == "" {
+		return execution.RoutedWork{}, errors.New("routed writes must target a resource")
+	}
+	var action string
+	switch r.Method {
+	case http.MethodPut, http.MethodPatch:
+		action = typ + "/write"
+	case http.MethodDelete:
+		action = typ + "/delete"
+	case http.MethodPost:
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		action = typ + "/" + path[strings.LastIndex(path, "/")+1:] + "/action"
+	}
+	return execution.RoutedWork{ResourceID: arm.ResourceID.String(), Action: action, Input: input}, nil
+}
+
+func (i *FrontendIngress) fail(w http.ResponseWriter, r *http.Request, err error) {
+	ucplog.FromContextOrDiscard(r.Context()).Info("Frontend ingress denied a routed request", "error", err.Error())
+	var denied *authz.DeniedError
+	if errors.As(err, &denied) {
+		if response, convErr := denied.ErrorResponse(); convErr == nil && response.Error != nil {
+			writeIngressError(w, r, authz.StatusForCode(denied.Code), *response.Error)
+			return
+		}
+	}
+	var remote *RemoteError
+	if errors.As(err, &remote) {
+		writeIngressError(w, r, remote.Status, remote.Details)
+		return
+	}
+	if errors.Is(err, execution.ErrEnvelopeMissing) || errors.Is(err, execution.ErrEnvelopeMalformed) ||
+		errors.Is(err, execution.ErrEnvelopeTooLarge) || errors.Is(err, execution.ErrEnvelopeUnsupportedVersion) {
+		writeIngressError(w, r, authz.StatusForCode(v1.CodeOperationNotAssigned), v1.ErrorDetails{Code: v1.CodeOperationNotAssigned, Message: "The request carries no valid execution envelope."})
+		return
+	}
+	writeIngressError(w, r, http.StatusInternalServerError, v1.ErrorDetails{Code: v1.CodeInternal, Message: "The routed request could not be admitted."})
+}
+
+func writeIngressError(w http.ResponseWriter, r *http.Request, status int, details v1.ErrorDetails) {
+	if details.Target == "" {
+		details.Target = r.URL.Path
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v1.ErrorResponse{Error: &details})
+}
+
+func isWrite(method string) bool {
+	switch method {
+	case http.MethodPut, http.MethodPatch, http.MethodPost, http.MethodDelete:
+		return true
+	}
+	return false
+}
