@@ -482,12 +482,13 @@ func docDBClusterExists(ctx context.Context, client *docdb.Client, identifier st
 }
 
 // requireDocDBCluster requires that AWS has an available DocumentDB cluster with the identifier, and returns it.
+// DocumentDB backs a new cluster up right after it is available, so backing-up counts as available too.
 func requireDocDBCluster(ctx context.Context, t *testing.T, client *docdb.Client, identifier string) *docdbtypes.DBCluster {
 	cluster, err := docDBCluster(ctx, client, identifier)
 	require.NoError(t, err)
 	require.NotNil(t, cluster, "AWS has no DocumentDB cluster %s", identifier)
 	require.Equal(t, "docdb", aws.ToString(cluster.Engine))
-	require.Equal(t, "available", aws.ToString(cluster.Status))
+	require.Contains(t, []string{"available", "backing-up"}, aws.ToString(cluster.Status))
 	return cluster
 }
 

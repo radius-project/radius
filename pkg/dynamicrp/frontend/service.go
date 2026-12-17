@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
 	"github.com/go-chi/chi/v5"
@@ -87,6 +88,7 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 		PathBase:       s.options.Config.Server.PathBase,
 		DatabaseClient: databaseClient,
 		StatusManager:  s.options.StatusManager,
+		DataAccess:     s.options.DataAccess,
 
 		KubeClient:   nil, // Unused by DynamicRP
 		ResourceType: "",  // Set dynamically
@@ -99,12 +101,27 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 
 	app := http.Handler(r)
 
+	// In enforce mode, every routed write must carry a verifiable execution envelope. Admit runs
+	// inside the ARM request context; Capture reads the request before its path is normalized.
+	var ingress *dataaccess.FrontendIngress
+	if s.options.DataAccessClient != nil {
+		ingress, err = dataaccess.NewFrontendIngress(s.options.DataAccessClient, "dynamic-rp")
+		if err != nil {
+			return nil, err
+		}
+		app = ingress.Admit(app)
+	}
+
 	// Autodetect pathbase
 	app = servicecontext.ARMRequestCtx("", s.options.Config.Environment.RoleLocation)(app)
 	app = middleware.WithLogger(app)
 
+	app = middleware.NormalizePath(app)
+	if ingress != nil {
+		app = ingress.Capture(app)
+	}
 	app = otelhttp.NewHandler(
-		middleware.NormalizePath(app),
+		app,
 		"dynamic-rp",
 		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
 		otelhttp.WithTracerProvider(otel.GetTracerProvider()))

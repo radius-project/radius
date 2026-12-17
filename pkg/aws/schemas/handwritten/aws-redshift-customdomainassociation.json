@@ -1,0 +1,73 @@
+{
+  "typeName": "AWS::Redshift::CustomDomainAssociation",
+  "description": "The custom domain name of a provisioned Amazon Redshift cluster, made with Redshift's CreateCustomDomainAssociation. Clients connect to the cluster by the domain, with an ACM certificate for it. A cluster has at most one custom domain.",
+  "properties": {
+    "ClusterIdentifier": {
+      "type": "string",
+      "description": "The cluster the domain names, in lowercase.",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "CustomDomainName": {
+      "type": "string",
+      "description": "The domain name, in lowercase. A CNAME record for it must point to the cluster's endpoint.",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$"
+    },
+    "CustomDomainCertificateArn": {
+      "type": "string",
+      "description": "The ARN of an ACM certificate for the domain.",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "CustomDomainCertificateExpiryTime": {
+      "type": "string",
+      "description": "When the certificate expires."
+    }
+  },
+  "required": [
+    "ClusterIdentifier",
+    "CustomDomainName",
+    "CustomDomainCertificateArn"
+  ],
+  "additionalProperties": false,
+  "primaryIdentifier": [
+    "/properties/ClusterIdentifier",
+    "/properties/CustomDomainName"
+  ],
+  "createOnlyProperties": [
+    "/properties/ClusterIdentifier",
+    "/properties/CustomDomainName"
+  ],
+  "readOnlyProperties": ["/properties/CustomDomainCertificateExpiryTime"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "redshift:CreateCustomDomainAssociation",
+        "redshift:DescribeClusters",
+        "acm:DescribeCertificate"
+      ]
+    },
+    "read": {
+      "permissions": ["redshift:DescribeClusters"]
+    },
+    "update": {
+      "permissions": [
+        "redshift:ModifyCustomDomainAssociation",
+        "redshift:DescribeClusters",
+        "acm:DescribeCertificate"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "redshift:DeleteCustomDomainAssociation",
+        "redshift:DescribeClusters"
+      ]
+    },
+    "list": {
+      "permissions": ["redshift:DescribeClusters"]
+    }
+  }
+}

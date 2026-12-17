@@ -1,4 +1,18 @@
 {{- if .Values.encryption.rotation.enabled }}
+{{- $rotationIdentity := eq (include "radius.authz.mode" .) "enforce" }}
+{{- if $rotationIdentity }}
+# In enforce mode the rotation job has its own identity, so the provider identities can stay
+# read-only on radius-encryption-key (global/provider-secret-policy.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-key-rotation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: radius-key-rotation
+    app.kubernetes.io/part-of: radius
+---
+{{- end }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -23,7 +37,7 @@ spec:
             app.kubernetes.io/name: radius-key-rotation
             app.kubernetes.io/part-of: radius
         spec:
-          serviceAccountName: dynamic-rp
+          serviceAccountName: {{ ternary "radius-key-rotation" "dynamic-rp" $rotationIdentity }}
           restartPolicy: OnFailure
           securityContext:
             runAsNonRoot: true

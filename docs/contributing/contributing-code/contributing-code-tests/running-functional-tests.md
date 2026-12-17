@@ -361,7 +361,7 @@ The upgrade group includes `Test_RadUpgradeFromReleasedVersion`, which downloads
 
 For database tests, install Radius into a fresh cluster with `--set database.enabled=true`.
 
-For multicluster tests, create a `target-kubeconfig` Secret in `radius-system`, install Radius with `global.targetCluster.enabled=true`, and set `RADIUS_TEST_EXTERNAL_KUBECONFIG` to the host-side kubeconfig.
+For multicluster tests, create a `target-kubeconfig` Secret in `radius-system`, install Radius with `global.targetCluster.enabled=true`, and set `RADIUS_TEST_EXTERNAL_KUBECONFIG` to the host-side kubeconfig. With `global.rbac.enabled`, first apply the [target cluster prerequisites](../../../../deploy/Chart/README.md#target-cluster-prerequisites-under-component-authorization) to the target. UCP creates the test namespaces, per-environment template service accounts and their bindings on the target; tests that deploy into a namespace Radius did not create, including an environment namespace that already exists such as `default`, need an administrator RoleBinding there.
 
 #### Exercise persisted-hash compatibility during an upgrade
 

@@ -352,6 +352,19 @@ func Test_Native_Wait_NotEligible(t *testing.T) {
 		require.Empty(t, h.finish())
 	})
 
+	t.Run("update whose call sends a write-only value the patch doesn't hold", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.deploy(nativePath, nativeProperties(1))
+		h.fake.Errors["Update"] = native.MarkWriteOnly(&native.NotReady{Reason: nativefake.BusyReason})
+		resp := h.put(nativePath, nativeProperties(2))
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Equal(t, busyMessage, resp.message())
+		rec := h.requireDone(nativePath, v1.ProvisioningStateSucceeded)
+		require.Nil(t, rec.Properties.PendingLastApplied, "the worker would send the update without the template's write-only values")
+		require.Empty(t, rec.Properties.StartState)
+		require.Empty(t, h.finish())
+	})
+
 	t.Run("create sent again", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.failCreate(h.fake, nativePath, map[string]any{"Name": "app-native", "Size": 1})

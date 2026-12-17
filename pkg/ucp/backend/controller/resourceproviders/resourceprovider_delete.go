@@ -23,7 +23,6 @@ import (
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
-	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -31,11 +30,15 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
-var _ ctrl.Controller = (*ResourceProviderDeleteController)(nil)
+var (
+	_ ctrl.Controller       = (*ResourceProviderDeleteController)(nil)
+	_ ctrl.OwnershipChecker = (*ResourceProviderDeleteController)(nil)
+)
 
 // ResourceProviderDeleteController is the async operation controller to perform DELETE operations on resource providers.
 type ResourceProviderDeleteController struct {
 	ctrl.BaseController
+	deleteOwnership
 
 	// Connection is the connection to UCP.
 	Connection sdk.Connection
@@ -43,22 +46,24 @@ type ResourceProviderDeleteController struct {
 
 // Run implements the controller interface.
 func (c *ResourceProviderDeleteController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	err := c.deleteChildResources(ctx, request)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to delete child resources: %w", err)
-	}
-
-	err = c.deleteSummary(ctx, request)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to delete resource provider summary: %w", err)
-	}
-
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
+	etag, err := readDeleteETag(ctx, c.DatabaseClient(), request.ResourceID)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	err = c.deleteChildResources(ctx, request)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to delete child resources: %w", err)
+	}
+
+	result, err := c.deleteSummary(ctx, request, etag)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to delete resource provider summary: %w", err)
+	} else if result.Error != nil {
+		return result, nil
+	}
+
+	return deleteRecordWithETag(ctx, c.DatabaseClient(), &c.deleteOwnership, request, etag)
 }
 
 func (c *ResourceProviderDeleteController) deleteChildResources(ctx context.Context, request *ctrl.Request) error {
@@ -216,19 +221,19 @@ func (c *ResourceProviderDeleteController) deleteResourceType(ctx context.Contex
 	return nil
 }
 
-func (c *ResourceProviderDeleteController) deleteSummary(ctx context.Context, request *ctrl.Request) error {
+func (c *ResourceProviderDeleteController) deleteSummary(ctx context.Context, request *ctrl.Request, etag string) (ctrl.Result, error) {
 	_, summaryID, err := resourceProviderSummaryIDFromRequest(request)
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 
-	err = c.DatabaseClient().Delete(ctx, summaryID.String())
-	if errors.Is(err, &database.ErrNotFound{}) {
-		// It's OK if the summary was already deleted.
-		return nil
-	} else if err != nil {
-		return err
+	// The summary is the last record a provider delete removes before the
+	// provider itself. Child deletes launched above may still be removing
+	// their entries, so only a summary that shrank is deleted again; a
+	// summary a concurrent PUT changed is kept, and the operation fails. So is
+	// the summary of a provider a concurrent PUT replaced.
+	unchanged := func(ctx context.Context) (ctrl.Result, error) {
+		return requireRecordUnchanged(ctx, c.DatabaseClient(), &c.deleteOwnership, request, etag)
 	}
-
-	return nil
+	return deleteSummaryWithETag(ctx, c.DatabaseClient(), summaryID, unchanged)
 }

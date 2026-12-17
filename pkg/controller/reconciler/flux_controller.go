@@ -180,7 +180,7 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	namespaceUID, err := r.verifyFluxSource(ctx, &repository)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, stopOnSourceGone(ctx, err)
 	}
 
 	// Check if the Artifact field is set
@@ -315,7 +315,7 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 		verifiedUID, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, stopOnSourceGone(ctx, err)
 		}
 		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, references, &repository, verifiedUID)
 		if err != nil {
@@ -365,7 +365,7 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 				}
 			}
 			if _, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID); err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, stopOnSourceGone(ctx, err)
 			}
 			// The DeploymentTemplate is not specified in the config, so we should delete it
 			logger.Info("Deleting DeploymentTemplate", "name", deploymentTemplate.Name)

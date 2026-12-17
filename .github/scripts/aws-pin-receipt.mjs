@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { tagCommit } from "./coordinate-release.mjs";
-import { waitForReleaseState } from "./release-reconciliation.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 
 const radius = { owner: "radius-project", repo: "radius" };
 const aws = { owner: "radius-project", repo: "bicep-types-aws" };
@@ -282,7 +282,7 @@ export async function writeReceipt(
   }
   // GitHub can briefly return 404 for a ref it has just created, so absence
   // here is not final. Rejected creates and invalid receipts still fail closed.
-  const winner = await waitForReleaseState(
+  const winner = await waitForWrittenState(
     async () => (await readReceipt(github, plan, planBlob)) ?? undefined,
     {
       core,
