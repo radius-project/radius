@@ -87,7 +87,7 @@ certificate lifecycle implementation.
 rad install kubernetes
 
 # Install Radius with default settings in specified Kubernetes context
-rad install kubernetes --kubecontext mycluster
+rad install kubernetes --context mycluster
 
 # Install Radius without Contour ingress controller
 rad install kubernetes --skip-contour-install
@@ -310,7 +310,7 @@ func (r *Runner) Run(ctx context.Context) error {
 func (r *Runner) reinstallCommand() string {
 	command := []string{"rad install kubernetes --reinstall"}
 	if !clikubernetes.IsUnnamedKubeContext(r.KubeContext) {
-		command = append(command, "--kubecontext", helm.QuoteFlagValue(r.KubeContext))
+		command = append(command, "--context", helm.QuoteFlagValue(r.KubeContext))
 	}
 	if r.Chart != "" {
 		command = append(command, "--chart", helm.QuoteFlagValue(r.Chart))
