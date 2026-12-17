@@ -165,8 +165,8 @@ func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 
 // Test_Replay_BusyTenantDatabase checks how the RDS tenant database handler from All reports RDS rejecting a create or
 // a delete with InvalidDBInstanceState, against RDS's error responses. RDS changes one tenant database of an instance at
-// a time, and the SDK sent the call once, so AWS changed nothing, and UCP waits (native.NotReady) whether the instance
-// then reads as busy or as available while another tenant database changes.
+// a time, and the SDK sent the call once, so AWS changed nothing, and UCP waits (native.NotReady) when the instance then
+// reads as busy, or as available while another tenant database changes.
 func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	if awsreplay.Recording() {
 		t.Skip("the cassette is written by hand from RDS's error responses; recording it needs a change to start between two calls")
@@ -185,7 +185,7 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 
 	_, err = tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
 	require.ErrorAs(t, err, &notReady, "another tenant database changing makes the create wait")
-	require.Contains(t, notReady.Reason, `RDS is changing a tenant database of the DB instance "radius-rec-cdb"`)
+	require.Equal(t, `the tenant database "PDBREC" of the DB instance "radius-rec-cdb" is modifying, and RDS changes one tenant database of an instance at a time`, notReady.Reason)
 
 	err = tenants.(native.DeletePreparer).DeleteWithToken(t.Context(), awsreplay.Region, instance+"|pdbrec", instance+"-pdbrec-final")
 	require.ErrorAs(t, err, &notReady, "the delete waits too")

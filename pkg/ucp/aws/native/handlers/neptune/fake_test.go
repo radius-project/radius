@@ -543,7 +543,8 @@ func (f *fakeAPI) DescribeDBInstances(ctx context.Context, in *neptune.DescribeD
 			if aws.ToString(filter.Name) == "db-cluster-id" {
 				value = aws.ToString(i.DBClusterIdentifier)
 			}
-			if !slices.ContainsFunc(filter.Values, func(v string) bool { return strings.EqualFold(v, value) }) {
+			// The page doesn't say whether a filter ignores case, so the fake doesn't.
+			if !slices.Contains(filter.Values, value) {
 				return true
 			}
 		}

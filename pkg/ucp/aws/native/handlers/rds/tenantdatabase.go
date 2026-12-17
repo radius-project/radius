@@ -77,20 +77,46 @@ func (h *TenantDatabase) whenInstanceFree(ctx context.Context, region string, in
 }
 
 // busyAfter returns NotReady when err is RDS rejecting a call for a tenant database of instance with
-// InvalidDBInstanceState, the SDK sent the call once, and a new read shows the instance busy, or available while RDS
-// changes another of its tenant databases or this one. After a retry, the change that made the instance busy may be an
-// earlier attempt of this call, so its error stays (see awsapi.Retried). Otherwise, including when the read fails, it
-// returns err.
+// InvalidDBInstanceState, the SDK sent the call once, and new reads show the instance busy, or a tenant database of it,
+// this one or another, busy while the instance is available. After a retry, the change that made the instance busy may
+// be an earlier attempt of this call, so its error stays (see awsapi.Retried). Otherwise, including when a read fails
+// or nothing reads as busy, it returns err, because RDS may reject the call for a state that won't pass on its own.
 func (h *TenantDatabase) busyAfter(ctx context.Context, region string, instance string, err error) error {
 	if !awsapi.HasCode(err, "InvalidDBInstanceState") || awsapi.Retried(err) {
 		return err
 	}
 	status, readErr := h.instanceStatus(ctx, region, instance)
-	available := slices.Contains(instanceBusyStates.Available, strings.ToLower(status))
-	if readErr == nil && (available || instanceBusyStates.Busy(status)) {
+	switch {
+	case readErr != nil:
+		return err
+	case instanceBusyStates.Busy(status):
 		return instanceNotReady(instance, status)
+	case !slices.Contains(instanceBusyStates.Available, strings.ToLower(status)):
+		return err
+	}
+	if notReady, readErr := h.busyTenant(ctx, region, instance); readErr == nil && notReady != nil {
+		return notReady
 	}
 	return err
+}
+
+// busyTenant returns NotReady when a tenant database of instance is busy (see tenantBusyStates), or nil.
+func (h *TenantDatabase) busyTenant(ctx context.Context, region string, instance string) (*native.NotReady, error) {
+	input := &rds.DescribeTenantDatabasesInput{DBInstanceIdentifier: aws.String(instance)}
+	for {
+		page, err := h.api.DescribeTenantDatabases(ctx, input, inRegion(region))
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range page.TenantDatabases {
+			if status := aws.ToString(t.Status); tenantBusyStates.Busy(status) {
+				return &native.NotReady{Reason: fmt.Sprintf("the tenant database %q of the DB instance %q is %s, and RDS changes one tenant database of an instance at a time", aws.ToString(t.TenantDBName), instance, status)}, nil
+			}
+		}
+		if input.Marker = page.Marker; input.Marker == nil {
+			return nil, nil
+		}
+	}
 }
 
 // instanceStatus returns the status of the DB instance with the identifier, or "" when RDS reports none.
@@ -102,12 +128,8 @@ func (h *TenantDatabase) instanceStatus(ctx context.Context, region string, inst
 	return aws.ToString(out.DBInstances[0].DBInstanceStatus), nil
 }
 
-// instanceNotReady returns that RDS can't change a tenant database of instance yet, because the instance is status, or
-// because another change of its tenant databases runs while it is available.
+// instanceNotReady returns that RDS can't change a tenant database of instance yet, because the instance is status.
 func instanceNotReady(instance string, status string) error {
-	if !instanceBusyStates.Busy(status) {
-		return &native.NotReady{Reason: fmt.Sprintf("RDS is changing a tenant database of the DB instance %q, and it changes one tenant database of an instance at a time", instance)}
-	}
 	return &native.NotReady{Reason: fmt.Sprintf("the DB instance %q is %s, and RDS changes its tenant databases only while it is available", instance, status)}
 }
 
@@ -551,6 +573,14 @@ func (h *TenantDatabase) instanceProgress(ctx context.Context, region string, id
 var instanceBusyStates = awsapi.BusyStates{
 	Available: []string{"available", "storage-optimization", "storage-initialization"},
 	Settled:   []string{"deleting", "delete-precheck", "failed", "restore-error", "stopped", "storage-full", "inaccessible-", "incompatible-", "insufficient-"},
+}
+
+// tenantBusyStates are the statuses of a tenant database that aren't waited for. RDS doesn't list them; the guide shows
+// creating, modifying, and deleting while a change runs, which are busy, as is any status but the settled ones, such as
+// failed, which won't pass without someone acting.
+var tenantBusyStates = awsapi.BusyStates{
+	Available: []string{"available"},
+	Settled:   []string{"failed", "restore-error", "storage-full", "inaccessible-", "incompatible-"},
 }
 
 // pending reports whether RDS hasn't applied a change to the tenant database yet: a new password or name it lists as

@@ -223,7 +223,8 @@ func (h *ClusterEndpoint) busyMember(ctx context.Context, region string, cluster
 	if len(members) == 0 {
 		return nil
 	}
-	input := &neptune.DescribeDBInstancesInput{Filters: []types.Filter{{Name: aws.String("db-cluster-id"), Values: []string{cluster}}}}
+	// Neptune stores the cluster's identifier in lowercase, and the page doesn't say whether the filter ignores case.
+	input := &neptune.DescribeDBInstancesInput{Filters: []types.Filter{{Name: aws.String("db-cluster-id"), Values: []string{strings.ToLower(cluster)}}}}
 	for {
 		page, err := h.api.DescribeDBInstances(ctx, input, inRegion(region))
 		if err != nil {

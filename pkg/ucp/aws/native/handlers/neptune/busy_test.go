@@ -336,7 +336,7 @@ func Test_BusyMember(t *testing.T) {
 			calls := recordCalls(api)
 
 			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{
-				"DBClusterEndpointIdentifier": "other", "StaticMembers": []any{"graph-1", "Graph-3"},
+				"DBClusterEndpointIdentifier": "other", "DBClusterIdentifier": "Graph", "StaticMembers": []any{"graph-1", "Graph-3"},
 			})})
 			requireNotReady(t, err, `the Neptune DB instance "graph-3" is `+status)
 			require.Empty(t, id, "AWS made nothing")

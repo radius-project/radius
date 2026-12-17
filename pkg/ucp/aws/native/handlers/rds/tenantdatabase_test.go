@@ -382,7 +382,7 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 	t.Run("a final snapshot needs the tenant database available", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.status[tenantID] = "backing-up"
-		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `RDS is changing a tenant database of the DB instance "app-cdb"`)
+		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `the tenant database "pdb1" of the DB instance "app-cdb" is backing-up`)
 		require.Empty(t, api.snapshots)
 	})
 }
@@ -592,14 +592,30 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		require.NoError(t, err, "the instance is free once RDS finished the backup")
 	})
 
-	t.Run("a call RDS rejects while the instance reads available waits", func(t *testing.T) {
+	t.Run("a call RDS rejects while another tenant database changes waits", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, tenant: "modifying"}
+		_, err := h.Create(t.Context(), second)
+		requireNotReady(t, err, `the tenant database "pdb1" of the DB instance "app-cdb" is modifying`)
+		_, err = h.Create(t.Context(), second)
+		require.NoError(t, err)
+	})
+
+	t.Run("a call RDS rejects while nothing reads as busy keeps RDS's error", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		rejects := 1
 		h.api = busyOnce{API: api, rejects: &rejects}
 		_, err := h.Create(t.Context(), second)
-		requireNotReady(t, err, `RDS is changing a tenant database of the DB instance "app-cdb"`)
-		_, err = h.Create(t.Context(), second)
-		require.NoError(t, err)
+		requireRDSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a failed read of the tenant databases after RDS's rejection keeps RDS's error", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, tenant: "modifying", tenantReadErr: throttling()}
+		_, err := h.Create(t.Context(), second)
+		requireRDSError(t, err, "InvalidDBInstanceState")
 	})
 
 	t.Run("a call RDS rejects because the instance became busy after the read waits", func(t *testing.T) {
@@ -693,9 +709,9 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 
 				busy(api, "available")
 				rejects := 1
-				h.api = busyOnce{API: api, rejects: &rejects}
+				h.api = busyOnce{API: api, rejects: &rejects, status: "modifying"}
 				err = h.Update(t.Context(), tt.request)
-				requireNotReady(t, err, "RDS is changing a tenant database")
+				requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
 				require.True(t, notReadyOf(err).WriteOnly, "RDS rejected the call after the read")
 			})
 		}
@@ -787,14 +803,17 @@ func requireRDSError(t *testing.T, err error, code string) {
 
 // busyOnce rejects the next rejects calls of CreateTenantDatabase and ModifyTenantDatabase with
 // InvalidDBInstanceState, as RDS does when another change starts between the handler's read of the instance and its
-// call. When status is set, the instance reads as status after the rejection. When retried is true, the rejection is
-// the SDK's last attempt of several. When readErr is set, every read of the instance after the rejection fails with it.
+// call. When status is set, the instance reads as status after the rejection, and when tenant is set, the tenant
+// database pdb1 does. When retried is true, the rejection is the SDK's last attempt of several. When readErr or
+// tenantReadErr is set, every read of the instance or of tenant databases after the rejection fails with it.
 type busyOnce struct {
 	API
-	rejects *int
-	status  string
-	retried bool
-	readErr error
+	rejects       *int
+	status        string
+	tenant        string
+	retried       bool
+	readErr       error
+	tenantReadErr error
 }
 
 func (b busyOnce) reject() error {
@@ -805,8 +824,14 @@ func (b busyOnce) reject() error {
 		instance["Status"] = b.status
 		store.Put(instanceType, "app-cdb", instance)
 	}
+	if b.tenant != "" {
+		b.API.(*fakeAPI).status[tenantID] = b.tenant
+	}
 	if b.readErr != nil {
 		b.API.(*fakeAPI).errs["DescribeDBInstances"] = b.readErr
+	}
+	if b.tenantReadErr != nil {
+		b.API.(*fakeAPI).errs["DescribeTenantDatabases"] = b.tenantReadErr
 	}
 	if b.retried {
 		return &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBInstanceState")}
