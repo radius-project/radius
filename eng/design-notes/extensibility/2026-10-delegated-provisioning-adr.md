@@ -101,7 +101,7 @@ destinationContainer:
 
 The type author describes the relationship once, rather than each platform engineer repeating a path in recipe registration. Radius reads these annotations to find related resource instances, including references inside arrays or maps. It validates their IDs and types; arbitrary strings and computed outputs are not relationships.
 
-The relationship does not itself assign provisioning ownership. The recipe registrations decide whether a route delegates and whether the target recipe accepts it. The same route schema still works with separate, nondelegated recipes. No container schema fields are added.
+The relationship does not itself assign provisioning ownership. The recipe registrations decide whether a route delegates and whether the target recipe accepts it. The same route schema still works with separate, nondelegated recipes. The container does not need a reverse list of routes or an owner field.
 
 ### Declare the delegating Radius route
 
@@ -134,7 +134,9 @@ If the application also contains `worker`, Radius supplies this route only to th
 
 ### Read related delegating inputs and return listeners
 
-The target recipe receives the container's configuration and only its delegated TCP routes. An accepting recipe must distinguish an authoritative empty array from missing input. For ACA, operator policy identifies TCP-only workloads and optional exposed port remaps even when the last route is removed. A declared container port with protocol TCP can also serve HTTP, so the transport alone cannot determine the application's intent.
+The target recipe receives the container's configuration and only its delegated TCP routes. An accepting recipe must distinguish an authoritative empty array from missing input.
+
+HTTP also uses TCP. The application author can mark a container port with `appProtocol: 'http'` independently of its transport. The platform engineer allows private TCP target ports and optional remaps once per environment, without listing application or container IDs. Neither the hint nor the policy opens a TCP port by itself. A matching route is required. Deleting the last TCP route preserves an explicit HTTP listener and otherwise leaves the app without ingress. These are recipe decisions, not rules in the Radius planner.
 
 This Bicep excerpt shows the delegation inputs and outputs. `container-app.bicep` represents the platform-specific portion of the target recipe; the actual ACA implementation will be designed separately.
 
@@ -177,13 +179,15 @@ Terraform recipes for target resources receive `var.context.resource.incomingRef
 
 **Registration.** Radius validates the related target resource against the delegated recipe registration. The target resource's recipe registration must accept the delegating resource's Radius Resource Type through `acceptsDelegationFrom`. A delegated recipe registration has no provisioning source, parameters, or output mappings of its own.
 
-**Planning and authorization.** Use the same selection rule at submission, admission and replay. Resolve the registered schema and effective pack on the server. Check every logical write and the specific target operation; a reference or read is not permission to change either resource. Reject a mismatch before executing the recipe. Keep each delegate in deployment results and resource-group tracking even if the deployment engine reads its result through an existing-resource declaration.
+**Planning and authorization.** Clients submit ordinary declarations. UCP groups evaluated deployment-engine preflight operations using the registered schemas and effective pack. Use the same selection rule at admission and replay. Check every logical write and the specific target operation, including updates to an existing target. A reference or read is not permission to change either resource. If the execution record cannot authorize the whole group, reject it before starting any writes. Keep each delegate in deployment results and resource-group tracking.
 
 **Recipe inputs.** Each execution receives the desired properties of the target resource and all its related delegating resources, together. Each `incomingReferences` entry contains `{ id, type, apiVersion, revision, properties }`: `id` is the delegating resource's Radius resource ID, and `type` is its Radius Resource Type. The supplied properties contain application inputs, excluding computed outputs and deployment status. Each delegating resource appears once; an empty set is `[]`.
 
 **Recipe results.** The target resource's recipe returns one `delegatedOutputs` entry per delegating resource, matching its Radius resource ID and desired-state revision. Radius validates and copies the returned values into that delegating resource's computed properties. In the ACA example, each Radius route receives a listener containing hostname, port, and protocol.
 
 **Ownership and bindings.** Radius saves a binding between the delegating resource's Radius resource ID and the target resource's Radius resource ID. Platform resource IDs discovered or returned by the target resource's recipe belong only to the target resource's cleanup inventory. Delegating resources retain their own Radius declarations, status, and computed outputs, but own no platform resources or Terraform state.
+
+**Visibility.** Show the saved provisioning relationship in the application graph only when both resources are visible in the same scope. Report the effective recipe, current successful listener when applicable, and stable failure codes without exposing credentials, recipe parameters or raw provider errors.
 
 ### Updates and deletes
 

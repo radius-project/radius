@@ -428,6 +428,7 @@ Where a platform honors part of a property and not the rest, that part gets its 
 Behavior notes:
 
 - **Additional HTTP ports on ACA** — a Container App has one HTTP ingress port. Other ports are reachable over TCP only, so a route cannot target a second HTTP port in the same container.
+- **Mixed ingress on ACA** — with private TCP delegation enabled, mark the HTTP port with `appProtocol: 'http'`. Other TCP ports require both an allowed target port and a matching route. The container recipe adds those mappings to the same app without taking ownership of independent HTTP routes.
 - **`resources.requests`** — on ACA this becomes the single allocation, and the legal values depend on the environment's workload profile. On ECS the recipe resolves the task size to the nearest legal Fargate CPU and memory combination, so the value you get may be larger than the value you wrote.
 - **`resources.limits`** — ACA has no separate limit; the request *is* the allocation. On ECS, container `memory` is a hard limit but there is no CPU ceiling, so a CPU limit is ignored.
 - **`livenessProbe`** — no probe kind works on all three platforms. ACA has no `exec`; ECS has no container-level HTTP probe.
