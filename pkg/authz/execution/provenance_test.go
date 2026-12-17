@@ -182,6 +182,7 @@ func TestValidateDirect(t *testing.T) {
 		"property reads":        func(a *Approval) { a.PropertyReferences = []PropertyReference{{}} },
 		"expansion digest":      func(a *Approval) { a.ExpansionDigest = "sha256:x" },
 		"kubernetes namespaces": func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
+		"provider request":      func(a *Approval) { a.ProviderRequest = &ProviderRequest{Kind: ProviderRequestRecipe} },
 	} {
 		a := direct()
 		change(&a)

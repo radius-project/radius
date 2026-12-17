@@ -64,12 +64,32 @@ type RecordGetter interface {
 	GetRecord(context.Context, string) (*Record, string, error)
 }
 
+// sameScope reports whether child keeps p's applications and environments.
+func sameScope(p, child Approval) bool {
+	return child.Application == p.Application && child.Environment == p.Environment &&
+		slices.Equal(child.Applications, p.Applications) && slices.Equal(child.Environments, p.Environments)
+}
+
+// recipeOwnerScope reports whether child is a provider-requested recipe
+// narrowed to one of p's environments and at most one of p's applications:
+// its owner's, for which the credential broker issues.
+func recipeOwnerScope(p, child Approval) bool {
+	return providerRequestChild(p, child) && child.ProviderRequest.Kind == ProviderRequestRecipe &&
+		len(child.Environments) == 0 && len(child.Applications) == 0 &&
+		child.Environment != "" && ContainsID(p.EnvironmentIDs(), child.Environment) &&
+		(child.Application == "" || ContainsID(p.ApplicationIDs(), child.Application))
+}
+
 // ValidateNarrowing reports whether child, expiring at expiresAt, is a narrowed
 // copy of parent. The child must name parent, keep the parent's subject,
 // submitter, application, environment, Kubernetes namespaces, template and expansion digests, property
 // references, bodies, recipe, provenance and delete-only restriction exactly, carry
 // exact parent bounds whose actions and targets are exactly its summaries and
-// routes that are parent routes, expire no later than the parent, and wait no longer in the queue. It does not
+// routes that are parent routes, expire no later than the parent, and wait no longer in the queue. A
+// provider-request child of a parent that is not one, or a recipe child of a
+// managed-secret parent, instead keeps only the
+// parent's subject, submitter, applications, environments and lifetime, and its
+// own bounds and Kubernetes namespaces must pass validateProviderRequest. It does not
 // check either record's status. A direct record is neither a parent nor a
 // child. Violations return database.ErrInvalid.
 func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) error {
@@ -80,11 +100,28 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	if p.Direct || child.Direct {
 		return narrowing("a direct record has no nested records")
 	}
-	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.Application != p.Application ||
-		child.Environment != p.Environment || !slices.Equal(child.Applications, p.Applications) ||
-		!slices.Equal(child.Environments, p.Environments) || child.CloudEnvironment != p.CloudEnvironment ||
-		!slices.Equal(child.KubernetesNamespaces, p.KubernetesNamespaces) || !reflect.DeepEqual(child.Recipe, p.Recipe) {
-		return narrowing("nested record must keep its parent's subject, submitter, applications, environments, Kubernetes namespaces and recipe")
+	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.CloudEnvironment != p.CloudEnvironment ||
+		(!sameScope(p, child) && !recipeOwnerScope(p, child)) {
+		return narrowing("nested record must keep its parent's subject, submitter, applications and environments")
+	}
+	// A provider request is the one nested record whose bounds, recipe and
+	// digests are not its parent's: UCP resolved them from the provider's
+	// request. It still keeps the parent's subject, lifetime and queue wait,
+	// and the parent's scope or, for a recipe, its owner's part of it.
+	if providerRequestChild(p, child) {
+		if err := validateProviderRequest(p, child); err != nil {
+			return err
+		}
+		return checkLifetime(parent, child, expiresAt)
+	}
+	if !slices.Equal(child.KubernetesNamespaces, p.KubernetesNamespaces) {
+		return narrowing("nested record must keep its parent's Kubernetes namespaces")
+	}
+	if !reflect.DeepEqual(child.ProviderRequest, p.ProviderRequest) {
+		return narrowing("nested record must keep its parent's provider request")
+	}
+	if !reflect.DeepEqual(child.Recipe, p.Recipe) {
+		return narrowing("nested record must keep its parent's recipe")
 	}
 	if child.NestedDeployment == "" {
 		if child.TemplateDigest != p.TemplateDigest || child.ExpansionDigest != p.ExpansionDigest ||
@@ -103,16 +140,9 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	if len(child.Bounds) == 0 || len(p.Bounds) == 0 {
 		return narrowing("nested record and its parent require approved pairs")
 	}
-	var actions, targets []string
 	for _, bound := range child.Bounds {
 		if !slices.Contains(p.Bounds, bound) {
 			return narrowing("nested record bounds must be parent bounds")
-		}
-		if !slices.Contains(actions, bound.Action) {
-			actions = append(actions, bound.Action)
-		}
-		if !slices.Contains(targets, bound.Target) {
-			targets = append(targets, bound.Target)
 		}
 	}
 	for _, route := range child.Routes {
@@ -120,9 +150,16 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 			return narrowing("nested record routes must be parent routes")
 		}
 	}
-	if !sameSet(child.Actions, actions) || !sameSet(child.Targets, targets) {
+	if !summarizesBounds(child) {
 		return narrowing("nested record actions and targets must summarize its bounds")
 	}
+	return checkLifetime(parent, child, expiresAt)
+}
+
+// checkLifetime requires child, expiring at expiresAt, to expire no later
+// than parent and to wait no longer in the queue.
+func checkLifetime(parent *Record, child Approval, expiresAt time.Time) error {
+	p := parent.Approval
 	if expiresAt.IsZero() || expiresAt.After(parent.ExpiresAt) {
 		return narrowing("nested record must not outlive its parent")
 	}
@@ -228,6 +265,21 @@ func validateNestedDeployment(p, child Approval) error {
 		}
 	}
 	return nil
+}
+
+// summarizesBounds reports whether a's actions and targets are exactly the
+// distinct actions and targets of its bounds.
+func summarizesBounds(a Approval) bool {
+	var actions, targets []string
+	for _, bound := range a.Bounds {
+		if !slices.Contains(actions, bound.Action) {
+			actions = append(actions, bound.Action)
+		}
+		if !slices.Contains(targets, bound.Target) {
+			targets = append(targets, bound.Target)
+		}
+	}
+	return sameSet(a.Actions, actions) && sameSet(a.Targets, targets)
 }
 
 func sameSet(got, want []string) bool {
