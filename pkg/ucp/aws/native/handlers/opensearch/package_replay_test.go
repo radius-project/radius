@@ -65,7 +65,7 @@ func Test_Replay_Package(t *testing.T) {
 		return out
 	}
 	nativetest.Lifecycle{
-		Handler:     pkgWithoutWait(NewPackage(opensearch.NewFromConfig(cfg), sts.NewFromConfig(cfg))),
+		Handler:     NewPackage(opensearch.NewFromConfig(cfg), sts.NewFromConfig(cfg)),
 		Session:     s,
 		Properties:  properties,
 		Want:        without(properties, map[string]any{"PackageStatus": "AVAILABLE", "AvailablePackageVersion": "v1"}),
@@ -82,7 +82,7 @@ func Test_Replay_Package(t *testing.T) {
 func Test_Replay_PackageErrors(t *testing.T) {
 	s := awsreplay.New(t, "testdata/packageerrors.json")
 	cfg := s.Config(t.Context())
-	h := pkgWithoutWait(NewPackage(opensearch.NewFromConfig(cfg), sts.NewFromConfig(cfg)))
+	h := NewPackage(opensearch.NewFromConfig(cfg), sts.NewFromConfig(cfg))
 	bucket := s.Input("RADIUS_REC_PACKAGE_BUCKET")
 	properties := map[string]any{
 		"PackageName":   "radius-rec-synonyms",
@@ -126,7 +126,7 @@ func Test_Replay_PackageAssociation(t *testing.T) {
 		"PackageID":  s.Input("RADIUS_REC_PACKAGE_ID"),
 	}
 	nativetest.Lifecycle{
-		Handler:    pkgWithoutWait(NewPackageAssociation(opensearch.NewFromConfig(s.Config(t.Context())))),
+		Handler:    NewPackageAssociation(opensearch.NewFromConfig(s.Config(t.Context()))),
 		Session:    s,
 		Properties: properties,
 		Want:       withProps(properties, map[string]any{"DomainPackageStatus": "ACTIVE", "PackageType": "TXT-DICTIONARY"}),
@@ -141,7 +141,7 @@ func Test_Replay_PackageAssociation(t *testing.T) {
 // the package is no longer associated is not found.
 func Test_Replay_PackageAssociationErrors(t *testing.T) {
 	s := awsreplay.New(t, "testdata/packageassociationerrors.json")
-	h := pkgWithoutWait(NewPackageAssociation(opensearch.NewFromConfig(s.Config(t.Context()))))
+	h := NewPackageAssociation(opensearch.NewFromConfig(s.Config(t.Context())))
 	domain, packageID := s.Input("RADIUS_REC_OPENSEARCH_DOMAIN"), s.Input("RADIUS_REC_PACKAGE_ID")
 
 	// AWS rejected both creates, so neither returns an identifier.

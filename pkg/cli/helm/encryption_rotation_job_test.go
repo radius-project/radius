@@ -161,7 +161,8 @@ func TestEncryptionKeyRotationJob(t *testing.T) {
 	})
 }
 
-// shippingEncryptionValues returns the encryption values from the shipping values.yaml.
+// shippingEncryptionValues returns the encryption and global values from the shipping
+// values.yaml. The rotation templates read global.rbac to pick the job's identity.
 func shippingEncryptionValues(t *testing.T) map[string]any {
 	t.Helper()
 	content, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "Chart", "values.yaml"))
@@ -169,7 +170,8 @@ func shippingEncryptionValues(t *testing.T) map[string]any {
 	var values map[string]any
 	require.NoError(t, yaml.Unmarshal(content, &values))
 	require.Contains(t, values, "encryption")
-	return map[string]any{"encryption": values["encryption"]}
+	require.Contains(t, values, "global")
+	return map[string]any{"encryption": values["encryption"], "global": values["global"]}
 }
 
 // installKeyRotationJob installs the chart in namespace and returns the rotation CronJob's script.

@@ -86,4 +86,9 @@ func TestOriginFor(t *testing.T) {
 	recipe.Version = "2"
 	require.Equal(t, "1", origin.Recipe.Version)
 	require.False(t, origin.Equal(OriginFor(Approval{Recipe: recipe})))
+	// A provider-requested recipe runs as its environment's template identity.
+	for _, kind := range []ProviderRequestKind{ProviderRequestRecipe, ProviderRequestManagedSecret} {
+		requested := Approval{TemplateDigest: "sha256:t", Recipe: recipe, ProviderRequest: &ProviderRequest{Kind: kind}}
+		require.Equal(t, OperationOrigin{Kind: OriginTemplate}, OriginFor(requested))
+	}
 }

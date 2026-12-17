@@ -138,6 +138,9 @@ func TestControllerConnection(t *testing.T) {
 					if mode == authz.ModeOff {
 						require.NoError(t, err)
 						require.Same(t, legacy, connection)
+						issuer, err := sourceIssuer(options.Config.Authorization, connection)
+						require.NoError(t, err)
+						require.Nil(t, issuer, "Off never issues records")
 					} else if tc.wantError {
 						require.Error(t, err)
 						require.Nil(t, connection)
@@ -146,6 +149,11 @@ func TestControllerConnection(t *testing.T) {
 						require.NotSame(t, legacy, connection, "enabled controller never trusts an injected ambient-user connection")
 						require.Equal(t, tc.endpoint, connection.Endpoint())
 						require.NotNil(t, connection.Client().Transport)
+						issuer, err := sourceIssuer(options.Config.Authorization, connection)
+						require.NoError(t, err)
+						require.NotNil(t, issuer)
+						_, err = sourceIssuer(options.Config.Authorization, relativeConnection{connection})
+						require.Error(t, err)
 						if tc.provider == authz.TLSProviderExternal {
 							req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://unconfigured.invalid:9444/", nil)
 							require.NoError(t, err)
@@ -158,6 +166,11 @@ func TestControllerConnection(t *testing.T) {
 		})
 	}
 }
+
+// relativeConnection reports an endpoint the issuer must refuse.
+type relativeConnection struct{ sdk.Connection }
+
+func (relativeConnection) Endpoint() string { return "relative" }
 
 func TestControllerConnectionMissingConfiguration(t *testing.T) {
 	for _, config := range []*hostoptions.ProviderConfig{
@@ -225,17 +238,24 @@ func TestControllerServiceWiresAuthenticatedConnection(t *testing.T) {
 }
 
 func TestC3ServiceWiresAuthorization(t *testing.T) {
-	for _, failure := range []string{"invalid mapping", "missing CRD"} {
-		t.Run(failure, func(t *testing.T) {
+	for _, tc := range []struct {
+		failure, prefix string
+		modify          func(*authz.Options, map[string][]byte)
+	}{
+		{"invalid mapping", "configure controller namespace policy", func(o *authz.Options, _ map[string][]byte) {
+			o.NamespaceMappings = authz.NamespaceMappings{"team-a": {}}
+		}},
+		{"invalid gitops source", "configure controller gitops sources", func(o *authz.Options, _ map[string][]byte) {
+			o.GitOpsSources = authz.GitOpsSources{{Namespace: "flux-system", Name: "platform"}}
+		}},
+		{"missing CRD", "failed to migrate deployment status schemas", func(_ *authz.Options, responses map[string][]byte) {
+			delete(responses, "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/deploymentresources.radapp.io")
+		}},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
 			s, responses := controllerServiceFixture(t)
-			prefix := "configure controller namespace policy"
-			if failure == "invalid mapping" {
-				s.Options.Config.Authorization.NamespaceMappings = authz.NamespaceMappings{"team-a": {}}
-			} else {
-				delete(responses, "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/deploymentresources.radapp.io")
-				prefix = "failed to migrate deployment status schemas"
-			}
-			require.ErrorContains(t, s.Run(t.Context()), prefix)
+			tc.modify(&s.Options.Config.Authorization, responses)
+			require.ErrorContains(t, s.Run(t.Context()), tc.prefix)
 		})
 	}
 }

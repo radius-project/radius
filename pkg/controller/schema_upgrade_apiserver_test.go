@@ -70,6 +70,7 @@ func TestDeploymentResourceSchemaUpgrade(t *testing.T) {
 			{ID: child.Spec.Id + "-current", State: "Current"},
 		},
 		ResourceID:    child.Spec.Id,
+		RecordID:      "issued-record-id",
 		SubmittedHash: "submitted-template-hash",
 		Message:       "request outcome is unknown",
 		RetryAfter:    &metav1.Time{Time: time.Date(2026, 11, 9, 23, 0, 0, 0, time.UTC)},

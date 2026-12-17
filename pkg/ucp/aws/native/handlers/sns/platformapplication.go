@@ -62,6 +62,10 @@ const (
 
 	// timeout is how long UCP waits for any operation. AWS showed every change at once in live calls.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a create ListPlatformApplications may still not show the application. In live
+	// calls it showed a change within 5 seconds; the rest is margin.
+	createVisibility = 15 * time.Second
 )
 
 var (
@@ -148,12 +152,13 @@ func (h *PlatformApplication) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *PlatformApplication) Options() native.Options {
 	return native.Options{
-		List:          native.ListRegion,
-		Recovery:      native.RecoverByIdentifier,
-		NameProperty:  nameProperty,
-		CreateTimeout: timeout,
-		UpdateTimeout: timeout,
-		DeleteTimeout: timeout,
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		NameProperty:     nameProperty,
+		CreateTimeout:    timeout,
+		UpdateTimeout:    timeout,
+		DeleteTimeout:    timeout,
+		CreateVisibility: createVisibility,
 	}
 }
 
@@ -402,9 +407,8 @@ func redact(message string, secrets ...string) string {
 // confirm reads the application until a read shows each attribute in sent that AWS returns, for up to confirmReads
 // reads. New credentials replace the team and bundle IDs, so then a read must show only those sent. AWS accepted the
 // change, but until a read shows it, a later deploy could read the earlier attributes and keep a value the template
-// removed, and the worker could take a create that no read shows yet as gone. So when no read shows it, confirm returns
-// a failure whose outcome is unknown, which keeps the template's values as possibly applied, and the next deploy reads
-// the application again.
+// removed. So when no read shows it, confirm returns a failure whose outcome is unknown, which keeps the template's
+// values as possibly applied, and the next deploy reads the application again.
 func (h *PlatformApplication) confirm(ctx context.Context, region string, identifier string, sent map[string]string) error {
 	want := map[string]string{}
 	for attribute, value := range sent {
@@ -492,10 +496,10 @@ func platformAndName(arn string) (string, string, bool) {
 	return parts[1], parts[2], true
 }
 
-// Progress reports a create as done once a read finds the application, and an update as done, because the update
-// already waited until a read showed it. A create whose response UCP lost never waited, so a read that doesn't find
-// the application gets up to confirmReads tries before Progress returns ErrNotFound, which makes UCP send the create
-// again, or a DELETE remove only the record. A delete is done once a read no longer finds the application.
+// Progress reports a create as done once a read finds the application, and returns ErrNotFound while none does, and an
+// update as done, because the update already waited until a read showed it. A create whose response UCP lost never
+// waited, so a read may not find the application yet; UCP takes that as not shown for up to createVisibility
+// (native.Options.CreateVisibility). A delete is done once a read no longer finds the application.
 func (h *PlatformApplication) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationUpdate:
@@ -506,19 +510,7 @@ func (h *PlatformApplication) Progress(ctx context.Context, region string, ident
 		}
 		return native.Progress{State: "present", Waiting: "deleted"}, nil
 	}
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			h.wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if _, err = h.Read(ctx, region, identifier); !errors.Is(err, native.ErrNotFound) {
-			break
-		}
-	}
-	if err != nil {
+	if _, err := h.Read(ctx, region, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{Done: true}, nil

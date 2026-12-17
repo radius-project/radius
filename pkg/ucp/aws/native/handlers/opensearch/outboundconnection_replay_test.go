@@ -55,12 +55,9 @@ func connReplayAPI(t *testing.T, s *awsreplay.Session) ConnectionAPI {
 	return opensearch.NewFromConfig(s.Config(t.Context()))
 }
 
-// newConnReplayHandler returns the handler with api and the session's STS, whose Find waits between reads only when
-// recording.
+// newConnReplayHandler returns the handler with api and the session's STS.
 func newConnReplayHandler(t *testing.T, s *awsreplay.Session, api ConnectionAPI) *OutboundConnection {
-	h := NewOutboundConnection(api, sts.NewFromConfig(s.Config(t.Context())))
-	h.pause = func(ctx context.Context, d time.Duration) { s.Wait(d) }
-	return h
+	return NewOutboundConnection(api, sts.NewFromConfig(s.Config(t.Context())))
 }
 
 // connReplayCleanup deletes, when recording, every connection from the session's source domain that AWS hasn't

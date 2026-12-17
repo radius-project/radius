@@ -118,6 +118,8 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				rec.Properties.StartState = records.StartSending
 				rec.Properties.StartHolder = holder
 				rec.Properties.StartRenewal = 0
+				// The call may reach AWS from now on.
+				records.MarkCreateSent(rec)
 			})
 			errors.As(err, &claimed)
 		}
@@ -210,6 +212,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				if created != "" {
 					rec.Properties.AWSIdentifier = created
 				}
+				records.MarkCreateSent(rec)
 			})
 			if errors.As(err, &claimed) || errors.Is(err, errSuperseded) {
 				return nil, supersededOrFinished(ctx, store, id, request), nil

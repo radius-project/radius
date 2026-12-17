@@ -22,37 +22,41 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-const untrackedNamespace = "Radius.Core"
+const coreNamespace = "Radius.Core"
 
 // isCoreInfrastructureResource reports whether resourceID is a Radius.Core/* resource
-// (applications, environments, recipePacks). Those resources remain in the template's
-// coordinator inventory so they are cleaned up on removal or template deletion, but the
-// controller omits child DeploymentResource tracker CRs for them so GitOps resource trees
-// only display application-scoped resources.
+// (applications, environments, recipePacks, etc.). These resources are deleted after leaf
+// resources, in reverse dependency order, when they leave the template's coordinator inventory.
 func isCoreInfrastructureResource(resourceID string) bool {
 	id, err := resources.ParseResource(resourceID)
 	if err != nil {
 		return false
 	}
 	namespace, _, _ := strings.Cut(id.Type(), "/")
-	return strings.EqualFold(namespace, untrackedNamespace)
+	return strings.EqualFold(namespace, coreNamespace)
 }
 
 // isTrackedOutputResource reports whether a DeploymentTemplate output resource should get
-// its own child DeploymentResource CR. Radius.Core/* resources (applications,
-// environments, recipePacks) remain in DeploymentTemplate.status.coordinator.outputs for
-// dependency-ordered cleanup without creating separate DeploymentResource CRs.
+// its own child DeploymentResource CR. Radius.Core/applications remains in
+// DeploymentTemplate.status.coordinator.outputs for dependency-ordered cleanup without a
+// separate DeploymentResource CR, so GitOps resource trees show the application's resources
+// rather than the application itself. Every other output, including other Radius.Core/*
+// resources, is tracked.
 func isTrackedOutputResource(resourceID string) bool {
-	return !isCoreInfrastructureResource(resourceID)
+	id, err := resources.ParseResource(resourceID)
+	if err != nil {
+		return true
+	}
+	return !strings.EqualFold(id.Type(), coreNamespace+"/applications")
 }
 
 // outputDeletePriority returns the deletion ordering rank for an output resource:
-//   - 0: tracked leaf resources (workloads, datastores, Kubernetes objects, etc.)
-//   - 1: tracked Applications.Core/applications and Applications.Core/environments
-//   - 2: untracked Radius.Core/applications
-//   - 3: untracked Radius.Core/environments
-//   - 4: untracked Radius.Core/recipePacks
-//   - 5: any other untracked Radius.Core/* resource
+//   - 0: leaf resources (workloads, datastores, Kubernetes objects, etc.)
+//   - 1: Applications.Core/applications and Applications.Core/environments
+//   - 2: Radius.Core/applications
+//   - 3: Radius.Core/environments
+//   - 4: Radius.Core/recipePacks
+//   - 5: any other Radius.Core/* resource
 func outputDeletePriority(outputID string) (int, error) {
 	id, err := resources.ParseResource(outputID)
 	if err != nil {

@@ -18,6 +18,9 @@
 
 TOOL_MANIFEST := build/tools.yaml
 TOOL_MAKE_INCLUDE := build/tools.generated.mk
+LOCAL_TOOL_BIN := $(HOME)/.local/bin
+YQ_BIN_DIR := $(or $(YQ_INSTALL_DIR),$(LOCAL_TOOL_BIN))
+ORAS_BIN_DIR := $(or $(ORAS_INSTALL_DIR),$(LOCAL_TOOL_BIN))
 # Recursive assignments keep `go` out of Make parsing, so `make install-<tool>` works without Go.
 TOOL_UPDATER_PLATFORM = $(shell go env GOHOSTOS GOHOSTARCH)
 TOOL_UPDATER_GOOS = $(word 1,$(TOOL_UPDATER_PLATFORM))
@@ -51,7 +54,7 @@ install-yq: ## Install the pinned yq YAML processor into a user-owned bin dir (n
 		YQ_CHECKSUM_LINUX_ARM64="$(YQ_CHECKSUM_LINUX_ARM64)" \
 		YQ_CHECKSUM_DARWIN_AMD64="$(YQ_CHECKSUM_DARWIN_AMD64)" \
 		YQ_CHECKSUM_DARWIN_ARM64="$(YQ_CHECKSUM_DARWIN_ARM64)" \
-		YQ_INSTALL_DIR="$(YQ_INSTALL_DIR)" \
+		YQ_INSTALL_DIR="$(YQ_BIN_DIR)" \
 		./build/scripts/install-yq.sh
 
 .PHONY: install-bicep
@@ -201,7 +204,7 @@ install-oras: ## Install the pinned ORAS CLI into a user-owned bin dir (no sudo)
 		ORAS_CHECKSUM_LINUX_ARM64="$(ORAS_CHECKSUM_LINUX_ARM64)" \
 		ORAS_CHECKSUM_DARWIN_AMD64="$(ORAS_CHECKSUM_DARWIN_AMD64)" \
 		ORAS_CHECKSUM_DARWIN_ARM64="$(ORAS_CHECKSUM_DARWIN_ARM64)" \
-		ORAS_INSTALL_DIR="$(ORAS_INSTALL_DIR)" \
+		ORAS_INSTALL_DIR="$(ORAS_BIN_DIR)" \
 		./build/scripts/install-oras.sh
 
 .PHONY: install-shellcheck

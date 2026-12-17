@@ -17,12 +17,10 @@ limitations under the License.
 package opensearch
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
 	"github.com/stretchr/testify/require"
@@ -67,7 +65,7 @@ func Test_Suite_VpcEndpoint(t *testing.T) {
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			api := newFakeAPI(store)
-			return endpointHandler(api, api)
+			return NewVpcEndpoint(api, api)
 		},
 		IdentifierProperty: "VpcEndpointId",
 		Properties:         properties,
@@ -88,7 +86,7 @@ func Test_Suite_VpcEndpointAccess(t *testing.T) {
 		Metadata:    readFile(t, "aws-opensearchservice-vpcendpointaccess.metadata.json"),
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return accessHandler(newFakeAPI(store))
+			return NewVpcEndpointAccess(newFakeAPI(store))
 		},
 		Properties: properties,
 		Identifier: "logs|" + otherAccount,
@@ -122,7 +120,7 @@ func Test_Suite_VpcEndpointAccessService(t *testing.T) {
 		Metadata:    readFile(t, "aws-opensearchservice-vpcendpointaccess.metadata.json"),
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return accessHandler(newFakeAPI(store))
+			return NewVpcEndpointAccess(newFakeAPI(store))
 		},
 		Properties:       properties,
 		Identifier:       "logs|" + service,
@@ -143,8 +141,9 @@ func Test_InRegion(t *testing.T) {
 	require.Equal(t, "eu-west-2", opts.Region)
 }
 
-// Test_Suite_Lag runs the suites with a fake that doesn't show a new endpoint or authorization to its first reads,
-// so a create, and a DELETE or deploy after a lost create, must wait for AWS to show it.
+// Test_Suite_Lag runs the suites with a fake that doesn't show a new endpoint or authorization to its first reads, so
+// a create, and a DELETE or deploy after a lost create, find nothing at first, and UCP looks again within the
+// handler's CreateVisibility.
 func Test_Suite_Lag(t *testing.T) {
 	endpoint := endpointTemplate(list("subnet-a", "subnet-b"), list("sg-web", "sg-db"))
 	t.Run("VpcEndpoint", func(t *testing.T) {
@@ -156,7 +155,7 @@ func Test_Suite_Lag(t *testing.T) {
 			NewHandler: func(store *awsfake.CloudControl) native.Handler {
 				api := newFakeAPI(store)
 				api.lag = 3
-				return endpointHandler(api, api)
+				return NewVpcEndpoint(api, api)
 			},
 			IdentifierProperty: "VpcEndpointId",
 			Properties:         endpoint,
@@ -175,7 +174,7 @@ func Test_Suite_Lag(t *testing.T) {
 			NewHandler: func(store *awsfake.CloudControl) native.Handler {
 				api := newFakeAPI(store)
 				api.lag = 3
-				return accessHandler(api)
+				return NewVpcEndpointAccess(api)
 			},
 			Properties:       access,
 			Identifier:       "logs|" + otherAccount,
@@ -191,66 +190,50 @@ func Test_Suite_Lag(t *testing.T) {
 	})
 }
 
-// noWait is a pause that doesn't wait.
-func noWait(context.Context, time.Duration) {}
+// Test_CreateProgressLooksOnce checks that a create's Progress of an endpoint or authorization reads AWS once and
+// returns ErrNotFound while AWS doesn't show it yet, leaving UCP to look again, and that a failed read returns its
+// error, not ErrNotFound.
+func Test_CreateProgressLooksOnce(t *testing.T) {
+	endpoint := endpointTemplate(list("subnet-a"), nil)
+	access := map[string]any{"DomainName": "logs", "Account": otherAccount}
+	for name, test := range map[string]struct {
+		create func(api *fakeAPI) (native.Handler, string)
+		read   string
+	}{
+		"VpcEndpoint": {
+			create: func(api *fakeAPI) (native.Handler, string) {
+				h := NewVpcEndpoint(api, api)
+				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpoint, ClientToken: "t"})
+				require.NoError(t, err)
+				return h, id
+			},
+			read: "DescribeVpcEndpoints",
+		},
+		"VpcEndpointAccess": {
+			create: func(api *fakeAPI) (native.Handler, string) {
+				h := NewVpcEndpointAccess(api)
+				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+				require.NoError(t, err)
+				return h, id
+			},
+			read: "ListVpcEndpointAccess",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			api.lag = 3
+			h, id := test.create(api)
+			api.calls = map[string]int{}
+			_, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+			require.ErrorIs(t, err, native.ErrNotFound)
+			require.Equal(t, 1, api.calls[test.read])
 
-// endpointHandler and accessHandler return the handlers with a pause that doesn't wait.
-func endpointHandler(api API, ec2 EC2API) *VpcEndpoint {
-	h := NewVpcEndpoint(api, ec2)
-	h.wait = noWait
-	return h
-}
-
-func accessHandler(api API) *VpcEndpointAccess {
-	h := NewVpcEndpointAccess(api)
-	h.wait = noWait
-	return h
-}
-
-// Test_CreateProgress checks that a create's Progress reads up to createReads times while AWS doesn't show the
-// resource, then reports it not found, that another error ends it at once, and that a canceled context stops it
-// before the next read.
-func Test_CreateProgress(t *testing.T) {
-	reads := 0
-	notFound := func(context.Context) (native.Progress, error) {
-		reads++
-		return native.Progress{}, native.ErrNotFound
+			api.calls = map[string]int{}
+			api.errs[test.read] = errors.New("read down")
+			_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+			require.ErrorContains(t, err, "read down")
+			require.NotErrorIs(t, err, native.ErrNotFound)
+			require.Equal(t, 1, api.calls[test.read])
+		})
 	}
-	_, err := createProgress(t.Context(), noWait, notFound)
-	require.ErrorIs(t, err, native.ErrNotFound)
-	require.Equal(t, createReads, reads)
-
-	reads = 0
-	shows := func(context.Context) (native.Progress, error) {
-		if reads++; reads < 4 {
-			return native.Progress{}, native.ErrNotFound
-		}
-		return native.Progress{Done: true}, nil
-	}
-	p, err := createProgress(t.Context(), noWait, shows)
-	require.NoError(t, err)
-	require.True(t, p.Done)
-	require.Equal(t, 4, reads)
-
-	reads = 0
-	failing := errors.New("throttled")
-	_, err = createProgress(t.Context(), noWait, func(context.Context) (native.Progress, error) {
-		reads++
-		return native.Progress{}, failing
-	})
-	require.ErrorIs(t, err, failing)
-	require.Equal(t, 1, reads)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	reads = 0
-	_, err = createProgress(ctx, func(context.Context, time.Duration) { cancel() }, notFound)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, reads, "no read follows the cancel")
-
-	canceled, stop := context.WithCancel(t.Context())
-	stop()
-	reads = 0
-	_, err = createProgress(canceled, noWait, notFound)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Zero(t, reads)
 }

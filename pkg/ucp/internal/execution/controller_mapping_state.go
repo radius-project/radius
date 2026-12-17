@@ -171,8 +171,8 @@ func (s *Store) ReadPublishedControllerMappings(ctx context.Context) (Controller
 }
 
 // CheckControllerMappingPublication inspects publication eligibility without
-// writes. Missing metadata is first-publication eligible only before any B
-// generation or execution work exists. It never bootstraps an existing store.
+// writes. Missing metadata is publication eligible only at B generation 0; see
+// checkMappingBootstrap.
 func (s *Store) CheckControllerMappingPublication(ctx context.Context, mappings authz.NamespaceMappings) error {
 	state, err := s.ReadPublishedControllerMappings(ctx)
 	if errors.Is(err, &database.ErrNotFound{}) {
@@ -180,7 +180,7 @@ func (s *Store) CheckControllerMappingPublication(ctx context.Context, mappings 
 		if err != nil {
 			return err
 		}
-		return s.checkControllerMappingBootstrap(ctx, generation)
+		return checkMappingBootstrap(generation)
 	}
 	if err != nil {
 		return err
@@ -189,18 +189,34 @@ func (s *Store) CheckControllerMappingPublication(ctx context.Context, mappings 
 	return err
 }
 
-func (s *Store) checkControllerMappingBootstrap(ctx context.Context, generation uint64) error {
+// checkMappingBootstrap permits UCP to create missing mapping state from its
+// own configuration only at B generation 0. Only mapping publication advances
+// B, and it commits the state first, so generation 0 proves no state was ever
+// published: execution records, operations or inventory written before the
+// first publication cannot hold mapping authority, and the bootstrap's advance
+// to generation 1 fences them anyway. A missing row at a later generation was
+// lost, and recreating it could replay stale configuration, so it fails closed.
+func checkMappingBootstrap(generation uint64) error {
 	if generation != 0 {
-		return fmt.Errorf("%w: missing mapping state with an existing B generation; trusted bootstrap is not available", ErrMappingStateUnavailable)
-	}
-	for _, kind := range []string{model.RecordType, model.OperationType, model.InventoryType} {
-		if err := s.each(ctx, kind, func(database.Object) error {
-			return fmt.Errorf("%w: missing mapping state with existing execution work", ErrMappingStateUnavailable)
-		}); err != nil {
-			return err
-		}
+		return fmt.Errorf("%w: missing mapping state at B generation %d; published state was lost", ErrMappingStateUnavailable, generation)
 	}
 	return nil
+}
+
+// checkSourcePublication requires C3's mapping publication to be complete at
+// a policy-bound source record's generation. C3 commits a mapping change
+// before B's generation advances; in between, source records must not act.
+func checkSourcePublication(ctx context.Context, store interface {
+	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
+}, r *model.Record) error {
+	if r.Approval.Provenance == nil || !model.PolicyBound(r.Approval) {
+		return nil
+	}
+	state, err := store.ReadPublishedControllerMappings(ctx)
+	if err == nil && state.TargetGeneration != r.PolicyGeneration {
+		err = fmt.Errorf("%w: mapping target %d, record %d", ErrMappingStateUnavailable, state.TargetGeneration, r.PolicyGeneration)
+	}
+	return err
 }
 
 // CheckControllerMappingRevision is read-only. C5 must call it when adopting a
@@ -316,13 +332,7 @@ func (s *Store) RecoverControllerMappings(ctx context.Context, clusterID string,
 }
 
 func (a *ControllerAuthority) checkPublishedMapping(ctx context.Context, namespace string, snapshot NamespacePolicySnapshot) error {
-	reader, ok := a.authority.options.Store.(interface {
-		ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
-	})
-	if !ok {
-		return fmt.Errorf("%w: publication metadata reader unavailable", ErrMappingStateUnavailable)
-	}
-	state, err := reader.ReadPublishedControllerMappings(ctx)
+	state, err := a.authority.options.Store.ReadPublishedControllerMappings(ctx)
 	if err != nil {
 		return err
 	}

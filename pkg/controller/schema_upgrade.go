@@ -44,6 +44,7 @@ func ensureDeploymentResourceSchema(ctx context.Context, c client.Client) error 
 		Properties: map[string]apiextensionsv1.JSONSchemaProps{
 			"phase":         {Type: "string"},
 			"resourceID":    {Type: "string"},
+			"recordID":      {Type: "string"},
 			"submittedHash": {Type: "string"},
 			"message":       {Type: "string"},
 			"retryAfter":    {Type: "string", Format: "date-time"},

@@ -77,12 +77,10 @@ var liveConnectionStatuses = []types.OutboundConnectionStatusCode{
 	types.OutboundConnectionStatusCodeActive,
 }
 
-// findReads and findInterval are how many times, and how far apart, Find lists the connections before it reports
-// none, because AWS may not list a connection it made moments ago. A live run saw one listed within a second.
-const (
-	findReads    = 10
-	findInterval = 2 * time.Second
-)
+// connectionVisibility is how long after a create AWS may still not list the new connection
+// (native.Options.CreateVisibility). A live run saw a new connection listed within a second, but that is one sample,
+// and AWS doesn't document it, so this leaves the margin of the other OpenSearch types.
+const connectionVisibility = 30 * time.Second
 
 // OutboundConnection serves AWS::OpenSearchService::OutboundConnection: a cross-cluster connection from a source
 // domain in the caller's account and Region to a destination domain. Its identifier, ConnectionId, is the ID AWS
@@ -98,15 +96,12 @@ const (
 type OutboundConnection struct {
 	api      ConnectionAPI
 	accounts ConnectionAccountAPI
-
-	// pause waits between Find's reads.
-	pause pause
 }
 
 // NewOutboundConnection returns the handler for OpenSearch Service outbound connections. accounts gives the current
 // account, for a template that leaves out the source domain's owner.
 func NewOutboundConnection(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
-	return &OutboundConnection{api: api, accounts: accounts, pause: sleep}
+	return &OutboundConnection{api: api, accounts: accounts}
 }
 
 // TypeName returns AWS::OpenSearchService::OutboundConnection.
@@ -116,7 +111,7 @@ func (h *OutboundConnection) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *OutboundConnection) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverBySearch}
+	return native.Options{List: native.ListRegion, Recovery: native.RecoverBySearch, CreateVisibility: connectionVisibility}
 }
 
 // connectionDomain is a domain a template names. owner and region are "" when the template leaves them out.
@@ -595,35 +590,21 @@ func (h *OutboundConnection) search(ctx context.Context, region string, t connec
 // create removes it, and a delete of a deleting one waits for AWS to finish it. It fails when more than one matches, because any of them could be the lost create's, when the one that
 // matches has another value than the template's, and when AWS lists a connection without a value the match needs.
 //
-// AWS may not list a connection it made moments ago, and a DELETE that took "" as no connection would drop the record
-// and leave the connection in AWS, so Find lists the connections findReads times, findInterval apart, before it
-// reports none. It never sends a create.
+// Find lists the connections once. AWS may not list a connection it made moments ago, so a search that finds none
+// returns "", and UCP searches again within connectionVisibility. It never sends a create.
 func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	t, err := parseConnectionRequest(request.Properties, request.Region)
 	if err != nil {
 		return "", err
 	}
-	for read := range findReads {
-		if read > 0 {
-			h.pause(ctx, findInterval)
-		}
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		s, err := h.search(ctx, request.Region, t)
-		if err != nil {
-			return "", err
-		}
-		// The source domain's owner, once STS gave it, so the next reads don't ask again.
-		t.local.owner = s.want.local.owner
-		if len(s.unknown) > 0 {
-			return "", s.want.unresolved(s.unknown, "its ID, alias, both domains' names, owners, and Regions, or its status")
-		}
-		if len(s.found) > 0 {
-			return s.want.one(s.found)
-		}
+	s, err := h.search(ctx, request.Region, t)
+	if err != nil {
+		return "", err
 	}
-	return "", nil
+	if len(s.unknown) > 0 {
+		return "", s.want.unresolved(s.unknown, "its ID, alias, both domains' names, owners, and Regions, or its status")
+	}
+	return s.want.one(s.found)
 }
 
 // one returns the ID of the only connection in found, or "" when found is empty. It returns no ID with an error,
@@ -829,8 +810,8 @@ func (h *OutboundConnection) List(ctx context.Context, region string) ([]native.
 // A create is done once AWS validated the connection: PENDING_ACCEPTANCE, or a later status of an accepted connection.
 // A connection to a domain of another owner waits for that owner to accept it, which may never happen, so Radius
 // doesn't wait for ACTIVE. The create fails at VALIDATION_FAILED, or when the destination domain's owner rejects it,
-// and the connection stays in AWS, so the record stays and a later delete removes it. AWS lists a deleted connection
-// as DELETED, so a create that AWS doesn't list yet waits.
+// and the connection stays in AWS, so the record stays and a later delete removes it. A create's Progress returns
+// ErrNotFound when AWS doesn't list the connection yet, and UCP looks again within connectionVisibility.
 //
 // A delete waits for DELETED, or for the connection to be gone. An update changes nothing.
 func (h *OutboundConnection) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
@@ -838,11 +819,7 @@ func (h *OutboundConnection) Progress(ctx context.Context, region string, identi
 		return native.Progress{Done: true}, nil
 	}
 	c, err := h.connection(ctx, region, identifier)
-	notListed := op == native.OperationCreate && errors.Is(err, native.ErrNotFound)
-	switch {
-	case notListed:
-		return native.Progress{State: "not listed", Waiting: string(types.OutboundConnectionStatusCodePendingAcceptance)}, nil
-	case err != nil:
+	if err != nil {
 		return native.Progress{}, err
 	}
 	status := connectionStatusOf(c)

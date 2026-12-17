@@ -110,6 +110,8 @@ func (h *AnomalyDetector) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *AnomalyDetector) Options() native.Options {
 	return native.Options{
+		// This handler composes its identifier and resolves the account in it, which Cloud Control doesn't.
+		Routing:    native.KeepNative,
 		List:       native.ListRegion,
 		Recovery:   native.RecoverByIdentifier,
 		Equivalent: equivalent,

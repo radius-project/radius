@@ -95,7 +95,7 @@ func (v *SourceVerifier) LoadDeploymentInputs(ctx context.Context, prov model.Pr
 	if err := json.Unmarshal(data, &spec); err != nil {
 		return DeploymentInputs{}, fmt.Errorf("%w: decode source spec: %w", ErrInvalidDeploymentInputs, err)
 	}
-	input, err := normalizeDeploymentInputs(spec)
+	input, err := NormalizeDeploymentInputs(spec)
 	if err != nil {
 		return DeploymentInputs{}, fmt.Errorf("%w: %w", ErrInvalidDeploymentInputs, err)
 	}
@@ -105,7 +105,12 @@ func (v *SourceVerifier) LoadDeploymentInputs(ctx context.Context, prov model.Pr
 	return input, nil
 }
 
-func normalizeDeploymentInputs(spec controllerapi.DeploymentTemplateSpec) (DeploymentInputs, error) {
+// NormalizeDeploymentInputs decodes a DeploymentTemplate spec into the exact
+// deployment UCP binds a controller source record to. The controller marshals
+// the returned Deployment as its deployment PUT body, and UCP compares that
+// body with the same normalization of the live source before it issues a
+// record, so both sides must use this function.
+func NormalizeDeploymentInputs(spec controllerapi.DeploymentTemplateSpec) (DeploymentInputs, error) {
 	if len(spec.ParameterReferences) != 0 {
 		return DeploymentInputs{}, ErrSecretParameterReferences
 	}

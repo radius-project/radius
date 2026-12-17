@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
@@ -91,10 +92,15 @@ func (h *PartnerIntegration) TypeName() string {
 	return partnerType
 }
 
+// partnerCreateVisibility is how long after AddPartner DescribePartners may still not list the new integration
+// (native.Options.CreateVisibility). AWS doesn't document how soon Redshift lists a new partner integration; not
+// verified against AWS.
+const partnerCreateVisibility = 30 * time.Second
+
 // Options returns how UCP uses the handler. AWS accepts an integration it already has, so UCP sends a lost create
 // again when it can't find it.
 func (h *PartnerIntegration) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateVisibility: partnerCreateVisibility}
 }
 
 // partnerValues returns the identifying values properties give, in the order of partnerFields, and whether they give
@@ -259,8 +265,9 @@ func (h *PartnerIntegration) List(ctx context.Context, region string) ([]native.
 	return nil, fmt.Errorf("%s can't be listed", partnerType)
 }
 
-// Progress reads the partner integration. A create is done once AWS lists the integration, and a delete waits until
-// AWS no longer does. AWS lists a new integration at once, so one it doesn't list is gone, and the next deploy adds it.
+// Progress reads the partner integration once. A create is done once AWS lists the integration, and a delete waits
+// until AWS no longer does. A create AWS doesn't list returns ErrNotFound, and UCP reads again while AWS may not list
+// it yet (native.Options.CreateVisibility).
 func (h *PartnerIntegration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	p, err := splitPartner(identifier)
 	if err != nil {

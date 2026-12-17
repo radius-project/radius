@@ -21,6 +21,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -33,6 +34,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -120,6 +122,11 @@ func Test_Suite_Cluster(t *testing.T) {
 		}),
 		API:           clusterAPI,
 		EmptyRejected: []string{"ClusterEndpointEncryptionType", "NetworkType"},
+		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
+			return fs.of(h).hold(strings.ToLower(awsapi.String(properties, "ClusterName")), "modifying")
+		},
+		// A cluster can be busy only once it exists.
+		BusyOperations: []native.Operation{native.OperationUpdate, native.OperationDelete},
 	})
 }
 
@@ -515,8 +522,8 @@ func Test_Read_Unavailable(t *testing.T) {
 	require.Empty(t, unknown)
 }
 
-// Test_Update_TagsUnavailable checks that a tag change while the cluster isn't available fails before any call, and
-// that an update with the record's tags makes no tag call.
+// Test_Update_TagsUnavailable checks that a tag change while the cluster is modifying waits before any call, that one
+// while it is deleting doesn't wait, and that an update with the record's tags makes no tag call.
 func Test_Update_TagsUnavailable(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
@@ -531,12 +538,15 @@ func Test_Update_TagsUnavailable(t *testing.T) {
 	api.status[identifier] = "modifying"
 	api.calls = nil
 	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
-	var failure *native.Failure
-	require.ErrorAs(t, err, &failure)
-	require.True(t, failure.ClientError)
-	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.Contains(t, failure.Message, "this cluster is modifying")
+	var notReady *native.NotReady
+	require.ErrorAs(t, err, &notReady)
+	require.Equal(t, `the DAX cluster "app-dax" is modifying, and DAX changes or deletes it only while it is available`, notReady.Reason)
 	require.Equal(t, []string{"DescribeClusters"}, api.calls)
+
+	api.status[identifier] = "deleting"
+	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	require.Error(t, err)
+	require.False(t, errors.As(err, &notReady), "a deleting cluster won't be available, so the update doesn't wait: %v", err)
 }
 
 func Test_Fake_TagCallsNeedAvailable(t *testing.T) {

@@ -384,7 +384,7 @@ func Test_Run_RadiusInstalledWithoutContour(t *testing.T) {
 				ContourSetFile: []string{"envoy.service.annotations.example=/path/to/value.txt"},
 			},
 			wantHint: "Contour is not installed. To install Contour, run:",
-			wantCommand: `rad install kubernetes --reinstall --kubecontext "k3d-demo" --contour-chart "/charts/contour" ` +
+			wantCommand: `rad install kubernetes --reinstall --context "k3d-demo" --contour-chart "/charts/contour" ` +
 				`--contour-set "contour.extraArgs={--disable-feature=tlsroutes,--disable-feature=tcproutes}" ` +
 				`--contour-set-file "envoy.service.annotations.example=/path/to/value.txt"`,
 		},

@@ -1,0 +1,87 @@
+suite: test controller GitOps sources
+templates:
+  - ucp/configmaps.yaml
+  - controller/configmaps.yaml
+  - controller/deployment.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: renders no sources or checksum when the authorization mode is off
+    set:
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, revision: 1, destinations: [team-a]}
+    asserts:
+      - notMatchRegex:
+          path: data["controller-config.yaml"]
+          pattern: gitopsSources
+        template: controller/configmaps.yaml
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/gitops-sources"]
+        template: controller/deployment.yaml
+
+  - it: renders sources with integer revisions into the controller config only
+    set:
+      global.rbac.enabled: true
+      global.rbac.namespaceMappings:
+        team-a:
+          revision: 2
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, revision: 1000000, destinations: [team-a, team-b]}
+    asserts:
+      - matchRegex:
+          path: data["controller-config.yaml"]
+          pattern: '(?m)^  controlPlaneNamespace: "radius-system"\n  namespaceMappings:\n    "team-a":\n      revision: 2\n  gitopsSources:\n  - namespace: "flux-system"\n    name: "platform"\n    url: "https://github.com/example/platform"\n    revision: 1000000\n    destinations: \["team-a","team-b"\]$'
+        template: controller/configmaps.yaml
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: gitopsSources
+        template: ucp/configmaps.yaml
+
+  - it: renders the control-plane namespace once and rolls the controller when only sources are set
+    set:
+      global.rbac.dryRun: true
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, revision: 1, destinations: [team-a]}
+    asserts:
+      - matchRegex:
+          path: data["controller-config.yaml"]
+          pattern: '(?m)^  controlPlaneNamespace: "radius-system"\n  gitopsSources:\n  - namespace: "flux-system"$'
+        template: controller/configmaps.yaml
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/gitops-sources"]
+          pattern: ^[0-9a-f]{64}$
+        template: controller/deployment.yaml
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/namespace-mappings"]
+        template: controller/deployment.yaml
+
+  - it: rejects a source without destinations
+    set:
+      global.rbac.enabled: true
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, revision: 1, destinations: []}
+    asserts:
+      - failedTemplate:
+          errorPattern: "/destinations.: minItems"
+        template: controller/deployment.yaml
+
+  - it: rejects a source without a revision
+    set:
+      global.rbac.enabled: true
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, destinations: [team-a]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "missing property .revision."
+        template: controller/deployment.yaml
+
+  - it: rejects an unknown source field
+    set:
+      global.rbac.enabled: true
+      global.rbac.gitopsSources:
+        - {namespace: flux-system, name: platform, url: https://github.com/example/platform, branch: main, revision: 1, destinations: [team-a]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties .branch. not allowed"
+        template: controller/deployment.yaml

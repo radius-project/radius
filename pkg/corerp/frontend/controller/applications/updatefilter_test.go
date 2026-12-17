@@ -36,8 +36,9 @@ import (
 )
 
 const (
-	testAppID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/radius-test-rg/providers/applications.core/applications/app0"
-	testEnvID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/radius-test-rg/providers/applications.core/environments/env0"
+	testAppID    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/radius-test-rg/providers/applications.core/applications/app0"
+	otherRGEnvID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/other-rg/providers/applications.core/environments/env1"
+	testEnvID    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/radius-test-rg/providers/applications.core/environments/env0"
 )
 
 func TestCreateAppScopedNamespace_valid_namespace(t *testing.T) {
@@ -88,7 +89,7 @@ func TestCreateAppScopedNamespace_valid_namespace(t *testing.T) {
 				return &database.ObjectQueryResult{
 					Items: []database.Object{},
 				}, nil
-			}).Times(2)
+			}).Times(3)
 
 		newResource := &datamodel.Application{
 			Properties: datamodel.ApplicationProperties{
@@ -124,7 +125,7 @@ func TestCreateAppScopedNamespace_valid_namespace(t *testing.T) {
 				return &database.ObjectQueryResult{
 					Items: []database.Object{},
 				}, nil
-			}).Times(2)
+			}).Times(3)
 
 		envdm := &datamodel.Environment{
 			Properties: datamodel.EnvironmentProperties{
@@ -228,7 +229,7 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 				return &database.ObjectQueryResult{
 					Items: []database.Object{},
 				}, nil
-			}).Times(2)
+			}).Times(3)
 
 		newResource := &datamodel.Application{
 			Properties: datamodel.ApplicationProperties{
@@ -257,6 +258,7 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 
 	t.Run("conflicted namespace in environment resource", func(t *testing.T) {
 		envdm := &datamodel.Environment{
+			BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: otherRGEnvID}},
 			Properties: datamodel.EnvironmentProperties{
 				Compute: rpv1.EnvironmentCompute{
 					Kind: rpv1.KubernetesComputeKind,
@@ -275,6 +277,9 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 		tCtx.MockSC.EXPECT().
 			Query(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(ctx context.Context, query database.Query, options ...database.QueryOptions) (*database.ObjectQueryResult, error) {
+				// The environment lives in another resource group, so the search must span the plane.
+				require.Equal(t, "/subscriptions/00000000-0000-0000-0000-000000000000", query.RootScope)
+				require.True(t, query.ScopeRecursive)
 				return &database.ObjectQueryResult{
 					Items: []database.Object{*rpctest.FakeStoreObject(envdm)},
 				}, nil
@@ -302,7 +307,7 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 		resp, err := CreateAppScopedNamespace(ctx, newResource, nil, &opts)
 		require.NoError(t, err)
 		res := resp.(*rest.ConflictResponse)
-		require.Equal(t, res.Body.Error.Message, "Environment env0 with the same namespace (testns) already exists")
+		require.Equal(t, res.Body.Error.Message, "Environment "+otherRGEnvID+" with the same namespace (testns) already exists")
 	})
 
 	t.Run("conflicted namespace in the different application resource", func(t *testing.T) {
@@ -336,7 +341,7 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 
 		tCtx.MockSC.EXPECT().
 			Query(gomock.Any(), gomock.Any()).
-			Return(&database.ObjectQueryResult{}, nil).Times(1)
+			Return(&database.ObjectQueryResult{}, nil).Times(2)
 		tCtx.MockSC.EXPECT().
 			Query(gomock.Any(), gomock.Any()).
 			Return(&database.ObjectQueryResult{Items: []database.Object{*rpctest.FakeStoreObject(newResource)}}, nil).Times(1)
@@ -399,7 +404,7 @@ func TestCreateAppScopedNamespace_invalid_property(t *testing.T) {
 
 		tCtx.MockSC.EXPECT().
 			Query(gomock.Any(), gomock.Any()).
-			Return(&database.ObjectQueryResult{}, nil).Times(2)
+			Return(&database.ObjectQueryResult{}, nil).Times(3)
 
 		id, err := resources.ParseResource(testAppID)
 		require.NoError(t, err)

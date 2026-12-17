@@ -184,7 +184,10 @@ func AddKubernetesNamespaceFlag(cmd *cobra.Command) {
 
 // AddKubeContextFlagVar adds a flag to the given command that allows the user to specify a Kubernetes context to use.
 func AddKubeContextFlagVar(cmd *cobra.Command, ref *string) {
+	cmd.Flags().StringVarP(ref, "context", "c", "", "The Kubernetes context to use, will use the default if unset")
+	// Deprecated alias of --context, bound to the same variable.
 	cmd.Flags().StringVar(ref, "kubecontext", "", "The Kubernetes context to use, will use the default if unset")
+	_ = cmd.Flags().MarkDeprecated("kubecontext", "use --context instead")
 }
 
 // AddFromFileFlag adds a flag to the given command that allows the user to specify an input file.

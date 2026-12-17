@@ -309,3 +309,42 @@ func (c *MockInterfacePerformRadiusCleanupCall) DoAndReturn(f func(context.Conte
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
+
+// RadiusCreatedNamespaces mocks base method.
+func (m *MockInterface) RadiusCreatedNamespaces(ctx context.Context, kubeContext string) (map[string]types.UID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RadiusCreatedNamespaces", ctx, kubeContext)
+	ret0, _ := ret[0].(map[string]types.UID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RadiusCreatedNamespaces indicates an expected call of RadiusCreatedNamespaces.
+func (mr *MockInterfaceMockRecorder) RadiusCreatedNamespaces(ctx, kubeContext any) *MockInterfaceRadiusCreatedNamespacesCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RadiusCreatedNamespaces", reflect.TypeOf((*MockInterface)(nil).RadiusCreatedNamespaces), ctx, kubeContext)
+	return &MockInterfaceRadiusCreatedNamespacesCall{Call: call}
+}
+
+// MockInterfaceRadiusCreatedNamespacesCall wrap *gomock.Call
+type MockInterfaceRadiusCreatedNamespacesCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Return(arg0 map[string]types.UID, arg1 error) *MockInterfaceRadiusCreatedNamespacesCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Do(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceRadiusCreatedNamespacesCall) DoAndReturn(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}

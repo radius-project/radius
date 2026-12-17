@@ -135,7 +135,7 @@ inject_sync_wave() {
     local manifest="$1"
     local wave="$2"
 
-    if printf '%s\n' "${manifest}" | grep -q '^  annotations:$'; then
+    if printf '%s\n' "${manifest}" | grep '^  annotations:$' >/dev/null; then
         printf '%s\n' "${manifest}" | awk -v wave="${wave}" '
             /^  annotations:$/ && !done {
                 print

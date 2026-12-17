@@ -17,6 +17,7 @@ limitations under the License.
 package etag
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -30,6 +31,23 @@ import (
 func New(data []byte) string {
 	return fmt.Sprintf("%d-%s", sha256.Size, hashutil.Hex(data))
 }
+
+// NewVersion returns a storage version for a write of data. Each call mixes in
+// fresh randomness, so a version is never reused across writes or resource
+// incarnations even when identical content is written again. Callers must
+// treat the result as opaque and compare it only with a previously read value.
+func NewVersion(data []byte) string {
+	var nonce [versionNonceSize]byte
+	// crypto/rand.Read never returns an error and always fills the buffer.
+	_, _ = rand.Read(nonce[:])
+	// Hash the nonce and data incrementally so no buffer is sized from len(data).
+	h := sha256.New()
+	_, _ = h.Write(nonce[:])
+	_, _ = h.Write(data)
+	return fmt.Sprintf("%d-%s", sha256.Size, hex.EncodeToString(h.Sum(nil)))
+}
+
+const versionNonceSize = 16
 
 // NewFromRevision takes in an int64 and returns a hexadecimal string representation of it.
 func NewFromRevision(revision int64) string {

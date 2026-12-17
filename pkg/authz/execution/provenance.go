@@ -226,6 +226,37 @@ func CheckSourceBinding(approval Approval, controller, clusterID string) error {
 	return nil
 }
 
+// ValidateRootInput checks the stored shape of a record's RootInputHash: when
+// set, it must be a canonical input hash on a policy-bound root record, the
+// only kind the controller binds a deployment PUT to. Violations return
+// database.ErrInvalid.
+func ValidateRootInput(a Approval) error {
+	if a.RootInputHash == "" {
+		return nil
+	}
+	if !ValidInputHash(a.RootInputHash) || !PolicyBound(a) || a.ParentRecordID != "" {
+		return provenance("only a policy-bound root controller record pins a root input")
+	}
+	return nil
+}
+
+// ValidateDirect checks the stored shape of a direct record. Violations
+// return database.ErrInvalid.
+func ValidateDirect(a Approval) error {
+	if !a.Direct {
+		return nil
+	}
+	if len(a.Bounds) != 1 || len(a.Routes) != 1 || a.Routes[0] != a.Bounds[0] ||
+		!slices.Equal(a.Actions, []string{a.Bounds[0].Action}) || !slices.Equal(a.Targets, []string{a.Bounds[0].Target}) ||
+		a.Application != "" || a.Environment != "" || a.TemplateDigest != "" || a.ExpansionDigest != "" ||
+		len(a.PropertyReferences) != 0 || len(a.Bodies) != 0 || a.Recipe != nil || a.ParentRecordID != "" ||
+		a.Provenance != nil || a.DeleteOnly || a.NestedDeployment != "" || a.RootInputHash != "" ||
+		len(a.KubernetesNamespaces) != 0 || a.ProviderRequest != nil {
+		return &database.ErrInvalid{Message: "execution direct record is malformed"}
+	}
+	return nil
+}
+
 // sameProvenance reports exact equality, including absence.
 func sameProvenance(a, b *Provenance) bool { return reflect.DeepEqual(a, b) }
 

@@ -36,6 +36,7 @@ import (
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -181,6 +182,11 @@ func (m *clientMaterializer) Materialize(ctx context.Context, req Request) (Resu
 		return Result{}, err
 	}
 
+	ctx, err = dataaccess.ProviderRequestContext(ctx, nil)
+	if err != nil {
+		return Result{}, err
+	}
+
 	// BeginCreateOrUpdate performs the accepted PUT synchronously (dynamic-rp persists the resource and
 	// queues its own async provisioning). We intentionally do not poll to completion to avoid holding a
 	// worker while the managed secret's own async operation waits for one.
@@ -209,6 +215,12 @@ func (m *clientMaterializer) Delete(ctx context.Context, ownerResourceID string,
 		options = &forced
 	}
 	client, err := generated.NewGenericResourcesClient(SecuritySecretsResourceType, ownerID.RootScope(), &aztoken.AnonymousCredential{}, options)
+	if err != nil {
+		return err
+	}
+
+	// UCP approves each request once; the conflict loop below sends a new one.
+	ctx, err = dataaccess.ProviderRequestContext(ctx, nil)
 	if err != nil {
 		return err
 	}

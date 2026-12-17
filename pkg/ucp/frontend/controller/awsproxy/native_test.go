@@ -113,6 +113,14 @@ func (h *nativeHarness) withMetadata(metadata ...schemas.Metadata) {
 	}
 	for _, m := range metadata {
 		catalog.Metadata[m.TypeName] = m
+		if m.OnDelete == schemas.OnDeleteReset {
+			// Only a native handler resets, so a reset type keeps it.
+			for _, fake := range []*nativefake.Handler{h.fake, h.assigned} {
+				if fake.Name == m.TypeName {
+					fake.Opts.Routing = native.KeepNative
+				}
+			}
+		}
 	}
 	registry, err := native.NewRegistry(catalog, h.fake, h.assigned, h.handWritten)
 	require.NoError(h.t, err)
