@@ -153,7 +153,7 @@ main() {
                 return 0
             fi
             log "cannot verify existing cross-platform bicep; downloading ${version}"
-        elif "${install_dir}/bicep" --version 2>/dev/null | grep -q "${version#v}"; then
+        elif "${install_dir}/bicep" --version 2>/dev/null | grep "${version#v}" >/dev/null; then
             log "bicep ${version} already installed: ${install_dir}/bicep"
             return 0
         fi

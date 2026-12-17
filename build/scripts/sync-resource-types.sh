@@ -275,7 +275,7 @@ load_resolved_pin() {
     RESOLVED_TAG=""
     # git accepts uppercase SHAs but always prints lowercase; normalize so pins
     # written from either form stay comparable.
-    if printf '%s' "${ref}" | grep -Eqi '^[0-9a-f]{40}$'; then
+    if printf '%s' "${ref}" | grep -Ei '^[0-9a-f]{40}$' >/dev/null; then
         RESOLVED_SHA="$(printf '%s' "${ref}" | tr '[:upper:]' '[:lower:]')"
         verify_commit_exists "${repo}" "${RESOLVED_SHA}" || return 1
         return 0

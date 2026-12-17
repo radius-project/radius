@@ -69,6 +69,9 @@ type ControllerHostOptions struct {
 	// against the same values; without either, controller work is unavailable.
 	SlotKey      []byte
 	Environments EnvironmentScopes
+	// DefaultKubernetesNamespace is the deployment target's default
+	// namespace (see AuthorityOptions).
+	DefaultKubernetesNamespace string
 	// Policy is the live user-authorization overlay the execution runtime
 	// uses. Issuance evaluates it for the namespace principal before creating
 	// the source's group or writing a record; nil means no overlay.
@@ -137,13 +140,14 @@ func NewControllerHost(options ControllerHostOptions) (*ControllerHost, error) {
 	}
 	h.authority, err = NewControllerAuthority(AuthorityOptions{
 		Store: fencedStore{Store: options.Store, deletions: h.deletions}, Catalog: options.Catalog, Work: controllerSourceWork{inner: work, sources: options.Sources},
-		Submitter:     authz.Identity{Component: "bicep-de", Namespace: namespace}.String(),
-		Now:           options.Now,
-		ComponentMode: mode,
-		Controller:    &ControllerSources{Component: h.controller.Component, ClusterID: h.controller.ClusterID},
-		SlotKey:       options.SlotKey,
-		Environments:  options.Environments,
-		Policy:        options.Policy,
+		Submitter:                  authz.Identity{Component: "bicep-de", Namespace: namespace}.String(),
+		Now:                        options.Now,
+		ComponentMode:              mode,
+		Controller:                 &ControllerSources{Component: h.controller.Component, ClusterID: h.controller.ClusterID},
+		SlotKey:                    options.SlotKey,
+		Environments:               options.Environments,
+		Policy:                     options.Policy,
+		DefaultKubernetesNamespace: options.DefaultKubernetesNamespace,
 	}, options.Sources, h.currentPolicy, options.Authorization)
 	if err != nil {
 		return nil, fmt.Errorf("create controller authority: %w", err)

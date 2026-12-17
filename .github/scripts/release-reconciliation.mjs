@@ -13,7 +13,30 @@ import { setTimeout } from "node:timers/promises";
  * @param {ReleaseReadOptions & {description: string}} options
  * @returns {Promise<T>}
  */
-export async function waitForReleaseState(read, options) {
+export function waitForReleaseState(read, options) {
+  return waitAfterWrite(read, options, [422]);
+}
+
+/**
+ * Like waitForReleaseState, for Git ref and contents writes. GitHub reports a
+ * concurrent writer to these as 409 or 422, so both are read back.
+ * @template T
+ * @param {() => Promise<T | undefined>} read
+ * @param {ReleaseReadOptions & {description: string}} options
+ * @returns {Promise<T>}
+ */
+export function waitForWrittenState(read, options) {
+  return waitAfterWrite(read, options, [409, 422]);
+}
+
+/**
+ * @template T
+ * @param {() => Promise<T | undefined>} read
+ * @param {ReleaseReadOptions & {description: string}} options
+ * @param {number[]} conflicts HTTP 4xx statuses that may mean the state exists.
+ * @returns {Promise<T>}
+ */
+async function waitAfterWrite(read, options, conflicts) {
   const { cause, description } = options;
   if (
     typeof cause === "object" &&
@@ -22,7 +45,7 @@ export async function waitForReleaseState(read, options) {
     typeof cause.status === "number" &&
     cause.status >= 400 &&
     cause.status < 500 &&
-    cause.status !== 422
+    !conflicts.includes(cause.status)
   ) {
     throw cause;
   }

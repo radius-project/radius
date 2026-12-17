@@ -60,7 +60,28 @@ logging:
   json: true
 authorization:
   mode: %s
-`, database, mode)
+%s`, database, mode, providerRevocation(mode, database))
+}
+
+// providerRevocation returns the revocation checks enforce mode requires.
+func providerRevocation(mode, database string) string {
+	if mode != "enforce" {
+		return ""
+	}
+	revocation := `providerRevocation:
+  kubernetes:
+    storeNamespace: radius-system
+    serviceAccounts:
+      - namespace: radius-system
+        name: applications-rp
+`
+	if strings.Contains(database, "provider: postgresql") {
+		revocation += `  postgresql:
+    roles:
+      - applications_rp
+`
+	}
+	return revocation
 }
 
 // runUCPD runs the real ucpd command with configYAML and returns everything it

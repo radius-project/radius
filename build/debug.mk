@@ -209,7 +209,7 @@ debug-build-rad: ## Build rad CLI with debug symbols + create drad alias
 
 debug-start: debug-setup debug-build-all ## Start k3d cluster and all Radius components as OS processes
 	@echo "Creating k3d cluster..."
-	@if k3d cluster list | grep -q "radius-debug"; then \
+	@if k3d cluster list | grep "radius-debug" > /dev/null; then \
 		echo "k3d cluster 'radius-debug' already exists"; \
 	else \
 		k3d cluster create radius-debug --api-port 0.0.0.0:6443 --wait --timeout 60s; \
@@ -283,7 +283,7 @@ debug-deployment-engine-pull: ## Pull the edge deployment engine image from ghcr
 debug-deployment-engine-start: ## Start deployment engine in k3d cluster
 	@echo "Installing ONLY deployment engine to k3d cluster..."
 	@if kubectl --context k3d-radius-debug get deployment deployment-engine >/dev/null 2>&1 && \
-		kubectl --context k3d-radius-debug get deployment deployment-engine -o jsonpath='{.status.readyReplicas}' 2>/dev/null | grep -q "1" && \
+		kubectl --context k3d-radius-debug get deployment deployment-engine -o jsonpath='{.status.readyReplicas}' 2>/dev/null | grep "1" > /dev/null && \
 		curl -s "http://localhost:5017/metrics" > /dev/null 2>&1; then \
 		echo "✅ Deployment engine already running and healthy"; \
 	else \
