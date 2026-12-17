@@ -175,7 +175,7 @@ func Test_BusyEndpoint(t *testing.T) {
 	t.Run("the busy endpoint is deleted once it is free", func(t *testing.T) {
 		h, api := newHandler()
 		created(t, h, endpoint)
-		free := api.hold(false, "reads", "modifying")
+		free := api.hold(api.held, "reads", "modifying")
 		requireNotReady(t, h.Delete(t.Context(), region, "reads"), "is modifying")
 		free()
 		require.NoError(t, h.Delete(t.Context(), region, "reads"))
@@ -304,4 +304,175 @@ func Test_DeleteRetriedRereadFails(t *testing.T) {
 		api.errs["DeleteDBClusterEndpoint"] = fault(code)
 		requireAWSError(t, h.Delete(t.Context(), region, "reads"), "AccessDenied")
 	}
+}
+
+// busyMemberStatuses are statuses of a DB instance that become available again on its own, such as one the template
+// creates alongside the endpoint, and one Neptune may add later.
+var busyMemberStatuses = []string{"creating", "backing-up", "rebooting", "modifying", "upgrading", "a-status-added-later"}
+
+// unwaitedMemberStatuses are statuses of a DB instance that don't become available without someone acting, or in which
+// AWS decides.
+var unwaitedMemberStatuses = []string{"stopped", "stopping", "failed", "storage-full", "incompatible-parameters", "inaccessible-encryption-credentials", "insufficient-capacity", "storage-optimization"}
+
+// setMembers changes the endpoint reads to the static members, and the tags too when withTags is true.
+func setMembers(t *testing.T, h *ClusterEndpoint, withTags bool, members ...any) error {
+	desired := with(endpoint, map[string]any{"StaticMembers": members})
+	patch := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/StaticMembers", Value: members}}
+	if withTags {
+		desired["Tags"] = tags("team", "b")
+		patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]})
+	}
+	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "reads", Current: endpoint, Desired: desired, Patch: patch})
+}
+
+// Test_BusyMember checks that a create or update that sends a member instance that is busy waits (native.NotReady)
+// without a call that changes AWS, and that one that won't become available on its own keeps AWS's error.
+func Test_BusyMember(t *testing.T) {
+	for _, status := range busyMemberStatuses {
+		t.Run("a member that is "+status+" waits and AWS gets no call", func(t *testing.T) {
+			h, api := newHandler()
+			created(t, h, endpoint)
+			api.instanceStatus["graph-3"] = status
+			calls := recordCalls(api)
+
+			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{
+				"DBClusterEndpointIdentifier": "other", "StaticMembers": []any{"graph-1", "Graph-3"},
+			})})
+			requireNotReady(t, err, `the Neptune DB instance "graph-3" is `+status)
+			require.Empty(t, id, "AWS made nothing")
+			requireNotReady(t, setMembers(t, h, true, "graph-3"), `the Neptune DB instance "graph-3" is `+status)
+			err = h.Update(t.Context(), native.UpdateRequest{
+				Region: region, Identifier: "reads", Current: endpoint,
+				Desired: with(endpoint, map[string]any{"StaticMembers": nil, "ExcludedMembers": []any{"graph-3"}}),
+				Patch: jsondiff.Patch{
+					{Type: jsondiff.OperationRemove, Path: "/StaticMembers"},
+					{Type: jsondiff.OperationAdd, Path: "/ExcludedMembers", Value: []any{"graph-3"}},
+				},
+			})
+			requireNotReady(t, err, `the Neptune DB instance "graph-3" is `+status)
+			require.Empty(t, *calls, "the tags don't change before the modify waits")
+		})
+	}
+
+	for _, status := range unwaitedMemberStatuses {
+		t.Run("a member that is "+status+" keeps AWS's error", func(t *testing.T) {
+			h, api := newHandler()
+			created(t, h, endpoint)
+			api.instanceStatus["graph-3"] = status
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{
+				"DBClusterEndpointIdentifier": "other", "StaticMembers": []any{"graph-3"},
+			})})
+			requireAWSError(t, err, "InvalidDBInstanceState")
+			requireAWSError(t, setMembers(t, h, false, "graph-3"), "InvalidDBInstanceState")
+		})
+	}
+
+	t.Run("a busy instance that isn't sent as a member is no reason to wait", func(t *testing.T) {
+		h, api := newHandler()
+		api.instanceStatus["graph-3"] = "rebooting"
+		created(t, h, endpoint)
+		require.NoError(t, modifyType(t, h, true), "the modify sends no members")
+
+		h, api = newHandler()
+		api.instanceStatus["graph-3"] = "rebooting"
+		created(t, h, endpoint)
+		require.NoError(t, setMembers(t, h, false, "graph-2"))
+	})
+
+	t.Run("a failed read of the instances sends the call, so AWS decides", func(t *testing.T) {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		api.errs["DescribeDBInstances"] = fault("AccessDenied")
+		require.NoError(t, setMembers(t, h, false, "graph-3"))
+		api.instanceStatus["graph-1"] = "rebooting"
+		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+		requireAWSError(t, err, "InvalidDBInstanceState")
+	})
+}
+
+// Test_BusyMemberAfterRead checks that a member instance that becomes busy between the handler's read and its call makes
+// the call wait after AWS rejects it, as long as the SDK sent it once and nothing changed before it.
+func Test_BusyMemberAfterRead(t *testing.T) {
+	rebootBefore := func(api *fakeAPI, call string) {
+		api.before = func(c string) {
+			if c == call {
+				api.instanceStatus["graph-3"] = "rebooting"
+			}
+		}
+	}
+
+	t.Run("a create waits", func(t *testing.T) {
+		h, api := newHandler()
+		rebootBefore(api, "CreateDBClusterEndpoint")
+		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"StaticMembers": []any{"graph-3"}})})
+		requireNotReady(t, err, `the Neptune DB instance "graph-3" is rebooting`)
+		require.Empty(t, id, "AWS made nothing")
+	})
+
+	t.Run("a modify waits", func(t *testing.T) {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		rebootBefore(api, "ModifyDBClusterEndpoint")
+		requireNotReady(t, setMembers(t, h, false, "graph-3"), `the Neptune DB instance "graph-3" is rebooting`)
+	})
+
+	t.Run("a modify after the tags changed fails instead of waiting", func(t *testing.T) {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		rebootBefore(api, "ModifyDBClusterEndpoint")
+		err := setMembers(t, h, true, "graph-3")
+		requireAWSError(t, err, "InvalidDBInstanceState")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomePartial, failure.Outcome, "AWS changed the tags")
+	})
+
+	t.Run("a retried call AWS rejects keeps its error", func(t *testing.T) {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		api.errs["ModifyDBClusterEndpoint"] = retriedFault("InvalidDBInstanceState")
+		rebootBefore(api, "ModifyDBClusterEndpoint")
+		requireAWSError(t, setMembers(t, h, false, "graph-3"), "InvalidDBInstanceState")
+
+		delete(api.instanceStatus, "graph-3")
+		api.errs["CreateDBClusterEndpoint"] = retriedFault("InvalidDBInstanceState")
+		rebootBefore(api, "CreateDBClusterEndpoint")
+		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{
+			"DBClusterEndpointIdentifier": "other", "StaticMembers": []any{"graph-3"},
+		})})
+		requireAWSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a failed read after AWS's rejection keeps AWS's error", func(t *testing.T) {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		failing := &failingInstanceRead{fakeAPI: api, from: 2}
+		h = NewClusterEndpoint(failing)
+		rebootBefore(api, "ModifyDBClusterEndpoint")
+		requireAWSError(t, setMembers(t, h, false, "graph-3"), "InvalidDBInstanceState")
+
+		delete(api.instanceStatus, "graph-3")
+		failing.reads = 0
+		rebootBefore(api, "CreateDBClusterEndpoint")
+		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{
+			"DBClusterEndpointIdentifier": "other", "StaticMembers": []any{"graph-3"},
+		})})
+		requireAWSError(t, err, "InvalidDBInstanceState")
+	})
+}
+
+// failingInstanceRead is a Neptune API whose reads of DB instances fail from the from-th read on, counting from 1, and
+// read as available before it.
+type failingInstanceRead struct {
+	*fakeAPI
+	from  int
+	reads int
+}
+
+func (f *failingInstanceRead) DescribeDBInstances(ctx context.Context, in *neptune.DescribeDBInstancesInput, opts ...func(*neptune.Options)) (*neptune.DescribeDBInstancesOutput, error) {
+	f.reads++
+	if f.reads >= f.from {
+		return nil, fault("ThrottlingException")
+	}
+	return &neptune.DescribeDBInstancesOutput{}, nil
 }

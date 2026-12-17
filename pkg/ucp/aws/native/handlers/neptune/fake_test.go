@@ -39,14 +39,15 @@ import (
 const (
 	arnPrefix = "arn:aws:rds:us-west-2:123456789012:"
 
-	// clusterType keeps the fake's clusters in the store, apart from the endpoints.
-	clusterType = "AWS::Neptune::DBCluster"
+	// clusterType and instanceType keep the fake's clusters and DB instances in the store, apart from the endpoints.
+	clusterType  = "AWS::Neptune::DBCluster"
+	instanceType = "AWS::Neptune::DBInstance"
 
 	// pageSize is how many records a describe returns when it doesn't set MaxRecords.
 	pageSize = 100
 )
 
-// instances are the DB instances of each cluster the fake has. clusters adds the clusters to a store.
+// instances are the DB instances of each cluster the fake has. addClusters adds the clusters and instances to a store.
 var instances = map[string][]string{
 	"graph":       {"graph-1", "graph-2", "graph-3"},
 	"other-graph": {"other-1"},
@@ -54,20 +55,23 @@ var instances = map[string][]string{
 	"docs":        {"docs-1"},
 }
 
-// addClusters adds the fake's clusters to store: two Neptune clusters, an Aurora cluster, and a DocumentDB cluster,
-// which Neptune's API also returns.
+// addClusters adds the fake's clusters to store, with their instances: two Neptune clusters, an Aurora cluster, and a
+// DocumentDB cluster, which Neptune's API also returns.
 func addClusters(store *awsfake.CloudControl) {
 	for id, engine := range map[string]string{"graph": Engine, "other-graph": Engine, "aurora-app": "aurora-postgresql", "docs": "docdb"} {
 		store.Put(clusterType, id, map[string]any{"DBClusterIdentifier": id, "Engine": engine})
+		for _, instance := range instances[id] {
+			store.Put(instanceType, instance, map[string]any{"DBInstanceIdentifier": instance, "DBClusterIdentifier": id, "Engine": engine})
+		}
 	}
 }
 
 // fakeAPI is an in-memory Neptune API for custom cluster endpoints. It keeps them in an awsfake store, in the type's
-// property format, so the suite's Cloud Control sees the same resources. Clusters are in the store too, under
-// clusterType, and each has the instances in instances. A new or changed endpoint reports creating or modifying for one
+// property format, so the suite's Cloud Control sees the same resources. Clusters and their instances are in the store
+// too, under clusterType and instanceType. A new or changed endpoint reports creating or modifying for one
 // read before it is available, and a deleted one reports deleting for one read before it is gone. It follows the
-// rules in clusterEndpointAPI. A cluster is available unless clusterStatus or hold says otherwise, and an endpoint
-// held at a status keeps it until it is freed.
+// rules in clusterEndpointAPI. A cluster or instance is available unless clusterStatus, instanceStatus, or hold says
+// otherwise, and an endpoint held at a status keeps it until it is freed.
 type fakeAPI struct {
 	store  *awsfake.CloudControl
 	failer nativetest.Failer
@@ -81,8 +85,8 @@ type fakeAPI struct {
 	// lastCreate is the input of the last CreateDBClusterEndpoint call.
 	lastCreate *neptune.CreateDBClusterEndpointInput
 
-	// busy are the instances that aren't available, by identifier.
-	busy map[string]bool
+	// instanceStatus is the status of each instance that isn't available, by identifier.
+	instanceStatus map[string]string
 
 	// clusterStatus is the status of each cluster that isn't available, by identifier.
 	clusterStatus map[string]string
@@ -101,7 +105,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, busy: map[string]bool{}, clusterStatus: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, status: map[string]string{}, instanceStatus: map[string]string{}, clusterStatus: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -184,15 +188,12 @@ func (f *fakeAPI) endpointStatus(id string) string {
 	return f.status[id]
 }
 
-// hold keeps the endpoint, or the cluster when cluster is true, with the identifier at status until the returned
-// function frees it, as when a change made outside Radius or a backup runs.
-func (f *fakeAPI) hold(cluster bool, id string, status string) func() {
+// hold keeps the endpoint, cluster, or instance with the identifier at status until the returned function frees it,
+// as when a change made outside Radius or a backup runs. held is f.held for an endpoint, f.clusterStatus for a cluster,
+// or f.instanceStatus for an instance.
+func (f *fakeAPI) hold(held map[string]string, id string, status string) func() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	held := f.held
-	if cluster {
-		held = f.clusterStatus
-	}
 	held[id] = status
 	return func() {
 		f.mu.Lock()
@@ -244,8 +245,9 @@ func (f *fakeAPI) members(r *rules, cluster string, static []string, excluded []
 	r.check(len(static) == 0 || len(excluded) == 0, "InvalidParameterCombination")
 	for _, m := range slices.Concat(static, excluded) {
 		// Neptune answered a member in another case, or of no instance of the cluster, with InvalidParameterValue.
-		r.check(slices.Contains(instances[strings.ToLower(cluster)], m), "InvalidParameterValue")
-		r.check(!f.busy[m], "InvalidDBInstanceState")
+		instance := f.store.Resource(instanceType, m)
+		r.check(instance != nil && awsapi.String(instance, "DBClusterIdentifier") == strings.ToLower(cluster), "InvalidParameterValue")
+		r.check(f.instanceStatus[m] == "", "InvalidDBInstanceState")
 	}
 }
 
@@ -501,6 +503,57 @@ func (f *fakeAPI) DescribeDBClusters(ctx context.Context, in *neptune.DescribeDB
 	}
 	list, marker := page(clusters, in.Marker, in.MaxRecords)
 	return &neptune.DescribeDBClustersOutput{DBClusters: list, Marker: marker}, nil
+}
+
+// instanceFilters are the filters DescribeDBInstances takes.
+var instanceFilters = []string{"db-cluster-id", "engine"}
+
+// DescribeDBInstances returns instances of every product, as Neptune's API does, unless a filter leaves them out.
+func (f *fakeAPI) DescribeDBInstances(ctx context.Context, in *neptune.DescribeDBInstancesInput, _ ...func(*neptune.Options)) (*neptune.DescribeDBInstancesOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.errs["DescribeDBInstances"]; err != nil {
+		return nil, err
+	}
+	r := &rules{}
+	r.check(validMaxRecords(in.MaxRecords), "InvalidParameterValue")
+	for _, filter := range in.Filters {
+		r.check(slices.Contains(instanceFilters, aws.ToString(filter.Name)), "InvalidParameterValue")
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	all := []types.DBInstance{}
+	for _, id := range f.store.List(instanceType) {
+		props := f.store.Resource(instanceType, id)
+		all = append(all, types.DBInstance{
+			DBInstanceIdentifier: aws.String(id),
+			DBClusterIdentifier:  aws.String(awsapi.String(props, "DBClusterIdentifier")),
+			Engine:               aws.String(awsapi.String(props, "Engine")),
+			DBInstanceStatus:     aws.String(cmp.Or(f.instanceStatus[id], "available")),
+		})
+	}
+	want := strings.ToLower(aws.ToString(in.DBInstanceIdentifier))
+	matches := slices.DeleteFunc(all, func(i types.DBInstance) bool {
+		if want != "" && aws.ToString(i.DBInstanceIdentifier) != want {
+			return true
+		}
+		for _, filter := range in.Filters {
+			value := aws.ToString(i.Engine)
+			if aws.ToString(filter.Name) == "db-cluster-id" {
+				value = aws.ToString(i.DBClusterIdentifier)
+			}
+			if !slices.ContainsFunc(filter.Values, func(v string) bool { return strings.EqualFold(v, value) }) {
+				return true
+			}
+		}
+		return false
+	})
+	if want != "" && len(matches) == 0 {
+		return nil, fault("DBInstanceNotFound")
+	}
+	list, marker := page(matches, in.Marker, in.MaxRecords)
+	return &neptune.DescribeDBInstancesOutput{DBInstances: list, Marker: marker}, nil
 }
 
 // endpointOfARN returns the identifier of the endpoint arn names, or "" when the store has none.

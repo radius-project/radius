@@ -19,6 +19,7 @@ package neptune
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,13 +118,13 @@ func deleteEndpoint(ctx context.Context, f *fakeAPI) error {
 }
 
 // busy returns a call that makes the cluster or instance with the identifier unavailable: a cluster backing-up, or an
-// instance.
+// instance rebooting.
 func busy(id string) apiCall {
 	return func(ctx context.Context, f *fakeAPI) error {
 		if f.clusterOf(id) != nil {
 			f.clusterStatus[id] = "backing-up"
 		} else {
-			f.busy[id] = true
+			f.instanceStatus[id] = "rebooting"
 		}
 		return nil
 	}
@@ -254,6 +255,27 @@ func putClusters(store *awsfake.CloudControl, n int) {
 	}
 }
 
+// putInstances stores n Neptune instances of the cluster graph.
+func putInstances(store *awsfake.CloudControl, n int) {
+	for i := range n {
+		id := "graph-x" + strconv.Itoa(i)
+		store.Put(instanceType, id, map[string]any{"DBInstanceIdentifier": id, "DBClusterIdentifier": "graph", "Engine": Engine})
+	}
+}
+
+// describeInstances returns the statuses of the instances the call returns with filters, by identifier.
+func describeInstances(ctx context.Context, f *fakeAPI, filters ...types.Filter) (map[string]string, error) {
+	out, err := f.DescribeDBInstances(ctx, &neptune.DescribeDBInstancesInput{Filters: filters})
+	if err != nil {
+		return nil, err
+	}
+	statuses := map[string]string{}
+	for _, i := range out.DBInstances {
+		statuses[aws.ToString(i.DBInstanceIdentifier)] = aws.ToString(i.DBInstanceStatus)
+	}
+	return statuses, nil
+}
+
 // clusterEndpointAPI records the Neptune calls ClusterEndpoint makes.
 var clusterEndpointAPI = map[string]nativetest.Call{
 	"CreateDBClusterEndpoint": {
@@ -342,7 +364,9 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			"endpoints only by reader and any; the fake takes all three. The guide gives the name's length but no " +
 			"pattern, so the fake applies no pattern. It doesn't say which cluster states InvalidDBClusterStateFault " +
 			"covers; the fake takes only an available cluster, and the handler waits for a cluster that is busy and will be " +
-			"available on its own (see clusterBusy). The page lists DBInstanceNotFound, but AWS answered a " +
+			"available on its own (see clusterBusyStates). The page says InvalidDBInstanceState means a DB instance isn't " +
+			"available, without saying whether it covers excluded members; the fake checks both lists, and the handler " +
+			"waits for a busy member of either (see instanceBusyStates). The page lists DBInstanceNotFound, but AWS answered a " +
 			"member in another case than the instance's with InvalidParameterValue (\"does not belong to the cluster\") " +
 			"in a run against real AWS, so the fake returns that for any member that isn't an instance of the cluster. " +
 			"The SDK doesn't model InvalidParameterValue or InvalidParameterCombination, so their fault is unknown; the " +
@@ -495,7 +519,9 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			"that removes the last list. It doesn't say which endpoint states " +
 			"InvalidDBClusterEndpointStateFault or InvalidDBClusterStateFault covers; the fake takes a change only while the " +
 			"endpoint and its cluster are available, and the handler waits for a busy endpoint or cluster (see " +
-			"endpointBusy and clusterBusy). So a retry of a modify whose response was lost would find the " +
+			"endpointBusy and clusterBusyStates), or for a busy member it sends (see instanceBusyStates). The page lists " +
+			"InvalidDBInstanceState without saying whether it covers excluded members; the fake returns it for a member " +
+			"either list sends. So a retry of a modify whose response was lost would find the " +
 			"endpoint modifying and get InvalidDBClusterEndpointStateFault, and the SDK sends the call once.",
 	},
 	"DeleteDBClusterEndpoint": {
@@ -530,7 +556,7 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 		Unclear: "The page doesn't say which endpoint or cluster states InvalidDBClusterEndpointStateFault and " +
 			"InvalidDBClusterStateFault cover; the fake deletes only an available endpoint of an available cluster. The " +
 			"handler treats an endpoint already deleting as deleted, and waits for a busy endpoint or cluster (see " +
-			"endpointBusy and clusterBusy).",
+			"endpointBusy and clusterBusyStates).",
 	},
 	"DescribeDBClusters": {
 		Doc: apiReference + "API_DescribeDBClusters.html",
@@ -579,6 +605,67 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			return len(out.DBClusters), out.Marker, nil
 		})...),
 		Unclear: codesUnclear,
+	},
+	"DescribeDBInstances": {
+		Doc: apiReference + "API_DescribeDBInstances.html",
+		Rules: append([]nativetest.Rule{
+			{
+				Rule: "the filter db-cluster-id returns only the instances of that cluster, with their statuses",
+				Check: against(busy("graph-2"), func(ctx context.Context, f *fakeAPI) error {
+					statuses, err := describeInstances(ctx, f, types.Filter{Name: aws.String("db-cluster-id"), Values: []string{"graph"}})
+					if err != nil {
+						return err
+					}
+					if want := map[string]string{"graph-1": "available", "graph-2": "rebooting", "graph-3": "available"}; !maps.Equal(statuses, want) {
+						return fmt.Errorf("the call returns %v, not %v", statuses, want)
+					}
+					return nil
+				}),
+			},
+			{
+				Rule: "the call also returns RDS and DocumentDB instances",
+				Check: against(func(ctx context.Context, f *fakeAPI) error {
+					statuses, err := describeInstances(ctx, f)
+					if err != nil {
+						return err
+					}
+					if len(statuses) != 6 {
+						return fmt.Errorf("the call returns %v", statuses)
+					}
+					return nil
+				}),
+			},
+			{
+				Rule: "a filter's name is db-cluster-id or engine",
+				Break: against(func(ctx context.Context, f *fakeAPI) error {
+					_, err := describeInstances(ctx, f, types.Filter{Name: aws.String("db-instance-id"), Values: []string{"graph-1"}})
+					return err
+				}),
+				Code: "InvalidParameterValue",
+			},
+			{
+				Rule: "the instance DBInstanceIdentifier names exists",
+				Break: against(func(ctx context.Context, f *fakeAPI) error {
+					_, err := f.DescribeDBInstances(ctx, &neptune.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String("missing")})
+					return err
+				}),
+				Code: "DBInstanceNotFound",
+			},
+		}, pagingRules(putInstances, func(ctx context.Context, f *fakeAPI, marker *string, maxRecords *int32) (int, *string, error) {
+			out, err := f.DescribeDBInstances(ctx, &neptune.DescribeDBInstancesInput{
+				Filters:    []types.Filter{{Name: aws.String("db-cluster-id"), Values: []string{"graph"}}},
+				Marker:     marker,
+				MaxRecords: maxRecords,
+			})
+			if err != nil {
+				return 0, nil, err
+			}
+			return len(out.DBInstances), out.Marker, nil
+		})...),
+		Unclear: codesUnclear + " The page names db-cluster-id and engine as the supported filters without saying what " +
+			"AWS does with another; the fake rejects it. Neptune doesn't list the statuses of a DB instance, so the " +
+			"handler uses the RDS family's (see instanceBusyStates), and the fake reports available or a status a test " +
+			"sets.",
 	},
 	"ListTagsForResource": {
 		Doc:   apiReference + "API_ListTagsForResource.html",
