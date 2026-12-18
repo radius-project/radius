@@ -222,11 +222,14 @@ func Test_AWSNativeTypeRedeployAndDelete(t *testing.T) {
 	})
 
 	rpTest.PreSetup = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
-		subnetIDs := createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterIdentifier, creationTimestamp)
-		createDocDBSubnetGroup(ctx, t, newDocDBClient(ctx, t), clusterIdentifier, subnetIDs, creationTimestamp)
+		docdbClient := newDocDBClient(ctx, t)
+		subnetIDs := createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterIdentifier, creationTimestamp, "docdb", func() bool {
+			return docDBSnapshotsDeleted(t, docdbClient, clusterIdentifier)
+		})
+		createDocDBSubnetGroup(ctx, t, docdbClient, clusterIdentifier, subnetIDs, creationTimestamp)
 		// Cleanups run in reverse order: the test deletes the cluster if it remains and its final snapshots, then the
 		// subnet group and network.
-		cleanupDocDBCluster(t, newDocDBClient(ctx, t), clusterIdentifier)
+		cleanupDocDBCluster(t, docdbClient, clusterIdentifier)
 	}
 	rpTest.RequiredFeatures = []rp.RequiredFeature{rp.FeatureAWS}
 	rpTest.Test(t)
@@ -299,7 +302,7 @@ func Test_AWSExtraReadPropertyRedeploySendsNothing(t *testing.T) {
 	})
 
 	rpTest.PreSetup = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
-		subnetIDs = createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterName, creationTimestamp)
+		subnetIDs = createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterName, creationTimestamp, "msk", nil)
 		// Cleanups run in reverse order: Radius deletes the app, which deletes the cluster, then the test makes sure
 		// the cluster is gone, then deletes the network.
 		cleanupMSKClusters(t, newKafkaClient(ctx, t), clusterName)
