@@ -208,7 +208,8 @@ func Test_Boundary_ControlPlaneNamespaceDenied(t *testing.T) {
 		require.ErrorAs(t, err, &respErr)
 		require.Equal(t, http.StatusForbidden, respErr.StatusCode)
 		require.Equal(t, v1.CodeAdmissionPolicyDenied, respErr.ErrorCode)
-		require.Contains(t, err.Error(), "admission rule '"+authz.RuleControlPlaneNamespace+"'")
+		// err.Error() includes the raw JSON body, which escapes the %q-quoted rule.
+		require.Contains(t, err.Error(), `admission rule \"`+authz.RuleControlPlaneNamespace+`\"`)
 	}
 
 	t.Run("Applications.Core environment", func(t *testing.T) {

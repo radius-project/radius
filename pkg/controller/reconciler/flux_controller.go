@@ -345,6 +345,11 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			if !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) && fluxSourceMatches(&deploymentTemplate, &repository, namespaceUID) {
 				logger.Info("Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed",
 					"templateNamespace", deploymentTemplate.Namespace, "template", deploymentTemplate.Name)
+				if r.EventRecorder != nil {
+					r.EventRecorder.Eventf(&deploymentTemplate, corev1.EventTypeWarning, EventTemplateRetained,
+						"GitRepository %s no longer declares this template. Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed.",
+						client.ObjectKeyFromObject(&repository))
+				}
 			}
 			continue
 		}

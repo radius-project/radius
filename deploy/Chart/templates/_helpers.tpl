@@ -519,6 +519,27 @@ remoteTarget.provisioning), so the two stay identical.
     - policy
   resources: ["*"]
   verbs: {{ $verbs | toJson }}
+# Custom resources the resource providers render and deploy with this identity: gateways render a
+# Contour HTTPProxy, Azure Key Vault volumes render a CSI SecretProviderClass, Dapr resources
+# and their default recipes render a Dapr Component, and the default Radius.Compute/routes recipe
+# renders a Gateway API route.
+- apiGroups: ["projectcontour.io"]
+  resources: ["httpproxies"]
+  verbs: {{ $verbs | toJson }}
+- apiGroups: ["secrets-store.csi.x-k8s.io"]
+  resources: ["secretproviderclasses"]
+  verbs: {{ $verbs | toJson }}
+- apiGroups: ["dapr.io"]
+  resources: ["components"]
+  verbs: {{ $verbs | toJson }}
+# The Kubernetes extension saves a route with a server-side apply patch, which Kubernetes also
+# authorizes as create when the route does not exist yet, and reads it first when it checks a
+# configuration ID; the Bicep driver deletes it as a recipe output. Neither lists, watches or
+# updates routes. The recipe attaches the route to a Gateway it does not create, so the role gets
+# no Gateway or ReferenceGrant.
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["httproutes", "tlsroutes", "tcproutes", "udproutes"]
+  verbs: ["get", "create", "patch", "delete"]
 {{- with $identities.templateAdditionalRules }}
 {{ toYaml . }}
 {{- end }}

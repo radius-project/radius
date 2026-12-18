@@ -49,8 +49,9 @@ var (
 
 // SourceOutputExecutor starts the inventory-derived delete of one owned
 // output. It returns before the delete is known to have succeeded: only a
-// stored delete receipt proves deletion. Production installs none, so a
-// source with owned outputs keeps its finalizer.
+// stored delete receipt proves deletion. Production installs
+// controllerOutputDeleter (InstallOutputDeletes); without an executor a source
+// with owned outputs keeps its finalizer.
 type SourceOutputExecutor interface {
 	StartOutputDelete(ctx context.Context, source model.SourceRef, output model.OwnedOutput) error
 }
@@ -488,13 +489,13 @@ func (d *ControllerSourceDeletions) settled(ctx context.Context, m *sourceDeleti
 		}
 	}
 	var open []model.Operation
-	if err := eachStored(ctx, d.store, model.OperationType, func(op *model.StoredOperation) error {
+	if err := eachOperation(ctx, d.store, func(op model.Operation) error {
 		switch {
 		case !own[op.RecordID]:
 		case !op.Final():
-			open = append(open, op.Operation)
+			open = append(open, op)
 		default:
-			return d.cancelledHeld(op.Operation)
+			return d.cancelledHeld(op)
 		}
 		return nil
 	}); err != nil {
@@ -619,9 +620,9 @@ func (d *ControllerSourceDeletions) receipt(ctx context.Context, m *sourceDeleti
 	}
 	held := entry != nil && entry.Owned != nil && sameOutput(*entry.Owned, output)
 	var candidates []model.Operation
-	if err := eachStored(ctx, d.store, model.OperationType, func(op *model.StoredOperation) error {
+	if err := eachOperation(ctx, d.store, func(op model.Operation) error {
 		if strings.EqualFold(op.Approval.ResourceID, output.ResourceID) && model.IsDeleteAction(op.Approval.Action) {
-			candidates = append(candidates, op.Operation)
+			candidates = append(candidates, op)
 		}
 		return nil
 	}); err != nil {
@@ -678,6 +679,19 @@ func eachStored[T any](ctx context.Context, s *Store, kind string, visit func(*T
 			return fmt.Errorf("decode %s %s: %w", storedKinds[kind], obj.ID, err)
 		}
 		return visit(v)
+	})
+}
+
+// eachOperation visits every stored execution operation. Operations decode only
+// through model.DecodeStoredOperation; eachStored's Object.As would fail on
+// any operation that recorded a result.
+func eachOperation(ctx context.Context, s *Store, visit func(model.Operation) error) error {
+	return s.each(ctx, model.OperationType, func(obj database.Object) error {
+		op, err := model.DecodeStoredOperation(obj.Data)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", obj.ID, err)
+		}
+		return visit(op)
 	})
 }
 

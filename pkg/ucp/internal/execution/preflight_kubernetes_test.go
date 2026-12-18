@@ -64,7 +64,7 @@ func TestPreflightKubernetesOperations(t *testing.T) {
 		"existing read":        {op: kubernetesOp(preflight.KindRead, pfConfigMap)},
 		"another namespace":    {op: kubernetesOp(preflight.KindWrite, "/planes/kubernetes/local/namespaces/other-env/providers/core/ConfigMap/settings"), reason: ErrKubernetesNamespaceUnbound.Error()},
 		"cluster-scoped":       {op: kubernetesOp(preflight.KindWrite, pfClusterRole), reason: ErrKubernetesNamespaceUnbound.Error()},
-		"unknown namespace":    {op: unknown, reason: "unresolvedIdentity"},
+		"unknown namespace":    {op: unknown, reason: "preflight is incomplete (unresolvedIdentity): a Kubernetes resource has no concrete metadata.name and namespace"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -114,6 +114,69 @@ func TestPreflightKubernetesWrittenEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	_, err = expand(invalid, cm)
 	require.ErrorIs(t, err, ErrKubernetesNamespaceUnbound)
+}
+
+// An Applications.Core application the deployment writes carries the
+// namespace its kubernetesNamespace extension names, empty when it names
+// none; an unusable one denies only a deployment with Kubernetes operations.
+func TestPreflightKubernetesWrittenApplication(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	expand := func(application string, extra ...pt.Operation) (DeploymentPlan, error) {
+		ops := func() []pt.Operation {
+			base := pfOperations()
+			base[0] = base[0].WithBody(application)
+			return append(base, extra...)
+		}
+		return pfResolver(t, pfEngine(t, ops, nil), now).Expand(t.Context(), pfRequest(pfBody("s1")))
+	}
+	cm := kubernetesOp(preflight.KindWrite, pfConfigMap)
+
+	plan, err := expand(`{"properties":{"environment":"env"}}`, cm)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{strings.ToLower(pfApplication): ""}, plan.ApplicationNamespaces)
+
+	plan, err = expand(`{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"custom"}]}}`, cm)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{strings.ToLower(pfApplication): "custom"}, plan.ApplicationNamespaces)
+
+	plan, err = expand(`{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"custom"}]}}`)
+	require.NoError(t, err)
+	require.Nil(t, plan.ApplicationNamespaces, "a plan without Kubernetes operations carries no namespaces")
+
+	invalid := `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"Not_A_Namespace"}]}}`
+	_, err = expand(invalid)
+	require.NoError(t, err)
+	_, err = expand(invalid, cm)
+	require.ErrorIs(t, err, ErrKubernetesNamespaceUnbound)
+}
+
+func TestApplicationNamespaceExtension(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body, namespace string
+		err             bool
+	}{
+		"none":                {body: `{"properties":{}}`},
+		"other extension":     {body: `{"properties":{"extensions":[{"kind":"daprSidecar","appId":"a"}]}}`},
+		"extension":           {body: `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"custom"}]}}`, namespace: "custom"},
+		"agreeing extensions": {body: `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"custom"},{"kind":"kubernetesNamespace","Namespace":"custom"}]}}`, namespace: "custom"},
+		"conflicting":         {body: `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"a"},{"kind":"kubernetesNamespace","namespace":"b"}]}}`, err: true},
+		"conflicting cases":   {body: `{"properties":{"Extensions":[{"kind":"kubernetesNamespace","namespace":"a"}],"extensions":[{"kind":"kubernetesNamespace","namespace":"b"}]}}`, err: true},
+		"invalid name":        {body: `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":"Custom"}]}}`, err: true},
+		"not a string":        {body: `{"properties":{"extensions":[{"kind":"kubernetesNamespace","namespace":1}]}}`, err: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			namespace, err := ApplicationNamespaceExtension([]byte(tc.body))
+			if tc.err {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.namespace, namespace)
+		})
+	}
 }
 
 func TestEnvironmentKubernetesNamespace(t *testing.T) {
@@ -166,6 +229,15 @@ func TestAuthorityKubernetesNamespaces(t *testing.T) {
 		namespaces []string
 		code       string
 		invalid    bool
+		// appWritten is the kubernetesNamespace extension namespace of the
+		// plan's write of its application; nil when the plan does not write it.
+		appWritten *string
+		appStored  string
+		appOwner   string
+		appErr     error
+		noApp      bool
+		noEnv      bool
+		message    string
 	}{
 		"existing environment":       {ops: []KubernetesOperation{op("dev"), {Method: http.MethodGet, Namespace: "dev", Type: "core/Secret", Name: "s"}}, stored: "dev", namespaces: []string{"dev"}},
 		"written environment":        {ops: []KubernetesOperation{op("new")}, written: &EnvironmentNamespace{Name: "new"}, stored: "dev", namespaces: []string{"new"}},
@@ -178,6 +250,22 @@ func TestAuthorityKubernetesNamespaces(t *testing.T) {
 		"missing environment":        {ops: []KubernetesOperation{op("dev")}, storedErr: ErrEnvironmentNotFound, code: v1.CodeGrantScopeExceeded},
 		"unreadable environment":     {ops: []KubernetesOperation{op("dev")}, storedErr: errors.New("unavailable"), code: v1.CodeAuthorizationUnavailable},
 		"no Kubernetes operations":   {stored: "dev"},
+		// A template of only Kubernetes extension resources binds no environment, and the
+		// error tells the user how to bind one.
+		"no environment": {ops: []KubernetesOperation{op("dev")}, stored: "dev", noEnv: true, invalid: true, message: "must also declare or reference a Radius environment or application"},
+		// An application namespace Applications RP creates for the bound
+		// application of the bound environment is bound too.
+		"written application":                 {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appWritten: new(""), namespaces: []string{"dev-app"}},
+		"written application extension":       {ops: []KubernetesOperation{op("custom")}, stored: "dev", appWritten: new("custom"), namespaces: []string{"custom"}},
+		"written application and environment": {ops: []KubernetesOperation{op("dev-app"), op("dev")}, stored: "dev", appWritten: new(""), namespaces: []string{"dev", "dev-app"}},
+		"written application other namespace": {ops: []KubernetesOperation{op("other")}, stored: "dev", appWritten: new(""), invalid: true},
+		"written application, no env ns":      {ops: []KubernetesOperation{op("-app")}, appWritten: new(""), invalid: true},
+		"existing application":                {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appStored: "dev-app", appOwner: "env", namespaces: []string{"dev-app"}},
+		"existing application elsewhere":      {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appStored: "dev-app", appOwner: "other", invalid: true},
+		"existing application other ns":       {ops: []KubernetesOperation{op("other")}, stored: "dev", appStored: "dev-app", appOwner: "env", invalid: true},
+		"missing application":                 {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appErr: ErrApplicationNotFound, invalid: true},
+		"unreadable application":              {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appErr: errors.New("unavailable"), code: v1.CodeAuthorizationUnavailable},
+		"no bound application":                {ops: []KubernetesOperation{op("dev-app")}, stored: "dev", appWritten: new(""), noApp: true, invalid: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -186,8 +274,24 @@ func TestAuthorityKubernetesNamespaces(t *testing.T) {
 			if tc.written != nil {
 				f.plan.EnvironmentNamespaces = map[string]EnvironmentNamespace{strings.ToLower(f.bounds.Environment): *tc.written}
 			}
+			if tc.appWritten != nil {
+				f.plan.ApplicationNamespaces = map[string]string{strings.ToLower(f.bounds.Application): *tc.appWritten}
+			}
+			if tc.noApp {
+				f.plan.Bounds.Application = ""
+			}
+			if tc.noEnv {
+				f.plan.Bounds.Environment, f.plan.Bounds.Environments, f.plan.Bounds.Application = "", nil, ""
+			}
 			if !tc.noReader {
-				a.options.Environments = &fakeEnvironments{namespaces: map[string]string{f.bounds.Environment: tc.stored}, namespaceErr: tc.storedErr}
+				owner := ""
+				if tc.appOwner != "" {
+					owner = authorityScope + "/providers/Applications.Core/environments/" + tc.appOwner
+				}
+				a.options.Environments = &fakeEnvironments{
+					namespaces: map[string]string{f.bounds.Environment: tc.stored}, namespaceErr: tc.storedErr,
+					appNamespaces: map[string]string{f.bounds.Application: tc.appStored}, applicationEnvironment: owner, applicationErr: tc.appErr,
+				}
 			}
 			a.options.DefaultKubernetesNamespace = tc.defaultNS
 			record, err := a.Issue(t.Context(), authorityRequest())
@@ -197,6 +301,7 @@ func TestAuthorityKubernetesNamespaces(t *testing.T) {
 				require.ErrorIs(t, err, ErrKubernetesNamespaceUnbound)
 				_, ok := errors.AsType[*invalidRequestError](err)
 				require.True(t, ok, "a namespace outside the environments is a caller error")
+				require.ErrorContains(t, err, tc.message)
 			case tc.code != "":
 				require.Nil(t, record)
 				requireAuthorityCode(t, err, tc.code)

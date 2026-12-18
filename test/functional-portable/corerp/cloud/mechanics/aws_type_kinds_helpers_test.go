@@ -38,6 +38,7 @@ import (
 	kafkatypes "github.com/aws/aws-sdk-go-v2/service/kafka/types"
 	"github.com/aws/smithy-go"
 	"github.com/radius-project/radius/pkg/cli/clients"
+	"github.com/radius-project/radius/pkg/retry"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
@@ -45,6 +46,7 @@ import (
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/step"
 	"github.com/radius-project/radius/test/validation"
+	goretry "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -274,14 +276,14 @@ func poll(ctx context.Context, interval time.Duration, done func() (bool, error)
 
 // createTestNetwork creates a VPC with two subnets in different Availability Zones and returns the subnet IDs. The
 // VPC is deleted when the test ends, after the cleanups registered later.
-func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, name string, creationTimestamp string) []string {
+func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, name string, creationTimestamp string, kind string, canDelete func() bool) []string {
+	t.Helper()
+	networkTags, err := testNetworkTags(name, creationTimestamp, kind)
+	require.NoError(t, err)
 	tags := func(resourceType ec2types.ResourceType) []ec2types.TagSpecification {
 		return []ec2types.TagSpecification{{
 			ResourceType: resourceType,
-			Tags: []ec2types.Tag{
-				{Key: aws.String("Name"), Value: aws.String(name)},
-				{Key: aws.String("RadiusCreationTimestamp"), Value: aws.String(creationTimestamp)},
-			},
+			Tags:         networkTags,
 		}}
 	}
 
@@ -289,7 +291,11 @@ func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, na
 	require.NoError(t, err)
 	vpcID := aws.ToString(vpc.Vpc.VpcId)
 	subnetIDs := []string{}
-	t.Cleanup(func() { deleteTestNetwork(t, client, vpcID, &subnetIDs) })
+	t.Cleanup(func() {
+		if canDelete == nil || canDelete() {
+			deleteTestNetwork(t, client, vpcID, &subnetIDs)
+		}
+	})
 
 	require.NoError(t, ec2.NewVpcAvailableWaiter(client).Wait(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}}, 2*time.Minute))
 	// MSK requires DNS hostnames.
@@ -331,15 +337,16 @@ func deleteTestNetwork(t *testing.T, client *ec2.Client, vpcID string, subnetIDs
 	defer cancel()
 
 	deleteRetrying := func(what string, del func() error) {
-		err := poll(ctx, 15*time.Second, func() (bool, error) {
+		retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: goretry.NewConstant(15 * time.Second)})
+		err := retryer.RetryFunc(ctx, func(context.Context) error {
 			err := del()
 			switch {
 			case err == nil, strings.HasSuffix(errorCode(err), ".NotFound"):
-				return true, nil
+				return nil
 			case errorCode(err) == "DependencyViolation":
-				return false, nil
+				return retry.RetryableError(err)
 			default:
-				return false, err
+				return err
 			}
 		})
 		if err != nil {
@@ -358,6 +365,23 @@ func deleteTestNetwork(t *testing.T, client *ec2.Client, vpcID string, subnetIDs
 		_, err := client.DeleteVpc(ctx, &ec2.DeleteVpcInput{VpcId: aws.String(vpcID)})
 		return err
 	})
+	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: goretry.NewConstant(15 * time.Second)})
+	err := retryer.RetryFunc(ctx, func(ctx context.Context) error {
+		out, err := client.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}})
+		if errorCode(err) == "InvalidVpcID.NotFound" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(out.Vpcs) != 0 {
+			return retry.RetryableError(fmt.Errorf("VPC %s still exists", vpcID))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Errorf("failed to confirm deletion of VPC %s: %v", vpcID, err)
+	}
 }
 
 // placementGroups returns the placement groups with the Name tag name.
@@ -440,26 +464,31 @@ func createDocDBSubnetGroup(ctx context.Context, t *testing.T, client *docdb.Cli
 		Tags:                     []docdbtypes.Tag{{Key: aws.String("RadiusCreationTimestamp"), Value: aws.String(creationTimestamp)}},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := cleanupContext(t)
-		defer cancel()
+	t.Cleanup(func() { deleteDocDBSubnetGroup(t, client, name) })
+}
 
-		t.Logf("deleting DB subnet group %s", name)
-		err := poll(ctx, 15*time.Second, func() (bool, error) {
-			_, err := client.DeleteDBSubnetGroup(ctx, &docdb.DeleteDBSubnetGroupInput{DBSubnetGroupName: aws.String(name)})
-			switch {
-			case err == nil, errorCode(err) == "DBSubnetGroupNotFoundFault":
-				return true, nil
-			case errorCode(err) == "InvalidDBSubnetGroupStateFault":
-				return false, nil
-			default:
-				return false, err
-			}
-		})
-		if err != nil {
-			t.Errorf("failed to delete DB subnet group %s: %v", name, err)
+func deleteDocDBSubnetGroup(t *testing.T, client *docdb.Client, name string) {
+	if !docDBSnapshotsDeleted(t, client, name) {
+		return
+	}
+	ctx, cancel := cleanupContext(t)
+	defer cancel()
+
+	t.Logf("deleting DB subnet group %s", name)
+	err := poll(ctx, 15*time.Second, func() (bool, error) {
+		_, err := client.DeleteDBSubnetGroup(ctx, &docdb.DeleteDBSubnetGroupInput{DBSubnetGroupName: aws.String(name)})
+		switch {
+		case err == nil, errorCode(err) == "DBSubnetGroupNotFoundFault":
+			return true, nil
+		case errorCode(err) == "InvalidDBSubnetGroupStateFault":
+			return false, nil
+		default:
+			return false, err
 		}
 	})
+	if err != nil {
+		t.Errorf("failed to delete DB subnet group %s: %v", name, err)
+	}
 }
 
 // docDBCluster returns the DocumentDB cluster with the identifier, or nil when AWS has none.
@@ -505,6 +534,23 @@ func docDBSnapshots(ctx context.Context, client *docdb.Client, identifier string
 	return out.DBClusterSnapshots, nil
 }
 
+// Keep the tagged network discoverable by recovery until all final snapshots are gone.
+func docDBSnapshotsDeleted(t *testing.T, client *docdb.Client, identifier string) bool {
+	t.Helper()
+	ctx, cancel := cleanupContext(t)
+	defer cancel()
+	snapshots, err := docDBSnapshots(ctx, client, identifier)
+	if err != nil {
+		t.Errorf("retaining DocumentDB network %s: failed to check final snapshots: %v", identifier, err)
+		return false
+	}
+	if len(snapshots) != 0 {
+		t.Errorf("retaining DocumentDB network %s: final snapshots remain", identifier)
+		return false
+	}
+	return true
+}
+
 // cleanupDocDBCluster deletes the cluster with the identifier, if the test left it, and then every snapshot of it, when
 // the test ends. Radius never deletes a final snapshot, so the test must.
 func cleanupDocDBCluster(t *testing.T, client *docdb.Client, identifier string) {
@@ -517,7 +563,9 @@ func cleanupDocDBCluster(t *testing.T, client *docdb.Client, identifier string) 
 			if err != nil || cluster == nil {
 				return cluster == nil, err
 			}
-			if aws.ToString(cluster.Status) != "available" {
+			switch aws.ToString(cluster.Status) {
+			case "available", "failed", "incompatible-network", "incompatible-restore":
+			default:
 				return false, nil
 			}
 			t.Logf("deleting DocumentDB cluster %s", identifier)

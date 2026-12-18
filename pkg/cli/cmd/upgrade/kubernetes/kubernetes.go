@@ -52,7 +52,8 @@ current invocation. Pass --reset-values to opt out and use only the current --se
 the new chart's defaults (this mirrors 'helm upgrade --reset-values').
 
 Omitted certificate flags preserve the installed signing CA and trust. '--reset-values' cannot
-discard stored certificate settings. '--ca-secret' or '--ca-cert' with '--ca-key' can confirm the
+discard stored certificate settings. It also cannot discard a stored TLS provider unless
+'--tls-provider' or '--set global.rbac.tls.provider' restates that same provider. '--ca-secret' or '--ca-cert' with '--ca-key' can confirm the
 same dedicated CA. '--cert-issuer Issuer/name' or 'ClusterIssuer/name' can confirm the stored
 external issuer, optionally with its unchanged public '--ca-bundle'. A connected render checks issuer readiness only. Operators must bind approval to the selected
 issuer, actual request namespace and sole permitted receiver URI or aggregation DNS name,

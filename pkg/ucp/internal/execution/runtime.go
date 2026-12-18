@@ -398,7 +398,11 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 func bindErrorResponse(req *http.Request, err error) rest.Response {
 	var invalid *invalidRequestError
 	if errors.As(err, &invalid) {
-		return rest.NewBadRequestResponse(invalid.Error())
+		return invalid.response()
+	}
+	var notFound *notFoundError
+	if errors.As(err, &notFound) {
+		return notFound.response()
 	}
 	return ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 }
@@ -515,7 +519,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 			}
 			// A poll is a non-write callback, so like any other its body
 			// may carry no resource ID.
-			if err := checkBodyReferences(method, target, input.Body, nil, true); err != nil {
+			if _, err := checkBodyReferences(method, target, input.Body, nil, true, nil); err != nil {
 				return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, err)
 			}
 			return nil, r.finalizer(recordID, op.ID, pollOutcomeFor(target, op.StatusPaths)), op.Approval.AssignedComponent, nil
@@ -562,7 +566,11 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		// A read of a write's resource that slots read outputs of records
 		// them once the write has succeeded, and so does a nested
 		// deployment's listOutputsWithSecureValues that slots read secret
-		// outputs of, on the deployment's callback operation.
+		// outputs of, on the deployment's callback operation. A read of an
+		// existing resource that slots read outputs of records them once.
+		if outputs := readSlotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
+			return nil, r.readSourceOutputs(recordID, target, outputs), component, nil
+		}
 		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
 			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
 				return nil, r.readOutputs(recordID, binding, outputs, false), component, nil
@@ -588,6 +596,16 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	digest, err := stepDigest(record.Approval.Bodies, method, target, input.Body)
 	if err != nil {
 		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
+	}
+	// A recipe's write is recorded for the recipe's owner before it is
+	// forwarded, so that owner's delete can remove it (see
+	// bindRecipeOutputDelete).
+	if pr := record.Approval.ProviderRequest; pr != nil && pr.Kind == model.ProviderRequestRecipe &&
+		(method == http.MethodPut || method == http.MethodPatch) {
+		out := recipeOutput{ResourceID: checks[0].Target, Owner: pr.Resource, RecordID: record.ID, RecordedAt: r.options.Now()}
+		if err := r.options.Store.recordRecipeOutput(ctx, out); err != nil {
+			return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
+		}
 	}
 	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, "", method, target)
 	if err != nil {
@@ -804,7 +822,7 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 		return errorResponse(http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable, ErrIsolationUnavailable.Error(), target)
 	}
 	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
-		return rest.NewBadRequestResponse(invalid.Error())
+		return invalid.response()
 	}
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {

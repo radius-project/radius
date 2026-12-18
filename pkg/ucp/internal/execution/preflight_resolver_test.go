@@ -228,9 +228,15 @@ func TestPreflightResolverExpandRequiresBodies(t *testing.T) {
 			web.DependsOn = []string{web.OperationID}
 			return []pt.Operation{web}
 		}, ErrRuntimeSlot},
-		"runtime slot from a read": {func() []pt.Operation {
-			web, _ := slotted(pfDatabase)
+		"runtime slot from a read of a resource the level writes": {func() []pt.Operation {
+			web, db := slotted(pfDatabase)
 			read := pt.Op(preflight.KindRead, pfDatabase)
+			web.Body.RuntimeSlots[0].Source, web.DependsOn = read.OperationID, []string{read.OperationID, db.OperationID}
+			return []pt.Operation{web, read, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from a read off the Radius plane": {func() []pt.Operation {
+			web, _ := slotted(pfDatabase)
+			read := pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b")
 			web.Body.RuntimeSlots[0].Source, web.DependsOn = read.OperationID, []string{read.OperationID}
 			return []pt.Operation{web, read}
 		}, ErrRuntimeSlot},
@@ -984,6 +990,8 @@ func TestPreflightAuthorityIncompleteIsCallerError(t *testing.T) {
 				require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
 				requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
 				require.Contains(t, w.Body.String(), reason)
+				require.Contains(t, w.Body.String(), "provide concrete deployment inputs")
+				require.NotContains(t, w.Body.String(), "Kubernetes")
 				require.NotContains(t, w.Body.String(), secret)
 				require.NotContains(t, w.Body.String(), "Try again later")
 				require.Empty(t, w.Header().Get("Retry-After"))
@@ -1001,7 +1009,9 @@ func TestPreflightAuthorityEngineErrors(t *testing.T) {
 	}{
 		{"invalid deployment", 400, "Invalid", 400},
 		{"side effect", 400, "PreflightSideEffectBlocked", 400},
+		{"invalid template", 400, "InvalidTemplate", 400},
 		{"engine failure", 500, "Invalid", 503},
+		{"template engine failure", 500, "InvalidTemplate", 503},
 		{"unknown rejection", 400, "secret-error-code", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1016,11 +1026,21 @@ func TestPreflightAuthorityEngineErrors(t *testing.T) {
 			w := httptest.NewRecorder()
 			require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
 			code := v1.CodeInvalid
-			if tc.want == http.StatusServiceUnavailable {
+			switch {
+			case tc.want == http.StatusServiceUnavailable:
 				code = v1.CodeAuthorizationUnavailable
+			case tc.code == "InvalidTemplate":
+				// The recipe driver reports the engine's code, so a caller sees
+				// the same code enforce or not, with a fixed message.
+				code = "InvalidTemplate"
+				require.Contains(t, w.Body.String(), "Deployment template validation failed:")
 			}
 			requireHTTPCode(t, w, tc.want, code)
 			require.NotContains(t, w.Body.String(), "secret-")
+			// A provider's recipe deployment is refused through the binding path.
+			bound := httptest.NewRecorder()
+			require.NoError(t, bindErrorResponse(req, err).Apply(t.Context(), bound, req))
+			requireHTTPCode(t, bound, tc.want, code)
 		})
 	}
 }
@@ -1319,6 +1339,8 @@ func TestPreflightApprovesCredentialWrites(t *testing.T) {
 		{"Applications.Core/gateways", "properties.tls.certificateFrom", pfSecret, "Applications.Core/secretStores"},
 		{"Radius.Core/bicepSettings", "properties.registryAuthentications['registry.example'].basicAuthSecretId", pfScope + "/providers/Radius.Security/secrets/registry", "Radius.Security/secrets"},
 		{"Radius.Core/terraformSettings", "properties.terraformrc.credentials['registry.example'].secret", pfScope + "/providers/Radius.Security/secrets/registry", "Radius.Security/secrets"},
+		{"Radius.Core/bicepSettings", "properties.registryAuthentications['registry.example'].basicAuthSecretId", pfSecret, "Applications.Core/secretStores"},
+		{"Radius.Core/terraformSettings", "properties.terraformrc.credentials['registry.example'].secret", pfSecret, "Applications.Core/secretStores"},
 	} {
 		for _, variant := range []string{"direct", "nested", "no references", "no type", "mixed case"} {
 			t.Run(resource.typ+"/"+variant, func(t *testing.T) {
@@ -1965,4 +1987,71 @@ func TestPreflightResolverExpandRuntimeSlots(t *testing.T) {
 	want, err := preflight.Digest([]byte(`{"properties":{"image":"x","url":{"$runtime":true}}}`))
 	require.NoError(t, err)
 	require.Equal(t, want, body.Digest, "the pin masks the runtime value")
+}
+
+// A body value the engine takes from the read of an existing Radius resource
+// it depends on at its level is approved as a read slot, whose evidence is
+// the first response UCP proxies to that read.
+func TestPreflightResolverExpandReadRuntimeSlots(t *testing.T) {
+	t.Parallel()
+	ops := func() []pt.Operation {
+		web, _ := slotted(pfDatabase)
+		read := pt.Op(preflight.KindRead, pfDatabase)
+		web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "/properties/url", Parts: []pt.SlotPart{{Text: "host="}, {Source: read.OperationID, Output: "/properties/host"}}, Render: model.RenderConcat}}
+		web.DependsOn = []string{read.OperationID}
+		return []pt.Operation{read, web}
+	}
+	plan, err := pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+	require.NoError(t, err)
+	i := slices.IndexFunc(plan.Bodies, func(b model.ApprovedBody) bool { return b.Target == pfContainer })
+	require.GreaterOrEqual(t, i, 0)
+	require.Equal(t, []model.BodySlot{{Path: "/properties/url", Render: model.RenderConcat, Parts: []model.SlotPart{
+		{Text: "host="}, {Source: pfDatabase, SourceKind: model.SlotSourceRead, Output: "/properties/host"},
+	}}}, plan.Bodies[i].Slots)
+	require.Contains(t, plan.Reads, Route{Method: http.MethodGet, Path: pfDatabase})
+}
+
+// A Radius.Core environment may name a recipe pack by bare name, which the
+// environments frontend resolves in the environment's resource group. The
+// plan approves use of that pack, and a callback may name only a pack the
+// approval holds.
+func TestPreflightPlansRecipePackNames(t *testing.T) {
+	env := pfScope + "/providers/Radius.Core/environments/env"
+	named := authorization.Check{Permission: "Radius.Core/recipePacks/use/action", Target: strings.ToLower(pfScope + "/providers/Radius.Core/recipePacks/named")}
+	other := authorization.Check{Permission: "Radius.Core/recipePacks/use/action", Target: strings.ToLower(pfScope + "/providers/Radius.Core/recipePacks/other")}
+	ops := func() []pt.Operation {
+		return append(pfOperations(), pt.Op(preflight.KindWrite, env).WithBody(`{"properties":{"recipePacks":["named"]}}`))
+	}
+	f, a := newAuthorityFixture(t)
+	a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
+	record, err := a.Issue(t.Context(), pfRequest(pfBody("s")))
+	require.NoError(t, err)
+	require.Contains(t, record.Approval.Bounds, model.ActionTarget{Action: named.Permission, Target: named.Target})
+	require.Contains(t, f.policyChecks, named)
+
+	f.bounds = approvedBounds(record.Approval)
+	a.options.Work = f
+	callback := httptest.NewRequest(http.MethodPut, env+"?api-version=2025-08-01-preview", nil)
+	f.extra = []authorization.Check{named}
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), callback))
+	f.extra = []authorization.Check{other}
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), callback), v1.CodeGrantScopeExceeded)
+}
+
+func TestCallbackRecipePackNames(t *testing.T) {
+	t.Parallel()
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	env := pfScope + "/providers/Radius.Core/environments/env"
+	named := authorization.Check{Permission: "Radius.Core/recipePacks/use/action", Target: strings.ToLower(pfScope + "/providers/Radius.Core/recipePacks/named")}
+	_, extra, err := r.Callback(t.Context(), callbackWork(http.MethodPut, env, `{"properties":{"recipePacks":["named"]}}`, nil))
+	require.NoError(t, err)
+	require.Equal(t, []authorization.Check{named}, extra)
+	for name, body := range map[string]string{
+		"reserved character":   `{"properties":{"recipePacks":["named?x"]}}`,
+		"neither name nor ID":  `{"properties":{"recipePacks":["team/named"]}}`,
+		"unapproved reference": `{"properties":{"recipePacks":["` + pfScope + `/providers/Radius.Core/recipePacks/named"]}}`,
+	} {
+		_, _, err := r.Callback(t.Context(), callbackWork(http.MethodPut, env, body, nil))
+		require.ErrorIs(t, err, ErrUnplannedBody, name)
+	}
 }

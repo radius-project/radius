@@ -13,6 +13,9 @@ func unmarshalAwsCredentialPropertiesClassification(rawMsg json.RawMessage) (Aws
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		return nil, nil
+	}
 	var b AwsCredentialPropertiesClassification
 	switch m["kind"] {
 	case string(AWSCredentialKindAccessKey):
@@ -36,6 +39,9 @@ func unmarshalAzureCredentialPropertiesClassification(rawMsg json.RawMessage) (A
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		return nil, nil
+	}
 	var b AzureCredentialPropertiesClassification
 	switch m["kind"] {
 	case string(AzureCredentialKindServicePrincipal):
@@ -58,6 +64,9 @@ func unmarshalCredentialStoragePropertiesClassification(rawMsg json.RawMessage) 
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b CredentialStoragePropertiesClassification
 	switch m["kind"] {

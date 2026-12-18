@@ -250,7 +250,7 @@ func TestFrontendIngressClaimsAndDispatchesAVerifiedEnvelope(t *testing.T) {
 	require.Empty(t, seen.header, "the envelope header is not passed to the controller")
 	read, err := h.store.GetOperation(t.Context(), envelope.RecordID, envelope.OperationID)
 	require.NoError(t, err)
-	require.Equal(t, model.OperationRunning, read.Operation.Status)
+	require.Equal(t, model.OperationSucceeded, read.Operation.Status, "a synchronous success completes its operation")
 	require.Equal(t, read.Operation.AsyncOperationID, seen.arm.OperationID.String(), "the ARM operation ID is UCP's persisted ID")
 }
 
@@ -295,7 +295,7 @@ func TestFrontendIngressAdmitsDirectWritesOfTheSameResource(t *testing.T) {
 		envelope := h.direct(t, step.method, step.action, step.body)
 		w := serve(t, handler, step.method, step.body, header(t, envelope))
 		require.Equal(t, http.StatusOK, w.Code, "step %d: %s", i, w.Body.String())
-		require.Equal(t, model.OperationRunning, h.status(t, envelope), "step %d", i)
+		require.Equal(t, model.OperationSucceeded, h.status(t, envelope), "step %d", i)
 		_, err := h.state.Get(t.Context(), ingressPath)
 		if step.method == http.MethodDelete {
 			require.ErrorIs(t, err, &database.ErrNotFound{ID: ingressPath}, "step %d", i)
@@ -351,7 +351,9 @@ func TestFrontendIngressReleasesARejectedRequestsOperation(t *testing.T) {
 	}{
 		{name: "rejected without hand-off", code: http.StatusServiceUnavailable, want: model.OperationQueued, retried: true},
 		{name: "rejected after hand-off", handoff: true, code: http.StatusInternalServerError, want: model.OperationQueued},
-		{name: "accepted", code: http.StatusOK, want: model.OperationRunning},
+		{name: "synchronous success", code: http.StatusOK, want: model.OperationSucceeded},
+		{name: "implicit synchronous success", want: model.OperationSucceeded},
+		{name: "accepted after hand-off", handoff: true, code: http.StatusAccepted, want: model.OperationQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -363,12 +365,14 @@ func TestFrontendIngressReleasesARejectedRequestsOperation(t *testing.T) {
 					_, err := client.StartHeldAsync(r.Context(), dataaccess.Object{ID: ingressPath, Data: []byte(ingressBody)}, "", time.Minute)
 					require.NoError(t, err)
 				}
-				w.WriteHeader(tc.code)
+				if tc.code != 0 {
+					w.WriteHeader(tc.code)
+				}
 			})
 
 			envelope := h.direct(t, http.MethodPut, containerWrite, ingressBody)
 			w := serve(t, handler, http.MethodPut, ingressBody, header(t, envelope))
-			require.Equal(t, tc.code, w.Code, w.Body.String())
+			require.Equal(t, max(tc.code, http.StatusOK), w.Code, w.Body.String())
 			require.Equal(t, tc.want, h.status(t, envelope))
 			if !tc.retried {
 				return

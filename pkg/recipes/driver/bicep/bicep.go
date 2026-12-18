@@ -529,6 +529,9 @@ func (d *bicepDriver) deleteOutputResources(ctx context.Context, opts driver.Del
 
 	// UCP deletes an AWS resource only for the owner that deployed it.
 	ctx = processors.WithAWSOwner(ctx, awsOwner(opts.Recipe))
+	// UCP admits a Radius-plane output's delete under the owner's delete only for an output it recorded the
+	// owner's recipe writing, and answers 404 for any other.
+	ctx = processors.WithRecipeOutputDelete(ctx)
 
 	// Each output resource gets its own delete attempts, so one failure does not stop the others.
 	var wg sync.WaitGroup

@@ -33,6 +33,7 @@ type c4DeletionBackend struct {
 	deleteCount   map[string]int
 	finalizer     bool
 	releases      int
+	settling      bool
 	authorize     func(context.Context, model.OwnedOutput) error
 }
 
@@ -131,6 +132,9 @@ func (s *c4DeletionLifecycle) AdvanceSourceCleanup(ctx context.Context, state So
 	}
 	if !s.backend.revoked || s.backend.state.PendingInventory {
 		return errors.New("revocation or creation settlement is incomplete")
+	}
+	if s.backend.settling {
+		return fmt.Errorf("%w: operation op-1 may still be held until its lease expires", errSourceDeletionPending)
 	}
 	if err := s.fail("advance", false); err != nil {
 		return err
@@ -419,6 +423,22 @@ func TestC4DeletionLifecyclePendingBlocksPhaseAdvance(t *testing.T) {
 	require.True(t, b.revoked, "revocation precedes creation-settlement checks")
 	require.True(t, b.finalizer)
 	require.Empty(t, b.deleteCount)
+}
+
+func TestC4DeletionLifecycleUnsettledWorkIsProgress(t *testing.T) {
+	a, source, ctx, b := c4DeletionLifecycleFixture(t)
+	b.settling = true
+	lifecycle := &c4DeletionLifecycle{backend: b}
+	released, err := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, lifecycle)
+	require.NoError(t, err, "unsettled work is retried without a refusal")
+	require.False(t, released)
+	require.Equal(t, SourceDeletionRevoking, b.state.Phase)
+	require.True(t, b.finalizer)
+	require.Empty(t, b.deleteCount)
+
+	b.settling = false
+	c4FinishDeletion(t, a, source, ctx, b)
+	require.Equal(t, 1, b.releases)
 }
 
 func TestC4DeletionLifecyclePreservesPerOutputReceipts(t *testing.T) {
