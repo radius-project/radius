@@ -248,6 +248,12 @@ test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every
 
 test-scripts: test-needed-jobs
 
+.PHONY: test-verify-commit-signatures
+test-verify-commit-signatures: ## Tests the pull request commit signature check (requires Node.js)
+	@node --test ./.github/scripts/verify-commit-signatures_test.mjs
+
+test-scripts: test-verify-commit-signatures
+
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
