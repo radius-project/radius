@@ -161,12 +161,9 @@ func (e *engine) deleteCore(ctx context.Context, opts DeleteOptions) (*recipes.E
 	}
 
 	// The Bicep driver's Delete never reads the secrets handed to it: only Execute and
-	// GetRecipeMetadata consume them, and only to authenticate the registry pull. Resolving them
-	// here anyway fails the delete whenever the registry secret cannot be read, which is the stuck
-	// state #14007 describes. Narrowing FindSecretIDs to the recipe's own registry left one case of
-	// it: a resource whose recipe comes from the authenticated registry, deleted while that
-	// registry's secret is unreadable. The Terraform driver's Delete does read them, to configure
-	// git for the module source, so this is specific to Bicep rather than to deletes in general.
+	// GetRecipeMetadata consume them, to authenticate the registry pull. Resolving them here would
+	// fail the delete whenever the registry secret cannot be read, for a value nothing uses. The
+	// Terraform driver's Delete does read them, to configure git for the module source.
 	var secrets map[string]recipes.SecretData
 	if definition.Driver != recipes.TemplateKindBicep {
 		secrets, err = e.getRecipeConfigSecrets(ctx, driver, configuration, definition)

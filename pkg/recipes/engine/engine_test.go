@@ -20,6 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
@@ -27,7 +31,6 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	recipedriver "github.com/radius-project/radius/pkg/recipes/driver"
 	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
-	rputil "github.com/radius-project/radius/pkg/rp/util"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
@@ -1364,39 +1367,106 @@ func Test_Engine_Delete_Bicep_DoesNotResolveSecrets(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// failIfAskedForSecretsLoader records every filter it is handed and fails the test if one names a
-// secret it should never have been asked for.
-type failIfAskedForSecretsLoader struct {
-	t         *testing.T
-	forbidden string
-	filters   []map[string][]string
+// recordingSecretsLoader stands in for the secrets loader and records every secret it is asked for.
+type recordingSecretsLoader struct {
+	filters []map[string][]string
 }
 
-func (l *failIfAskedForSecretsLoader) LoadSecrets(ctx context.Context, secretStoreIDs map[string][]string) (map[string]recipes.SecretData, error) {
-	l.t.Helper()
+func (l *recordingSecretsLoader) LoadSecrets(ctx context.Context, secretStoreIDs map[string][]string) (map[string]recipes.SecretData, error) {
 	l.filters = append(l.filters, secretStoreIDs)
-	if _, ok := secretStoreIDs[l.forbidden]; ok {
-		l.t.Errorf("LoadSecrets was asked for %q, which this recipe does not pull from", l.forbidden)
-	}
 	return map[string]recipes.SecretData{}, nil
 }
 
-// Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret protects the boundary between
-// secret selection and secret loading with the real Bicep driver, rather than a mock that would
-// only restate what the driver's own unit tests already cover. The environment holds a credential
-// for one registry and the recipe pulls from another with no entry of its own, so nothing should
-// be asked of the secrets loader on its behalf and execution should carry on into the driver.
-func Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret(t *testing.T) {
+// requested returns the IDs of the secrets the loader was asked for, across all calls.
+func (l *recordingSecretsLoader) requested() []string {
+	ids := []string{}
+	for _, filter := range l.filters {
+		for id := range filter {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Test_Engine_GetRecipeConfigSecrets_Bicep_LoadsOnlyTheRecipesRegistrySecret checks the handoff
+// from secret selection to secret loading with the real Bicep driver, rather than a mock that
+// would only restate what the driver's own unit tests already cover. The environment holds a
+// credential for one registry, and only a recipe pulled from that registry should have it loaded.
+func Test_Engine_GetRecipeConfigSecrets_Bicep_LoadsOnlyTheRecipesRegistrySecret(t *testing.T) {
+	const registrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	envConfig := &recipes.Configuration{
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: registrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+	bicepDriver := bicep.NewBicepDriver(nil, nil, nil, bicep.BicepOptions{})
+
+	tests := []struct {
+		name         string
+		templatePath string
+		want         []string
+	}{
+		{
+			name:         "recipe from the registry the credential is for",
+			templatePath: "test.azurecr.io/radius-project/recipes/mongodatabases:1.0",
+			want:         []string{registrySecretID},
+		},
+		{
+			name:         "recipe from a registry with no credential",
+			templatePath: "other.azurecr.io/radius-project/recipes/mongodatabases:1.0",
+			want:         []string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			secretsLoader := &recordingSecretsLoader{}
+			engine := engine{options: Options{SecretsLoader: secretsLoader}}
+			definition := &recipes.EnvironmentDefinition{
+				Name:         "mongo-azure",
+				Driver:       recipes.TemplateKindBicep,
+				TemplatePath: tc.templatePath,
+				ResourceType: "Applications.Datastores/mongoDatabases",
+			}
+
+			_, err := engine.getRecipeConfigSecrets(t.Context(), bicepDriver, envConfig, definition)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, secretsLoader.requested())
+		})
+	}
+}
+
+// Test_Engine_Execute_Bicep_PullsWithoutAnotherRegistrysSecret runs the real Bicep driver through
+// the engine against a local registry. The environment holds a credential for a different
+// registry, so execution should load no secret and carry on to the pull.
+func Test_Engine_Execute_Bicep_PullsWithoutAnotherRegistrysSecret(t *testing.T) {
 	const otherRegistrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	// The registry answers every request with 404. That is a pull failure the driver does not
+	// retry, and it needs neither DNS nor a route off this machine.
+	var (
+		mu       sync.Mutex
+		received []string
+	)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = append(received, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(registry.Close)
 
 	recipeMetadata, _, _ := getRecipeInputs()
 	recipeDefinition := recipes.EnvironmentDefinition{
-		Name:   "mongo-azure",
-		Driver: recipes.TemplateKindBicep,
-		// A well-formed reference to a registry with no authentication entry of its own. The host
-		// is under the reserved .invalid TLD so that the pull fails the same way everywhere
-		// instead of depending on what a real registry happens to serve.
-		TemplatePath: "registry.invalid/radius-project/recipes/mongodatabases:1.0",
+		Name:         "mongo-azure",
+		Driver:       recipes.TemplateKindBicep,
+		TemplatePath: strings.TrimPrefix(registry.URL, "http://") + "/radius-project/recipes/mongodatabases:1.0",
+		PlainHTTP:    true,
 		ResourceType: "Applications.Datastores/mongoDatabases",
 	}
 	envConfig := &recipes.Configuration{
@@ -1415,7 +1485,7 @@ func Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret(t *testing.T
 	ctx := t.Context()
 	ctrl := gomock.NewController(t)
 	configLoader := configloader.NewMockConfigurationLoader(ctrl)
-	secretsLoader := &failIfAskedForSecretsLoader{t: t, forbidden: otherRegistrySecretID}
+	secretsLoader := &recordingSecretsLoader{}
 	engine := engine{options: Options{
 		ConfigurationLoader: configLoader,
 		SecretsLoader:       secretsLoader,
@@ -1433,23 +1503,20 @@ func Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret(t *testing.T
 		Times(1).
 		Return(envConfig, nil)
 
-	// Guard the setup itself: the point of the test is a recipe on a registry that parses and has
-	// no entry, not one whose template path cannot be read as a registry reference at all.
-	registryName, err := rputil.RegistryName(recipeDefinition.TemplatePath)
-	require.NoError(t, err)
-	require.NotContains(t, envConfig.RecipeConfig.Bicep.Authentication, registryName)
+	_, _, err := engine.executeCore(ctx, ExecuteOptions{BaseOptions: BaseOptions{Recipe: recipeMetadata}})
 
-	_, _, err = engine.executeCore(ctx, ExecuteOptions{BaseOptions: BaseOptions{Recipe: recipeMetadata}})
-
-	// Execution is expected to fail: there is no registry to pull from here. What matters is where
-	// it failed. Reaching the download stage means secret resolution was passed, so the recipe was
-	// not held up by a credential belonging to a registry it never pulls from.
-	require.Error(t, err)
+	// The pull is expected to fail, since the registry has no such recipe. What matters is that
+	// execution got as far as asking the registry for it, without loading the other registry's
+	// secret on the way.
 	recipeErr := &recipes.RecipeError{}
 	require.ErrorAs(t, err, &recipeErr)
 	require.Equal(t, recipes.RecipeDownloadFailed, recipeErr.ErrorDetails.Code)
+	require.Empty(t, secretsLoader.requested())
 
-	for _, filter := range secretsLoader.filters {
-		require.NotContains(t, filter, otherRegistrySecretID)
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, received, "the driver never asked the registry for the recipe")
+	for _, path := range received {
+		require.True(t, strings.HasPrefix(path, "/v2/radius-project/recipes/mongodatabases/"), "unexpected registry request %q", path)
 	}
 }
