@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -342,7 +343,8 @@ func Test_CreateNamespace_PodSecurityLabels(t *testing.T) {
 			}
 			client := k8sutil.NewFakeKubeClient(clientgoscheme.Scheme, objs...)
 
-			created, added, err := CreateNamespace(t.Context(), client, tt.namespace, tt.opts, "", "")
+			const owner = "/planes/radius/local/resourceGroups/RG/providers/Applications.Core/applications/App"
+			created, added, err := CreateNamespace(t.Context(), client, tt.namespace, tt.opts, "Applications.Core/applications/write", owner)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantCreated, created)
 			require.Equal(t, tt.wantAdded, added)
@@ -357,6 +359,11 @@ func Test_CreateNamespace_PodSecurityLabels(t *testing.T) {
 					wantLabels = map[string]string{}
 				}
 				wantLabels[kubernetes.LabelCreatedBy] = kubernetes.LabelCreatedByRadius
+				// In every mode the owner is recorded, so after a switch to enforce UCP still treats the
+				// namespace as created for it and binds its template identity there.
+				require.Equal(t, map[string]string{kubernetes.AnnotationCreatedFor: strings.ToLower(owner)}, ns.Annotations)
+			} else {
+				require.Empty(t, ns.Annotations)
 			}
 			if len(wantLabels) == 0 {
 				require.Empty(t, ns.Labels)

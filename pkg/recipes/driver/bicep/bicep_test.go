@@ -1002,7 +1002,10 @@ func Test_Bicep_Delete_Success(t *testing.T) {
 		},
 	}
 	client.EXPECT().Delete(gomock.Any(), "/planes/kubernetes/local/namespaces/recipe-app/providers/apps/Deployment/redis").Times(1).Return(nil)
-	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).Return(nil)
+	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).DoAndReturn(func(ctx context.Context, _ string) error {
+		require.True(t, processors.RecipeOutputDeleteFromContext(ctx), "an output's delete is marked as a recipe output delete")
+		return nil
+	})
 	configuration := recipes.Configuration{
 		Runtime: recipes.RuntimeConfiguration{
 			Kubernetes: &recipes.KubernetesRuntime{Namespace: "recipe-app"},

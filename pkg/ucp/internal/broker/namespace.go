@@ -16,6 +16,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	radiuskubernetes "github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	corev1 "k8s.io/api/core/v1"
@@ -94,7 +95,7 @@ func errNamespaceProtected(err error) error { return fmt.Errorf("%w: %w", errPro
 // environment or application it was created for. A later ensure for the same
 // owner reports the namespace as created, so Applications RP still records it as
 // owned when the request that created it failed before the owner was saved.
-const NamespaceOwnerAnnotation = "radius.dev/created-for"
+const NamespaceOwnerAnnotation = radiuskubernetes.AnnotationCreatedFor
 
 func provisionNamespace(ctx context.Context, client kubernetes.Interface, name, owner string, labels map[string]string, create bool) (string, bool, error) {
 	namespaces := client.CoreV1().Namespaces()

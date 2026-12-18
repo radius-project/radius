@@ -17,6 +17,11 @@ import test from "node:test";
 import { selectNonCloudTests } from "./functional-test-matrix.mjs";
 
 const full = selectNonCloudTests({ eventName: "schedule" }).matrix.include;
+const prAuthz = selectNonCloudTests({
+  eventName: "pull_request",
+  payload: { pull_request: { base: { ref: "main" } } },
+  authzChanged: true
+}).matrix.include;
 const legacyNames = [
   "daprrp-noncloud",
   "datastoresrp-noncloud",
@@ -120,65 +125,130 @@ for (const { name, context, profile } of [
   test(`${name} retains all suites for authorization changes or missing detection`, () => {
     for (const authzChanged of [true, undefined]) {
       const result = selectNonCloudTests({ ...context, authzChanged });
-      assert.deepEqual(result.matrix.include, full);
+      assert.deepEqual(
+        result.matrix.include,
+        profile === "full" ? full : prAuthz
+      );
       assert.equal(result.profile, profile);
       for (const name of legacyNames) {
+        const modes =
+          profile === "full" ?
+            ["off", "dryRun", "enforce"]
+          : ["off", "enforce"];
         assert.deepEqual(
           result.matrix.include.filter((leg) => leg.name === name),
-          [{ os: "ubuntu-24.04", name, authzDryRun: false, enforceTests: "" }]
+          modes.map((authzMode) => ({
+            os: "ubuntu-24.04",
+            name,
+            authzMode,
+            tlsProvider: authzMode === "off" ? "" : "radius",
+            enforceTests: ""
+          }))
         );
       }
     }
   });
 }
 
-test("full runs preserve all base suites and authorization dry runs", () => {
-  assert.deepEqual(
-    full.filter(({ authzDryRun }) => !authzDryRun).map(({ name }) => name),
-    [
-      "cli-noncloud",
-      "corerp-noncloud",
-      "daprrp-noncloud",
-      "database-noncloud",
-      "kubernetes-noncloud",
-      "msgrp-noncloud",
-      "multicluster-noncloud",
-      "statestore-noncloud",
-      "samples-noncloud",
-      "ucp-noncloud",
-      "authz-noncloud",
-      "datastoresrp-noncloud",
-      "dynamicrp-noncloud",
-      "upgrade-noncloud"
-    ]
+const allSuites = [
+  "cli-noncloud",
+  "corerp-noncloud",
+  "daprrp-noncloud",
+  "database-noncloud",
+  "kubernetes-noncloud",
+  "msgrp-noncloud",
+  "multicluster-noncloud",
+  "statestore-noncloud",
+  "samples-noncloud",
+  "ucp-noncloud",
+  "authz-noncloud",
+  "datastoresrp-noncloud",
+  "dynamicrp-noncloud",
+  "upgrade-noncloud"
+];
+
+test("full runs every suite with authorization off, in dryRun and in enforce", () => {
+  const names = (mode, tlsProvider) =>
+    full
+      .filter(
+        (leg) =>
+          leg.authzMode === mode &&
+          (tlsProvider === undefined || leg.tlsProvider === tlsProvider)
+      )
+      .map(({ name }) => name);
+  assert.deepEqual(names("off", ""), allSuites);
+  assert.deepEqual(names("dryRun", "radius"), allSuites);
+  assert.deepEqual(names("enforce", "radius"), allSuites);
+  assert.deepEqual(names("enforce", "external"), ["authz-noncloud"]);
+  assert.equal(full.length, 43);
+  for (const leg of full) {
+    assert.deepEqual(Object.keys(leg), [
+      "os",
+      "name",
+      "authzMode",
+      "tlsProvider",
+      "enforceTests"
+    ]);
+    assert.equal(leg.os, "ubuntu-24.04");
+  }
+  // Each leg gets its own job, cluster, and artifact names.
+  const keys = full.map(
+    ({ name, authzMode, tlsProvider }) => `${name}/${authzMode}/${tlsProvider}`
   );
-  assert.deepEqual(
-    full.filter(({ authzDryRun }) => authzDryRun).map(({ name }) => name),
-    [
-      "corerp-noncloud",
-      "dynamicrp-noncloud",
-      "kubernetes-noncloud",
-      "multicluster-noncloud",
-      "ucp-noncloud"
-    ]
-  );
+  assert.equal(new Set(keys).size, keys.length);
 });
 
-test("only the authorization installs of the authz and multicluster suites move to enforce", () => {
-  assert.deepEqual(
-    full
-      .filter(({ enforceTests }) => enforceTests)
-      .map(({ name, authzDryRun }) => [name, authzDryRun]),
-    [
-      ["authz-noncloud", false],
-      ["multicluster-noncloud", true]
-    ]
-  );
+test("authorization PRs run every suite off and in enforce, and dryRun only where asserted", () => {
+  const names = (mode, tlsProvider) =>
+    prAuthz
+      .filter(
+        (leg) =>
+          leg.authzMode === mode &&
+          (tlsProvider === undefined || leg.tlsProvider === tlsProvider)
+      )
+      .map(({ name }) => name);
+  assert.deepEqual(names("off", ""), allSuites);
+  assert.deepEqual(names("dryRun", "radius"), [
+    "corerp-noncloud",
+    "multicluster-noncloud",
+    "authz-noncloud"
+  ]);
+  assert.deepEqual(names("enforce", "radius"), allSuites);
+  assert.deepEqual(names("enforce", "external"), ["authz-noncloud"]);
+  assert.equal(prAuthz.length, 32);
+});
+
+test("only the dryRun installs of the authz and multicluster suites move to enforce", () => {
+  for (const legs of [full, prAuthz]) {
+    assert.deepEqual(
+      legs
+        .filter(({ enforceTests }) => enforceTests)
+        .map(({ name, authzMode, enforceTests }) => [
+          name,
+          authzMode,
+          enforceTests
+        ]),
+      [
+        [
+          "multicluster-noncloud",
+          "dryRun",
+          "Test_MultiCluster_(TargetProvisioning|TargetIdentity|LegacyContainer|TerraformRecipe)"
+        ],
+        [
+          "authz-noncloud",
+          "dryRun",
+          "Test_AuthzMode_LoggedByEveryComponent|Test_EngineDeploy"
+        ]
+      ]
+    );
+  }
 });
 
 const prBaseOnly = full.filter(
-  ({ name, authzDryRun }) =>
-    !legacyNames.includes(name) && !authzDryRun && name !== "authz-noncloud"
+  ({ name, authzMode }) =>
+    !legacyNames.includes(name) &&
+    authzMode === "off" &&
+    name !== "authz-noncloud"
 );
 
 for (const { name, context, expected } of [
@@ -255,15 +325,15 @@ test("PR profile without authorization changes keeps default-mode suites", () =>
   );
 });
 
-test("missing authorization change result keeps legacy suites and every authorization mode", () => {
+test("missing authorization change result keeps legacy suites and the authorization legs", () => {
   const context = {
     eventName: "pull_request",
     payload: { pull_request: { base: { ref: "main" } } }
   };
-  assert.deepEqual(selectNonCloudTests(context).matrix.include, full);
+  assert.deepEqual(selectNonCloudTests(context).matrix.include, prAuthz);
   assert.deepEqual(
     selectNonCloudTests({ ...context, authzChanged: true }).matrix.include,
-    full
+    prAuthz
   );
 });
 
@@ -323,7 +393,7 @@ for (const { name, context, authzChanged, expected } of [
       payload: { inputs: { branch: "release/old", "test-profile": profile } }
     },
     authzChanged: "true",
-    expected: full
+    expected: profile === "pr" ? prAuthz : full
   })),
   ...["pull_request", "merge_group"].flatMap((eventName) =>
     ["true", "false", undefined].map((authzChanged) => ({
@@ -336,7 +406,7 @@ for (const { name, context, authzChanged, expected } of [
         }
       },
       authzChanged,
-      expected: authzChanged === "false" ? prBaseOnly : full
+      expected: authzChanged === "false" ? prBaseOnly : prAuthz
     }))
   )
 ]) {

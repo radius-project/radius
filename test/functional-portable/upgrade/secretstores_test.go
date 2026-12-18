@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/secretstore"
@@ -37,6 +38,7 @@ import (
 // Test_SecretStores_Upgrade creates the record with released pre-ownership code, not
 // the candidate binary or a version-renamed candidate chart. Only then is Radius upgraded.
 func Test_SecretStores_Upgrade(t *testing.T) {
+	requireAuthorizationOffLeg(t, releasedBaselineExclusion)
 	const baseline = "0.62.0"
 	const initial = "c3ludGhldGljLWxlZ2FjeQ=="
 	const updated = "c3ludGhldGljLXVwZ3JhZGVk"
@@ -82,7 +84,7 @@ func Test_SecretStores_Upgrade(t *testing.T) {
 	require.NoError(t, err)
 	// rad upgrade migrates chart changes, such as the controller strategy, that a raw Helm upgrade cannot.
 	upgradeArgs := append([]string{"upgrade", "kubernetes", "--skip-preflight", "--chart", relativeChartPath},
-		radUpgradeImageArgs(registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))...)
+		radUpgradeImageArgs(authz.ModeOff, "", registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))...)
 	_, err = cli.RunCommand(ctx, upgradeArgs)
 	require.NoError(t, err)
 	requireContainerImage(t, ctx, k8sClient, "applications-rp", "applications-rp", registry+"/applications-rp:"+tag)

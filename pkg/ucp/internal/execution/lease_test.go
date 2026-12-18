@@ -853,6 +853,59 @@ func TestCancelOpenOperationsRetriesConcurrentHolderWrite(t *testing.T) {
 	require.True(t, read.Operation.Lease.Matches(worker, attempt))
 }
 
+// TestHolderWritesRetryUCPOperationWrites checks that a holder's write that
+// loses its conditional save to UCP's own write of the operation, such as
+// pinning the output evidence of the provider's response, is retried from a
+// fresh read and keeps both writes, while a retry after the record ends still
+// fails as a first read of that state would.
+func TestHolderWritesRetryUCPOperationWrites(t *testing.T) {
+	evidence := []model.OutputDigest{{Output: "/properties/fromNumber", Digest: "digest"}}
+	writes := map[string]func(s *Store, env model.Envelope, attempt model.Attempt) error{
+		"complete": func(s *Store, env model.Envelope, attempt model.Attempt) error {
+			_, err := s.CompleteOperation(t.Context(), env, worker, attempt, model.OperationSucceeded, nil)
+			return err
+		},
+		"extend": func(s *Store, env model.Envelope, attempt model.Attempt) error {
+			_, err := s.ExtendLease(t.Context(), env, worker, attempt, DefaultLeaseDuration)
+			return err
+		},
+		"release": func(s *Store, env model.Envelope, attempt model.Attempt) error {
+			return s.ReleaseLease(t.Context(), env, worker, attempt)
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			db := &saveHookDB{Client: inmemory.NewClient()}
+			now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+			s := NewStore(db, func() time.Time { return now })
+			env, _ := queuedOperation(t, s, approval())
+			attempt := claim(t, s, env)
+			db.beforeSave = func(*database.Object) {
+				require.NoError(t, s.recordCallbackOutputs(t.Context(), env.RecordID, env.OperationID, false, evidence))
+			}
+			require.NoError(t, write(s, env, attempt))
+			require.Nil(t, db.beforeSave, "the interleaved write ran")
+			require.Equal(t, evidence, stored(t, s, env).Operation.Outputs)
+		})
+	}
+
+	t.Run("complete after the record ends", func(t *testing.T) {
+		db := &saveHookDB{Client: inmemory.NewClient()}
+		now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		s := NewStore(db, func() time.Time { return now })
+		env, recordETag := queuedOperation(t, s, approval())
+		attempt := claim(t, s, env)
+		db.beforeSave = func(*database.Object) {
+			_, err := s.EndRecord(t.Context(), env.RecordID, recordETag, model.RecordRevoked)
+			require.NoError(t, err)
+		}
+		_, err := s.CompleteOperation(t.Context(), env, worker, attempt, model.OperationSucceeded, nil)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrOperationChanged)
+		require.Equal(t, model.OperationCancelled, stored(t, s, env).Operation.Status)
+	})
+}
+
 func TestCancelOpenOperationsFailureIsRetryable(t *testing.T) {
 	db := inmemory.NewClient()
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)

@@ -4,6 +4,7 @@
 package authorization
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -37,7 +38,10 @@ type ReferenceDescriptor struct {
 // sources are skipped; Azure and AWS connection sources require credential use
 // on the trusted cloud plane. Applications.Core/containers environment-variable
 // secret-store IDs and persistent volume sources require connect/action on the
-// referenced resource; Kubernetes secret names are not resource references. For PATCH the caller
+// referenced resource; Kubernetes secret names are not resource references.
+// A bare recipe pack name in a Radius.Core environment resolves against the
+// environment's plane and resource group, as the environments frontend
+// resolves it. For PATCH the caller
 // must supply the complete effective resource after applying the patch, not
 // just its changed fields. The top-level properties field must use exact casing.
 // Members below it match in any case, as providers decode them; case variants
@@ -123,14 +127,21 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 			if err != nil {
 				return nil, err
 			}
-			if exists && isBuiltIn {
-				connections, ok := value.(map[string]any)
-				if !ok {
+			// Dynamic RP reads connections.*.source of every resource it owns and passes the
+			// source resource's properties to recipes, so a registered type is checked like a
+			// built-in one wherever its connections take that shape. Other shapes are
+			// schema-defined and use reference descriptors.
+			connections, isMap := value.(map[string]any)
+			if exists && (isBuiltIn || isMap) {
+				if !isMap {
 					return nil, fmt.Errorf("connections must be an object")
 				}
 				for _, name := range sortedKeys(connections) {
 					connection, ok := connections[name].(map[string]any)
 					if !ok {
+						if !isBuiltIn {
+							continue
+						}
 						return nil, fmt.Errorf("connection %q must be an object", name)
 					}
 					rawSource, _, err := field(connection, "source")
@@ -138,6 +149,9 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 						return nil, fmt.Errorf("connection %q: %w", name, err)
 					}
 					source, _ := rawSource.(string)
+					if !isBuiltIn && !strings.HasPrefix(source, "/") {
+						continue
+					}
 					if isURLSource(source) {
 						// URLs address endpoints, not resources, so they grant nothing to check.
 						continue
@@ -172,6 +186,9 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 						return nil, fmt.Errorf("recipePacks must be an array")
 					}
 					for _, pack := range packs {
+						if name, ok := recipePackName(id, pack); ok {
+							pack = recipePackID(id, name)
+						}
 						if err := add(pack, "use/action", []string{"Radius.Core/recipePacks"}); err != nil {
 							return nil, fmt.Errorf("recipePacks: %w", err)
 						}
@@ -228,7 +245,7 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 			}
 		}
 	}
-	for _, descriptor := range options.References {
+	for _, descriptor := range append(slices.Clone(builtInReferences[typ]), options.References...) {
 		if len(descriptor.Path) == 0 || len(descriptor.Path) > 64 || !resourceTypePattern.MatchString(descriptor.ResourceType) {
 			return nil, fmt.Errorf("invalid resolved reference descriptor")
 		}
@@ -240,6 +257,75 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 		return strings.Compare(a.Target+" "+a.Permission, b.Target+" "+b.Permission)
 	})
 	return slices.Compact(checks), nil
+}
+
+// RecipePackNameChecks returns the checks ReferenceChecks derives from the
+// recipe packs a Radius.Core/environments body at target names by bare name
+// rather than by resource ID. The environments frontend resolves a bare name
+// against the environment's own plane and resource group, and so does
+// ReferenceChecks. An entry that is not a bare name, including a masked
+// value, is skipped; ReferenceChecks validates it.
+func (c *Catalog) RecipePackNameChecks(target string, body map[string]any) ([]Check, error) {
+	canonical, err := canonicalTarget(target)
+	if err != nil {
+		return nil, err
+	}
+	id, err := resources.Parse(canonical)
+	if err != nil || !id.IsResource() || !strings.EqualFold(id.Type(), "Radius.Core/environments") {
+		return nil, nil
+	}
+	properties, ok := body["properties"].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	value, _, err := field(properties, "recipePacks")
+	if err != nil {
+		return nil, err
+	}
+	packs, _ := value.([]any)
+	var checks []Check
+	for _, pack := range packs {
+		name, ok := recipePackName(id, pack)
+		if !ok {
+			continue
+		}
+		check, err := c.referenceCheck(recipePackID(id, name), "use/action", []string{"Radius.Core/recipePacks"})
+		if err != nil {
+			return nil, fmt.Errorf("recipePacks: %w", err)
+		}
+		if !slices.Contains(checks, check) {
+			checks = append(checks, check)
+		}
+	}
+	return checks, nil
+}
+
+// recipePackName returns the bare recipe pack name value is when environment
+// is a Radius.Core environment: a nonempty string without "/", as the
+// environments frontend distinguishes a name from a resource ID.
+func recipePackName(environment resources.ID, value any) (string, bool) {
+	name, ok := value.(string)
+	if !ok || name == "" || strings.Contains(name, "/") || !strings.EqualFold(environment.Type(), "Radius.Core/environments") {
+		return "", false
+	}
+	return name, true
+}
+
+// recipePackID returns the ID of the recipe pack name names in environment's
+// plane and resource group. referenceCheck validates the result.
+func recipePackID(environment resources.ID, name string) string {
+	return environment.RootScope() + "/providers/Radius.Core/recipePacks/" + name
+}
+
+// builtInReferences are the schema-declared references of built-in types,
+// keyed by lowercase type: the descriptors the schema adapter would produce
+// if their manifests marked these properties x-radius-reference. A route
+// sends traffic to each destination container, so it requires read on it.
+var builtInReferences = map[string][]ReferenceDescriptor{
+	"radius.compute/routes": {{
+		Path:         []string{"properties", "rules", "*", "destinationContainer", "resourceId"},
+		ResourceType: "Radius.Compute/containers",
+	}},
 }
 
 // legacyRecipeSecretPaths lists the Applications.Core/environments recipeConfig
@@ -443,6 +529,28 @@ func walkReference(descriptor ReferenceDescriptor, path []string, value any, add
 // environmentTypes are the resource types an environment reference may name.
 var environmentTypes = []string{"Radius.Core/environments", "Applications.Core/environments"}
 
+// ErrInvalidReference means a reference property's value is not a resource ID
+// of a type the property accepts. The request is invalid; it is never admitted
+// with the reference unchecked.
+var ErrInvalidReference = errors.New("invalid resource reference")
+
+// maxQuotedReference bounds how much of a malformed reference an error quotes.
+const maxQuotedReference = 256
+
+type invalidReference string
+
+func (e invalidReference) Error() string      { return string(e) }
+func (invalidReference) Is(target error) bool { return target == ErrInvalidReference }
+
+// notResourceID reports value, which a reference property holds, as not a
+// resource ID, in the words the resource providers use for the same value.
+func notResourceID(value string) error {
+	if len(value) > maxQuotedReference {
+		value = strings.ToValidUTF8(value[:maxQuotedReference], "") + "..."
+	}
+	return invalidReference(fmt.Sprintf("'%s' is not a valid resource id", value))
+}
+
 // EnvironmentUseCheck returns the use/action check for environment, the same
 // check a body's properties.environment reference produces. Callers use it
 // for an environment the server infers rather than one a body names.
@@ -455,18 +563,18 @@ func (c *Catalog) EnvironmentUseCheck(environment string) (Check, error) {
 func (c *Catalog) referenceCheck(value any, operation string, expected []string) (Check, error) {
 	reference, ok := value.(string)
 	if !ok || reference == "" {
-		return Check{}, fmt.Errorf("reference must be a nonempty concrete resource ID")
+		return Check{}, invalidReference("reference must be a nonempty concrete resource ID")
 	}
 	canonical, err := canonicalTarget(reference)
 	if err != nil {
-		return Check{}, err
+		return Check{}, notResourceID(reference)
 	}
 	referenced, err := resources.Parse(canonical)
 	if err != nil || !referenced.IsResource() {
-		return Check{}, fmt.Errorf("reference is not a resource ID")
+		return Check{}, notResourceID(reference)
 	}
 	if len(expected) > 0 && !containsFold(expected, referenced.Type()) {
-		return Check{}, fmt.Errorf("reference has unexpected type %q", referenced.Type())
+		return Check{}, invalidReference(fmt.Sprintf("reference has unexpected type %q", referenced.Type()))
 	}
 	permission := referenced.Type() + "/" + operation
 	if err := c.ValidatePermissions([]string{permission}); err != nil {

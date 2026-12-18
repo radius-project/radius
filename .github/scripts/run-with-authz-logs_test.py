@@ -82,6 +82,10 @@ elif args[0] == "logs":
     if previous:
         prefix += ".previous"
     source = root / (prefix + ".log")
+    # kubectl reports a pod deleted before it attaches as NotFound.
+    if (root / (prefix + ".notfound")).exists() or (
+            "--follow" in args and (root / (prefix + ".follow-notfound")).exists()):
+        sys.exit('Error from server (NotFound): pods "' + pod + '" not found')
     if "--follow" not in args:
         print(source.read_text(), end="", flush=True)
     else:
@@ -257,6 +261,43 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("missing a nonempty resourceVersion", result)
         self.assertFalse((self.root / "command-started").exists())
         self.assertFalse((self.output / "complete").exists())
+
+    def test_empty_namespace_requires_opt_in(self):
+        # A command that installs Radius itself starts with no pods; the watch
+        # must still collect the components it starts.
+        self.inventory([])
+        result = self.run_collector(
+            '(root / "command-started").touch()\n', expected=2)
+        self.assertIn("no pods in radius-system", result)
+        self.assertFalse((self.root / "command-started").exists())
+        self.output.rmdir()
+        (self.root / "pids").unlink()
+
+        self.env["AUTHZ_ALLOW_EMPTY_NAMESPACE"] = "true"
+        self.run_collector(
+            f'wait_for("watch-started")\nevent("ADDED", {self.initial!r})\n'
+            'wait_for("ucp-initial.ucp.started")\n')
+        self.assertTrue((self.output / "complete").is_file())
+        self.assertIn("startup", "".join(
+            f.read_text() for f in self.output.glob("*.log")))
+
+    def test_empty_namespace_fails_when_command_starts_no_pods(self):
+        self.inventory([])
+        self.env["AUTHZ_ALLOW_EMPTY_NAMESPACE"] = "true"
+        result = self.run_collector(
+            '(root / "command-started").touch()\n', expected=2)
+        self.assertIn("no Radius pod logs collected from radius-system",
+                      result)
+        self.assertTrue((self.root / "command-started").exists())
+        self.assertFalse((self.output / "complete").exists())
+
+    def test_invalid_empty_namespace_setting_fails(self):
+        self.env["AUTHZ_ALLOW_EMPTY_NAMESPACE"] = "yes"
+        result = self.run_collector(
+            '(root / "command-started").touch()\n', expected=2)
+        self.assertIn("AUTHZ_ALLOW_EMPTY_NAMESPACE must be true or false",
+                      result)
+        self.assertFalse((self.root / "command-started").exists())
 
     def test_command_arguments_are_not_reinterpreted_by_shell(self):
         argument = 'spaces; $(touch should-not-exist) "quotes"'
@@ -626,6 +667,55 @@ wait_for("ucp-initial.ucp.read")
 time.sleep(.5)
 '''
         result = self.run_collector(command, expected=2)
+        self.assertIn("log stream failed", result)
+        self.assertFalse((self.output / "complete").exists())
+
+    def test_pod_deleted_before_follow_attaches_keeps_its_snapshot(self):
+        # An uninstall in the command deletes the pod between the snapshot
+        # and the follow; denials already in the snapshot are still gated.
+        dashboard = pod("dashboard-old")
+        command = f'''
+wait_for("watch-started")
+(root / "dashboard-old.ucp.log").write_text("authzWouldDeny=true\\n")
+(root / "dashboard-old.ucp.follow-notfound").touch()
+event("ADDED", {dashboard!r})
+event("DELETED", {dashboard!r})
+wait_for("dashboard-old.checked")
+'''
+        result = self.run_collector(command)
+        self.assertIn("(NotFound)", result)
+        self.assertTrue((self.output / "complete").is_file())
+        gate = subprocess.run(["bash", str(GATE), "--logs-dir", str(self.output)],
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(gate.returncode, 1, gate.stdout)
+        self.assertIn("dashboard-old", gate.stdout)
+
+    def test_pod_deleted_before_snapshot_still_follows_replacement(self):
+        old, replacement = pod("ucp-old"), pod("ucp-new")
+        command = f'''
+wait_for("watch-started")
+(root / "ucp-old.ucp.notfound").touch()
+event("ADDED", {old!r})
+wait_for("ucp-old.checked")
+event("DELETED", {old!r})
+(root / "inventory").write_text(json.dumps({{
+    "metadata": {{"resourceVersion": "124"}}, "items": [{self.initial!r}, {replacement!r}]}}))
+(root / "ucp-new.ucp.log").write_text("startup\\n")
+event("ADDED", {replacement!r})
+wait_for("ucp-new.ucp.read")
+with (root / "ucp-new.ucp.log").open("a") as log:
+    log.write("authzWouldDeny=true\\n")
+wait_for("ucp-new.ucp.denial-read")
+'''
+        self.run_collector(command)
+        self.assertTrue((self.output / "complete").is_file())
+        self.assertIn("authzWouldDeny=true",
+                      (self.output / "ucp-new.ucp-new-uid.ucp.0.log").read_text())
+
+    def test_not_found_for_existing_pod_fails_closed(self):
+        # NotFound is accepted only once the pod with that UID is gone.
+        (self.root / "ucp-initial.ucp.follow-notfound").touch()
+        result = self.run_collector("time.sleep(.5)\n", expected=2)
         self.assertIn("log stream failed", result)
         self.assertFalse((self.output / "complete").exists())
 

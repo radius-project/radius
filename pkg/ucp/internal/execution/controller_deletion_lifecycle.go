@@ -15,6 +15,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
 // SourceDeletionPhase is a UCP-owned durable deletion checkpoint.
@@ -159,7 +160,12 @@ func (a *ControllerAuthority) advanceSourceDeletion(ctx context.Context, req *ht
 		if err := lifecycle.RevokeSourceWork(ctx, state); err != nil {
 			return false, denial(sourceErrorCode(err), req, err)
 		}
-		if err := lifecycle.AdvanceSourceCleanup(ctx, state); err != nil {
+		// Work that has not settled yet is progress, not a refusal: the
+		// caller retries without backoff and the finalizer stays.
+		if err := lifecycle.AdvanceSourceCleanup(ctx, state); errors.Is(err, errSourceDeletionPending) {
+			ucplog.FromContextOrDiscard(ctx).Info("Source deletion is waiting for work to settle", "reason", err.Error())
+			return false, nil
+		} else if err != nil {
 			return false, denial(sourceErrorCode(err), req, err)
 		}
 		return false, nil
@@ -171,7 +177,13 @@ func (a *ControllerAuthority) advanceSourceDeletion(ctx context.Context, req *ht
 		if state.Phase == SourceDeletionCleanup {
 			if len(remaining) != 0 {
 				recoveryOnly := chainErr != nil || !slices.Equal(state.Owners, prov.Owners) || a.liveChainChanged(ctx, req, ref, state.Owners)
-				if err := lifecycle.DeleteSourceOutput(ctx, state, remaining[0], recoveryOnly); err != nil {
+				err := lifecycle.DeleteSourceOutput(ctx, state, remaining[0], recoveryOnly)
+				// A delete started or still running is progress, not a
+				// refusal: the caller retries and the finalizer stays.
+				if errors.Is(err, errSourceDeletionPending) {
+					return false, nil
+				}
+				if err != nil {
 					var denied *authz.DeniedError
 					if errors.As(err, &denied) {
 						return false, err

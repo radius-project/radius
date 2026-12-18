@@ -49,6 +49,9 @@ func TestDecodeResultCombinedSlots(t *testing.T) {
 	require.Equal(t, []preflight.RuntimeSlot{{Path: "/properties/url", Render: "format", Parts: []preflight.SlotPart{
 		{Text: "Server="}, {Source: "db", Output: "/properties/host"}, {Text: ";Password="}, {Source: "list", Output: "/password"},
 	}}}, slots)
+	slots, err = decode(combined("string", ref("cm", "/data")))
+	require.NoError(t, err)
+	require.Equal(t, []preflight.RuntimeSlot{{Path: "/properties/url", Render: "string", Parts: []preflight.SlotPart{{Source: "cm", Output: "/data"}}}}, slots)
 	slots, err = decode(combined("concat", text(""), ref("db", "/a"), ref("db", "/b")))
 	require.NoError(t, err, "empty text is valid in concat mode")
 	require.Equal(t, []preflight.SlotPart{{}, {Source: "db", Output: "/a"}, {Source: "db", Output: "/b"}}, slots[0].Parts)
@@ -65,23 +68,25 @@ func TestDecodeResultCombinedSlots(t *testing.T) {
 		tooManyRefs = append(tooManyRefs, combined("concat", maxParts...))
 	}
 	for name, slot := range map[string]map[string]any{
-		"no render":           combined("", ref("db", "/a")),
-		"unknown render":      combined("join", ref("db", "/a")),
-		"render not a string": {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": 1},
-		"whole value render":  {"path": "/properties/url", "source": "db", "output": "/a", "render": "format"},
-		"parts and source":    {"path": "/properties/url", "source": "db", "parts": []any{ref("db", "/a")}, "render": "format"},
-		"unknown slot field":  {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": "format", "x": 1},
-		"null parts":          {"path": "/properties/url", "parts": nil, "render": "format"},
-		"no ref":              combined("format", text("a")),
-		"adjacent text":       combined("format", text("a"), text("b"), ref("db", "/a")),
-		"empty text format":   combined("format", text(""), ref("db", "/a")),
-		"too many parts":      combined("concat", tooMany...),
-		"text and source":     combined("format", map[string]any{"text": "a", "source": "db", "output": "/a"}),
-		"unknown part field":  combined("format", map[string]any{"source": "db", "output": "/a", "x": 1}),
-		"empty part":          combined("format", map[string]any{}),
-		"empty part source":   combined("format", ref("", "/a")),
-		"text not a string":   combined("format", map[string]any{"text": 1}, ref("db", "/a")),
-		"part not object":     {"path": "/properties/url", "parts": []any{"db"}, "render": "format"},
+		"no render":            combined("", ref("db", "/a")),
+		"unknown render":       combined("join", ref("db", "/a")),
+		"render not a string":  {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": 1},
+		"whole value render":   {"path": "/properties/url", "source": "db", "output": "/a", "render": "format"},
+		"parts and source":     {"path": "/properties/url", "source": "db", "parts": []any{ref("db", "/a")}, "render": "format"},
+		"unknown slot field":   {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": "format", "x": 1},
+		"null parts":           {"path": "/properties/url", "parts": nil, "render": "format"},
+		"no ref":               combined("format", text("a")),
+		"adjacent text":        combined("format", text("a"), text("b"), ref("db", "/a")),
+		"empty text format":    combined("format", text(""), ref("db", "/a")),
+		"too many parts":       combined("concat", tooMany...),
+		"text and source":      combined("format", map[string]any{"text": "a", "source": "db", "output": "/a"}),
+		"unknown part field":   combined("format", map[string]any{"source": "db", "output": "/a", "x": 1}),
+		"empty part":           combined("format", map[string]any{}),
+		"empty part source":    combined("format", ref("", "/a")),
+		"text not a string":    combined("format", map[string]any{"text": 1}, ref("db", "/a")),
+		"part not object":      {"path": "/properties/url", "parts": []any{"db"}, "render": "format"},
+		"string with text":     combined("string", text("a"), ref("db", "/a")),
+		"string with two refs": combined("string", ref("db", "/a"), ref("db", "/b")),
 	} {
 		_, err := decode(slot)
 		require.Error(t, err, name)

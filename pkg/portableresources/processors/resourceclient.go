@@ -39,6 +39,7 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_azure "github.com/radius-project/radius/pkg/ucp/resources/azure"
@@ -403,8 +404,29 @@ func AWSOwnerFromContext(ctx context.Context) string {
 	return owner
 }
 
+type recipeOutputDeleteKey struct{}
+
+// WithRecipeOutputDelete returns a context whose Radius-plane DELETEs through the resource client are recipe
+// output deletes: when ctx holds a claimed operation, the DELETE itself, not its API version lookup or polls,
+// carries that operation's envelope, so UCP admits it under the owner's delete (see
+// dataaccess.ProviderRequestContext). Without a held operation the DELETE is sent as before.
+func WithRecipeOutputDelete(ctx context.Context) context.Context {
+	return context.WithValue(ctx, recipeOutputDeleteKey{}, true)
+}
+
+// RecipeOutputDeleteFromContext reports whether ctx was marked with WithRecipeOutputDelete.
+func RecipeOutputDeleteFromContext(ctx context.Context) bool {
+	marked, _ := ctx.Value(recipeOutputDeleteKey{}).(bool)
+	return marked
+}
+
 func (c *resourceClient) deleteUCPResource(ctx context.Context, id resources.ID) error {
 	options := sdk.NewClientOptions(c.connection)
+	if owner := AWSOwnerFromContext(ctx); owner != "" && resources_aws.IsAWSResource(id) {
+		ctx = policy.WithHTTPHeader(ctx, http.Header{sdkclients.AWSResourceOwnerHeader: []string{owner}})
+	}
+
+	deleteCtx := ctx
 	if strings.HasPrefix(strings.ToLower(id.PlaneNamespace()), "radius/") {
 		apiVersion, err := sdkclients.ResolveAPIVersion(ctx, c.connection, id)
 		if err != nil {
@@ -412,6 +434,13 @@ func (c *resourceClient) deleteUCPResource(ctx context.Context, id resources.ID)
 		}
 
 		options.APIVersion = apiVersion
+
+		if RecipeOutputDeleteFromContext(ctx) {
+			deleteCtx, err = dataaccess.ProviderRequestContext(ctx, nil)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	client, err := generated.NewGenericResourcesClient(id.Type(), id.RootScope(), &aztoken.AnonymousCredential{}, options)
@@ -419,11 +448,7 @@ func (c *resourceClient) deleteUCPResource(ctx context.Context, id resources.ID)
 		return err
 	}
 
-	if owner := AWSOwnerFromContext(ctx); owner != "" && resources_aws.IsAWSResource(id) {
-		ctx = policy.WithHTTPHeader(ctx, http.Header{sdkclients.AWSResourceOwnerHeader: []string{owner}})
-	}
-
-	poller, err := client.BeginDelete(ctx, id.Name(), nil)
+	poller, err := client.BeginDelete(deleteCtx, id.Name(), nil)
 	if err != nil {
 		if clients.Is404Error(err) {
 			// If the resource that we want to delete doesn't exist, we don't need to delete it.

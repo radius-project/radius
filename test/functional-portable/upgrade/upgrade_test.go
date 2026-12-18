@@ -21,11 +21,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/testutil"
 	"github.com/stretchr/testify/require"
@@ -93,6 +99,11 @@ const (
 // the test client is constructed. The subtests then run in sequence against that single
 // release, upgrading first with the hook enabled and then again with it disabled. They
 // share a Helm release name and a Kubernetes namespace and so must not run in parallel.
+//
+// With authorization off the test drives plain Helm. In dryRun and enforce, where Radius must be
+// installed and upgraded with rad (plain Helm neither bootstraps certificates nor checks the
+// internal authentication protocol), it installs with rad install kubernetes and upgrades with
+// rad upgrade kubernetes --skip-preflight, which runs the same Helm pre-upgrade hook.
 func Test_PreflightContainer(t *testing.T) {
 	ctx := t.Context()
 	registry, tag := testutil.SetDefault()
@@ -102,15 +113,20 @@ func Test_PreflightContainer(t *testing.T) {
 	k8sClient, err := newKubernetesClient()
 	require.NoError(t, err, "Failed to create Kubernetes client")
 
+	release := preflightRelease{registry: registry, tag: tag, deImage: deImage, mode: installAuthzMode(t)}
+	if release.mode != authz.ModeOff {
+		release.cli = radcli.NewCLI(t, "")
+	}
+
 	cleanupAndWait(t, ctx, k8sClient)
 
 	t.Log("Installing Radius with preflight enabled and custom configuration")
-	require.NoError(t, helmInstall(ctx, registry, tag, deImage, preflightEnabledValues()), "Failed to install Radius")
+	require.NoError(t, release.install(ctx, preflightEnabledValues()), "Failed to install Radius")
 
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupCommandTimeout)
 		defer cancel()
-		helmUninstall(t, cleanupCtx)
+		uninstallRelease(t, cleanupCtx)
 	})
 
 	requireDeploymentEngineImage(t, ctx, k8sClient, deImage, "install")
@@ -118,7 +134,7 @@ func Test_PreflightContainer(t *testing.T) {
 	// The chart's post-install hook verifies the aggregated API through
 	// kube-apiserver before Helm returns, so no test-specific readiness wait is
 	// needed here.
-	release := preflightRelease{options: rp.NewRPTestOptions(t), registry: registry, tag: tag, deImage: deImage}
+	release.options = rp.NewRPTestOptions(t)
 
 	// The subtests are given the parent's context rather than their own so the shared
 	// release outlives any single subtest.
@@ -135,6 +151,39 @@ type preflightRelease struct {
 	registry string
 	tag      string
 	deImage  deploymentEngineImage
+	mode     authz.Mode
+	cli      *radcli.CLI
+}
+
+// install installs the release with values: with plain Helm when authorization is off, and with
+// rad install kubernetes in dryRun and enforce.
+func (r preflightRelease) install(ctx context.Context, values map[string]string) error {
+	if r.mode == authz.ModeOff {
+		return helmInstall(ctx, r.registry, r.tag, r.deImage, values)
+	}
+	return r.rad(ctx, []string{"install", "kubernetes", "--chart", relativeChartPath, "--skip-contour-install"}, values)
+}
+
+// upgrade upgrades the release with values: with plain Helm when authorization is off, and with
+// rad upgrade kubernetes in dryRun and enforce. --skip-preflight skips rad's own version checks,
+// which refuse an upgrade to the installed version; Helm still runs the chart's pre-upgrade hook.
+func (r preflightRelease) upgrade(ctx context.Context, values map[string]string) error {
+	if r.mode == authz.ModeOff {
+		return helmUpgrade(ctx, r.registry, r.tag, r.deImage, values)
+	}
+	return r.rad(ctx, []string{"upgrade", "kubernetes", "--skip-preflight", "--chart", relativeChartPath}, values)
+}
+
+func (r preflightRelease) rad(ctx context.Context, command []string, values map[string]string) error {
+	args := slices.Concat(command, radUpgradeImageArgs(r.mode, os.Getenv(testutil.AuthzTLSProviderEnv), r.registry, r.tag, r.deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE")))
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		args = append(args, "--set", fmt.Sprintf("%s=%s", key, values[key]))
+	}
+	out, err := r.cli.RunCommand(ctx, args)
+	if err != nil {
+		return fmt.Errorf("rad %s failed: %w, output: %s", strings.Join(command[:2], " "), err, out)
+	}
+	return nil
 }
 
 // preflightEnabledValues returns the Helm values that enable the pre-upgrade hook with
@@ -155,7 +204,7 @@ func testPreflightEnabled(t *testing.T, ctx context.Context, release preflightRe
 	t.Log("Upgrading to trigger pre-upgrade hook")
 	// The upgrade itself is allowed to fail: the preflight checks may legitimately
 	// reject it. The assertion is that the hook created the job.
-	if err := helmUpgrade(ctx, release.registry, release.tag, release.deImage, preflightEnabledValues()); err != nil {
+	if err := release.upgrade(ctx, preflightEnabledValues()); err != nil {
 		t.Logf("Upgrade with preflight enabled failed, which is expected when the preflight checks reject it: %v", err)
 	}
 
@@ -177,14 +226,14 @@ func testPreflightEnabled(t *testing.T, ctx context.Context, release preflightRe
 // It upgrades the release the Enabled subtest left behind, so it first restores that
 // release to a state Helm will upgrade and removes the job from the previous subtest.
 func testPreflightDisabled(t *testing.T, ctx context.Context, release preflightRelease) {
-	requireDeployedRelease(t, ctx)
+	requireDeployedRelease(t, ctx, release)
 	requireDeploymentEngineImage(t, ctx, release.options.K8sClient, release.deImage, "release recovery")
 	deletePreflightJob(t, ctx, release.options)
 
 	t.Log("Upgrading with preflight disabled")
 	// With the hook disabled there is no job to reject the upgrade, so it must succeed.
 	// Otherwise the assertion below would pass simply because no upgrade ran.
-	err := helmUpgrade(ctx, release.registry, release.tag, release.deImage, map[string]string{"preupgrade.enabled": "false"})
+	err := release.upgrade(ctx, map[string]string{"preupgrade.enabled": "false"})
 	require.NoError(t, err, "Upgrade with preflight disabled should succeed")
 
 	t.Log("Verifying no preflight job was created")
@@ -216,8 +265,9 @@ func testPreflightDisabled(t *testing.T, ctx context.Context, release preflightR
 // "pending-upgrade". Helm refuses to start a new operation on a pending release
 // ("another operation (install/upgrade/rollback) is in progress"), so recover by rolling
 // back to the last deployed revision rather than letting the next upgrade fail with that
-// error.
-func requireDeployedRelease(t *testing.T, ctx context.Context) {
+// error. In dryRun and enforce it rolls back with rad rollback kubernetes, which keeps the
+// certificate and protocol checks that plain Helm skips.
+func requireDeployedRelease(t *testing.T, ctx context.Context, release preflightRelease) {
 	t.Helper()
 
 	info, err := helmReleaseStatus(ctx)
@@ -228,12 +278,25 @@ func requireDeployedRelease(t *testing.T, ctx context.Context) {
 
 	t.Logf("Helm release %q is %q (%s); rolling back to the last deployed revision",
 		helmReleaseName, info.Status, info.Description)
-	err = runCommand(ctx, []string{
-		"helm", "rollback", helmReleaseName,
-		"--namespace", radiusNamespace,
-		"--wait",
-		"--timeout", helmTimeout,
-	})
+	if release.mode == authz.ModeOff {
+		err = runCommand(ctx, []string{
+			"helm", "rollback", helmReleaseName,
+			"--namespace", radiusNamespace,
+			"--wait",
+			"--timeout", helmTimeout,
+		})
+	} else {
+		// Without --revision, rad rollback targets the previous chart version, but the failed
+		// upgrade kept the same version, so name the last deployed revision instead.
+		var revision int
+		revision, err = helmLastDeployedRevision(ctx)
+		require.NoError(t, err, "Failed to find the last deployed revision of Helm release %q", helmReleaseName)
+		var out string
+		out, err = release.cli.RunCommand(ctx, []string{"rollback", "kubernetes", "--revision", strconv.Itoa(revision)})
+		if err != nil {
+			err = fmt.Errorf("rad rollback kubernetes --revision %d failed: %w, output: %s", revision, err, out)
+		}
+	}
 	require.NoError(t, err, "Failed to roll back Helm release %q from status %q (%s)",
 		helmReleaseName, info.Status, info.Description)
 
@@ -393,12 +456,58 @@ func Test_helmReleaseArgs(t *testing.T) {
 	}
 }
 
+// releasedBaselineExclusion is why the released-baseline upgrade tests run only in the
+// authorization off leg.
+const releasedBaselineExclusion = "it installs the released v0.62.0 baseline, which predates internal authorization and so serves with authorization off. " +
+	"An installed off release turns authorization on only by reusing certificates an earlier enabled install retained, " +
+	"so there is no upgrade from that baseline into dryRun or enforce to test"
+
+// installAuthzMode returns the authorization mode the functional job selected. The suite installs
+// Radius in that mode.
+func installAuthzMode(t *testing.T) authz.Mode {
+	t.Helper()
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err, "Invalid %s", testutil.AuthzExpectedModeEnv)
+	return mode
+}
+
+// requireAuthorizationOffLeg excludes a test that cannot run with authorization on from the
+// dryRun and enforce legs, naming the reason. The authorization off leg runs it.
+func requireAuthorizationOffLeg(t *testing.T, reason string) {
+	t.Helper()
+	if mode := installAuthzMode(t); mode != authz.ModeOff {
+		t.Skipf("Excluded from the authorization %s leg because %s. The authorization off leg runs it.", mode, reason)
+	}
+}
+
 // helmUninstall removes the Radius helm release.
 func helmUninstall(t *testing.T, ctx context.Context) {
 	t.Helper()
 	t.Log("Uninstalling Radius")
 	err := runCommand(ctx, []string{"helm", "uninstall", helmReleaseName, "--namespace", radiusNamespace})
 	require.NoError(t, err, "Failed to uninstall Radius")
+}
+
+// uninstallRelease removes Radius after a test. With authorization off it uninstalls the Helm
+// release. In dryRun and enforce it runs rad uninstall kubernetes --purge, which also retires the
+// certificate bootstrap journal and the Radius CAs. A plain Helm uninstall leaves them, so the
+// next install would meet the previous installation's certificates.
+func uninstallRelease(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if installAuthzMode(t) == authz.ModeOff {
+		helmUninstall(t, ctx)
+		return
+	}
+	purgeRadius(t, ctx)
+}
+
+// purgeRadius removes Radius, its data and its retained certificates with rad uninstall
+// kubernetes --purge. Without a release it removes only the cert-manager rad installed.
+func purgeRadius(t *testing.T, ctx context.Context) {
+	t.Helper()
+	t.Log("Uninstalling Radius with rad uninstall kubernetes --purge")
+	out, err := radcli.NewCLI(t, "").RunCommand(ctx, []string{"uninstall", "kubernetes", "--purge", "--yes"})
+	require.NoErrorf(t, err, "rad uninstall kubernetes --purge failed: %s", out)
 }
 
 // helmReleaseInfo is the subset of "helm status --output json" this test reads.
@@ -439,6 +548,39 @@ func helmReleaseStatus(ctx context.Context) (helmReleaseInfo, error) {
 	return release.Info, nil
 }
 
+// helmLastDeployedRevision returns the newest revision of the Radius release that Helm
+// recorded as deployed or superseded, skipping the failed or pending revision on top.
+func helmLastDeployedRevision(ctx context.Context) (int, error) {
+	cmd := exec.CommandContext(ctx, "helm", "history", helmReleaseName,
+		"--namespace", radiusNamespace, "--output", "json")
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	stdout, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("helm history failed: %w, stderr: %s", err, stderr.String())
+	}
+
+	var history []struct {
+		Revision int    `json:"revision"`
+		Status   string `json:"status"`
+	}
+	if err := json.Unmarshal(stdout, &history); err != nil {
+		return 0, fmt.Errorf("failed to decode helm history output %q: %w", string(stdout), err)
+	}
+	revision := 0
+	for _, entry := range history {
+		if (entry.Status == helmStatusDeployed || entry.Status == "superseded") && entry.Revision > revision {
+			revision = entry.Revision
+		}
+	}
+	if revision == 0 {
+		return 0, fmt.Errorf("helm history has no deployed or superseded revision: %s", string(stdout))
+	}
+	return revision, nil
+}
+
 // runCommand executes a shell command and returns an error if it fails.
 func runCommand(ctx context.Context, args []string) error {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
@@ -471,14 +613,18 @@ func cleanupAndWait(t *testing.T, ctx context.Context, k8sClient kubernetes.Inte
 	t.Helper()
 
 	t.Log("Cleaning up any existing Radius installation")
-	err := runCommand(ctx, []string{
-		"helm", "uninstall", helmReleaseName,
-		"--namespace", radiusNamespace,
-		"--ignore-not-found",
-		"--wait",
-		"--timeout", helmTimeout,
-	})
-	require.NoError(t, err, "Failed to clean up existing Radius installation")
+	if installAuthzMode(t) == authz.ModeOff {
+		err := runCommand(ctx, []string{
+			"helm", "uninstall", helmReleaseName,
+			"--namespace", radiusNamespace,
+			"--ignore-not-found",
+			"--wait",
+			"--timeout", helmTimeout,
+		})
+		require.NoError(t, err, "Failed to clean up existing Radius installation")
+	} else {
+		purgeRadius(t, ctx)
+	}
 
 	// Wait for Radius pods to terminate. The Kubernetes aggregated API service needs
 	// time to deregister after pods are gone, so we must wait for Radius pods to be

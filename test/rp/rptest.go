@@ -18,6 +18,8 @@ package rp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -27,8 +29,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/stretchr/testify/require"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/discovery"
@@ -37,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli"
@@ -269,9 +274,14 @@ func NewPreviewEnvPreSetup(testName string, workspaceScope string, kubernetesNam
 		// namespace named after the test (ct.Name) is auto-created by CreateInitialResources, so when
 		// the preview environment uses a different namespace we must create it here before the CLI
 		// call, otherwise env creation fails with "Namespace '<ns>' does not exist".
+		//
+		// Every run also creates the operator-documented template RoleBinding, whatever the mode:
+		// enforce rejects the environment without it, and the authz dryRun leg switches the same
+		// install to enforce partway through its job, so a test cannot tell from its own run
+		// whether it will be needed. In Off and dryRun the binding is inert.
 		nsClient, err := DeploymentTargetK8sClient(test.Options)
 		require.NoError(t, err, "failed to build deployment-target Kubernetes client")
-		require.NoError(t, kubernetes.EnsureNamespace(ctx, nsClient, kubernetesNamespace), "failed to ensure preview environment namespace exists")
+		require.NoError(t, PrepareEnvironmentNamespace(ctx, nsClient, kubernetesNamespace, envID), "failed to prepare preview environment namespace")
 
 		// Create the preview environment with the test-specific Kubernetes namespace so recipes
 		// know where to deploy resources. Passing the namespace at create time (rather than via a
@@ -291,6 +301,120 @@ func NewPreviewEnvPreSetup(testName string, workspaceScope string, kubernetesNam
 	}
 
 	return preSetup, envID
+}
+
+const (
+	// templateIdentityNamespace, templateIdentityPrefix and templateIdentityRole mirror the
+	// chart defaults for the per-environment template identity (deploy/Chart/README.md).
+	templateIdentityNamespace = "radius-deployers"
+	templateIdentityPrefix    = "radius-template-"
+	templateIdentityRole      = "radius-template"
+)
+
+// EnvironmentTemplateServiceAccount returns the template service account UCP issues tokens for
+// on behalf of environmentID: the prefix and the first 20 hex characters of the SHA-256 of the
+// lowercased environment ID.
+func EnvironmentTemplateServiceAccount(environmentID string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(environmentID)))
+	return templateIdentityPrefix + hex.EncodeToString(sum[:])[:20]
+}
+
+// BindEnvironmentTemplateIdentity creates RoleBinding radius-template in namespace,
+// granting ClusterRole radius-template to environmentID's template service account. This is the
+// administrator prerequisite for a namespace Radius did not create for the environment. Only
+// dryRun and enforce check it, so with authorization off (testutil.AuthzInstallMode) it does
+// nothing and tests keep the setup an off-mode user has.
+func BindEnvironmentTemplateIdentity(ctx context.Context, client k8sclient.Interface, namespace, environmentID string) error {
+	mode, err := testutil.AuthzInstallMode()
+	if err != nil {
+		return err
+	}
+	return bindEnvironmentTemplateIdentity(ctx, client, mode, namespace, environmentID)
+}
+
+func bindEnvironmentTemplateIdentity(ctx context.Context, client k8sclient.Interface, mode authz.Mode, namespace, environmentID string) error {
+	if mode == authz.ModeOff {
+		return nil
+	}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: templateIdentityRole, Namespace: namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: templateIdentityRole},
+		Subjects: []rbacv1.Subject{{
+			Kind: rbacv1.ServiceAccountKind, Name: EnvironmentTemplateServiceAccount(environmentID), Namespace: templateIdentityNamespace,
+		}},
+	}
+	// Replace any earlier binding: its role reference is immutable.
+	bindings := client.RbacV1().RoleBindings(namespace)
+	if err := bindings.Delete(ctx, binding.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	_, err := bindings.Create(ctx, binding, metav1.CreateOptions{})
+	return err
+}
+
+// NewEnvironmentNamespacePreSetup returns a PreSetup function that prepares namespace for the
+// Radius.Core environment environmentName that a test template deploys into the workspace scope,
+// as PrepareEnvironmentNamespace does. Use it when a template's environment claims the namespace
+// RPTest creates for the test.
+func NewEnvironmentNamespacePreSetup(environmentName, namespace string) func(ctx context.Context, t *testing.T, test RPTest) {
+	return environmentNamespacePreSetup("Radius.Core/environments", environmentName, namespace)
+}
+
+// NewApplicationsCoreEnvironmentNamespacePreSetup returns a PreSetup function that binds the
+// template identity of the Applications.Core environment environmentName, which a test template
+// deploys into the workspace scope, in namespace. Use it when an application of that environment
+// deploys into a namespace RPTest creates for the test (for example the namespace named after
+// the test through a kubernetesNamespace extension), because Radius binds only namespaces it
+// created for the environment or application.
+func NewApplicationsCoreEnvironmentNamespacePreSetup(environmentName, namespace string) func(ctx context.Context, t *testing.T, test RPTest) {
+	return environmentNamespacePreSetup("Applications.Core/environments", environmentName, namespace)
+}
+
+func environmentNamespacePreSetup(environmentType, environmentName, namespace string) func(ctx context.Context, t *testing.T, test RPTest) {
+	return func(ctx context.Context, t *testing.T, test RPTest) {
+		nsClient, err := DeploymentTargetK8sClient(test.Options)
+		require.NoError(t, err, "failed to build deployment-target Kubernetes client")
+		envID := fmt.Sprintf("%s/providers/%s/%s", test.Options.Workspace.Scope, environmentType, environmentName)
+		require.NoError(t, PrepareEnvironmentNamespace(ctx, nsClient, namespace, envID), "failed to prepare environment namespace")
+	}
+}
+
+// NewWorkspaceEnvironmentNamespacePreSetup returns a PreSetup function that binds the template
+// identity of the workspace's default environment in namespace, as PrepareEnvironmentNamespace
+// does. Use it when a template deploys an application of the default environment into a
+// namespace that RPTest creates for the test (for example through a kubernetesNamespace
+// extension), because Radius binds only namespaces it created for the environment.
+func NewWorkspaceEnvironmentNamespacePreSetup(namespace string) func(ctx context.Context, t *testing.T, test RPTest) {
+	return func(ctx context.Context, t *testing.T, test RPTest) {
+		require.NotEmpty(t, test.Options.Workspace.Environment, "the workspace has no default environment")
+		nsClient, err := DeploymentTargetK8sClient(test.Options)
+		require.NoError(t, err, "failed to build deployment-target Kubernetes client")
+		require.NoError(t, PrepareEnvironmentNamespace(ctx, nsClient, namespace, test.Options.Workspace.Environment), "failed to prepare application namespace")
+	}
+}
+
+// CombinePreSetups returns a PreSetup function that runs each of preSetups in order.
+func CombinePreSetups(preSetups ...func(ctx context.Context, t *testing.T, test RPTest)) func(ctx context.Context, t *testing.T, test RPTest) {
+	return func(ctx context.Context, t *testing.T, test RPTest) {
+		for _, preSetup := range preSetups {
+			preSetup(ctx, t, test)
+		}
+	}
+}
+
+// PrepareEnvironmentNamespace creates namespace if it does not exist and, in dryRun and enforce,
+// binds environmentID's template identity there (BindEnvironmentTemplateIdentity), as an
+// administrator does before a Radius.Core environment claims a
+// namespace Radius did not create. Enforce rejects such an environment without the binding and
+// dryRun logs a would-deny; with authorization off only the namespace is created.
+func PrepareEnvironmentNamespace(ctx context.Context, client k8sclient.Interface, namespace, environmentID string) error {
+	if err := kubernetes.EnsureNamespace(ctx, client, namespace); err != nil {
+		return fmt.Errorf("create namespace %s: %w", namespace, err)
+	}
+	if err := BindEnvironmentTemplateIdentity(ctx, client, namespace, environmentID); err != nil {
+		return fmt.Errorf("bind the template identity of %s in namespace %s: %w", environmentID, namespace, err)
+	}
+	return nil
 }
 
 // K8sSecretResource creates the secret resource from the given namespace, name, secretType and key-value pairs,

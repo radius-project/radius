@@ -614,14 +614,56 @@ func ApplicationRecordEnvironment(body []byte) (string, error) {
 }
 
 // ApplicationKubernetesNamespace returns the Kubernetes namespace an
-// application's stored record resolved, properties.status.compute.kubernetes
-// .namespace, which is empty when it has none. Every case variant must agree,
-// and the namespace must be a namespace name.
+// application resolved, which is empty when it has none. body is the
+// application's API representation, so the namespace is the Kubernetes
+// compute's properties.status.compute.namespace, not the datamodel's
+// status.compute.kubernetes.namespace. Every case variant must agree, and the
+// namespace must be a namespace name.
 func ApplicationKubernetesNamespace(body []byte) (string, error) {
-	status := jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "status")
-	namespace, err := kubernetesString(jsonMembers(jsonMembers(status, "compute"), "kubernetes"), "namespace")
+	compute := jsonMembers(jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "status"), "compute")
+	kind, err := kubernetesString(compute, "kind")
+	if err != nil || kind != "kubernetes" {
+		return "", err
+	}
+	namespace, err := kubernetesString(compute, "namespace")
 	if err != nil {
 		return "", err
+	}
+	if namespace != "" && len(validation.IsDNS1123Label(namespace)) > 0 {
+		return "", fmt.Errorf("application Kubernetes namespace %q is not a namespace name", namespace)
+	}
+	return namespace, nil
+}
+
+// ApplicationNamespaceExtension returns the namespace an Applications.Core
+// application body's kubernetesNamespace extension names, which is empty when
+// it has none. Applications RP uses the first such extension; every one the
+// body carries, and every case variant of its members, must agree, and the
+// namespace must be a namespace name.
+func ApplicationNamespaceExtension(body []byte) (string, error) {
+	namespace := ""
+	for _, raw := range jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "extensions") {
+		var extensions []json.RawMessage
+		if json.Unmarshal(raw, &extensions) != nil {
+			continue
+		}
+		for _, extension := range extensions {
+			kind, err := kubernetesString([]json.RawMessage{extension}, "kind")
+			if err != nil {
+				return "", err
+			}
+			if kind != "kubernetesNamespace" {
+				continue
+			}
+			value, err := kubernetesString([]json.RawMessage{extension}, "namespace")
+			if err != nil {
+				return "", err
+			}
+			if namespace != "" && value != namespace {
+				return "", errKubernetesNamespaceConflict
+			}
+			namespace = value
+		}
 	}
 	if namespace != "" && len(validation.IsDNS1123Label(namespace)) > 0 {
 		return "", fmt.Errorf("application Kubernetes namespace %q is not a namespace name", namespace)

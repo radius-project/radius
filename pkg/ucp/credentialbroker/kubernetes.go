@@ -48,7 +48,8 @@ type KubernetesToken struct {
 	Token               string             `json:"token"`
 	ExpirationTimestamp time.Time          `json:"expirationTimestamp"`
 	Endpoint            KubernetesEndpoint `json:"endpoint"`
-	// Namespace is the environment namespace the token is issued for.
+	// Namespace is the namespace the token is issued for: the environment's, or the
+	// application's when UCP approved the deployment's Kubernetes resources only there.
 	Namespace string `json:"namespace"`
 	// ServiceAccount is the token's username, system:serviceaccount:<namespace>:<name>.
 	ServiceAccount string `json:"serviceAccount"`

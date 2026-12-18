@@ -112,7 +112,7 @@ func Test_DeniedError_AdmissionPolicyDeniedNamesRule(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, v1.CodeAdmissionPolicyDenied, body.Error.Code)
 	require.Equal(t, target, body.Error.Target)
-	require.Equal(t, "Authorization denied for action '"+action+"' on target '"+target+"' by admission rule 'control-plane-secret'", body.Error.Message)
+	require.Equal(t, "Authorization denied for action \""+action+"\" on target \""+target+"\" by admission rule \"control-plane-secret\"", body.Error.Message)
 
 	response, err := denied.Response()
 	require.NoError(t, err)
@@ -168,7 +168,7 @@ func Test_DeniedError_RuleOmittedForOtherCodes(t *testing.T) {
 	}
 	body, err := denied.ErrorResponse()
 	require.NoError(t, err)
-	require.Equal(t, "Authorization denied for action 'read' on target '/requested'", body.Error.Message)
+	require.Equal(t, "Authorization denied for action \"read\" on target \"/requested\"", body.Error.Message)
 }
 
 func Test_DeniedError_ErrorResponse(t *testing.T) {
@@ -192,7 +192,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeGrantScopeExceeded, Action: action, Target: target},
 			wantStatus:  http.StatusForbidden,
 			wantCode:    v1.CodeGrantScopeExceeded,
-			wantMessage: "Authorization denied for action '" + action + "' on target '" + target + "'",
+			wantMessage: "Authorization denied for action \"" + action + "\" on target \"" + target + "\"",
 			wantTarget:  target,
 		},
 		{
@@ -200,7 +200,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeOperationInputMismatch, Action: action, Target: target},
 			wantStatus:  http.StatusConflict,
 			wantCode:    v1.CodeOperationInputMismatch,
-			wantMessage: "Authorization denied for action '" + action + "' on target '" + target + "'",
+			wantMessage: "Authorization denied for action \"" + action + "\" on target \"" + target + "\"",
 			wantTarget:  target,
 		},
 		{
@@ -208,7 +208,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target},
 			wantStatus:  http.StatusServiceUnavailable,
 			wantCode:    v1.CodeAuthorizationUnavailable,
-			wantMessage: "Authorization could not be checked for action '" + action + "' on target '" + target + "'. Try again later.",
+			wantMessage: "Authorization could not be checked for action \"" + action + "\" on target \"" + target + "\". Try again later.",
 			wantTarget:  target,
 		},
 		{
@@ -224,7 +224,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target, Detail: "secret"},
 			wantStatus:  http.StatusServiceUnavailable,
 			wantCode:    v1.CodeAuthorizationUnavailable,
-			wantMessage: "Authorization could not be checked for action '" + action + "' on target '" + target + "'. Try again later.",
+			wantMessage: "Authorization could not be checked for action \"" + action + "\" on target \"" + target + "\". Try again later.",
 			wantTarget:  target,
 		},
 		{
@@ -232,7 +232,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Action: action, Target: target},
 			wantStatus:  http.StatusForbidden,
 			wantCode:    v1.CodeAuthorizationFailed,
-			wantMessage: "Authorization denied for action '" + action + "' on target '" + target + "'",
+			wantMessage: "Authorization denied for action \"" + action + "\" on target \"" + target + "\"",
 			wantTarget:  target,
 		},
 		{
@@ -240,7 +240,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeInvalidAuthenticationInfo, Action: action, Target: target},
 			wantStatus:  http.StatusUnauthorized,
 			wantCode:    v1.CodeInvalidAuthenticationInfo,
-			wantMessage: "Authentication failed for action '" + action + "' on target '" + target + "'",
+			wantMessage: "Authentication failed for action \"" + action + "\" on target \"" + target + "\"",
 			wantTarget:  target,
 		},
 		{
@@ -248,7 +248,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: "Unknown", Action: action, Target: target},
 			wantStatus:  http.StatusInternalServerError,
 			wantCode:    "Unknown",
-			wantMessage: "Authorization denied for action '" + action + "' on target '" + target + "'",
+			wantMessage: "Authorization denied for action \"" + action + "\" on target \"" + target + "\"",
 			wantTarget:  target,
 		},
 	}
@@ -332,7 +332,7 @@ func Test_Apply_DeniedErrorConvertsToResponse(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.Equal(t, decision.Code, body.Error.Code)
 	require.Equal(t, decision.Target, body.Error.Target)
-	require.Equal(t, "Authorization denied for action '"+decision.Action+"' on target '"+decision.Target+"'", body.Error.Message)
+	require.Equal(t, "Authorization denied for action \""+decision.Action+"\" on target \""+decision.Target+"\"", body.Error.Message)
 }
 
 func Test_DeniedError_ResponseRequiresRequestContext(t *testing.T) {

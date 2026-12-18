@@ -105,6 +105,23 @@ func TestGetErrorDetails(t *testing.T) {
 			},
 		},
 		{
+			name: "kubernetes-status",
+			err: runtime.NewResponseError(&http.Response{
+				StatusCode: http.StatusForbidden,
+				Body:       io.NopCloser(strings.NewReader(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"access to the Radius API is forbidden","reason":"Forbidden","code":403}`)),
+			}),
+		},
+		{
+			name: "details-only",
+			err: runtime.NewResponseError(&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"details":[{"code":"InvalidTemplate","message":"template is invalid"}]}}`)),
+			}),
+			expErrorDetails: &v1.ErrorDetails{
+				Details: []*v1.ErrorDetails{{Code: "InvalidTemplate", Message: "template is invalid"}},
+			},
+		},
+		{
 			name: "",
 			err: runtime.NewResponseError(&http.Response{
 				Body: io.NopCloser(strings.NewReader(`{ "id": null, "error": { "code": "DeploymentFailed", "target": null, "message": "At least one resource deployment operation failed." } }`)),

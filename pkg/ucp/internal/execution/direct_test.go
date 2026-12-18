@@ -131,7 +131,8 @@ func TestDirectWriteBound(t *testing.T) {
 // The credential broker scopes a direct record's tokens by the environment
 // and application its body names, so a direct write is denied, and issues no
 // record, unless the user may use every reference it names. A malformed
-// reference is refused before the policy is asked.
+// reference is the caller's error, answered with 400 before the policy is
+// asked.
 func TestDirectWriteReferencesChecked(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, body string
@@ -142,7 +143,7 @@ func TestDirectWriteReferencesChecked(t *testing.T) {
 		{"put names an unusable environment", http.MethodPut, `{"properties":{"environment":"` + directEnvironment + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"patch names an unwritable application", http.MethodPatch, `{"properties":{"application":"` + directApplication + `"}}`, directApplication, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"case variant of properties", http.MethodPut, `{"Properties":{"environment":"` + directEnvironment + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
-		{"malformed reference", http.MethodPut, `{"properties":{"application":"/app"}}`, "", http.StatusForbidden, v1.CodeGrantScopeExceeded},
+		{"malformed reference", http.MethodPut, `{"properties":{"application":"/app"}}`, "", http.StatusBadRequest, v1.CodeInvalid},
 		{"put names only an application in an unusable environment", http.MethodPut, `{"properties":{"application":"` + directApplication + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"patch names only an application in an unusable environment", http.MethodPatch, `{"properties":{"application":"` + directApplication + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 	} {

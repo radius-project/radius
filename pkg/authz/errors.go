@@ -93,7 +93,7 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 		if !ruleIdentifierPattern.MatchString(e.Rule) {
 			return v1.ErrorResponse{}, fmt.Errorf("admission policy response requires a valid rule identifier")
 		}
-		message += fmt.Sprintf(" by admission rule '%s'", e.Rule)
+		message += fmt.Sprintf(" by admission rule %q", e.Rule)
 	}
 	if e.code() == v1.CodeTargetClusterNotReady && e.Detail != "" {
 		message += " " + e.Detail
@@ -111,13 +111,13 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 func messageForCode(code, action, target string) string {
 	switch code {
 	case v1.CodeAuthorizationUnavailable:
-		return fmt.Sprintf("Authorization could not be checked for action '%s' on target '%s'. Try again later.", action, target)
+		return fmt.Sprintf("Authorization could not be checked for action %q on target %q. Try again later.", action, target)
 	case v1.CodeInvalidAuthenticationInfo:
-		return fmt.Sprintf("Authentication failed for action '%s' on target '%s'", action, target)
+		return fmt.Sprintf("Authentication failed for action %q on target %q", action, target)
 	case v1.CodeTargetClusterNotReady:
 		return fmt.Sprintf("The deployment target cluster is not ready for action %q on target %q.", action, target)
 	default:
-		return fmt.Sprintf("Authorization denied for action '%s' on target '%s'", action, target)
+		return fmt.Sprintf("Authorization denied for action %q on target %q", action, target)
 	}
 }
 

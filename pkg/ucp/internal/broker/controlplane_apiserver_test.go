@@ -80,6 +80,22 @@ var chartTemplateRules = []rbacv1.PolicyRule{
 		Resources: []string{"*"},
 		Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
 	},
+	{
+		APIGroups: []string{"projectcontour.io"}, Resources: []string{"httpproxies"},
+		Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+	},
+	{
+		APIGroups: []string{"secrets-store.csi.x-k8s.io"}, Resources: []string{"secretproviderclasses"},
+		Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+	},
+	{
+		APIGroups: []string{"dapr.io"}, Resources: []string{"components"},
+		Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+	},
+	{
+		APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes", "tlsroutes", "tcproutes", "udproutes"},
+		Verbs: []string{"get", "create", "patch", "delete"},
+	},
 }
 
 func clusterRole(name string) *rbacv1.ClusterRole {
