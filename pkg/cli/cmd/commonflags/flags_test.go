@@ -45,8 +45,7 @@ func TestAddKubeContextFlagVar(t *testing.T) {
 			var kubeContext string
 			var stdout, stderr bytes.Buffer
 			cmd := &cobra.Command{Use: "test", RunE: func(*cobra.Command, []string) error { return nil }}
-			cmd.SetOut(&stderr)
-			cmd.SetErr(&stderr)
+			cmd.SetOut(&stdout)
 			AddKubeContextFlagVar(cmd, &kubeContext)
 			cmd.SetArgs(tc.args)
 
