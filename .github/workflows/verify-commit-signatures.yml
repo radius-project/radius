@@ -5,7 +5,16 @@ name: verify-commit-signatures
 on:
   # This workflow uses the trusted base commit and never executes PR-head code.
   pull_request_target:
-    types: [opened, reopened, synchronize]
+    # `edited` covers a PR whose base is changed to main. Don't skip title or
+    # body edits: a skipped run counts as passing and would hide an earlier
+    # failure.
+    types: [opened, reopened, synchronize, edited]
+    # Only main requires signed commits. Release backport commits are unsigned.
+    branches:
+      - main
+  # Required checks must report in the merge queue. Commits were verified
+  # before queueing, so the steps are skipped and the job reports success.
+  merge_group:
   workflow_dispatch:
     inputs:
       pr_number:
@@ -14,8 +23,8 @@ on:
         type: number
 
 concurrency:
-  group: verify-commit-signatures-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  group: verify-commit-signatures-${{ github.event.pull_request.number || inputs.pr_number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions: {}
 
@@ -29,6 +38,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout signature verifier
+        if: github.event_name != 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -38,6 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify commit signatures
+        if: github.event_name != 'merge_group'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           INPUT_PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
