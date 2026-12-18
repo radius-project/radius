@@ -271,11 +271,20 @@ func Test_WriteOnly_CreateOnlyValue(t *testing.T) {
 	require.Equal(t, []string{"add /MasterUserPassword"}, patchOps(t, calls[1].Document))
 	h.finish()
 
-	// A changed create-only value is sent like any other changed create-only property, and AWS decides.
+	// A changed create-only value fails before AWS is called, so the record keeps its fingerprint, and setting it back
+	// deploys without sending it.
+	before := h.record(clusterPath).Properties.Fingerprints
 	properties["SnapshotIdentifier"] = "snap-2"
 	resp = h.put(clusterPath, properties)
-	require.Equal(t, http.StatusCreated, resp.status, resp.raw)
-	require.Equal(t, []string{"add /SnapshotIdentifier"}, patchOps(t, h.cc.Calls()[1].Document))
+	require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+	require.Equal(t, `These write-only properties of the AWS resource "app-cluster" can only be set when it is created, and the template changes them: SnapshotIdentifier. Set them back to the values the resource was created with, or delete the resource and deploy again.`, resp.message())
+	require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+	require.Equal(t, before, h.record(clusterPath).Properties.Fingerprints)
+
+	properties["SnapshotIdentifier"] = "snap-1"
+	resp = h.put(clusterPath, properties)
+	require.Equal(t, http.StatusOK, resp.status, resp.raw)
+	require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 }
 
 // Test_WriteOnly_ImmutableType checks a create-and-delete-only type: an unchanged write-only value succeeds without
@@ -623,10 +632,10 @@ func Test_CompareFingerprints(t *testing.T) {
 		previous *datamodel.AWSFingerprints
 		want     map[string]fingerprintStatus
 	}{
-		{"same key", fingerprints("k1", false, previous), map[string]fingerprintStatus{"Same": fingerprintUnchanged, "Changed": fingerprintChanged, "New": fingerprintChanged}},
-		// The last deploy did not set New, whichever key made the others.
-		{"different key", fingerprints("k0", false, previous), map[string]fingerprintStatus{"Same": fingerprintUnknown, "Changed": fingerprintUnknown, "New": fingerprintChanged}},
-		{"no write-only values", fingerprints("", false, map[string]string{}), map[string]fingerprintStatus{"Same": fingerprintChanged, "Changed": fingerprintChanged, "New": fingerprintChanged}},
+		{"same key", fingerprints("k1", false, previous), map[string]fingerprintStatus{"Same": fingerprintUnchanged, "Changed": fingerprintChanged, "New": fingerprintMissing}},
+		// The record has no fingerprint for New, whichever key made the others.
+		{"different key", fingerprints("k0", false, previous), map[string]fingerprintStatus{"Same": fingerprintUnknown, "Changed": fingerprintUnknown, "New": fingerprintMissing}},
+		{"no write-only values", fingerprints("", false, map[string]string{}), map[string]fingerprintStatus{"Same": fingerprintMissing, "Changed": fingerprintMissing, "New": fingerprintMissing}},
 		{"partial", fingerprints("k1", true, previous), map[string]fingerprintStatus{"Same": fingerprintUnchanged, "Changed": fingerprintChanged, "New": fingerprintUnknown}},
 		{"none", nil, map[string]fingerprintStatus{"Same": fingerprintUnknown, "Changed": fingerprintUnknown, "New": fingerprintUnknown}},
 	}
@@ -1104,23 +1113,26 @@ func Test_WriteOnly_FirstWriteOnlyValue(t *testing.T) {
 	})
 
 	t.Run("create-only on an updatable type", func(t *testing.T) {
+		// AWS can't add it after create, and the record can't tell it from a value whose fingerprint an older UCP
+		// dropped, so it isn't sent, and the record keeps its fingerprint from now on.
 		h := deployed(t, clusterPath, map[string]any{"Name": "c1"})
 		h.cc.Calls()
 		resp := h.put(clusterPath, map[string]any{"Name": "c1", "SnapshotIdentifier": "snap-1"})
-		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
-		calls := h.cc.Calls()
-		require.Equal(t, []string{"add /SnapshotIdentifier"}, patchOps(t, calls[len(calls)-1].Document))
+		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+		require.Contains(t, h.record(clusterPath).Properties.Fingerprints.Digests, "SnapshotIdentifier")
 	})
 
 	t.Run("a key the history does not have", func(t *testing.T) {
-		// The last deploy set only the password, with an earlier key. The snapshot is still known to be new.
+		// The last deploy set only the password, with an earlier key. The password is sent once, and the snapshot,
+		// which AWS can't add after create, isn't.
 		h := deployed(t, clusterPath, map[string]any{"Name": "c1", "MasterUserPassword": password})
 		h = h.restart(keyOf(7))
 		h.cc.Calls()
 		resp := h.put(clusterPath, map[string]any{"Name": "c1", "MasterUserPassword": password, "SnapshotIdentifier": "snap-1"})
 		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
 		calls := h.cc.Calls()
-		require.Equal(t, []string{"add /MasterUserPassword", "add /SnapshotIdentifier"}, patchOps(t, calls[len(calls)-1].Document))
+		require.Equal(t, []string{"add /MasterUserPassword"}, patchOps(t, calls[len(calls)-1].Document))
 	})
 
 	t.Run("taken over", func(t *testing.T) {
@@ -1135,4 +1147,114 @@ func Test_WriteOnly_FirstWriteOnlyValue(t *testing.T) {
 		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 		require.Contains(t, h.record(immutablePath).Properties.Fingerprints.Digests, "Password")
 	})
+}
+
+// broker returns a RabbitMQ broker template, or an ActiveMQ one when engine says so, whose user has the password.
+func broker(engine string, password string) map[string]any {
+	return map[string]any{
+		"BrokerName":    "b1",
+		"EngineType":    engine,
+		"Users":         []any{map[string]any{"Username": "admin", "Password": password}},
+		"Tags":          []any{map[string]any{"Key": "team", "Value": "a"}},
+		"EngineVersion": "3.13",
+	}
+}
+
+// Test_WriteOnly_RabbitMQUsers checks the users of a RabbitMQ broker, which Amazon MQ takes only at create: Cloud Control
+// rejects an update that sends Users. UCP never sends them after create, and a changed user fails the deploy before AWS
+// is called, without leaving the record unable to deploy the original user.
+func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
+	requireNoUsers := func(t *testing.T, h *harness) {
+		t.Helper()
+		for _, call := range h.cc.Calls() {
+			if call.Operation == "UpdateResource" {
+				require.NotContains(t, patchOps(t, call.Document), "add /Users")
+				require.NotContains(t, patchOps(t, call.Document), "replace /Users")
+			}
+		}
+	}
+
+	t.Run("a changed user fails once, and the original deploys", func(t *testing.T) {
+		h := deployed(t, brokerPath, broker("RABBITMQ", password))
+		before := h.record(brokerPath).Properties.Fingerprints
+		h.cc.Calls()
+
+		resp := h.put(brokerPath, broker("RABBITMQ", newPassword))
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, `These write-only properties of the AWS resource "app-broker" can only be set when it is created, and the template changes them: Users. Set them back to the values the resource was created with, or delete the resource and deploy again.`, resp.message())
+		require.NotContains(t, resp.raw, newPassword)
+		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+		require.Equal(t, before, h.record(brokerPath).Properties.Fingerprints)
+
+		resp = h.put(brokerPath, broker("RABBITMQ", password))
+		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+	})
+
+	t.Run("an unchanged user with another change isn't sent", func(t *testing.T) {
+		h := deployed(t, brokerPath, broker("rabbitmq", password))
+		h.cc.Calls()
+		properties := broker("rabbitmq", password)
+		properties["Tags"] = []any{map[string]any{"Key": "team", "Value": "b"}}
+		resp := h.put(brokerPath, properties)
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		require.Equal(t, []string{"replace /Tags/0/Value"}, patchOps(t, h.cc.Calls()[1].Document))
+		h.finish()
+	})
+
+	t.Run("a fingerprint an older UCP dropped after a failed update", func(t *testing.T) {
+		h := deployed(t, brokerPath, broker("RABBITMQ", password))
+		h = h.restore(brokerPath, testFingerprintKey, func(rec *datamodel.AWSResource) {
+			delete(rec.Properties.Fingerprints.Digests, "Users")
+		})
+		resp := h.put(brokerPath, broker("RABBITMQ", password))
+		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		requireNoUsers(t, h)
+		require.Contains(t, h.record(brokerPath).Properties.Fingerprints.Digests, "Users", "the record heals")
+
+		resp = h.put(brokerPath, broker("RABBITMQ", password))
+		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+	})
+
+	t.Run("taken over, then a new fingerprint key", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.Put(brokerType, "b1", broker("RABBITMQ", password))
+		// The updatable EngineVersion is sent once, as for any value without a usable fingerprint.
+		resp := h.put(brokerPath, broker("RABBITMQ", password))
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		require.Equal(t, []string{"add /EngineVersion"}, patchOps(t, h.cc.Calls()[1].Document))
+		h.finish()
+
+		h = h.restart(keyOf(7))
+		h.cc.Calls()
+		resp = h.put(brokerPath, broker("RABBITMQ", newPassword))
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		require.Equal(t, []string{"add /EngineVersion"}, patchOps(t, h.cc.Calls()[1].Document))
+	})
+
+	t.Run("ActiveMQ users can change", func(t *testing.T) {
+		h := deployed(t, brokerPath, broker("ACTIVEMQ", password))
+		h.cc.Calls()
+		resp := h.put(brokerPath, broker("ACTIVEMQ", newPassword))
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		require.Equal(t, []string{"add /Users"}, patchOps(t, h.cc.Calls()[1].Document))
+	})
+}
+
+func Test_AddCreateTimeOnly(t *testing.T) {
+	for _, tt := range []struct {
+		typeName   string
+		properties map[string]any
+		want       []string
+	}{
+		{"AWS::AmazonMQ::Broker", map[string]any{"EngineType": "RabbitMQ"}, []string{"/properties/BrokerName", "/properties/Users", "/properties/DataReplicationPrimaryBrokerArn"}},
+		{"AWS::AmazonMQ::Broker", map[string]any{"EngineType": "ACTIVEMQ"}, []string{"/properties/BrokerName", "/properties/DataReplicationPrimaryBrokerArn"}},
+		{"AWS::AmazonMQ::Broker", map[string]any{"EngineType": 5}, []string{"/properties/BrokerName", "/properties/DataReplicationPrimaryBrokerArn"}},
+		{"aws::transfer::server", nil, []string{"/properties/BrokerName", "/properties/CreateWithHostKey"}},
+		{"AWS::S3::Bucket", nil, []string{"/properties/BrokerName"}},
+	} {
+		s := &typeSchema{CreateOnlyProperties: []string{"/properties/BrokerName"}}
+		s.addCreateTimeOnly(tt.typeName, tt.properties)
+		require.Equal(t, tt.want, s.CreateOnlyProperties, tt.typeName)
+	}
 }

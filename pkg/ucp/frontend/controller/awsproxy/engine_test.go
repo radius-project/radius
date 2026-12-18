@@ -83,6 +83,9 @@ const (
 	// overlapType is create-and-delete-only, and its write-only properties overlap: Auth/Token is inside Auth.
 	overlapType = "AWS::Test::Overlap"
 
+	// brokerType is the part of AWS::AmazonMQ::Broker's schema the create-time-only rule of RabbitMQ users needs.
+	brokerType = "AWS::AmazonMQ::Broker"
+
 	providers = "/planes/aws/aws/accounts/1234567/regions/us-west-2/providers/"
 	vpcPath   = providers + "AWS.EC2/VPC/app-vpc"
 	vpc2Path  = providers + "AWS.EC2/VPC/other-vpc"
@@ -95,6 +98,7 @@ const (
 	secretPath    = providers + "AWS.Test/Secret/app-secret"
 	mixedPath     = providers + "AWS.Test/Mixed/app-mixed"
 	overlapPath   = providers + "AWS.Test/Overlap/app-overlap"
+	brokerPath    = providers + "AWS.AmazonMQ/Broker/app-broker"
 
 	otherOwner = "deploy;/planes/radius/local/resourceGroups/other;;"
 	password   = "p@ssw0rd-never-stored"
@@ -130,6 +134,11 @@ var harnessSchemas = map[string]string{
 		"createOnlyProperties": ["/properties/Name", "/properties/Auth/Token"],
 		"writeOnlyProperties": ["/properties/Auth/Password", "/properties/Auth/Token"]
 	}`,
+	brokerType: `{
+		"primaryIdentifier": ["/properties/BrokerName"],
+		"createOnlyProperties": ["/properties/BrokerName", "/properties/EngineType"],
+		"writeOnlyProperties": ["/properties/EngineVersion", "/properties/Users"]
+	}`,
 	overlapType: `{
 		"primaryIdentifier": ["/properties/Name"],
 		"createOnlyProperties": ["/properties/Name", "/properties/Auth"],
@@ -161,6 +170,10 @@ type harness struct {
 
 	// headers are added to every request.
 	headers map[string]string
+
+	// aws, when set, replaces the in-memory Cloud Control and CloudFormation, such as with clients that record or
+	// replay AWS's responses.
+	aws *ucp_aws.Clients
 }
 
 func newHarness(t *testing.T) *harness {
@@ -178,6 +191,8 @@ func newHarness(t *testing.T) *harness {
 	cc.WriteOnly[mixedType] = []string{"Auth"}
 	cc.Identifiers[overlapType] = "Name"
 	cc.WriteOnly[overlapType] = []string{"Auth"}
+	cc.Identifiers[brokerType] = "BrokerName"
+	cc.WriteOnly[brokerType] = []string{"EngineVersion", "Users"}
 	db := inmemory.NewClient()
 	q := queueinmemory.New(queueinmemory.NewInMemQueue(time.Minute))
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
@@ -185,6 +200,9 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) clients() ucp_aws.Clients {
+	if h.aws != nil {
+		return *h.aws
+	}
 	provisioningTypes := harnessProvisioningTypes
 	if h.provisioningTypes != nil {
 		provisioningTypes = h.provisioningTypes

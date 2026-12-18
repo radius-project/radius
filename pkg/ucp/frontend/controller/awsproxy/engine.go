@@ -672,6 +672,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err != nil {
 		return nil, err
 	}
+	parsed.addCreateTimeOnly(r.typeName, body.Properties)
 	r.writeOnly = awsoperations.PropertyPaths(parsed.WriteOnlyProperties)
 	fingerprints, resp, err := e.fingerprints(r, parsed, body.Properties)
 	if resp != nil || err != nil {
@@ -846,6 +847,9 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	patch = withoutUnsentWriteOnly(patch, parsed, immutable, compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints))
 	if len(patch) > 0 {
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
+			return errResponse, nil
+		}
+		if errResponse := createOnlyWriteOnlyChanged(r, parsed, patch); errResponse != nil {
 			return errResponse, nil
 		}
 		if errResponse := createOnlyChanged(r, parsed, patch); errResponse != nil {

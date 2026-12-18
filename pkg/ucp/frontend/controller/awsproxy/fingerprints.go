@@ -53,8 +53,12 @@ const (
 	// fingerprintUnchanged means the value matches the fingerprint of the last successful deploy.
 	fingerprintUnchanged
 
-	// fingerprintChanged means the value differs from the last successful deploy, or the last deploy did not set it.
+	// fingerprintChanged means the value differs from the last successful deploy.
 	fingerprintChanged
+
+	// fingerprintMissing means the record has fingerprints but none for the value: the last deploy did not set it, or
+	// an older UCP dropped its fingerprint after an update that sent it failed.
+	fingerprintMissing
 )
 
 // fingerprints makes the fingerprints of the write-only values in properties with the current key. It returns nil when
@@ -186,9 +190,9 @@ func valueAt(properties map[string]any, path string) (any, bool) {
 }
 
 // compareFingerprints compares the fingerprints of this deploy with the record's, and returns the status of each
-// path. A path the record has no fingerprint for is changed, because the last deploy did not set it, unless the
-// record's fingerprints are partial or missing: UCP took the resource over, or the record is older than fingerprints.
-// Then, and when a different key made the record's fingerprint, the path is unknown.
+// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing:
+// UCP took the resource over, or the record is older than fingerprints. Then, and when a different key made the
+// record's fingerprint, the path is unknown.
 func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel.AWSFingerprints) map[string]fingerprintStatus {
 	out := map[string]fingerprintStatus{}
 	if current == nil {
@@ -203,7 +207,7 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 		case previous == nil || (!ok && previous.Partial):
 			out[path] = fingerprintUnknown
 		case !ok:
-			out[path] = fingerprintChanged
+			out[path] = fingerprintMissing
 		case previous.KeyID != current.KeyID:
 			out[path] = fingerprintUnknown
 		case hmac.Equal([]byte(recorded), []byte(digest)):
@@ -220,9 +224,14 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 //   - a value whose fingerprint matches, because it did not change
 //   - a value with no usable fingerprint that cannot change after create, because UCP cannot tell whether it changed,
 //     and sending it would fail the update. Every value of a create-and-delete-only type cannot change after create.
+//   - a value that cannot change after create, of a type that can update, with no fingerprint on a record that has
+//     others. An older UCP dropped the fingerprint after an update that sent the value failed, and sending it again
+//     would fail every later deploy. A value the last deploy didn't set can't be added after create either.
 //
-// A value with no usable fingerprint that can change, such as a password, stays in the patch, so it is sent once.
-// A value in an array item the operation adds is always sent, because AWS does not have that item.
+// A value with no usable fingerprint that can change, such as a password, stays in the patch, so it is sent once. A
+// changed value that cannot change after create stays too, and the deploy fails before calling AWS (see
+// createOnlyWriteOnlyChanged). A value in an array item the operation adds is always sent, because AWS does not have
+// that item.
 //
 // When AWS omits an object because all of its properties are write-only, the patch adds the whole object in one
 // operation. Its values that are not sent are removed from the operation, and the operation is dropped when nothing is
@@ -266,6 +275,10 @@ func (s *typeSchema) isUnsent(opPath string, patchPath string, paths []string, i
 		return true
 	case fingerprintUnknown:
 		return immutable || s.isCreateOnly(pattern)
+	case fingerprintMissing:
+		// A create-and-delete-only type never updates, so no failed update dropped the fingerprint: the value is new,
+		// and the deploy fails before calling AWS (see checkRecordPatch).
+		return !immutable && s.isCreateOnly(pattern)
 	default:
 		return false
 	}
