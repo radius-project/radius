@@ -96,7 +96,7 @@ func (h *AcceptedTransitGatewayVpcAttachment) Validate(properties map[string]any
 // names the owner of the transit gateway and of the VPC. AWS answers an attachment it doesn't have with ErrNotFound.
 func (h *AcceptedTransitGatewayVpcAttachment) describe(ctx context.Context, region string, id string) (*types.TransitGatewayAttachment, error) {
 	if !tgwAttachmentID.MatchString(id) {
-		return nil, invalidTgwAttachment(acceptedTgwVpcType, "the identifier", tgwAttachmentWant)
+		return nil, awsapi.Invalid(acceptedTgwVpcType, "the identifier", tgwAttachmentWant)
 	}
 	out, err := h.api.DescribeTransitGatewayAttachments(ctx, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, inRegion(region))
 	if err != nil {
@@ -187,7 +187,7 @@ func (h *AcceptedTransitGatewayVpcAttachment) Create(ctx context.Context, reques
 		return "", err
 	}
 	if id == "" {
-		return "", invalidTgwAttachment(acceptedTgwVpcType, "TransitGatewayAttachmentId", "set")
+		return "", awsapi.Invalid(acceptedTgwVpcType, "TransitGatewayAttachmentId", "set")
 	}
 	_, err = h.api.AcceptTransitGatewayVpcAttachment(ctx, &awsec2.AcceptTransitGatewayVpcAttachmentInput{TransitGatewayAttachmentId: aws.String(id)}, inRegion(request.Region))
 	if err == nil {

@@ -134,16 +134,6 @@ func (h *AcceptedAttachment) Options() native.Options {
 	}
 }
 
-// invalidAttachment is the failure of a template value the handler can't send. It names the property and what it
-// must be, never the value.
-func invalidAttachment(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, acceptedAttachmentType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // attachmentForm is what an attachment ID must be.
 const attachmentForm = "the ID of a Cloud WAN attachment, such as attachment-0123456789abcdef0, in lowercase"
 
@@ -155,36 +145,22 @@ func (h *AcceptedAttachment) Validate(properties map[string]any) error {
 
 // attachmentTemplate returns the attachment ID properties set, or a client failure for a value AWS wouldn't take.
 func attachmentTemplate(properties map[string]any) (string, error) {
-	value, ok := properties["AttachmentId"]
-	if !ok || value == nil {
-		return "", nil
+	rule := awsapi.StringRule{Name: "AttachmentId", Want: attachmentForm, Valid: attachmentID.MatchString}
+	if err := awsapi.CheckStrings(acceptedAttachmentType, properties, rule); err != nil {
+		return "", err
 	}
-	s, ok := value.(string)
-	switch {
-	case ok && s == "":
-		return "", awsapi.Empty("AttachmentId", attachmentForm)
-	case !ok || !attachmentID.MatchString(s):
-		return "", invalidAttachment("AttachmentId", attachmentForm)
-	}
-	return s, nil
+	return awsapi.String(properties, "AttachmentId"), nil
 }
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedAttachment) account(ctx context.Context, region string) (string, error) {
-	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
 }
 
 // find returns the attachment with the ID, as AWS lists it to the account, or ErrNotFound when AWS doesn't list it.
 func (h *AcceptedAttachment) find(ctx context.Context, region string, id string) (*types.Attachment, error) {
 	if !attachmentID.MatchString(id) {
-		return nil, invalidAttachment("the identifier", attachmentForm)
+		return nil, awsapi.Invalid(acceptedAttachmentType, "the identifier", attachmentForm)
 	}
 	pages := networkmanagersdk.NewListAttachmentsPaginator(h.api, &networkmanagersdk.ListAttachmentsInput{})
 	for pages.HasMorePages() {
@@ -290,7 +266,7 @@ func (h *AcceptedAttachment) Create(ctx context.Context, request native.CreateRe
 		return "", err
 	}
 	if id == "" {
-		return "", invalidAttachment("AttachmentId", "set")
+		return "", awsapi.Invalid(acceptedAttachmentType, "AttachmentId", "set")
 	}
 	_, err = h.api.AcceptAttachment(ctx, &networkmanagersdk.AcceptAttachmentInput{AttachmentId: aws.String(id)}, inRegion(request.Region))
 	if err == nil {

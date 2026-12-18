@@ -122,16 +122,6 @@ func (h *AcceptedGrant) Options() native.Options {
 	}
 }
 
-// invalidGrant is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalidGrant(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, acceptedGrantType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 const grantARNForm = "the ARN of a grant, such as arn:aws:license-manager::111122223333:grant:g-0123456789abcdef0123456789abcdef, in lowercase"
 
 // Validate rejects a template AWS wouldn't take before UCP saves anything.
@@ -149,46 +139,30 @@ type grantSettings struct {
 // grantTemplate returns what properties set, or a client failure for a value AWS wouldn't take.
 func grantTemplate(properties map[string]any) (grantSettings, error) {
 	out := grantSettings{status: types.GrantStatusActive}
-	if value, ok := properties["GrantArn"]; ok && value != nil {
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return out, awsapi.Empty("GrantArn", "the ARN of a grant")
-		case !ok || !grantARN.MatchString(s):
-			return out, invalidGrant("GrantArn", grantARNForm)
-		}
-		out.arn = s
+	err := awsapi.CheckStrings(acceptedGrantType, properties,
+		awsapi.StringRule{Name: "GrantArn", Want: grantARNForm, Valid: grantARN.MatchString},
+		awsapi.StringRule{Name: "Status", Want: "ACTIVE or DISABLED", Valid: func(s string) bool { return slices.Contains(grantAccepted, types.GrantStatus(s)) }},
+	)
+	if err != nil {
+		return out, err
 	}
-	if value, ok := properties["Status"]; ok && value != nil {
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return out, awsapi.Empty("Status", "ACTIVE or DISABLED")
-		case !ok || !slices.Contains(grantAccepted, types.GrantStatus(s)):
-			return out, invalidGrant("Status", "ACTIVE or DISABLED")
-		}
-		out.status = types.GrantStatus(s)
+	out.arn = awsapi.String(properties, "GrantArn")
+	if status := awsapi.String(properties, "Status"); status != "" {
+		out.status = types.GrantStatus(status)
 	}
 	return out, nil
 }
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedGrant) account(ctx context.Context, region string) (string, error) {
-	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
 }
 
 // describe returns the grant with the ARN, as AWS describes it to the account. AWS answers a grant it doesn't have in
 // the Region with ErrNotFound.
 func (h *AcceptedGrant) describe(ctx context.Context, region string, arn string) (*types.Grant, error) {
 	if !grantARN.MatchString(arn) {
-		return nil, invalidGrant("the identifier", grantARNForm)
+		return nil, awsapi.Invalid(acceptedGrantType, "the identifier", grantARNForm)
 	}
 	out, err := h.api.GetGrant(ctx, &awslicensemanager.GetGrantInput{GrantArn: aws.String(arn)}, inRegion(region))
 	if err != nil {
@@ -275,7 +249,7 @@ func (h *AcceptedGrant) Create(ctx context.Context, request native.CreateRequest
 		return "", err
 	}
 	if settings.arn == "" {
-		return "", invalidGrant("GrantArn", "set")
+		return "", awsapi.Invalid(acceptedGrantType, "GrantArn", "set")
 	}
 	out, err := h.api.AcceptGrant(ctx, &awslicensemanager.AcceptGrantInput{GrantArn: aws.String(settings.arn)}, inRegion(request.Region))
 	var status types.GrantStatus

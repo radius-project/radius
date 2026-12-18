@@ -154,14 +154,7 @@ func inboundTemplate(properties map[string]any) (string, error) {
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedInboundConnection) account(ctx context.Context, region string) (string, error) {
-	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, connSTSInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, connSTSInRegion(region)))
 }
 
 // describe returns the connection with the ID, in any status, or ErrNotFound when AWS doesn't list it.

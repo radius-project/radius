@@ -17,8 +17,6 @@ limitations under the License.
 package networkfirewall
 
 import (
-	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -42,25 +40,6 @@ func newAttachmentReplay(t *testing.T, s *awsreplay.Session) *AcceptedTransitGat
 	return NewAcceptedTransitGatewayAttachment(networkfirewallsdk.NewFromConfig(cfg), ec2.NewFromConfig(cfg), sts.NewFromConfig(cfg))
 }
 
-// lagging reads a create's progress again while EC2 may still describe the attachment as pending acceptance, as UCP
-// does within the handler's CreateVisibility. EC2 described an attachment as pending acceptance for seconds after
-// the accept in a run against real AWS, and nativetest.Lifecycle reads the progress once at once.
-type lagging struct {
-	*AcceptedTransitGatewayAttachment
-	s *awsreplay.Session
-}
-
-func (l lagging) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	const every = 5 * time.Second
-	for waited := time.Duration(0); ; waited += every {
-		progress, err := l.AcceptedTransitGatewayAttachment.Progress(ctx, region, identifier, op)
-		if op != native.OperationCreate || !errors.Is(err, native.ErrNotFound) || waited >= attachmentVisibility {
-			return progress, err
-		}
-		l.s.Wait(every)
-	}
-}
-
 // Test_Replay_AcceptedTransitGatewayAttachment accepts the attachment of a firewall in another account, lists it, and
 // deletes it, against AWS's responses. Nothing can change after the accept, so there is no update.
 func Test_Replay_AcceptedTransitGatewayAttachment(t *testing.T) {
@@ -70,7 +49,7 @@ func Test_Replay_AcceptedTransitGatewayAttachment(t *testing.T) {
 	id := s.Input("RADIUS_REC_ATTACHMENT_ID")
 	h := newAttachmentReplay(t, s)
 	nativetest.Lifecycle{
-		Handler:    lagging{AcceptedTransitGatewayAttachment: h, s: s},
+		Handler:    h,
 		Session:    s,
 		Properties: map[string]any{"TransitGatewayAttachmentId": id},
 		Want:       map[string]any{"TransitGatewayAttachmentId": id, "ResourceOwnerId": other},

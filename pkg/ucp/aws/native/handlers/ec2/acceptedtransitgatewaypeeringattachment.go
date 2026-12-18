@@ -140,34 +140,17 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Options() native.Options {
 	}
 }
 
-// invalidTgwAttachment is the failure of a template value the handler can't send for typeName. It names the property
-// and what it must be, never the value.
-func invalidTgwAttachment(typeName string, name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // tgwAttachmentWant says what a TransitGatewayAttachmentId must be.
 const tgwAttachmentWant = "the ID of a transit gateway attachment, such as tgw-attach-0123456789abcdef0, in lowercase"
 
 // tgwAttachmentTemplate returns the attachment ID properties set for typeName, "" when they leave it out, or a client
 // failure for a value AWS wouldn't take.
 func tgwAttachmentTemplate(typeName string, properties map[string]any) (string, error) {
-	value, ok := properties["TransitGatewayAttachmentId"]
-	if !ok || value == nil {
-		return "", nil
+	rule := awsapi.StringRule{Name: "TransitGatewayAttachmentId", Want: tgwAttachmentWant, Valid: tgwAttachmentID.MatchString}
+	if err := awsapi.CheckStrings(typeName, properties, rule); err != nil {
+		return "", err
 	}
-	s, ok := value.(string)
-	switch {
-	case ok && s == "":
-		return "", awsapi.Empty("TransitGatewayAttachmentId", tgwAttachmentWant)
-	case !ok || !tgwAttachmentID.MatchString(s):
-		return "", invalidTgwAttachment(typeName, "TransitGatewayAttachmentId", tgwAttachmentWant)
-	}
-	return s, nil
+	return awsapi.String(properties, "TransitGatewayAttachmentId"), nil
 }
 
 // Validate rejects a template AWS wouldn't take before UCP saves anything.
@@ -178,21 +161,14 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Validate(properties map[string
 
 // acceptingAccount returns the ID of the account accounts calls AWS as.
 func acceptingAccount(ctx context.Context, accounts AccountAPI, region string) (string, error) {
-	out, err := accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
 }
 
 // describe returns the peering attachment with the ID, as AWS describes it to the account. AWS answers an attachment
 // it doesn't have with ErrNotFound.
 func (h *AcceptedTransitGatewayPeeringAttachment) describe(ctx context.Context, region string, id string) (*types.TransitGatewayPeeringAttachment, error) {
 	if !tgwAttachmentID.MatchString(id) {
-		return nil, invalidTgwAttachment(acceptedTgwPeeringType, "the identifier", tgwAttachmentWant)
+		return nil, awsapi.Invalid(acceptedTgwPeeringType, "the identifier", tgwAttachmentWant)
 	}
 	out, err := h.api.DescribeTransitGatewayPeeringAttachments(ctx, &awsec2.DescribeTransitGatewayPeeringAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, inRegion(region))
 	if err != nil {
@@ -311,7 +287,7 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Create(ctx context.Context, re
 		return "", err
 	}
 	if id == "" {
-		return "", invalidTgwAttachment(acceptedTgwPeeringType, "TransitGatewayAttachmentId", "set")
+		return "", awsapi.Invalid(acceptedTgwPeeringType, "TransitGatewayAttachmentId", "set")
 	}
 	_, err = h.api.AcceptTransitGatewayPeeringAttachment(ctx, &awsec2.AcceptTransitGatewayPeeringAttachmentInput{TransitGatewayAttachmentId: aws.String(id)}, inRegion(request.Region))
 	if err == nil {

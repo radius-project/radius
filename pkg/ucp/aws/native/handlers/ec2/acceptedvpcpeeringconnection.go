@@ -122,16 +122,6 @@ func (h *AcceptedVPCPeeringConnection) Options() native.Options {
 	}
 }
 
-// invalidPeering is the failure of a template value the handler can't send. It names the property and what it must
-// be, never the value.
-func invalidPeering(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, acceptedPeeringType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // Validate rejects a template AWS wouldn't take before UCP saves anything.
 func (h *AcceptedVPCPeeringConnection) Validate(properties map[string]any) error {
 	_, err := peeringTemplate(properties)
@@ -147,34 +137,29 @@ type peeringSettings struct {
 // peeringTemplate returns what properties set, or a client failure for a value AWS wouldn't take.
 func peeringTemplate(properties map[string]any) (peeringSettings, error) {
 	var out peeringSettings
-	if value, ok := properties["VpcPeeringConnectionId"]; ok && value != nil {
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return out, awsapi.Empty("VpcPeeringConnectionId", "the ID of a VPC peering connection, such as pcx-0123456789abcdef0")
-		case !ok || !peeringID.MatchString(s):
-			return out, invalidPeering("VpcPeeringConnectionId", "the ID of a VPC peering connection, such as pcx-0123456789abcdef0, in lowercase")
-		}
-		out.id = s
+	rule := awsapi.StringRule{Name: "VpcPeeringConnectionId", Want: "the ID of a VPC peering connection, such as pcx-0123456789abcdef0, in lowercase", Valid: peeringID.MatchString}
+	if err := awsapi.CheckStrings(acceptedPeeringType, properties, rule); err != nil {
+		return out, err
 	}
+	out.id = awsapi.String(properties, "VpcPeeringConnectionId")
 	value, ok := properties["AccepterPeeringConnectionOptions"]
 	if !ok || value == nil {
 		return out, nil
 	}
 	options, ok := value.(map[string]any)
 	if !ok {
-		return out, invalidPeering("AccepterPeeringConnectionOptions", "an object")
+		return out, awsapi.Invalid(acceptedPeeringType, "AccepterPeeringConnectionOptions", "an object")
 	}
 	for name, v := range options {
 		if name != "AllowDnsResolutionFromRemoteVpc" {
-			return out, invalidPeering("AccepterPeeringConnectionOptions", "an object with only AllowDnsResolutionFromRemoteVpc")
+			return out, awsapi.Invalid(acceptedPeeringType, "AccepterPeeringConnectionOptions", "an object with only AllowDnsResolutionFromRemoteVpc")
 		}
 		if v == nil {
 			continue
 		}
 		b, ok := v.(bool)
 		if !ok {
-			return out, invalidPeering("AccepterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc", "true or false")
+			return out, awsapi.Invalid(acceptedPeeringType, "AccepterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc", "true or false")
 		}
 		out.dns = &b
 	}
@@ -183,21 +168,14 @@ func peeringTemplate(properties map[string]any) (peeringSettings, error) {
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedVPCPeeringConnection) account(ctx context.Context, region string) (string, error) {
-	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
 }
 
 // describe returns the connection with the ID, as AWS describes it to the account. AWS answers a connection it doesn't
 // have with ErrNotFound.
 func (h *AcceptedVPCPeeringConnection) describe(ctx context.Context, region string, id string) (*types.VpcPeeringConnection, error) {
 	if !peeringID.MatchString(id) {
-		return nil, invalidPeering("the identifier", "the ID of a VPC peering connection, such as pcx-0123456789abcdef0, in lowercase")
+		return nil, awsapi.Invalid(acceptedPeeringType, "the identifier", "the ID of a VPC peering connection, such as pcx-0123456789abcdef0, in lowercase")
 	}
 	out, err := h.api.DescribeVpcPeeringConnections(ctx, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}}, inRegion(region))
 	if err != nil {
@@ -293,7 +271,7 @@ func (h *AcceptedVPCPeeringConnection) Create(ctx context.Context, request nativ
 		return "", err
 	}
 	if settings.id == "" {
-		return "", invalidPeering("VpcPeeringConnectionId", "set")
+		return "", awsapi.Invalid(acceptedPeeringType, "VpcPeeringConnectionId", "set")
 	}
 	if _, err := h.api.AcceptVpcPeeringConnection(ctx, &awsec2.AcceptVpcPeeringConnectionInput{VpcPeeringConnectionId: aws.String(settings.id)}, inRegion(request.Region)); err != nil {
 		// A connection AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer

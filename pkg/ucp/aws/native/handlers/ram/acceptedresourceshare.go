@@ -124,16 +124,6 @@ func (h *AcceptedResourceShare) Options() native.Options {
 	}
 }
 
-// invalidShare is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalidShare(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, acceptedShareType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 const shareARNForm = "the ARN of a resource share, such as arn:aws:ram:us-west-2:111122223333:resource-share/01234567-89ab-cdef-0123-456789abcdef, in lowercase"
 
 // Validate rejects a template AWS wouldn't take before UCP saves anything.
@@ -145,18 +135,11 @@ func (h *AcceptedResourceShare) Validate(properties map[string]any) error {
 // shareTemplate returns the share ARN properties set, "" when they leave it out, or a client failure for a value AWS
 // wouldn't take.
 func shareTemplate(properties map[string]any) (string, error) {
-	value, ok := properties["ResourceShareArn"]
-	if !ok || value == nil {
-		return "", nil
+	rule := awsapi.StringRule{Name: "ResourceShareArn", Want: shareARNForm, Valid: shareARN.MatchString}
+	if err := awsapi.CheckStrings(acceptedShareType, properties, rule); err != nil {
+		return "", err
 	}
-	s, ok := value.(string)
-	switch {
-	case ok && s == "":
-		return "", awsapi.Empty("ResourceShareArn", "the ARN of a resource share")
-	case !ok || !shareARN.MatchString(s):
-		return "", invalidShare("ResourceShareArn", shareARNForm)
-	}
-	return s, nil
+	return awsapi.String(properties, "ResourceShareArn"), nil
 }
 
 // checkShare returns a client failure when arn isn't the ARN of a resource share in region, which AWS can't take.
@@ -164,23 +147,16 @@ func checkShare(region string, arn string) error {
 	match := shareARN.FindStringSubmatch(arn)
 	switch {
 	case match == nil:
-		return invalidShare("the identifier", shareARNForm)
+		return awsapi.Invalid(acceptedShareType, "the identifier", shareARNForm)
 	case match[1] != region:
-		return invalidShare("ResourceShareArn", "the ARN of a resource share in the Region of the deployment, "+region)
+		return awsapi.Invalid(acceptedShareType, "ResourceShareArn", "the ARN of a resource share in the Region of the deployment, "+region)
 	}
 	return nil
 }
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedResourceShare) account(ctx context.Context, region string) (string, error) {
-	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region))
-	if err != nil {
-		return "", err
-	}
-	if aws.ToString(out.Account) == "" {
-		return "", errors.New("AWS STS returned no account for the caller")
-	}
-	return aws.ToString(out.Account), nil
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
 }
 
 // accepted returns the share with the ARN when the account is a member of it and it is active, and ErrNotFound when
@@ -262,7 +238,7 @@ func (h *AcceptedResourceShare) Create(ctx context.Context, request native.Creat
 		return "", err
 	}
 	if arn == "" {
-		return "", invalidShare("ResourceShareArn", "set")
+		return "", awsapi.Invalid(acceptedShareType, "ResourceShareArn", "set")
 	}
 	if err := checkShare(request.Region, arn); err != nil {
 		return "", err

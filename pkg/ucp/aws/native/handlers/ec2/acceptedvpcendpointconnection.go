@@ -132,42 +132,18 @@ func (h *AcceptedVPCEndpointConnection) Options() native.Options {
 	}
 }
 
-// invalidEndpointConn is the failure of a template value the handler can't send. It names the property and what it
-// must be, never the value.
-func invalidEndpointConn(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, acceptedEndpointConnType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // endpointChecks are the rules of the template's values, so UCP rejects one AWS wouldn't take, such as "", before any
 // AWS call.
-var endpointChecks = []struct {
-	name  string
-	want  string
-	valid *regexp.Regexp
-}{
-	{"ServiceId", "the ID of an endpoint service, such as vpce-svc-0123456789abcdef0, in lowercase", endpointServiceID},
-	{"VpcEndpointId", "the ID of a VPC endpoint, such as vpce-0123456789abcdef0, in lowercase", endpointID},
+var endpointChecks = []awsapi.StringRule{
+	{Name: "ServiceId", Want: "the ID of an endpoint service, such as vpce-svc-0123456789abcdef0, in lowercase", Valid: endpointServiceID.MatchString},
+	{Name: "VpcEndpointId", Want: "the ID of a VPC endpoint, such as vpce-0123456789abcdef0, in lowercase", Valid: endpointID.MatchString},
 }
 
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns
 // ServiceId and VpcEndpointId joined with "|", or "" when the template leaves either out.
 func (h *AcceptedVPCEndpointConnection) Identifier(properties map[string]any) (string, error) {
-	for _, check := range endpointChecks {
-		value, ok := properties[check.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return "", awsapi.Empty(check.name, check.want)
-		case !ok || !check.valid.MatchString(s):
-			return "", invalidEndpointConn(check.name, check.want)
-		}
+	if err := awsapi.CheckStrings(acceptedEndpointConnType, properties, endpointChecks...); err != nil {
+		return "", err
 	}
 	service, endpoint := awsapi.String(properties, "ServiceId"), awsapi.String(properties, "VpcEndpointId")
 	if service == "" || endpoint == "" {
@@ -186,7 +162,7 @@ func (h *AcceptedVPCEndpointConnection) Validate(properties map[string]any) erro
 func (h *AcceptedVPCEndpointConnection) split(identifier string) (string, string, error) {
 	service, endpoint, _ := strings.Cut(identifier, "|")
 	if checked, err := h.Identifier(map[string]any{"ServiceId": service, "VpcEndpointId": endpoint}); err != nil || checked != identifier {
-		return "", "", invalidEndpointConn("the identifier", "ServiceId|VpcEndpointId")
+		return "", "", awsapi.Invalid(acceptedEndpointConnType, "the identifier", "ServiceId|VpcEndpointId")
 	}
 	return service, endpoint, nil
 }
@@ -269,7 +245,7 @@ func (h *AcceptedVPCEndpointConnection) Create(ctx context.Context, request nati
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalidEndpointConn("ServiceId and VpcEndpointId", "set")
+		return "", awsapi.Invalid(acceptedEndpointConnType, "ServiceId and VpcEndpointId", "set")
 	}
 	service, endpoint, _ := strings.Cut(identifier, "|")
 	out, err := h.api.AcceptVpcEndpointConnections(ctx, &awsec2.AcceptVpcEndpointConnectionsInput{
