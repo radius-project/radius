@@ -52,7 +52,7 @@ Resource type namespaces and recipe packs are versioned independently of Radius 
 
 - Radius consumes only stable namespace and recipe-pack releases, even for a Radius RC, because prereleases do not notify Radius.
 - Unchanged namespaces and packs are skipped. A pack release fails if a referenced recipe image cannot be pulled.
-- The `kubernetes` pack must be released whenever its recipes change: `rad` creates the default recipe pack from the pinned release, so an unreleased change never reaches Radius.
+- A pack must be released whenever its recipes change: Radius pins only stable pack releases and deploy workflows read packs from those pins, so an unreleased change never reaches Radius. For the `kubernetes` pack, `rad` also creates the default recipe pack from the pinned release.
 - Successful releases trigger Notify Radius, which opens or refreshes one `chore(resource-types-contrib): updates` PR from `bot/update-resource-types`. It updates the pins in `deploy/manifest/defaults.yaml` and, when the `kubernetes` pack changes, the compiled `deploy/manifest/recipe-packs/kubernetes/default.json`.
 - A first RC inherits the merged update from `main`. A later RC or patch gets it only through a `backport release/X.Y` backport.
 
