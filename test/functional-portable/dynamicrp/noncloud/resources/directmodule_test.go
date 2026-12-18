@@ -152,6 +152,9 @@ func Test_DirectModule_Terraform(t *testing.T) {
 		}
 	}
 
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("directmodule-tf-env", appNamespace)
 	test.Test(t)
 }
 
@@ -310,6 +313,12 @@ func Test_DirectModule_Bicep(t *testing.T) {
 		}
 	}
 
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.CombinePreSetups(
+		rp.NewEnvironmentNamespacePreSetup("directmodule-bicep-env", appNamespace),
+		rp.NewEnvironmentNamespacePreSetup("directmodule-bicep-locked-env", lockedNamespace),
+	)
 	test.Test(t)
 }
 

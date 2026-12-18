@@ -5,6 +5,7 @@ package ucp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/corerp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
@@ -153,6 +155,60 @@ func TestApplicationEnvironment(t *testing.T) {
 				if tc.status == 0 {
 					require.Empty(t, seen)
 				}
+			}
+		})
+	}
+}
+
+// TestApplicationNamespace reads the namespace from the application's API
+// representation, which Applications RP serializes from the versioned model.
+func TestApplicationNamespace(t *testing.T) {
+	const legacy = "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/applications/app"
+	served := func(compute v20231001preview.EnvironmentComputeClassification) string {
+		return string(must(json.Marshal(v20231001preview.ApplicationResource{
+			Properties: &v20231001preview.ApplicationProperties{Status: &v20231001preview.ResourceStatus{Compute: compute}},
+		})))
+	}
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		want    string
+		wantErr bool
+		err     error
+	}{
+		"applications core": {status: http.StatusOK, body: served(&v20231001preview.KubernetesCompute{
+			Namespace: new("team-app"), ResourceID: new("self")}), want: "team-app"},
+		"no status":          {status: http.StatusOK, body: `{"properties":{}}`},
+		"other compute kind": {status: http.StatusOK, body: `{"properties":{"status":{"compute":{"kind":"aci","namespace":"team-app"}}}}`},
+		"invalid namespace": {status: http.StatusOK, body: served(&v20231001preview.KubernetesCompute{
+			Namespace: new("Team_App")}), wantErr: true},
+		"not found":    {status: http.StatusNotFound, body: `{}`, wantErr: true, err: execution.ErrApplicationNotFound},
+		"server error": {status: http.StatusInternalServerError, body: `{}`, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			r := &environmentScopes{
+				client: server.Client(),
+				downstream: func(context.Context, resources.ID, string) (*url.URL, error) {
+					return must(url.Parse(server.URL)), nil
+				},
+			}
+			got, err := r.ApplicationNamespace(t.Context(), legacy)
+			if !tc.wantErr {
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+				return
+			}
+			require.Error(t, err)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err)
+			} else {
+				require.NotErrorIs(t, err, execution.ErrApplicationNotFound)
 			}
 		})
 	}

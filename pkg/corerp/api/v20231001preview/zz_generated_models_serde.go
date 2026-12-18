@@ -890,18 +890,7 @@ func (e *EnvironmentProperties) UnmarshalJSON(data []byte) error {
 			err = unpopulate(val, "RecipeConfig", &e.RecipeConfig)
 			delete(rawMsg, key)
 		case "recipes":
-			var recipesRaw map[string]json.RawMessage
-			if err = json.Unmarshal(val, &recipesRaw); err != nil {
-				return err
-			}
-			recipes := map[string]map[string]RecipePropertiesClassification{}
-			for k1, v1 := range recipesRaw {
-				recipes[k1], err = unmarshalRecipePropertiesClassificationMap(v1)
-				if err != nil {
-					return fmt.Errorf("unmarshalling type %T: %s", e, err.Error())
-				}
-			}
-			e.Recipes = recipes
+			e.Recipes, err = unmarshalRecipePropertiesClassificationMapMap(val)
 			delete(rawMsg, key)
 		case "simulated":
 			err = unpopulate(val, "Simulated", &e.Simulated)

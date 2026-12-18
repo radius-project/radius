@@ -236,7 +236,7 @@ for pair in \
         run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
             --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
         assert_status 0
-        assert_output_contains "allowed (radius-project/radius#13674)"
+        assert_output_contains "allowed (radius-project/radius#14047)"
     done
 done
 
@@ -341,7 +341,7 @@ for case in \
     run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
         --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
     assert_status 0
-    assert_output_contains "allowed (radius-project/radius#13674)"
+    assert_output_contains "allowed (radius-project/radius#14047)"
 done
 
 echo "Test: C6 UCP rollout exceptions do not hide nearby regressions"
@@ -715,6 +715,62 @@ done
 run_check --require-dry-run
 assert_status 2
 assert_output_contains "missing Radius component: applications-rp"
+
+echo "Test: enforce mode requires enforce startup and scans denied lines"
+ENFORCE_DIR="${TEST_ROOT}/enforce-logs"
+mkdir -p "${ENFORCE_DIR}"
+MOCK_PODS=''
+for component in ucp applications-rp dynamic-rp controller; do
+    MOCK_PODS+="${component}-pod"$'\t'"${component}-uid"$'\tpart-of=radius\tspec='"${component} "$'\t'"${component}=0 "$'\n'
+    printf '{"message":"authz mode=enforce","authzMode":"enforce"}\n' \
+        >"${ENFORCE_DIR}/${component}-pod.${component}.log"
+    cp "${ENFORCE_DIR}/${component}-pod.${component}.log" "${ENFORCE_DIR}/${component}-pod.log"
+done
+export MOCK_LOGS="${ENFORCE_DIR}"
+run_check --mode enforce --require-startup
+assert_status 0
+assert_output_contains "Verified enforce startup for all four Radius components"
+assert_output_contains "No authorization denied log lines found"
+
+echo "Test: enforce mode reports denied lines and ignores would-deny lines"
+printf '{"message":"authorization check denied request","authzDenied":true,"authzCode":"AuthorizationFailed"}\n' \
+    >>"${ENFORCE_DIR}/applications-rp-pod.log"
+run_check --mode enforce --require-startup --logs-dir "${FIXTURES}/would-deny"
+assert_status 1
+assert_output_contains "denied: applications-rp-pod: "
+assert_output_contains "Found 1 authorization denied log line(s)"
+
+echo "Test: enforce allowlist entries apply to denied lines"
+printf 'radius-project/radius#1 "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
+run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
+assert_status 0
+assert_output_contains "No authorization denied log lines found (1 allowlisted)"
+
+echo "Test: the denied Make target requires live enforce evidence"
+STATUS=0
+OUTPUT="$(AUTHZ_WOULD_DENY_ALLOWLIST="${TEST_ROOT}/no-allowlist.txt" PATH="${TEST_ROOT}/bin:${PATH}" \
+    make --no-print-directory -C "${SCRIPT_DIR}/../.." authz-denied-check 2>&1)" || STATUS=$?
+# make reports a failed recipe as status 2.
+assert_status 2
+assert_output_contains "Verified enforce startup for all four Radius components"
+assert_output_contains "Found 1 authorization denied log line(s)"
+
+echo "Test: enforce mode refuses dryRun startup"
+printf '{"message":"authz mode=dryRun","authzMode":"dryRun"}\n' \
+    >"${ENFORCE_DIR}/controller-pod.controller.log"
+run_check --mode enforce --require-startup
+assert_status 2
+assert_output_contains "controller-pod/controller did not start in enforce"
+
+echo "Test: --require-dry-run conflicts with --mode enforce"
+run_check --mode enforce --require-dry-run
+assert_status 2
+assert_output_contains "--require-dry-run requires --mode dryRun"
+
+echo "Test: unsupported mode is rejected"
+run_check --mode off
+assert_status 2
+assert_output_contains "--mode must be dryRun or enforce: off"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

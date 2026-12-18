@@ -128,6 +128,12 @@ type DeploymentPlan struct {
 	// environment writes name, keyed by lowercased environment ID, when the
 	// plan has Kubernetes operations.
 	EnvironmentNamespaces map[string]EnvironmentNamespace
+	// ApplicationNamespaces are the kubernetesNamespace extension namespaces
+	// the expansion's own Applications.Core application writes name, keyed by
+	// lowercased application ID, when the plan has Kubernetes operations. An
+	// empty one is the namespace Applications RP derives from the
+	// environment's.
+	ApplicationNamespaces map[string]string
 }
 
 // EnvironmentNamespace is the Kubernetes namespace an environment write names
@@ -184,6 +190,7 @@ type recordStore interface {
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
 	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
+	readEvidence(context.Context, string, string) ([]model.OutputDigest, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -296,6 +303,9 @@ func previewCode(err error) string {
 	case errors.As(err, &denied):
 		return denied.Code
 	case errors.As(err, &invalid):
+		if invalid.code != "" {
+			return invalid.code
+		}
 		return v1.CodeInvalid
 	case errors.Is(err, ErrAdapterUnavailable):
 		return CodeExecutionAdapterUnavailable
@@ -1040,6 +1050,11 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	}
 	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req,
 		Outputs: evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, record.ID)})
+	// A malformed resource reference is the caller's error, answered with
+	// 400 like the provider's own validation; the request is not forwarded.
+	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
+		return invalid
+	}
 	if errors.Is(err, ErrUnplannedBody) {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}
@@ -1524,10 +1539,18 @@ func decodeSubject(subject string) (api.Principal, error) {
 	return principal, nil
 }
 
+// codeInvalidTemplate is the engine's code for a template or parameters that
+// fail its validation. UCP returns it with errInvalidTemplate, a fixed
+// message, because the engine's own message can quote parameter values.
+const codeInvalidTemplate = "InvalidTemplate"
+
+var errInvalidTemplate = errors.New("Deployment template validation failed: the deployment engine rejected the template or its parameters before execution") //nolint:staticcheck // Matches the engine's message prefix.
+
 // expandError maps an Expand failure. A deployment rejected locally as
 // malformed is a caller error; its cause is dropped because it can quote
 // request values, including secure ones. Incomplete expansion and deterministic
-// engine rejections expose only validated reason codes. A plane whose engine
+// engine rejections expose only validated reason codes; an InvalidTemplate
+// rejection keeps the engine's code with a fixed message. A plane whose engine
 // endpoint UCP cannot use is an unavailable adapter that names only the plane.
 // Other failures are generic denials that never return engine or transport text.
 func expandError(req *http.Request, err error) error {
@@ -1553,12 +1576,16 @@ func expandError(req *http.Request, err error) error {
 		return badRequest(ErrKubernetesNamespaceUnbound)
 	}
 	if incomplete, ok := errors.AsType[*PreflightIncompleteError](err); ok {
-		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason})
+		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason, Kubernetes: incomplete.Kubernetes})
 	}
 	if rejected, ok := errors.AsType[*preflight.RejectedError](err); ok &&
 		rejected.StatusCode == http.StatusBadRequest &&
 		(rejected.Code == "Invalid" || rejected.Code == "PreflightSideEffectBlocked") {
 		return badRequest(fmt.Errorf("the deployment engine rejected the deployment: %s", rejected.Code))
+	}
+	if rejected, ok := errors.AsType[*preflight.RejectedError](err); ok &&
+		rejected.StatusCode == http.StatusBadRequest && rejected.Code == codeInvalidTemplate {
+		return &invalidRequestError{code: codeInvalidTemplate, err: errInvalidTemplate}
 	}
 	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
 		return &UnusablePlaneError{Plane: unusable.Plane}

@@ -241,7 +241,7 @@ func (r *Resolver) inspect(input model.Input, id resources.ID) (Declarations, er
 	if err := json.Unmarshal(input.Body, &object); err != nil || object == nil {
 		return Declarations{}, fmt.Errorf("%w: body is not a JSON object", ErrInvalidInput)
 	}
-	c := &collector{ids: []string{}, seen: map[string]struct{}{}}
+	c := &collector{ids: []string{}, seen: map[string]struct{}{}, target: id}
 	if err := extract(input.Body, c); err != nil {
 		return Declarations{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -280,6 +280,8 @@ func isRadiusPlane(id resources.ID) bool {
 }
 
 type collector struct {
+	// target is the resource the body is written to.
+	target      resources.ID
 	ids         []string
 	seen        map[string]struct{}
 	application string
@@ -557,8 +559,12 @@ func radiusEnvironment(body []byte, c *collector) error {
 		return errors.New("properties is required")
 	}
 	for i, pack := range p.RecipePacks {
-		// Bare pack names resolve against the environment's own scope at
-		// deployment time; only fully qualified IDs are accepted here.
+		// The environments frontend resolves a bare pack name, one without
+		// "/", against the environment's own plane and resource group.
+		if pack != nil && *pack != "" && !strings.Contains(*pack, "/") {
+			resolved := c.target.RootScope() + "/providers/" + radiusRecipePacks + "/" + *pack
+			pack = &resolved
+		}
 		if err := c.reference(fmt.Sprintf("properties.recipePacks[%d]", i), pack, true, radiusRecipePacks); err != nil {
 			return err
 		}

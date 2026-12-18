@@ -562,15 +562,20 @@ func TestKubernetesTokenNestedDeployment(t *testing.T) {
 			a.Routes, a.KubernetesNamespaces = a.Bounds, namespaces
 		}}
 	}
-	for name, namespaces := range map[string][]string{
-		"the environment namespace": {"team"},
-		"the application namespace": {"team-app"},
+	for name, tc := range map[string]struct {
+		namespaces []string
+		want       string
+	}{
+		"the environment namespace":                  {namespaces: []string{"team"}, want: "team"},
+		"the application namespace":                  {namespaces: []string{"team-app"}, want: "team-app"},
+		"the environment and application namespaces": {namespaces: []string{"team", "team-app"}, want: "team"},
 	} {
 		t.Run("issues for "+name, func(t *testing.T) {
-			f, issuer := newControlPlaneFixture(t, nested(namespaces...), nil)
+			f, issuer := newControlPlaneFixture(t, nested(tc.namespaces...), nil)
 			require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: applicationID}, Data: kubernetesApplication(environmentID, "team-app")}))
-			_, err := f.broker.KubernetesToken(f.ctx, f.grant)
+			token, err := f.broker.KubernetesToken(f.ctx, f.grant)
 			require.NoError(t, err)
+			require.Equal(t, tc.want, token.Namespace, "the token names the namespace the deployment engine deploys in")
 			require.Len(t, issuer.requests, 1)
 			require.Equal(t, KubernetesTemplateIdentity, issuer.requests[0].Identity)
 			require.Equal(t, "team-app", issuer.requests[0].ApplicationNamespace)
@@ -658,6 +663,48 @@ func TestKubernetesTokenDirectRecord(t *testing.T) {
 		f.useDirect(t, http.MethodDelete, "", nil)
 		requireKubernetesDenied(t, f, func() int { return len(issuer.requests) }, v1.CodeCredentialIssuanceDenied, "names no environment")
 	})
+}
+
+// TestKubernetesTokenUnsavedEnvironment checks that the template identity is issued for the
+// namespace UCP approved when the record's own deployment writes its environment and the
+// engine asks before that write is saved, and that any other unsaved environment is denied.
+func TestKubernetesTokenUnsavedEnvironment(t *testing.T) {
+	environmentWrite := model.ActionTarget{Action: "applications.core/environments/write", Target: environmentID}
+	writes := func(namespaces ...string) fixtureConfig {
+		return fixtureConfig{approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.Actions = append(a.Actions, environmentWrite.Action)
+			a.Targets = append(a.Targets, environmentWrite.Target)
+			a.Bounds = append(a.Bounds, environmentWrite)
+			a.Routes = append(a.Routes, environmentWrite)
+			a.KubernetesNamespaces = namespaces
+		}}
+	}
+	t.Run("issues for the approved namespace", func(t *testing.T) {
+		f, issuer := newControlPlaneFixture(t, writes("team"), nil)
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		token, err := f.broker.KubernetesToken(f.ctx, f.grant)
+		require.NoError(t, err)
+		require.Equal(t, "team", token.Namespace)
+		require.Len(t, issuer.requests, 1)
+		require.Equal(t, KubernetesTemplateIdentity, issuer.requests[0].Identity)
+		require.Equal(t, environmentID, issuer.requests[0].Environment)
+		require.Equal(t, "team", issuer.requests[0].Namespace)
+		require.Empty(t, issuer.requests[0].NamespaceUID, "an unsaved environment has no recorded UID, so Radius binds nothing")
+	})
+	for name, config := range map[string]fixtureConfig{
+		"without a write of the environment": {approval: func(a *model.Approval, _ *model.RoutedWork) { a.KubernetesNamespaces = []string{"team"} }},
+		"with two approved namespaces":       writes("team", "team-app"),
+		"with no approved namespace":         writes(),
+		"for a recipe": {approval: func(a *model.Approval, w *model.RoutedWork) {
+			writes("team").approval(a, w)
+		}, recipe: &model.RecipeReference{Reference: pinnedRecipe}},
+	} {
+		t.Run("denies "+name, func(t *testing.T) {
+			f, issuer := newControlPlaneFixture(t, config, nil)
+			require.NoError(t, f.db.Delete(t.Context(), environmentID))
+			requireKubernetesDenied(t, f, func() int { return len(issuer.requests) }, v1.CodeCredentialIssuanceDenied, "environment not found")
+		})
+	}
 }
 
 func TestKubernetesTokenDenials(t *testing.T) {

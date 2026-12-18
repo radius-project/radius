@@ -232,12 +232,8 @@ func (d *ControllerSourceDeletions) PruneSource(ctx context.Context, prov model.
 		return ControllerPruneResponse{}, err
 	}
 	ops := map[string][]model.Operation{}
-	if err := d.store.each(ctx, model.OperationType, func(obj database.Object) error {
-		var op model.StoredOperation
-		if err := obj.As(&op); err != nil {
-			return fmt.Errorf("decode execution operation %s: %w", obj.ID, err)
-		}
-		ops[op.RecordID] = append(ops[op.RecordID], op.Operation)
+	if err := eachOperation(ctx, d.store, func(op model.Operation) error {
+		ops[op.RecordID] = append(ops[op.RecordID], op)
 		return nil
 	}); err != nil {
 		return ControllerPruneResponse{}, err

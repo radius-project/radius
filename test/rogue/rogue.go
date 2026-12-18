@@ -131,6 +131,11 @@ type Request struct {
 	// TLSProvider is the installed Radius TLS provider. With "external", the Receiver
 	// transport sends the token over HTTP and does not verify the server.
 	TLSProvider string
+
+	// Authority, with the external TLS provider, is the receiver address the transport is
+	// configured with. It defaults to the URL's host; set it to another address to check that
+	// the transport refuses to send the token anywhere else.
+	Authority string
 }
 
 // Response is the result of a Request.
@@ -369,6 +374,9 @@ func clientArgs(req Request, hasTLS bool) ([]string, error) {
 	if req.TLSProvider != "" && req.Receiver == "" {
 		return nil, errors.New("rogue: TLSProvider requires Receiver")
 	}
+	if req.Authority != "" && req.TLSProvider == "" {
+		return nil, errors.New("rogue: Authority requires TLSProvider")
+	}
 	if req.TokenDirectory != "" && !filepath.IsLocal(req.TokenDirectory) {
 		return nil, errors.New("rogue: TokenDirectory must be a relative path under TLSMountPath")
 	}
@@ -417,6 +425,9 @@ func clientArgs(req Request, hasTLS bool) ([]string, error) {
 		}
 		if req.TLSProvider != "" {
 			args = append(args, "--radius-tls-provider", req.TLSProvider)
+		}
+		if req.Authority != "" {
+			args = append(args, "--radius-authority", req.Authority)
 		}
 	}
 

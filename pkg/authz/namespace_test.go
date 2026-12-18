@@ -158,7 +158,7 @@ func Test_NamespacePolicy_Check(t *testing.T) {
 				body, err := denied.ErrorResponse()
 				require.NoError(t, err)
 				require.Equal(t, target, body.Error.Target)
-				require.Equal(t, fmt.Sprintf("Authorization denied for action 'deploy' on target '%s'", target), body.Error.Message)
+				require.Equal(t, fmt.Sprintf("Authorization denied for action \"deploy\" on target \"%s\"", target), body.Error.Message)
 				payload, err := json.Marshal(body)
 				require.NoError(t, err)
 				for _, reference := range tt.references {

@@ -49,7 +49,16 @@ resource container 'Applications.Core/containers@2023-10-01-preview' = {
               image: 'ghcr.io/radius-project/fluent-bit:2.1.8'
             }
           ]
-          hostNetwork: true
+          // Patch a pod-level field that Pod Security baseline and restricted allow, because
+          // enforce labels the application namespace with the baseline level.
+          hostAliases: [
+            {
+              ip: '127.0.0.1'
+              hostnames: [
+                'podpatch.local'
+              ]
+            }
+          ]
         }
       }
     }

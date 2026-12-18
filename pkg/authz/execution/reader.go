@@ -134,16 +134,9 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 	if err != nil {
 		return nil, fmt.Errorf("read execution operation: %w", err)
 	}
-	var stored StoredOperation
-	if err := decode(obj.Data, &stored); err != nil {
-		return nil, fmt.Errorf("decode execution operation: %w", err)
-	}
-	operation := stored.Operation
-	if stored.Result != "" {
-		if !json.Valid([]byte(stored.Result)) {
-			return nil, &database.ErrInvalid{Message: "invalid persisted execution result"}
-		}
-		operation.Result = json.RawMessage(stored.Result)
+	operation, err := DecodeStoredOperation(obj.Data)
+	if err != nil {
+		return nil, err
 	}
 	if operation.ID != operationID || operation.RecordID != recordID || obj.ETag == "" {
 		return nil, &database.ErrInvalid{Message: "execution operation does not match its identifiers"}
@@ -209,6 +202,25 @@ func validateOperationState(op Operation) error {
 func validLease(l Lease, assigned string) bool {
 	return ValidComponentName(l.Holder) && l.Holder == assigned && canonicalUUID(l.AttemptID) &&
 		l.Generation > 0 && !l.ExpiresAt.IsZero() && validProofEncoding(l.ProofDigest)
+}
+
+// DecodeStoredOperation decodes a persisted StoredOperation and restores its
+// result. Decode operations only through it: database.Object.As squashes the
+// embedded Operation, so it decodes the stored result string into
+// Operation.Result and fails whenever an operation recorded a result.
+func DecodeStoredOperation(data any) (Operation, error) {
+	var stored StoredOperation
+	if err := decode(data, &stored); err != nil {
+		return Operation{}, fmt.Errorf("decode execution operation: %w", err)
+	}
+	operation := stored.Operation
+	if stored.Result != "" {
+		if !json.Valid([]byte(stored.Result)) {
+			return Operation{}, &database.ErrInvalid{Message: "invalid persisted execution result"}
+		}
+		operation.Result = json.RawMessage(stored.Result)
+	}
+	return operation, nil
 }
 
 func decode(data, out any) error {

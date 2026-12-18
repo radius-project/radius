@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
@@ -66,7 +67,9 @@ func PatchNamespace(ctx context.Context, client runtime_client.Client, namespace
 // selected by opts and the LabelCreatedBy marker. When the namespace already exists, it adds only the Pod Security labels that are
 // not already set, so labels an operator set are never changed. In off mode it creates the namespace
 // without labels and does not read or change an existing namespace. action and resource identify the
-// request for logging. It returns whether the namespace was created and the labels Radius added.
+// request for logging. resource is also the environment or application the namespace is created for;
+// it is recorded in the AnnotationCreatedFor annotation that UCP reads in enforce. It returns whether
+// the namespace was created and the labels Radius added.
 func CreateNamespace(ctx context.Context, client runtime_client.Client, name string, opts authz.Options, action, resource string) (bool, map[string]string, error) {
 	labels := opts.PodSecurityLabels(name)
 	// The marker records that Radius created the namespace, so rad uninstall kubernetes --purge can delete it without
@@ -76,7 +79,11 @@ func CreateNamespace(ctx context.Context, client runtime_client.Client, name str
 		createLabels = map[string]string{}
 	}
 	createLabels[kubernetes.LabelCreatedBy] = kubernetes.LabelCreatedByRadius
-	err := client.Create(ctx, &corev1.Namespace{Name: name, Labels: createLabels})
+	var annotations map[string]string
+	if resource != "" {
+		annotations = map[string]string{kubernetes.AnnotationCreatedFor: strings.ToLower(resource)}
+	}
+	err := client.Create(ctx, &corev1.Namespace{Name: name, Labels: createLabels, Annotations: annotations})
 	if err == nil {
 		return true, labels, nil
 	}

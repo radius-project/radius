@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -416,6 +417,33 @@ func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 			},
 		},
 	})
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err)
+	if mode == authz.ModeEnforce {
+		// Enforce checks every reference before the write reaches the provider, so UCP rejects the
+		// recipe's malformed application ID itself and the recipe's extender is never created.
+		validate = step.ValidateSingleDetail("DeploymentFailed", step.DeploymentErrorDetail{
+			Code: "ResourceDeploymentFailure",
+			Details: []step.DeploymentErrorDetail{
+				{
+					Code:            recipes.RecipeDeploymentFailed,
+					MessageContains: "failed to deploy recipe",
+					Details: []step.DeploymentErrorDetail{
+						{
+							Code:            "DeploymentFailed",
+							MessageContains: "At least one resource deployment operation failed.",
+							Details: []step.DeploymentErrorDetail{
+								{
+									Code:            "BadRequest",
+									MessageContains: "properties.application: 'not an id, just deal with it' is not a valid resource id",
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}
 
 	test := rp.NewRPTest(t, name, []rp.TestStep{
 		{

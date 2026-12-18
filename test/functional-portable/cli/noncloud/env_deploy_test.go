@@ -68,7 +68,7 @@ func Test_DeployEnvironmentTemplate(t *testing.T) {
 	err = cli.GroupCreate(ctx, uniqueGroupName)
 	require.NoError(t, err, "Failed to create resource group")
 
-	createKubernetesNamespace(ctx, t, options, envNamespace)
+	createEnvironmentNamespace(ctx, t, options, envNamespace, radiusCoreEnvironmentID(uniqueGroupName, envName))
 
 	// Get the template file path
 	templateFilePath := filepath.Join(cwd, "testdata/corerp-env-deploy-test.bicep")
