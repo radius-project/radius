@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/test"
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
@@ -142,6 +143,9 @@ func runRecipePacksDeploymentTest(t *testing.T, template, appName, appNamespace,
 		},
 	})
 
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup(environmentResourceName, appNamespace)
 	test.Test(t)
 }
 
@@ -228,7 +232,11 @@ func Test_RecipePacks_ByName_Deployment(t *testing.T) {
 // 2. Resource Deployment Failure:
 //   - Attempts to deploy a Bicep template with a recipe pack but no providers configuration in the environment
 //   - The recipe does not have a default namespace
-//   - Validates that the deployment fails with "Namespace parameter required." error
+//   - Validates that the deployment fails because the recipe's Kubernetes resource has no namespace.
+//     With authorization off the Deployment Engine reports "Namespace parameter required." when it
+//     deploys the resource. With authorization enforced, UCP cannot approve a Kubernetes resource
+//     without a concrete namespace, so the recipe deployment fails earlier with a request error
+//     that names the missing namespace.
 func Test_RecipePacks_NoProvider_Failure(t *testing.T) {
 	template := "testdata/recipepacks-test-no-provider.bicep"
 	appName := "recipepacks-test-app-no-provider"
@@ -238,24 +246,31 @@ func Test_RecipePacks_NoProvider_Failure(t *testing.T) {
 	options := rp.NewRPTestOptions(t)
 	cli := radcli.NewCLI(t, options.ConfigFilePath)
 
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err)
+	recipeFailure := step.DeploymentErrorDetail{
+		Code:            "DeploymentFailed",
+		MessageContains: "At least one resource deployment operation failed",
+		Details: []step.DeploymentErrorDetail{
+			{
+				Code:            "",
+				MessageContains: "Namespace parameter required.",
+			},
+		},
+	}
+	if mode == authz.ModeEnforce {
+		recipeFailure = step.DeploymentErrorDetail{
+			Code:            "BadRequest",
+			MessageContains: "a Kubernetes resource has no concrete metadata.name and namespace",
+		}
+	}
 	validate := step.ValidateSingleDetail("DeploymentFailed", step.DeploymentErrorDetail{
 		Code: "ResourceDeploymentFailure",
 		Details: []step.DeploymentErrorDetail{
 			{
 				Code:            "RecipeDeploymentFailed",
 				MessageContains: "failed to deploy recipe default of type Test.Resources/userTypeAlpha",
-				Details: []step.DeploymentErrorDetail{
-					{
-						Code:            "DeploymentFailed",
-						MessageContains: "At least one resource deployment operation failed",
-						Details: []step.DeploymentErrorDetail{
-							{
-								Code:            "",
-								MessageContains: "Namespace parameter required.",
-							},
-						},
-					},
-				},
+				Details:         []step.DeploymentErrorDetail{recipeFailure},
 			},
 		},
 	})

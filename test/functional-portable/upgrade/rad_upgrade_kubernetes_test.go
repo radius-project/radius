@@ -49,6 +49,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/testutil"
 )
@@ -80,6 +81,7 @@ const (
 
 // Test_RadUpgradeFromReleasedVersion uses a published CLI and its actual chart, not versioned copies of main.
 func Test_RadUpgradeFromReleasedVersion(t *testing.T) {
+	requireAuthorizationOffLeg(t, releasedBaselineExclusion)
 	const baselineVersion = "0.62.0"
 	ctx := t.Context()
 	baselineCLI := downloadReleasedCLI(t, baselineVersion)
@@ -88,7 +90,7 @@ func Test_RadUpgradeFromReleasedVersion(t *testing.T) {
 	deImage, err := deploymentEngineImageFromEnv()
 	require.NoError(t, err)
 	registry, tag := testutil.SetDefault()
-	imageArgs := radUpgradeImageArgs(registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))
+	imageArgs := radUpgradeImageArgs(authz.ModeOff, "", registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))
 
 	cleanupAndWait(t, ctx, k8sClient)
 	resetControllerCRDsForBaseline(t, ctx)
@@ -224,7 +226,8 @@ func Test_RadUpgradeKubernetes(t *testing.T) {
 	require.NoError(t, err, "Invalid Deployment Engine image configuration")
 
 	registry, tag := testutil.SetDefault()
-	imageArgs := radUpgradeImageArgs(registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))
+	mode := installAuthzMode(t)
+	imageArgs := radUpgradeImageArgs(mode, os.Getenv(testutil.AuthzTLSProviderEnv), registry, tag, deImage, os.Getenv("RADIUS_REGISTRY_CERT_FILE"))
 	ucpImage := fmt.Sprintf("%s/ucpd:%s", registry, tag)
 
 	chartDir := t.TempDir()
@@ -252,7 +255,7 @@ func Test_RadUpgradeKubernetes(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupCommandTimeout)
 		defer cancel()
-		helmUninstall(t, cleanupCtx)
+		uninstallRelease(t, cleanupCtx)
 	})
 
 	requireRelease(t, ctx, edgeAppVersion)
@@ -295,7 +298,7 @@ func Test_RadUpgradeKubernetes(t *testing.T) {
 
 			values := helmUserValues(t, ctx)
 			requireValue(t, values, sentinelValueKey, false)
-			requireValue(t, values, "ucp.image", registry+"/ucpd")
+			requireBuildImageValues(t, values, mode, registry)
 			requireCronJobExists(t, ctx, k8sClient, keyRotationCronJob, false)
 			requireContainerImage(t, ctx, k8sClient, ucpDeployment, ucpContainer, ucpImage)
 			requireDeploymentEngineImage(t, ctx, k8sClient, deImage, "rad upgrade kubernetes")
@@ -348,7 +351,7 @@ func Test_RadUpgradeKubernetes(t *testing.T) {
 			require.False(t, found, "--reset-values should discard the stored %s value", sentinelValueKey)
 			_, found = lookupValue(values, overlayValueKey)
 			require.False(t, found, "--reset-values should discard the stored %s value", overlayValueKey)
-			requireValue(t, values, "ucp.image", registry+"/ucpd")
+			requireBuildImageValues(t, values, mode, registry)
 			requireCronJobExists(t, ctx, k8sClient, keyRotationCronJob, true)
 			requireDeploymentExists(t, ctx, k8sClient, dashboardDeployment, true)
 			requireContainerImage(t, ctx, k8sClient, ucpDeployment, ucpContainer, ucpImage)
@@ -377,22 +380,35 @@ func Test_RadUpgradeKubernetes(t *testing.T) {
 // radUpgradeImageArgs pins every image the chart renders so the result does not depend on the
 // chart's appVersion, which the versioned chart copies change. The Radius images come from the
 // build under test. The Deployment Engine and dashboard fall back to the tags the edge chart
-// renders ("edge") when no override is configured.
-func radUpgradeImageArgs(registry, tag string, deImage deploymentEngineImage, rootCACertFile string) []string {
-	var args []string
-	for _, component := range radiusImageComponents {
-		args = append(args, "--set", fmt.Sprintf("%s.image=%s/%s,%s.tag=%s", component.key, registry, component.image, component.key, tag))
-	}
+// renders ("edge") when no override is configured. In dryRun and enforce, which refuse Radius
+// image overrides, testutil.RadiusInstallArgs selects the build through global.imageRegistry and
+// global.imageTag and turns on the mode, so upgrades that reset values keep the leg's mode.
+func radUpgradeImageArgs(mode authz.Mode, tlsProvider, registry, tag string, deImage deploymentEngineImage, rootCACertFile string) []string {
+	args := testutil.RadiusInstallArgs(mode, tlsProvider, registry, tag)
 	if deImage.repository != "" {
 		args = append(args, "--set", fmt.Sprintf("de.image=%s,de.tag=%s", deImage.repository, deImage.tag))
-	} else {
+	} else if mode == authz.ModeOff {
 		args = append(args, "--set", "de.tag=edge")
 	}
-	args = append(args, "--set", "dashboard.tag=edge")
+	if mode == authz.ModeOff {
+		args = append(args, "--set", "dashboard.tag=edge")
+	}
 	if rootCACertFile != "" {
 		args = append(args, "--set-file", "global.rootCA.cert="+rootCACertFile)
 	}
 	return args
+}
+
+// requireBuildImageValues checks that the stored release values still select the build under
+// test: through ucp.image with authorization off, and through global.imageRegistry in dryRun and
+// enforce, which refuse Radius image overrides.
+func requireBuildImageValues(t *testing.T, values map[string]any, mode authz.Mode, registry string) {
+	t.Helper()
+	if mode == authz.ModeOff {
+		requireValue(t, values, "ucp.image", registry+"/ucpd")
+		return
+	}
+	requireValue(t, values, "global.imageRegistry", registry)
 }
 
 var (
@@ -562,9 +578,31 @@ func Test_radUpgradeImageArgs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, radUpgradeImageArgs("radius-registry:5000", "pr-1", tc.deImage, tc.cert))
+			require.Equal(t, tc.want, radUpgradeImageArgs(authz.ModeOff, "", "radius-registry:5000", "pr-1", tc.deImage, tc.cert))
 		})
 	}
+
+	t.Run("enforce with external TLS", func(t *testing.T) {
+		deImage := deploymentEngineImage{repository: "ghcr.io/radius-project/deployment-engine", tag: "candidate"}
+		require.Equal(t, []string{
+			"--set", "global.imageRegistry=radius-registry:5000,global.imageTag=pr-1",
+			"--set", "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge",
+			"--set", "de.image=ghcr.io/radius-project/deployment-engine,de.tag=edge",
+			"--set", "de.internalAuth.enabled=true",
+			"--set", "global.rbac.enabled=true,global.rbac.dryRun=false",
+			"--set", "global.rbac.tls.provider=external",
+			"--set", "de.image=ghcr.io/radius-project/deployment-engine,de.tag=candidate",
+		}, radUpgradeImageArgs(authz.ModeEnforce, "external", "radius-registry:5000", "pr-1", deImage, ""))
+	})
+
+	t.Run("dryRun with the default Deployment Engine", func(t *testing.T) {
+		require.Equal(t, []string{
+			"--set", "global.imageRegistry=radius-registry:5000,global.imageTag=pr-1",
+			"--set", "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge",
+			"--set", "de.image=ghcr.io/radius-project/deployment-engine,de.tag=edge",
+			"--set", "global.rbac.dryRun=true",
+		}, radUpgradeImageArgs(authz.ModeDryRun, "", "radius-registry:5000", "pr-1", deploymentEngineImage{}, ""))
+	})
 }
 
 func Test_setChartVersion(t *testing.T) {

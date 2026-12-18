@@ -121,12 +121,12 @@ tests:
           value: team-deployers
         documentIndex: 6
 
-  - it: limits the template role to namespaced workload APIs plus operator rules, and uses the configured recipe role
+  - it: limits the template role to namespaced workload APIs, rendered custom resources and operator rules, and uses the configured recipe role
     set:
       global.rbac.enabled: true
       global.rbac.identities.recipeClusterRole: radius-recipes
       global.rbac.identities.templateAdditionalRules:
-        - {apiGroups: [dapr.io], resources: [components], verbs: [get, create]}
+        - {apiGroups: [example.com], resources: [widgets], verbs: [get, create]}
     asserts:
       - equal:
           path: rules
@@ -143,7 +143,19 @@ tests:
             - apiGroups: [apps, autoscaling, batch, coordination.k8s.io, discovery.k8s.io, events.k8s.io, networking.k8s.io, policy]
               resources: ["*"]
               verbs: *verbs
-            - {apiGroups: [dapr.io], resources: [components], verbs: [get, create]}
+            - apiGroups: [projectcontour.io]
+              resources: [httpproxies]
+              verbs: *verbs
+            - apiGroups: [secrets-store.csi.x-k8s.io]
+              resources: [secretproviderclasses]
+              verbs: *verbs
+            - apiGroups: [dapr.io]
+              resources: [components]
+              verbs: *verbs
+            - apiGroups: [gateway.networking.k8s.io]
+              resources: [httproutes, tlsroutes, tcproutes, udproutes]
+              verbs: [get, create, patch, delete]
+            - {apiGroups: [example.com], resources: [widgets], verbs: [get, create]}
         documentIndex: 2
       - equal:
           path: roleRef.name

@@ -300,10 +300,16 @@ jobs:
           BICEP_RECIPE_TAG_VERSION: ${{ steps.gen-id.outputs.UNIQUE_ID }}
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
 
-      - name: Build and push Magpie test image
-        # Releases do not publish test images, so build Magpie from the release
-        # source under test and push it with a run-specific tag.
-        run: make docker-build-magpiego docker-push-magpiego
+      - name: Build and push test images
+        # Releases do not publish test images, so build them from the release
+        # source under test and push them with a run-specific tag. Releases with
+        # the rogue client start it from that tag in the authz caller tests;
+        # older releases have no rogue client to build.
+        run: |
+          make docker-build-magpiego docker-push-magpiego
+          if [[ -f test/rogue/Dockerfile ]]; then
+            make docker-build-rogue-client docker-push-rogue-client
+          fi
         env:
           DOCKER_REGISTRY: ${{ env.TEST_IMAGE_REGISTRY }}
           DOCKER_TAG_VERSION: ${{ steps.gen-id.outputs.TEST_IMAGE_TAG }}

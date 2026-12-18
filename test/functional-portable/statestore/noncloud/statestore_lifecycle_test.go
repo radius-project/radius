@@ -91,24 +91,18 @@ const (
 var registryHTTPClient = &http.Client{Timeout: 5 * time.Second}
 
 // installRadius installs Radius with the PostgreSQL state backend enabled, using the images and
-// chart of the build under test. In CI the registry/tag come from DOCKER_REGISTRY/REL_VERSION and
-// the secure local registry's CA is supplied via RADIUS_REGISTRY_CERT_FILE; locally it falls back
-// to the public images.
+// chart of the build under test, in the authorization mode the functional job selected. In CI the
+// registry/tag come from DOCKER_REGISTRY/REL_VERSION and the secure local registry's CA is supplied
+// via RADIUS_REGISTRY_CERT_FILE; locally it falls back to the public images.
 func installRadius(ctx context.Context, t *testing.T, cli *radcli.CLI) {
 	t.Helper()
 	registry, tag := testutil.SetDefault()
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err)
 
-	args := []string{
-		"install", "kubernetes",
-		"--chart", relativeChartPath,
-		"--set", fmt.Sprintf("rp.image=%s/applications-rp,rp.tag=%s", registry, tag),
-		"--set", fmt.Sprintf("dynamicrp.image=%s/dynamic-rp,dynamicrp.tag=%s", registry, tag),
-		"--set", fmt.Sprintf("controller.image=%s/controller,controller.tag=%s", registry, tag),
-		"--set", fmt.Sprintf("ucp.image=%s/ucpd,ucp.tag=%s", registry, tag),
-		"--set", fmt.Sprintf("bicep.image=%s/bicep,bicep.tag=%s", registry, tag),
-		"--set", fmt.Sprintf("preupgrade.image=%s/pre-upgrade,preupgrade.tag=%s", registry, tag),
-		"--set", "database.enabled=true",
-	}
+	args := []string{"install", "kubernetes", "--chart", relativeChartPath}
+	args = append(args, testutil.RadiusInstallArgs(mode, os.Getenv(testutil.AuthzTLSProviderEnv), registry, tag)...)
+	args = append(args, "--set", "database.enabled=true")
 	if deImage := os.Getenv("DE_IMAGE"); deImage != "" {
 		args = append(args, "--set", fmt.Sprintf("de.image=%s,de.tag=%s", deImage, os.Getenv("DE_TAG")))
 	}

@@ -13,6 +13,9 @@ func unmarshalEnvironmentComputeClassification(rawMsg json.RawMessage) (Environm
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		return nil, nil
+	}
 	var b EnvironmentComputeClassification
 	switch m["kind"] {
 	case "kubernetes":
@@ -33,6 +36,9 @@ func unmarshalExtensionClassification(rawMsg json.RawMessage) (ExtensionClassifi
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b ExtensionClassification
 	switch m["kind"] {
@@ -80,6 +86,9 @@ func unmarshalHealthProbePropertiesClassification(rawMsg json.RawMessage) (Healt
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		return nil, nil
+	}
 	var b HealthProbePropertiesClassification
 	switch m["kind"] {
 	case "exec":
@@ -104,6 +113,9 @@ func unmarshalRecipePropertiesClassification(rawMsg json.RawMessage) (RecipeProp
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b RecipePropertiesClassification
 	switch m["templateKind"] {
@@ -139,6 +151,25 @@ func unmarshalRecipePropertiesClassificationMap(rawMsg json.RawMessage) (map[str
 	return fMap, nil
 }
 
+func unmarshalRecipePropertiesClassificationMapMap(rawMsg json.RawMessage) (map[string]map[string]RecipePropertiesClassification, error) {
+	if rawMsg == nil || string(rawMsg) == "null" {
+		return nil, nil
+	}
+	var rawMessages map[string]json.RawMessage
+	if err := json.Unmarshal(rawMsg, &rawMessages); err != nil {
+		return nil, err
+	}
+	fMap := make(map[string]map[string]RecipePropertiesClassification, len(rawMessages))
+	for key, rawMessage := range rawMessages {
+		f, err := unmarshalRecipePropertiesClassificationMap(rawMessage)
+		if err != nil {
+			return nil, err
+		}
+		fMap[key] = f
+	}
+	return fMap, nil
+}
+
 func unmarshalVolumeClassification(rawMsg json.RawMessage) (VolumeClassification, error) {
 	if rawMsg == nil || string(rawMsg) == "null" {
 		return nil, nil
@@ -146,6 +177,9 @@ func unmarshalVolumeClassification(rawMsg json.RawMessage) (VolumeClassification
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b VolumeClassification
 	switch m["kind"] {
@@ -188,6 +222,9 @@ func unmarshalVolumePropertiesClassification(rawMsg json.RawMessage) (VolumeProp
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b VolumePropertiesClassification
 	switch m["kind"] {

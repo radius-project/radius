@@ -36,6 +36,7 @@ import (
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
 const (
@@ -105,9 +106,12 @@ func controllerRoute[T any](runtime *Runtime, serve func(ctx context.Context, re
 		result, err := serve(ctx, req, mode, body, activate)
 		if err != nil {
 			if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
-				apply(w, req, rest.NewBadRequestResponse(invalid.Error()))
+				apply(w, req, invalid.response())
 				return
 			}
+			// The response carries only the code; log the cause so a refused
+			// controller request can be diagnosed from UCP's logs.
+			ucplog.FromContextOrDiscard(ctx).Info("Controller execution request refused", "path", req.URL.Path, "reason", err.Error())
 			apply(w, req, ErrorResponse(ctx, err, req.Method, req.URL.Path))
 			return
 		}

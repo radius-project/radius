@@ -377,6 +377,9 @@ func Test_DynamicRP_ExternalResource(t *testing.T) {
 			},
 		},
 	})
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udt-externalresource-env", appNamespace)
+
 	test.Test(t)
 }
 
@@ -498,6 +501,9 @@ func Test_UDT_ConnectionTo_UDT(t *testing.T) {
 			},
 		},
 	})
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udttoudtenv", appNamespace)
+
 	test.Test(t)
 }
 
@@ -618,6 +624,9 @@ func Test_UDT_ConnectionTo_UDTTF(t *testing.T) {
 			},
 		},
 	})
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udttoudtenvtf", appNamespace)
+
 	test.Test(t)
 }
 
@@ -666,6 +675,9 @@ func Test_DynamicRP_SchemaValidation(t *testing.T) {
 			SkipResourceDeletion:                   true,
 		},
 	})
+
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udt-schemavalidation-env", appName)
 
 	test.Test(t)
 }
@@ -723,6 +735,9 @@ func Test_DynamicRP_TypeAnyValidation_Valid(t *testing.T) {
 			},
 		},
 	})
+
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udt-platformoptions-env", appNamespace)
 
 	test.Test(t)
 }

@@ -478,7 +478,7 @@ func (d *decoder) runtimeSlot(raw json.RawMessage) (RuntimeSlot, error) {
 			return RuntimeSlot{}, err
 		}
 		if !model.ValidRender(slot.Render) {
-			return RuntimeSlot{}, fmt.Errorf("preflight runtime slot render must be %q or %q", model.RenderFormat, model.RenderConcat)
+			return RuntimeSlot{}, fmt.Errorf("preflight runtime slot render must be %q, %q or %q", model.RenderFormat, model.RenderConcat, model.RenderString)
 		}
 		slot.Parts, err = d.slotParts(sf["parts"], slot.Render)
 		return slot, err
@@ -505,7 +505,8 @@ func (d *decoder) slotRef(f map[string]json.RawMessage) (string, string, error) 
 // slotParts decodes a combined slot's parts: at most model.MaxSlotParts, at
 // least one reference, and no two adjacent texts, so each combined string
 // has one form. A text may be empty only in render mode model.RenderConcat,
-// where any text makes the slot a string.
+// where any text makes the slot a string. A slot in render mode
+// model.RenderString has exactly one part, a reference.
 func (d *decoder) slotParts(raw json.RawMessage, render string) ([]SlotPart, error) {
 	items, err := d.array(raw)
 	if err != nil {
@@ -543,6 +544,9 @@ func (d *decoder) slotParts(raw json.RawMessage, render string) ([]SlotPart, err
 	}
 	if !slices.ContainsFunc(parts, SlotPart.Ref) {
 		return nil, errors.New("preflight runtime slot parts must read at least one output")
+	}
+	if render == model.RenderString && len(parts) != 1 {
+		return nil, fmt.Errorf("preflight runtime slot in render mode %q must have exactly one part", model.RenderString)
 	}
 	return parts, nil
 }

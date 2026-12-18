@@ -23,6 +23,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/step"
@@ -334,6 +335,18 @@ func Test_InvalidResourceIDs(t *testing.T) {
 			},
 		},
 	})
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err)
+	if mode == authz.ModeEnforce {
+		// Enforce checks every reference before the write reaches the provider, so UCP rejects the
+		// malformed application ID itself and the container is never created.
+		validate = step.ValidateAllDetails("DeploymentFailed", []step.DeploymentErrorDetail{
+			{
+				Code:            "BadRequest",
+				MessageContains: "properties.application: 'not_an_id' is not a valid resource id",
+			},
+		})
+	}
 
 	test := rp.NewRPTest(t, name, []rp.TestStep{
 		{
