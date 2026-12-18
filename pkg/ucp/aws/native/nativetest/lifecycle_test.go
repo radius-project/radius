@@ -20,13 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
@@ -448,4 +455,155 @@ func Test_Lifecycle_ReadTypes(t *testing.T) {
 	f := newFakeTB(t)
 	f.run(func() { l.read(f, f.Context(), "vc1") })
 	require.True(t, f.failed, "Termination.CpsLimit is an integer in the hand-written schema")
+}
+
+// stsHandler is a handler of AWS::SES::EmailIdentityPolicy whose every method calls STS GetCallerIdentity through
+// the session's config, so a test sees which credentials each phase of a Lifecycle runs with.
+type stsHandler struct {
+	api     *sts.Client
+	methods []string
+}
+
+func (h *stsHandler) call(ctx context.Context, method string) error {
+	h.methods = append(h.methods, method)
+	_, err := h.api.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	return err
+}
+
+func (h *stsHandler) TypeName() string        { return "AWS::SES::EmailIdentityPolicy" }
+func (h *stsHandler) Options() native.Options { return native.Options{} }
+
+func (h *stsHandler) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+	return map[string]any{"EmailIdentity": "a@example.com", "PolicyName": "p", "Policy": "{}"}, h.call(ctx, "Read")
+}
+
+func (h *stsHandler) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	return "a@example.com|p", h.call(ctx, "Create")
+}
+
+func (h *stsHandler) Update(ctx context.Context, request native.UpdateRequest) error {
+	return h.call(ctx, "Update")
+}
+
+func (h *stsHandler) Delete(ctx context.Context, region string, identifier string) error {
+	return h.call(ctx, "Delete")
+}
+
+func (h *stsHandler) List(ctx context.Context, region string) ([]native.Resource, error) {
+	return nil, h.call(ctx, "List")
+}
+
+func (h *stsHandler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+	if err := h.call(ctx, "Progress "+string(op)); err != nil || op != native.OperationDelete {
+		return native.Progress{Done: true}, err
+	}
+	return native.Progress{}, native.ErrNotFound
+}
+
+// Test_Lifecycle_Scopes records a lifecycle against a fake AWS, and checks that each phase calls AWS with credentials
+// that allow only what the schema lists for it, and that Between calls AWS as the recording identity.
+func Test_Lifecycle_Scopes(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(b))
+		w.Header().Set("Content-Type", "text/xml")
+		if form.Get("Action") == "GetFederationToken" {
+			// The phase is the one change the policy allows, or read.
+			phase := "READ"
+			for _, op := range []string{"CREATE", "UPDATE", "DELETE"} {
+				if strings.Contains(form.Get("Policy"), "ses:"+strings.ToUpper(op[:1])+strings.ToLower(op[1:])+"EmailIdentityPolicy") {
+					phase = op
+				}
+			}
+			_, _ = fmt.Fprintf(w, `<GetFederationTokenResponse><GetFederationTokenResult><Credentials><AccessKeyId>ASIA%s</AccessKeyId>`+
+				`<SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials>`+
+				`<FederatedUser><Arn>arn:aws:sts::999988887777:federated-user/radius-recording</Arn><FederatedUserId>999988887777:radius-recording</FederatedUserId></FederatedUser>`+
+				`</GetFederationTokenResult></GetFederationTokenResponse>`, phase)
+			return
+		}
+		key, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="), "/")
+		mu.Lock()
+		keys = append(keys, key)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::999988887777:user/me</Arn>` +
+			`<UserId>AIDAME</UserId><Account>999988887777</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`))
+	}))
+	defer server.Close()
+	for name, value := range map[string]string{
+		awsreplay.RecordEnv: "1", awsreplay.RoleEnv: "", "AWS_ENDPOINT_URL": server.URL, "AWS_ACCESS_KEY_ID": "AKIABASE",
+		"AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "", "AWS_PROFILE": "",
+		"AWS_CONFIG_FILE": filepath.Join(t.TempDir(), "none"), "AWS_SHARED_CREDENTIALS_FILE": filepath.Join(t.TempDir(), "none"),
+	} {
+		t.Setenv(name, value)
+	}
+
+	s := awsreplay.New(t, filepath.Join(t.TempDir(), "cassette.json"))
+	h := &stsHandler{api: sts.NewFromConfig(s.Config(t.Context()))}
+	properties := map[string]any{"EmailIdentity": "a@example.com", "PolicyName": "p", "Policy": "{}"}
+	Lifecycle{
+		Handler: h, Session: s, Properties: properties, Update: properties, Poll: time.Millisecond,
+		Between: func() { require.NoError(t, h.call(t.Context(), "Between")) },
+	}.Run(t)
+
+	got := []string{}
+	for i, method := range h.methods {
+		got = append(got, method+" "+keys[i+1])
+	}
+	require.Equal(t, []string{
+		"Create ASIACREATE", "Progress CREATE ASIACREATE", "Read ASIAREAD", "Between AKIABASE",
+		"Update ASIAUPDATE", "Progress UPDATE ASIAUPDATE", "Read ASIAREAD",
+		"Delete ASIADELETE", "Progress DELETE ASIADELETE",
+	}, got, "the first call is Config's read of the recording identity")
+}
+
+// lateHandler is a fake handler whose create progress doesn't find the resource for its first misses reads, as AWS
+// may not show a new resource at once.
+type lateHandler struct {
+	*nativefake.Handler
+	misses int
+	reads  *int
+}
+
+func (h lateHandler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+	if op == native.OperationCreate {
+		*h.reads++
+		if *h.reads <= h.misses {
+			return native.Progress{}, native.ErrNotFound
+		}
+	}
+	return h.Handler.Progress(ctx, region, identifier, op)
+}
+
+// Test_Lifecycle_CreateVisibility checks that a lifecycle reads a create's progress again while the handler's
+// CreateVisibility says AWS may not show the resource yet, and fails once that window passes.
+func Test_Lifecycle_CreateVisibility(t *testing.T) {
+	const typeName = "AWS::Test::Late"
+	run := func(t *testing.T, misses int, window time.Duration) (*fakeTB, int) {
+		t.Setenv(awsreplay.RecordEnv, "")
+		file := filepath.Join(t.TempDir(), "cassette.json")
+		require.NoError(t, os.WriteFile(file, []byte(`{"source": "recorded", "interactions": []}`), 0o600))
+		store := awsfake.NewCloudControl()
+		store.Identifiers[typeName] = "Name"
+		fake := nativefake.New(typeName, store)
+		fake.Opts.CreateVisibility = window
+		reads := 0
+		l := Lifecycle{Handler: lateHandler{Handler: fake, misses: misses, reads: &reads}, Session: awsreplay.New(t, file), Properties: map[string]any{"Name": "app"}, Poll: time.Second}
+		f := newFakeTB(t)
+		f.run(func() { l.Run(f) })
+		return f, reads
+	}
+
+	f, reads := run(t, 3, 5*time.Second)
+	require.False(t, f.failed, f.errors)
+	require.Equal(t, 4, reads, "three reads miss the resource, and the fourth finds it")
+
+	f, reads = run(t, 10, 3*time.Second)
+	require.True(t, f.failed, "a create that AWS still doesn't show after the window fails")
+	require.Equal(t, 4, reads, "one read, then one for each second of the window")
+
+	f, reads = run(t, 1, 0)
+	require.True(t, f.failed, "a handler without CreateVisibility takes the first miss as the answer")
+	require.Equal(t, 1, reads)
 }

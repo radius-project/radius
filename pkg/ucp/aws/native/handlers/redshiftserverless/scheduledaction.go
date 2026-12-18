@@ -102,7 +102,7 @@ func (h *ScheduledAction) Options() native.Options {
 
 // scheduleInvalid is the failure of a template value the handler can't send.
 func scheduleInvalid(name string, want string) error {
-	return invalid(scheduledActionType, name, want)
+	return awsapi.Invalid(scheduledActionType, name, want)
 }
 
 // Identifier checks ScheduledActionName and returns it, or "" when the template leaves it out.

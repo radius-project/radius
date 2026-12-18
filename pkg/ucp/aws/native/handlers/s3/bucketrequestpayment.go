@@ -135,7 +135,7 @@ func (h *BucketRequestPayment) Update(ctx context.Context, request native.Update
 // Reset sets the payer of the bucket back to BucketOwner, S3's default. It returns ErrNotFound when S3 has no such
 // bucket.
 func (h *BucketRequestPayment) Reset(ctx context.Context, region string, identifier string) error {
-	return notFoundOrRejected(h.put(ctx, region, identifier, types.PayerBucketOwner), noSuchBucketCode)
+	return awsapi.Rejected(awsapi.NotFound(h.put(ctx, region, identifier, types.PayerBucketOwner), noSuchBucketCode))
 }
 
 // Delete resets the setting, as Reset does. The type's metadata makes UCP call Reset.

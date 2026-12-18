@@ -103,16 +103,6 @@ type API interface {
 
 var inRegion = awsapi.InRegion[sns.Options]
 
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 var (
 	_ native.Handler           = (*PlatformApplication)(nil)
 	_ native.IdentifierEncoder = (*PlatformApplication)(nil)
@@ -136,12 +126,12 @@ var (
 // and fails with an unknown outcome when none does.
 type PlatformApplication struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewPlatformApplication returns the handler for Amazon SNS platform applications.
 func NewPlatformApplication(api API) *PlatformApplication {
-	return &PlatformApplication{api: api, wait: sleep}
+	return &PlatformApplication{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::SNS::PlatformApplication.
@@ -165,12 +155,6 @@ func (h *PlatformApplication) Options() native.Options {
 // rejected returns a client failure AWS applied none of, with message.
 func rejected(format string, args ...any) error {
 	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
-}
-
-// notFoundOrRejected returns err as ErrNotFound for an application AWS doesn't have, and otherwise as awsapi.Rejected
-// does.
-func notFoundOrRejected(err error) error {
-	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // parseIdentifier returns the platform and the name an identifier gives.
@@ -460,7 +444,7 @@ func (h *PlatformApplication) Delete(ctx context.Context, region string, identif
 		return err
 	}
 	_, err = h.api.DeletePlatformApplication(ctx, &sns.DeletePlatformApplicationInput{PlatformApplicationArn: aws.String(arn)}, inRegion(region))
-	return notFoundOrRejected(err)
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List returns every application in the region.

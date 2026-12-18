@@ -199,6 +199,44 @@ func Test_Record(t *testing.T) {
 	require.False(t, i.Binary)
 }
 
+// Test_Record_ScrubAccount records a response and an input that name a second account, and checks that the cassette
+// holds OtherAccount in its place, while the recording account still becomes Account.
+func Test_Record_ScrubAccount(t *testing.T) {
+	const account, other = "999988887777", "444455556666"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/xml")
+		body := strings.ReplaceAll(identityResponse, "arn:aws:iam::123456789012:user/recorder", "arn:aws:iam::"+other+":root")
+		_, _ = w.Write([]byte(strings.ReplaceAll(body, "123456789012", account)))
+	}))
+	defer server.Close()
+
+	file := filepath.Join(t.TempDir(), "cassette.json")
+	s := &Session{t: t, file: file, recording: true, identity: &sts.GetCallerIdentityOutput{Account: aws.String(account)}, cassette: Cassette{Source: SourceRecorded, Inputs: map[string]string{}}}
+	t.Setenv("RADIUS_REC_OTHER_ACCOUNT", other)
+	s.ScrubAccount(s.Input("RADIUS_REC_OTHER_ACCOUNT"))
+	s.ScrubAccount(other)
+
+	cfg := aws.Config{
+		Region:       Region,
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
+		BaseEndpoint: aws.String(server.URL),
+		HTTPClient:   &http.Client{Transport: recorder{s: s, next: http.DefaultTransport}},
+	}
+	_, err := sts.NewFromConfig(cfg).GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.NoError(t, err)
+	require.NoError(t, s.save())
+
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), other)
+	var c Cassette
+	require.NoError(t, json.Unmarshal(b, &c))
+	require.Equal(t, OtherAccount, c.Inputs["RADIUS_REC_OTHER_ACCOUNT"])
+	require.Contains(t, c.Interactions[0].Body, "<Arn>arn:aws:iam::"+OtherAccount+":root</Arn>")
+	require.Contains(t, c.Interactions[0].Body, "<Account>123456789012</Account>", "the identity response names the recording account")
+}
+
 // Test_Record_Identity records the caller identity from a fake AWS, and checks that the cassette keeps the fixed
 // account ID, user ID, and principal name in place of the identity that recorded it.
 func Test_Record_Identity(t *testing.T) {

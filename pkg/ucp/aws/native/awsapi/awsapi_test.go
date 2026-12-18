@@ -156,6 +156,29 @@ func Test_PropertyHelpers(t *testing.T) {
 	require.Equal(t, []string{"EngineVersion", "Config"}, Changed(request))
 }
 
+func Test_CheckStrings(t *testing.T) {
+	rules := []StringRule{
+		{Name: "Arn", Want: "an ARN", Valid: func(s string) bool { return strings.HasPrefix(s, "arn:") }},
+		{Name: "Id", Want: "an ID", Valid: func(s string) bool { return s != "bad" }},
+	}
+	require.NoError(t, CheckStrings("AWS::X::Y", map[string]any{"Arn": "arn:x", "Id": nil, "Other": 7}, rules...), "a value left out or null passes")
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		message    string
+	}{
+		"empty":       {map[string]any{"Arn": ""}, "Arn can't be empty: an ARN"},
+		"not valid":   {map[string]any{"Arn": "x"}, "Arn of an AWS::X::Y must be an ARN"},
+		"not string":  {map[string]any{"Arn": 7}, "Arn of an AWS::X::Y must be an ARN"},
+		"second rule": {map[string]any{"Arn": "arn:x", "Id": "bad"}, "Id of an AWS::X::Y must be an ID"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var failure *native.Failure
+			require.ErrorAs(t, CheckStrings("AWS::X::Y", tc.properties, rules...), &failure)
+			require.Equal(t, native.Failure{Message: tc.message, ClientError: true, Outcome: native.OutcomeRejected}, *failure)
+		})
+	}
+}
+
 func Test_RunningState(t *testing.T) {
 	for _, state := range []string{StateRunning, StateStopped} {
 		got, err := RunningState(map[string]any{"State": state}, "AWS::EC2::InstanceState")

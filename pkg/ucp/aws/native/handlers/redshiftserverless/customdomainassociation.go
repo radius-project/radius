@@ -83,10 +83,10 @@ func (h *CustomDomainAssociation) Identifier(properties map[string]any) (string,
 	}
 	workgroup, domain := awsapi.String(properties, "WorkgroupName"), awsapi.String(properties, "CustomDomainName")
 	if workgroup != "" && !workgroupName.MatchString(workgroup) {
-		return "", invalid(customDomainType, "WorkgroupName", "3 to 64 lowercase letters, digits, and hyphens")
+		return "", awsapi.Invalid(customDomainType, "WorkgroupName", "3 to 64 lowercase letters, digits, and hyphens")
 	}
 	if domain != "" && (len(domain) > maxDomainName || !domainName.MatchString(domain)) {
-		return "", invalid(customDomainType, "CustomDomainName", "a domain name in lowercase, of at most 253 characters")
+		return "", awsapi.Invalid(customDomainType, "CustomDomainName", "a domain name in lowercase, of at most 253 characters")
 	}
 	if workgroup == "" || domain == "" {
 		return "", nil

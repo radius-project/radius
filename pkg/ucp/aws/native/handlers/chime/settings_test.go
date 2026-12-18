@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -279,43 +280,11 @@ func Test_Confirm(t *testing.T) {
 		requireUnconfirmed(t, err, false, "10s")
 	})
 
-	t.Run("reads again after a read that fails, and names the last error", func(t *testing.T) {
-		reads = 0
+	t.Run("names the Voice Connector", func(t *testing.T) {
 		err := confirm(t.Context(), noWait, func(context.Context, string, string) (map[string]any, error) {
-			reads++
-			return nil, errors.New("read down")
-		}, region, testVC, want)
-		require.Equal(t, confirmReads, reads)
-		requireUnconfirmed(t, err, false, "read down")
-	})
-
-	t.Run("is throttled when AWS throttled the last read", func(t *testing.T) {
-		reads = 0
-		err := confirm(t.Context(), noWait, func(context.Context, string, string) (map[string]any, error) {
-			reads++
-			return nil, apiError(429, "ThrottledClientException", "slow down")
-		}, region, testVC, want)
-		require.Equal(t, confirmReads, reads)
-		requireUnconfirmed(t, err, true, "ThrottledClientException")
-	})
-
-	t.Run("stops when the request ends", func(t *testing.T) {
-		reads = 0
-		ctx, cancel := context.WithCancel(t.Context())
-		err := confirm(ctx, func(context.Context, time.Duration) { cancel() }, func(context.Context, string, string) (map[string]any, error) {
-			reads++
 			return nil, native.ErrNotFound
 		}, region, testVC, want)
-		require.Equal(t, 1, reads)
-		requireUnconfirmed(t, err, false, "canceled")
-	})
-
-	t.Run("sleep returns when the request ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		start := time.Now()
-		sleep(ctx, time.Hour)
-		require.Less(t, time.Since(start), time.Minute)
+		requireUnconfirmed(t, err, false, fmt.Sprintf("the settings of Voice Connector %q", testVC))
 	})
 }
 
