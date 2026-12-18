@@ -31,6 +31,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go/encoding/cbor"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
 )
@@ -257,7 +258,7 @@ var (
 )
 
 // errorCode returns the code of an AWS error response: from X-Amzn-Errortype or X-Amzn-Query-Error, or from the
-// body's __type, code, or Code of JSON, or Code of XML. It returns "" when it finds none.
+// body's __type, code, or Code of JSON or CBOR, or Code of XML. It returns "" when it finds none.
 func errorCode(header http.Header, body string) string {
 	if v := header.Get("X-Amzn-Errortype"); v != "" {
 		code, _, _ := strings.Cut(v, ":")
@@ -268,11 +269,22 @@ func errorCode(header http.Header, body string) string {
 		return code
 	}
 	var doc map[string]any
-	if json.Unmarshal([]byte(body), &doc) == nil {
-		for _, key := range []string{"__type", "code", "Code"} {
-			if code, ok := doc[key].(string); ok && code != "" {
-				return code[strings.LastIndex(code, "#")+1:]
+	if json.Unmarshal([]byte(body), &doc) != nil {
+		doc = nil
+	}
+	if v, err := cbor.Decode([]byte(body)); err == nil {
+		if m, ok := v.(cbor.Map); ok {
+			doc = map[string]any{}
+			for key, value := range m {
+				if s, ok := value.(cbor.String); ok {
+					doc[key] = string(s)
+				}
 			}
+		}
+	}
+	for _, key := range []string{"__type", "code", "Code"} {
+		if code, ok := doc[key].(string); ok && code != "" {
+			return code[strings.LastIndex(code, "#")+1:]
 		}
 	}
 	if m := xmlCode.FindStringSubmatch(body); m != nil {

@@ -39,6 +39,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/encoding/cbor"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -341,7 +342,11 @@ func Test_Denied(t *testing.T) {
 		{"the query error header", sc, 403, http.Header{"X-Amzn-Query-Error": {"AccessDenied;Sender"}}, `{}`, "Add the IAM action of SESv2"},
 		{"IAM's message on another code", sc, 400, http.Header{"X-Amzn-Errortype": {"ClientException"}},
 			`{"message":"User is not authorized to perform: iam:PassRole on resource: r"}`, "Add iam:PassRole"},
-		{"a body with no code it can read", sc, 403, nil, "\xa1fAccessDeniedException", "Add the IAM action of SESv2"},
+		{"a body with no code it can read", sc, 403, nil, "\xff AccessDeniedException", "Add the IAM action of SESv2"},
+		{"a CBOR denial", sc, 400, nil,
+			string(cbor.Encode(cbor.Map{"__type": cbor.String("com.amazonaws.cloudwatch#AccessDeniedException"), "message": cbor.String("no")})), "Add the IAM action of SESv2"},
+		{"a CBOR error whose message mentions a denial", sc, 400, nil,
+			string(cbor.Encode(cbor.Map{"__type": cbor.String("InvalidParameterValueException"), "message": cbor.String("RuleName 'AccessDenied!' does not match the pattern")})), ""},
 		{"an expired token", sc, 403, nil, `<Error><Code>ExpiredToken</Code></Error>`, ""},
 		{"a success that mentions it", sc, 200, nil, `{"Name":"AccessDenied"}`, ""},
 		{"outside a scope", nil, 403, jsonDenied, `{}`, ""},
