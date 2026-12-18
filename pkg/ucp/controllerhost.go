@@ -61,7 +61,7 @@ func buildControllerHost(config *Config, db database.Client, loadConfig func() (
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := authorization.NewCatalog(nil)
+	catalog, err := executionCatalog(config)
 	if err != nil {
 		return nil, fmt.Errorf("create controller catalog: %w", err)
 	}
@@ -75,6 +75,7 @@ func buildControllerHost(config *Config, db database.Client, loadConfig func() (
 		Policy:        userPolicy(policy),
 	}
 	options.Work, options.SlotKey, options.Environments = controllerWork(config, db, catalog, azure)
+	options.DefaultKubernetesNamespace = defaultKubernetesNamespace(config)
 	return execution.NewControllerHost(options)
 }
 
@@ -102,6 +103,17 @@ func controllerWork(config *Config, db database.Client, catalog *authorization.C
 		}
 	}
 	return work, key, environments
+}
+
+// defaultKubernetesNamespace is the deployment target's default namespace,
+// which the credential broker gives an environment written without one: the
+// namespace the remote target kubeconfig's current context pins, else
+// "default".
+func defaultKubernetesNamespace(config *Config) string {
+	if issuer := config.CredentialBroker.Kubernetes; issuer != nil && issuer.RemoteTarget != nil {
+		return kubeutil.KubeconfigDefaultNamespace(issuer.RemoteTarget.Kubeconfig)
+	}
+	return kubeutil.KubeconfigDefaultNamespace("")
 }
 
 // controllerSource returns the controller source the execution runtime binds

@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/components/database"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -41,7 +42,12 @@ func NewDeleteResource(opts ctrl.Options) (ctrl.Controller, error) {
 // data model, deletes the resource from the deployment processor, and deletes the resource from the database.
 // It returns an error if any of these steps fail.
 func (c *DeleteResource) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	obj, err := c.DatabaseClient().Get(ctx, request.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	obj, err := store.Get(ctx, request.ResourceID)
 	if err != nil {
 		return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
 	}
@@ -71,7 +77,7 @@ func (c *DeleteResource) Run(ctx context.Context, request *ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
+	err = store.Delete(ctx, request.ResourceID, database.WithETag(obj.ETag))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

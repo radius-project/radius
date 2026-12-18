@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,8 +37,10 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/to"
+	wire "github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/test"
 	"github.com/radius-project/radius/test/rogue"
 	"github.com/radius-project/radius/test/rogue/rogueclient"
@@ -46,8 +49,13 @@ import (
 const (
 	applicationsRPOperationsPath = "/planes/radius/local/providers/Applications.Core/operations"
 	applicationsRPOperationsURL  = "https://applications-rp.radius-system.svc:5443" + applicationsRPOperationsPath + "?api-version=2023-10-01-preview"
-	dynamicRPURL                 = "https://dynamic-rp.radius-system.svc:8082/"
-	logTimeout                   = time.Minute
+	// applicationsRPExternalURL is the operations route when the external TLS provider serves
+	// components over HTTP under operator-provided encryption.
+	applicationsRPExternalURL = "http://applications-rp.radius-system.svc:5443" + applicationsRPOperationsPath + "?api-version=2023-10-01-preview"
+	// ucpPlanesURL is UCP's aggregated API endpoint, which accepts Kubernetes request-header identity.
+	ucpPlanesURL = "https://ucp.radius-system.svc/apis/api.ucp.dev/v1alpha3/planes?api-version=2023-10-01-preview"
+	dynamicRPURL = "https://dynamic-rp.radius-system.svc:8082/"
+	logTimeout   = time.Minute
 )
 
 func testUnauthenticatedCallToApplicationsRP(t *testing.T) {
@@ -107,10 +115,96 @@ func testTokenReplay(t *testing.T) {
 	})
 	client.requireAllowed(t)
 
-	resp, err := client.Do(ctx, client.request(applicationsRPOperationsURL, replayed))
+	resp, err := client.Do(ctx, client.request(client.applicationsRPURL(), replayed))
 	require.NoError(t, err)
 	requireRejected(t, mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
 	requireAuthFailureLogged(t, options.K8sClient, mode, client.Pod().Status.PodIP, "token is not valid")
+}
+
+// testExternalModeTokenReplay runs the token replay check over the external TLS provider's
+// HTTP transport. It runs only where the installed release selects that provider.
+func testExternalModeTokenReplay(t *testing.T) {
+	if provider := installedTLSProvider(installedValues(t)); provider != authz.TLSProviderExternal {
+		t.Skipf("requires an install with global.rbac.tls.provider=external (rad install --tls-provider external); the installed provider is %q", provider)
+	}
+	testTokenReplay(t)
+}
+
+func testForgedRemoteUserHeader(t *testing.T) {
+	options := test.NewTestOptions(t)
+	ctx := t.Context()
+
+	// The rogue pod has no Kubernetes proxy certificate, so the only identity it can claim is
+	// the forged header. -k is safe because the request carries no credential.
+	client := rogue.New(t, options.K8sClient, options.K8sConfig, rogue.Options{Namespace: createNamespace(t, options.K8sClient)})
+
+	// Positive control: UCP is reachable from the pod, so the rejection below is a response.
+	resp, err := client.Do(ctx, rogue.Request{URL: ucpPlanesURL, Insecure: true})
+	require.NoError(t, err)
+	require.Equalf(t, rogueclient.ExitOK, resp.ExitCode, "expected UCP to answer: %+v", resp)
+
+	// The request-header authenticator rejects unverified x-remote-* headers in every mode.
+	resp, err = client.Do(ctx, rogue.Request{URL: ucpPlanesURL, Insecure: true, Headers: map[string]string{
+		"X-Remote-User":  "system:admin",
+		"X-Remote-Group": "system:masters",
+	}})
+	require.NoError(t, err)
+	requireRejected(t, authz.ModeEnforce, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
+}
+
+func testUnassignedDataAccessWrite(t *testing.T) {
+	if mode := requireInternalAuthMode(t); mode != authz.ModeEnforce {
+		t.Skip("UCP serves the data-access routes only in enforce")
+	}
+	options := test.NewTestOptions(t)
+	ctx := t.Context()
+
+	// applications-rp's token for UCP: a verified provider, as the data-access client uses it.
+	client := newReceiverClient(t, options, "ucp", map[string]string{
+		allowedTokenDir: serviceAccountToken(t, options.K8sClient, "applications-rp", "ucp"),
+	})
+
+	// Positive control: an unknown route is answered with NotFound only after the caller is
+	// authenticated as a Radius component, so the 403 below is the assignment check.
+	resp, err := client.Do(ctx, client.dataAccessRequest(t, "unknown", struct{}{}))
+	require.NoError(t, err)
+	requireRejected(t, authz.ModeEnforce, resp, http.StatusNotFound, v1.CodeNotFound)
+
+	// A well-formed save for a record and operation that UCP never assigned to the caller.
+	save := wire.Save{
+		Operation: wire.Operation{
+			Envelope: execution.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+			Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 1},
+			Work: execution.RoutedWork{
+				ResourceID: unassignedResourceID,
+				Action:     "Applications.Core/containers/write",
+				Input: execution.Input{
+					Method: http.MethodPut, Path: unassignedResourceID, APIVersion: "2023-10-01-preview",
+					ContentType: "application/json", Body: []byte(`{"properties":{}}`),
+				},
+			},
+		},
+		Object:     wire.Object{ID: unassignedResourceID, Data: json.RawMessage(`{"properties":{}}`)},
+		CreateOnly: true,
+	}
+	resp, err = client.Do(ctx, client.dataAccessRequest(t, "save", save))
+	require.NoError(t, err)
+	requireRejected(t, authz.ModeEnforce, resp, http.StatusForbidden, v1.CodeOperationNotAssigned)
+}
+
+// unassignedResourceID is the target of a data-access write no operation was assigned.
+const unassignedResourceID = "/planes/radius/local/resourceGroups/authz-boundary/providers/Applications.Core/containers/unassigned"
+
+// dataAccessRequest returns a POST of body to UCP's data-access operation.
+func (c *verifiedClient) dataAccessRequest(t *testing.T, operation string, body any) rogue.Request {
+	t.Helper()
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := c.request("https://ucp.radius-system.svc:9444"+wire.Path+"/"+operation, allowedTokenDir)
+	req.Method = http.MethodPost
+	req.Headers = map[string]string{"Content-Type": "application/json"}
+	req.Body = string(data)
+	return req
 }
 
 func testWrongServerSPIFFEID(t *testing.T) {
@@ -140,30 +234,45 @@ func testWrongServerSPIFFEID(t *testing.T) {
 // allowedTokenDir holds UCP's token for applications-rp in a verifiedClient pod.
 const allowedTokenDir = "allowed"
 
-// verifiedClient is a rogue pod that calls applications-rp like UCP does: it verifies the
-// server against the Radius CA bundle and applications-rp's SPIFFE ID in the installed trust
-// domain, and only then sends a token read from a mounted file. Tokens never appear on the
+// verifiedClient is a rogue pod that calls a Radius component like another component does:
+// it verifies the server against the Radius CA bundle and the receiver's SPIFFE ID in the
+// installed trust domain, and only then sends a token read from a mounted file. With the
+// external TLS provider it sends the token over HTTP instead. Tokens never appear on the
 // rogue-client command line, which is sent in the pods/exec URL.
 type verifiedClient struct {
 	*rogue.Client
+	receiver    string
 	trustDomain string
+	tlsProvider authz.TLSProvider
 }
 
-// newVerifiedClient starts a verifiedClient whose pod mounts each token in tokens under
-// rogue.TLSMountPath/<directory>/applications-rp/token, where directory is the map key.
+// newVerifiedClient starts a verifiedClient for applications-rp.
 func newVerifiedClient(t *testing.T, options test.TestOptions, tokens map[string]string) *verifiedClient {
 	t.Helper()
+	return newReceiverClient(t, options, "applications-rp", tokens)
+}
+
+// newReceiverClient starts a verifiedClient whose pod mounts each token in tokens under
+// rogue.TLSMountPath/<directory>/<receiver>/token, where directory is the map key.
+func newReceiverClient(t *testing.T, options test.TestOptions, receiver string, tokens map[string]string) *verifiedClient {
+	t.Helper()
 	ctx := t.Context()
+	values := installedValues(t)
+	provider := installedTLSProvider(values)
 
-	ca, err := options.K8sClient.CoreV1().Secrets(radiusNamespace).Get(ctx, "radius-ca", metav1.GetOptions{})
-	require.NoError(t, err)
-
-	data := map[string][]byte{"ca.crt": ca.Data["ca.crt"]}
-	items := []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}
+	data := map[string][]byte{}
+	items := []corev1.KeyToPath{}
+	// The external provider has no Radius CA; operator-provided encryption protects the token.
+	if provider != authz.TLSProviderExternal {
+		ca, err := options.K8sClient.CoreV1().Secrets(radiusNamespace).Get(ctx, "radius-ca", metav1.GetOptions{})
+		require.NoError(t, err)
+		data["ca.crt"] = ca.Data["ca.crt"]
+		items = append(items, corev1.KeyToPath{Key: "ca.crt", Path: "ca.crt"})
+	}
 	for dir, token := range tokens {
 		key := dir + "-token"
 		data[key] = []byte(token)
-		items = append(items, corev1.KeyToPath{Key: key, Path: path.Join(dir, "applications-rp", "token")})
+		items = append(items, corev1.KeyToPath{Key: key, Path: path.Join(dir, receiver, "token")})
 	}
 
 	namespace := createNamespace(t, options.K8sClient)
@@ -179,27 +288,41 @@ func newVerifiedClient(t *testing.T, options test.TestOptions, tokens map[string
 			TLSSecretName:  secret.Name,
 			TLSSecretItems: items,
 		}),
-		trustDomain: installedTrustDomain(installedValues(t)),
+		receiver:    receiver,
+		trustDomain: installedTrustDomain(values),
+		tlsProvider: provider,
 	}
 }
 
-// request returns a request to url that expects applications-rp's SPIFFE ID and sends the
+// request returns a request to url that expects the receiver's SPIFFE ID and sends the
 // token mounted under tokenDir.
 func (c *verifiedClient) request(url, tokenDir string) rogue.Request {
-	return rogue.Request{
+	req := rogue.Request{
 		URL:               url,
-		Receiver:          "applications-rp",
+		Receiver:          c.receiver,
 		ReceiverNamespace: radiusNamespace,
 		TrustDomain:       c.trustDomain,
 		TokenDirectory:    tokenDir,
 	}
+	if c.tlsProvider == authz.TLSProviderExternal {
+		req.TLSProvider = string(c.tlsProvider)
+	}
+	return req
+}
+
+// applicationsRPURL returns the applications-rp operations route for the installed TLS provider.
+func (c *verifiedClient) applicationsRPURL() string {
+	if c.tlsProvider == authz.TLSProviderExternal {
+		return applicationsRPExternalURL
+	}
+	return applicationsRPOperationsURL
 }
 
 // requireAllowed checks that applications-rp accepts the operations route with UCP's token
 // after the client verified applications-rp's identity.
 func (c *verifiedClient) requireAllowed(t *testing.T) {
 	t.Helper()
-	resp, err := c.Do(t.Context(), c.request(applicationsRPOperationsURL, allowedTokenDir))
+	resp, err := c.Do(t.Context(), c.request(c.applicationsRPURL(), allowedTokenDir))
 	require.NoError(t, err)
 	require.Equalf(t, http.StatusOK, resp.StatusCode, "UCP's token was not accepted: %+v", resp)
 }

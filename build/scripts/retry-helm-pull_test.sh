@@ -83,7 +83,9 @@ RETRY_HELM_MAX_ATTEMPTS=1
 status=0
 retry_helm_pull oci://example.test/chart || status=$?
 unset RETRY_HELM_ATTEMPT_TIMEOUT_SECONDS RETRY_HELM_MAX_ATTEMPTS
-[[ "${status}" -eq 124 && "$(< "${TEST_DIR}/calls")" -eq 1 ]] ||
-    fail_test "stalled pull timeout"
+calls="$(< "${TEST_DIR}/calls")"
+[[ "${status}" -eq 124 && "${calls}" -eq 1 ]] ||
+    fail_test "stalled pull timeout: status=${status} (expected 124)," \
+        "calls=${calls} (expected 1)"
 
 echo "retry-helm-pull tests passed"

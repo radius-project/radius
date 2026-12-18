@@ -649,7 +649,7 @@ test_workflow_layout_artifact_names_match() {
         fail_test "the upload step must keep the name layout-artifact looks for"
     # shellcheck disable=SC2016
     yq '.jobs."publish-image".steps[] | select(.name == "Find the patched layout") | .run' "${workflow}" |
-        grep -qF -- '--run-id "${RUN_ID}"' || fail_test "the publish job must pass its run ID"
+        grep -F -- '--run-id "${RUN_ID}"' > /dev/null || fail_test "the publish job must pass its run ID"
     # shellcheck disable=SC2016
     [[ "$(yq '.jobs."publish-image".steps[] | select(.name == "Find the patched layout") | .env.RUN_ID' "${workflow}")" == '${{ github.run_id }}' ]] ||
         fail_test "the run ID must be this run's"
@@ -715,12 +715,12 @@ Write install instructions" ]] || fail_test "install instructions must come righ
         fail_test "the install instructions step must append the summary file"
     # shellcheck disable=SC2016
     yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
-        grep -qF -- '--summary-output "${RUNNER_TEMP}/published.md"' ||
+        grep -F -- '--summary-output "${RUNNER_TEMP}/published.md"' > /dev/null ||
         fail_test "subjects mode must write the summary file the later step reads"
     # shellcheck disable=SC2016
     if [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .env.GO_PATCHING' "${workflow}")" != '${{ inputs.go-patching }}' ]] ||
         ! yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
-        grep -qF -- '--go-patching "${GO_PATCHING}"'; then
+        grep -F -- '--go-patching "${GO_PATCHING}"' > /dev/null; then
         fail_test "the summary must know whether this run patched Go"
     fi
 }
@@ -957,7 +957,7 @@ test_patch_defaults_to_os_only() {
     setup
     run_patch > /dev/null
     grep -q "copa COPA_EXPERIMENTAL= patch" "${CALLS}" || fail_test "copa must run without experimental mode"
-    if grep "^copa" "${CALLS}" | grep -q -- "--pkg-types"; then
+    if grep "^copa" "${CALLS}" | grep -- "--pkg-types" > /dev/null; then
         fail_test "Go patching flags must be omitted by default"
     fi
     [[ "$(grep -c "Go findings not patched (Go patching is off)" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||

@@ -21,12 +21,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd/radinit"
 	"github.com/radius-project/radius/pkg/cli/framework"
@@ -272,7 +276,71 @@ func Test_Execute_ConfigErrorUsesStderr(t *testing.T) {
 func Test_prettyPrintRPError(t *testing.T) {
 	err := fmt.Errorf("test error message")
 	result := prettyPrintRPError(err)
-	require.Contains(t, result, "test error")
+	require.Equal(t, err.Error(), result)
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "kubernetes-status",
+			body: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"access to the Radius API is forbidden","reason":"Forbidden","code":403}`,
+		},
+		{
+			name: "empty-arm-error",
+			body: `{"error":{"code":"","message":""}}`,
+		},
+		{
+			name: "invalid-json",
+			body: `not JSON`,
+		},
+		{
+			name: "arm-error",
+			body: `{"error":{"code":"Forbidden","message":"access denied","details":[{"code":"AuthorizationFailed","message":"missing permission"}]}}`,
+			want: "{\n  \"code\": \"Forbidden\",\n  \"message\": \"access denied\",\n  \"details\": [\n    {\n      \"code\": \"AuthorizationFailed\",\n      \"message\": \"missing permission\"\n    }\n  ]\n}",
+		},
+		{
+			name: "code-only",
+			body: `{"error":{"code":"Forbidden"}}`,
+			want: "{\n  \"code\": \"Forbidden\",\n  \"message\": \"\"\n}",
+		},
+		{
+			name: "message-only",
+			body: `{"error":{"message":"access denied"}}`,
+			want: "{\n  \"code\": \"\",\n  \"message\": \"access denied\"\n}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requestURL, err := url.Parse("https://localhost/apis/api.ucp.dev/v1alpha3/planes/radius/local/resourcegroups?api-version=2023-10-01-preview")
+			require.NoError(t, err)
+			responseErr := runtime.NewResponseError(&http.Response{
+				Status:     "403 Forbidden",
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+				Request:    &http.Request{Method: http.MethodGet, URL: requestURL},
+			})
+
+			// Format before calling Error() so the fallback must preserve the body itself.
+			actual := prettyPrintRPError(responseErr)
+			if tt.want != "" {
+				require.Equal(t, tt.want, actual)
+				return
+			}
+
+			require.Equal(t, responseErr.Error(), actual)
+			require.Contains(t, actual, "RESPONSE 403: 403 Forbidden")
+			expectedBody := tt.body
+			if json.Valid([]byte(tt.body)) {
+				var formatted bytes.Buffer
+				require.NoError(t, json.Indent(&formatted, []byte(tt.body), "", "  "))
+				expectedBody = formatted.String()
+			}
+			require.Contains(t, actual, expectedBody)
+		})
+	}
 }
 
 func Test_prettyPrintJSON(t *testing.T) {

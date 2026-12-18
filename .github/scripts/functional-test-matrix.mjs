@@ -28,8 +28,18 @@ const dryRunSuites = [
   "corerp-noncloud",
   "dynamicrp-noncloud",
   "kubernetes-noncloud",
+  "multicluster-noncloud",
   "ucp-noncloud"
 ];
+
+// After a suite's authorization install passes, the same install moves to enforce and reruns
+// these tests. rad moves an install to enforce only from dryRun.
+const enforceTests = {
+  "authz-noncloud":
+    "Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression",
+  "multicluster-noncloud":
+    "Test_MultiCluster_(TargetProvisioning|TargetIdentity|LegacyContainer|TerraformRecipe)"
+};
 
 // Suites that only exercise non-default authorization execution modes. PR-profile runs
 // skip them unless authorization-related paths changed; full runs always include them.
@@ -75,17 +85,17 @@ export function selectNonCloudTests({
       includeAuthzModes ||
       (!legacySuites.has(name) && !authzModeSuites.has(name))
   );
+  // The authz suite installs dryRun itself, so it moves to enforce from its only leg.
+  const leg = (name, authzDryRun) => ({
+    os: "ubuntu-24.04",
+    name,
+    authzDryRun,
+    enforceTests:
+      authzDryRun || authzModeSuites.has(name) ? (enforceTests[name] ?? "") : ""
+  });
   const include = [
-    ...selected.map((name) => ({
-      os: "ubuntu-24.04",
-      name,
-      authzDryRun: false
-    })),
-    ...(includeAuthzModes ? dryRunSuites : []).map((name) => ({
-      os: "ubuntu-24.04",
-      name,
-      authzDryRun: true
-    }))
+    ...selected.map((name) => leg(name, false)),
+    ...(includeAuthzModes ? dryRunSuites : []).map((name) => leg(name, true))
   ];
   return { profile, authzModes: includeAuthzModes, matrix: { include } };
 }

@@ -215,11 +215,12 @@ func operationTimeout(r *request, rec *datamodel.AWSResource, op string) time.Du
 // canWait reports whether UCP waits for AWS to take a start call of r that failed with err, instead of failing the
 // request: the handler reported that something the resource depends on is busy (native.NotReady), it sets
 // Options.ReadyTimeout, and eligible is true. A caller sets eligible only for the first attempt of an operation whose
-// call carries no write-only or secret value, because UCP never stores them. A call that sends again an operation AWS
-// may have never waits, because a new request could replace a waiting operation.
+// call carries no write-only or secret value, because UCP never stores them. A handler marks a NotReady whose call
+// carries one the patch doesn't show (native.NotReady.WriteOnly). A call that sends again an operation AWS may have
+// never waits, because a new request could replace a waiting operation.
 func canWait(r *request, err error, eligible bool) bool {
 	var notReady *native.NotReady
-	return eligible && errors.As(err, &notReady) && r.handler != nil && r.handler.Options().ReadyTimeout > 0
+	return eligible && errors.As(err, &notReady) && !notReady.WriteOnly && r.handler != nil && r.handler.Options().ReadyTimeout > 0
 }
 
 // waitToStart marks rec's operation as waiting for AWS to take its first call, which the worker sends (see
@@ -1104,18 +1105,20 @@ func identifierError(ctx context.Context, r *request, err error) (armrpc_rest.Re
 	return handleError(ctx, r.id, err)
 }
 
-// failureResponse returns the response for an operation on the resource id that AWS finished with failure.
+// failureResponse returns the response for an operation on the resource id that AWS finished with failure: 409 for a
+// resource that is busy with another change, 429 with the code Throttled when AWS limited the rate of calls, which
+// isn't the request's fault, 400 when the request caused the failure, and 500 only when AWS itself failed.
 func failureResponse(id resources.ID, failure interface {
 	error
 	IsClientError() bool
+	IsThrottled() bool
 }) armrpc_rest.Response {
 	var handlerFailure *native.Failure
-	isFailure := errors.As(failure, &handlerFailure)
-	if isFailure && handlerFailure.Conflict {
+	if errors.As(failure, &handlerFailure) && handlerFailure.Conflict {
 		return conflict("%s", failure.Error())
 	}
 	details := v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}}
-	if isFailure && handlerFailure.Throttled {
+	if failure.IsThrottled() {
 		details.Error.Code = v1.CodeThrottled
 		return armrpc_rest.NewTooManyRequestsARMResponse(details)
 	}

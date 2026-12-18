@@ -134,7 +134,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the shellcheck version to install"
 
-    if command -v shellcheck >/dev/null 2>&1 && shellcheck --version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v shellcheck >/dev/null 2>&1 && shellcheck --version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "shellcheck ${version} already installed: $(command -v shellcheck)"
         return 0
     fi

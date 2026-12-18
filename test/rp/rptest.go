@@ -131,6 +131,11 @@ type TestStep struct {
 	SkipKubernetesOutputResourceValidation bool
 	SkipObjectValidation                   bool
 	SkipResourceDeletion                   bool
+
+	// FailureDiagnostics runs only when the step fails, before any cleanup, so it
+	// can record the state of resources that cleanup would delete. It must not
+	// make assertions.
+	FailureDiagnostics func(ctx context.Context, t *testing.T, ct RPTest)
 }
 
 type RPTest struct {
@@ -493,6 +498,12 @@ func (ct RPTest) Test(t *testing.T) {
 	for i, step := range ct.Steps {
 		success = t.Run(step.Executor.GetDescription(), func(t *testing.T) {
 			defer ct.CleanUpExtensionResources(ctx, step.K8sOutputResources)
+			// Deferred after the cleanup so it runs first, including after require.FailNow.
+			defer func() {
+				if t.Failed() && step.FailureDiagnostics != nil {
+					step.FailureDiagnostics(ctx, t, ct)
+				}
+			}()
 			if !success {
 				t.Skip("skipping due to previous step failure")
 				return

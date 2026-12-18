@@ -134,7 +134,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the kind version to install"
 
-    if command -v kind >/dev/null 2>&1 && kind --version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v kind >/dev/null 2>&1 && kind --version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "kind ${version} already installed: $(command -v kind)"
         return 0
     fi

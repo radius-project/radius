@@ -100,6 +100,12 @@ var envVarPattern = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
 // corresponding environment variables. It returns an error if any referenced variable is unset,
 // so a missing or mistyped variable fails fast with a clear message instead of silently producing
 // a malformed connection string.
+// ExpandURL replaces ${VAR} references in a database URL with environment values. It fails when
+// a referenced variable is not set.
+func ExpandURL(url string) (string, error) {
+	return expandEnvURL(url)
+}
+
 func expandEnvURL(url string) (string, error) {
 	var missing []string
 	expanded := envVarPattern.ReplaceAllStringFunc(url, func(match string) string {

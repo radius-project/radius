@@ -26,17 +26,20 @@ import (
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
-	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
-var _ ctrl.Controller = (*ResourceTypeDeleteController)(nil)
+var (
+	_ ctrl.Controller       = (*ResourceTypeDeleteController)(nil)
+	_ ctrl.OwnershipChecker = (*ResourceTypeDeleteController)(nil)
+)
 
 // ResourceTypeDeleteController is the async operation controller to perform DELETE operations on resource types.
 type ResourceTypeDeleteController struct {
 	ctrl.BaseController
+	deleteOwnership
 
 	// Connection is the connection to UCP.
 	Connection sdk.Connection
@@ -44,27 +47,7 @@ type ResourceTypeDeleteController struct {
 
 // Run implements the controller interface.
 func (c *ResourceTypeDeleteController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	err := c.deleteChildResources(ctx, request)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to delete child resources: %w", err)
-	}
-
-	id, summaryID, err := resourceProviderSummaryIDFromRequest(request)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = updateResourceProviderSummaryWithETag(ctx, c.DatabaseClient(), summaryID, summaryNotFoundIgnore, c.updateSummary(id))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
+	return deleteSummaryChild(ctx, c.DatabaseClient(), &c.deleteOwnership, request, resourceTypeSummaryEntry, c.deleteChildResources)
 }
 
 func (c *ResourceTypeDeleteController) deleteChildResources(ctx context.Context, request *ctrl.Request) error {
@@ -161,13 +144,4 @@ func (c *ResourceTypeDeleteController) deleteApiVersion(ctx context.Context, api
 
 	logger.Info("Completed cascading delete of API version", "id", id.String())
 	return nil
-}
-
-func (c *ResourceTypeDeleteController) updateSummary(id resources.ID) func(summary *datamodel.ResourceProviderSummary) error {
-	return func(summary *datamodel.ResourceProviderSummary) error {
-		resourceTypeName := resolveResourceTypeKey(summary.Properties.ResourceTypes, id.Name())
-		delete(summary.Properties.ResourceTypes, resourceTypeName)
-
-		return nil
-	}
 }

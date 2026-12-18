@@ -330,7 +330,7 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, namespace, 
 				return err
 			}
 		}
-		return errCertificateObserverUnavailable
+		return errAuthorizationOnFromOff
 	}
 	kube, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {

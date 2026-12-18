@@ -143,4 +143,28 @@ func TestClient(t *testing.T) {
 		err = client2.ExtendMessage(ctx, msg)
 		require.ErrorIs(t, err, queue.ErrDequeuedMessage)
 	})
+
+	t.Run("a client cannot extend or finish another queue's message", func(t *testing.T) {
+		clear(t)
+		other, err := New(rc, Options{Name: "dynamic-rp", Namespace: ns, MessageLockDuration: time.Minute})
+		require.NoError(t, err)
+		require.NoError(t, cli.Enqueue(ctx, queue.NewMessage("{}")))
+		msg, err := cli.Dequeue(ctx, queue.QueueClientConfig{})
+		require.NoError(t, err)
+
+		require.ErrorIs(t, other.ExtendMessage(ctx, msg), queue.ErrInvalidMessage)
+		require.ErrorIs(t, other.FinishMessage(ctx, msg), queue.ErrInvalidMessage)
+		require.NoError(t, cli.FinishMessage(ctx, msg))
+	})
+
+	t.Run("FinishMessage rejects a lease that was taken over", func(t *testing.T) {
+		clear(t)
+		require.NoError(t, cli.Enqueue(ctx, queue.NewMessage("{}")))
+		msg, err := cli.Dequeue(ctx, queue.QueueClientConfig{})
+		require.NoError(t, err)
+		_, err = cli.extendItem(ctx, msg.ID, msg.DequeueCount, time.Now(), time.Minute, true)
+		require.NoError(t, err)
+
+		require.ErrorIs(t, cli.FinishMessage(ctx, msg), queue.ErrDequeuedMessage)
+	})
 }

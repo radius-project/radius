@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/engine"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -45,6 +46,7 @@ type DynamicResourceController struct {
 	engine              engine.Engine
 	configurationLoader configloader.ConfigurationLoader
 	secretMaterializer  secret.Materializer
+	dataAccess          *dataaccess.Resolver
 }
 
 // NewDynamicResourceController creates a new DynamicResourcePutController.
@@ -55,7 +57,38 @@ func NewDynamicResourceController(opts ctrl.Options, ucp *v20231001preview.Clien
 		engine:              engine,
 		configurationLoader: configurationLoader,
 		secretMaterializer:  secretMaterializer,
+		dataAccess:          opts.DataAccess,
 	}, nil
+}
+
+// classifyValidationFailure turns a validateRequestSchema error into a terminal
+// failed result. Schema validation reports a typed *v1.ErrClientRP, which is the
+// request's own fault and keeps the code it carries. Anything else reached us
+// from a dependency - reading the resource from the database, or fetching the
+// schema from UCP - and is reported as Internal instead of being blamed on the
+// request content.
+//
+// Both paths stay terminal, as they were before, and so is a returned error:
+// worker.runOperation converts it with extractError and calls
+// result.SetFailed(armErr, false), which completes the message rather than
+// requeueing it. Classifying here instead keeps the distinction where both
+// failure sources are known, and matches on the error chain with errors.As,
+// where extractError type-asserts the error itself, so a wrapped
+// *v1.ErrClientRP would lose its code. Schema validation returns it unwrapped
+// today, so that part is robustness rather than a current bug.
+func classifyValidationFailure(err error) ctrl.Result {
+	var clientErr *v1.ErrClientRP
+	if errors.As(err, &clientErr) {
+		return ctrl.NewFailedResult(v1.ErrorDetails{
+			Code:    clientErr.Code,
+			Message: clientErr.Message,
+		})
+	}
+
+	return ctrl.NewFailedResult(v1.ErrorDetails{
+		Code:    v1.CodeInternal,
+		Message: err.Error(),
+	})
 }
 
 // Run implements the async controller interface.
@@ -70,10 +103,7 @@ func (c *DynamicResourceController) Run(ctx context.Context, request *ctrl.Reque
 
 	// Validate request body against schema if available
 	if err := c.validateRequestSchema(ctx, request, operationType, resourceTypeDetails); err != nil {
-		return ctrl.NewFailedResult(v1.ErrorDetails{
-			Code:    v1.CodeInvalidRequestContent,
-			Message: err.Error(),
-		}), nil
+		return classifyValidationFailure(err), nil
 	}
 
 	// This is where we have the opportunity to branch out to different controllers based on:
@@ -99,6 +129,7 @@ func (c *DynamicResourceController) selectController(operationType v1.OperationT
 		ResourceType:   *resourceTypeDetails.Name,
 		UcpClient:      c.ucp,
 		KubeClient:     c.KubeClient(),
+		DataAccess:     c.dataAccess,
 	}
 
 	switch operationType.Method {
@@ -192,7 +223,10 @@ func (c *DynamicResourceController) extractOperationAndResourceTypeDetails(ctx c
 
 // getResourceDataFromStorage retrieves resource data from storage and converts it to a map
 func (c *DynamicResourceController) getResourceDataFromStorage(ctx context.Context, resourceID string) (map[string]any, error) {
-	storageClient := c.DatabaseClient()
+	storageClient, err := c.Store(ctx)
+	if err != nil {
+		return nil, err
+	}
 	obj, err := storageClient.Get(ctx, resourceID)
 	if err != nil {
 		return nil, err

@@ -1,0 +1,187 @@
+{
+  "typeName": "AWS::RedshiftServerless::ScheduledAction",
+  "description": "A scheduled action of an Amazon Redshift Serverless namespace, made with Redshift Serverless's CreateScheduledAction, such as a snapshot taken every night.",
+  "definitions": {
+    "Schedule": {
+      "type": "object",
+      "description": "When the action runs: once at a time, or on a cron schedule. Set one of At and Cron.",
+      "properties": {
+        "At": {
+          "type": "string",
+          "description": "The time in UTC to run the action once, such as 2027-03-04T17:27:00Z."
+        },
+        "Cron": {
+          "type": "string",
+          "description": "The cron expression of a recurring action, in UTC, such as 0 10 ? * MON *, the form AWS returns. The handler also takes it in parentheses or in cron(). Runs must be at least an hour apart."
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateSnapshot": {
+      "type": "object",
+      "description": "Take a snapshot of the namespace.",
+      "properties": {
+        "NamespaceName": {
+          "type": "string",
+          "description": "The namespace to take a snapshot of.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "SnapshotNamePrefix": {
+          "type": "string",
+          "description": "The start of each snapshot's name. AWS adds the date and time the snapshot was taken. AWS doesn't return it.",
+          "minLength": 1,
+          "maxLength": 235
+        },
+        "RetentionPeriod": {
+          "type": "integer",
+          "description": "How many days AWS keeps each snapshot."
+        },
+        "Tags": {
+          "type": "array",
+          "description": "Tags for each snapshot.",
+          "maxItems": 200,
+          "insertionOrder": false,
+          "items": {
+            "$ref": "#/definitions/Tag"
+          }
+        }
+      },
+      "required": ["NamespaceName", "SnapshotNamePrefix"],
+      "additionalProperties": false
+    },
+    "TargetAction": {
+      "type": "object",
+      "description": "The Redshift Serverless operation the action runs.",
+      "properties": {
+        "CreateSnapshot": {
+          "$ref": "#/definitions/CreateSnapshot"
+        }
+      },
+      "required": ["CreateSnapshot"],
+      "additionalProperties": false
+    },
+    "Tag": {
+      "type": "object",
+      "properties": {
+        "Key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "Value": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": ["Key", "Value"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "ScheduledActionName": {
+      "type": "string",
+      "description": "The name of the scheduled action, unique in the account and region.",
+      "minLength": 3,
+      "maxLength": 60,
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "NamespaceName": {
+      "type": "string",
+      "description": "The namespace the scheduled action belongs to.",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "RoleArn": {
+      "type": "string",
+      "description": "The ARN of the IAM role the Amazon Redshift scheduler (scheduler.redshift.amazonaws.com) assumes to run the action."
+    },
+    "Schedule": {
+      "$ref": "#/definitions/Schedule"
+    },
+    "TargetAction": {
+      "$ref": "#/definitions/TargetAction"
+    },
+    "Enabled": {
+      "type": "boolean",
+      "description": "Whether the action runs. AWS uses false when it is left out."
+    },
+    "StartTime": {
+      "type": "string",
+      "description": "The time in UTC before which the action doesn't run. AWS has no call that removes it."
+    },
+    "EndTime": {
+      "type": "string",
+      "description": "The time in UTC after which the action doesn't run. AWS has no call that removes it."
+    },
+    "ScheduledActionDescription": {
+      "type": "string",
+      "description": "The description of the scheduled action."
+    },
+    "ScheduledActionUuid": {
+      "type": "string",
+      "description": "The UUID AWS gives the scheduled action."
+    },
+    "State": {
+      "type": "string",
+      "description": "ACTIVE or DISABLED."
+    },
+    "NextInvocations": {
+      "type": "array",
+      "description": "When the action runs next, in UTC.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["NamespaceName", "RoleArn", "Schedule", "TargetAction"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/ScheduledActionName"],
+  "createOnlyProperties": [
+    "/properties/ScheduledActionName",
+    "/properties/NamespaceName"
+  ],
+  "readOnlyProperties": [
+    "/properties/ScheduledActionUuid",
+    "/properties/State",
+    "/properties/NextInvocations"
+  ],
+  "writeOnlyProperties": [
+    "/properties/TargetAction/CreateSnapshot/SnapshotNamePrefix"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "redshift-serverless:CreateScheduledAction",
+        "redshift-serverless:GetScheduledAction",
+        "redshift-serverless:CreateSnapshot",
+        "iam:PassRole"
+      ]
+    },
+    "read": {
+      "permissions": ["redshift-serverless:GetScheduledAction"]
+    },
+    "update": {
+      "permissions": [
+        "redshift-serverless:UpdateScheduledAction",
+        "redshift-serverless:GetScheduledAction",
+        "redshift-serverless:CreateSnapshot",
+        "iam:PassRole"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "redshift-serverless:DeleteScheduledAction",
+        "redshift-serverless:GetScheduledAction"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "redshift-serverless:ListScheduledActions",
+        "redshift-serverless:GetScheduledAction"
+      ]
+    }
+  }
+}

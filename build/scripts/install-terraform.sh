@@ -133,7 +133,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the Terraform version to install"
 
-    if command -v terraform >/dev/null 2>&1 && terraform version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v terraform >/dev/null 2>&1 && terraform version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "Terraform ${version} already installed: $(command -v terraform)"
         return 0
     fi

@@ -46,13 +46,15 @@ const (
 
 // fakeAPI is an in-memory DocumentDB API. It keeps clusters and instances in an awsfake store, in their types'
 // property format, so the suite's Cloud Control sees the same resources. A cluster or instance reports a creating,
-// modifying, or deleting status for one read before it finishes. It follows the rules in clusterAPI and instanceAPI.
+// modifying, or deleting status for one read before it finishes, and a cluster backs up for one read after its create
+// and before its delete (see state). It follows the rules in clusterAPI and instanceAPI.
 type fakeAPI struct {
 	store  *awsfake.CloudControl
 	failer nativetest.Failer
 
 	mu        sync.Mutex
 	status    map[string]string
+	held      map[string]string
 	snapshots []string
 	calls     []string
 
@@ -70,6 +72,13 @@ type fakeAPI struct {
 	// lastModifyInstance is the input of the last ModifyDBInstance call.
 	lastModifyInstance *docdb.ModifyDBInstanceInput
 
+	// firstBackup makes a new cluster back up right after it reads as available, as AWS's recording shows. It is on
+	// unless a test turns it off.
+	firstBackup bool
+
+	// backupBefore names a call, such as DeleteDBCluster, before which DocumentDB starts a backup of the resource.
+	backupBefore string
+
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
 }
@@ -77,7 +86,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, pending: map[string]map[string]any{}, restarts: map[string]int{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, firstBackup: true, status: map[string]string{}, held: map[string]string{}, pending: map[string]map[string]any{}, restarts: map[string]int{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -102,17 +111,37 @@ func statusKey(typeName string, id string) string {
 }
 
 // state returns the status of the resource, and moves a transitional status on: a create or update finishes, and a
-// delete removes the resource, which then returns false.
+// delete removes the resource, which then returns false. As AWS's recording shows, a new cluster backs up right after
+// it reads as available, and a delete that takes a final snapshot reads as backing-up before deleting. A status held
+// with hold stays until it is freed.
 func (f *fakeAPI) state(typeName string, id string) (string, bool) {
 	key := statusKey(typeName, id)
+	if held := f.held[key]; held != "" {
+		return held, true
+	}
 	status, ok := f.status[key]
 	if !ok {
 		return "available", true
 	}
 	switch status {
-	case "creating", "modifying":
+	case "creating":
+		f.status[key] = "available-next"
+		if typeName == clusterType && f.firstBackup {
+			f.status[key] = "created-next"
+		}
+		return status, true
+	case "modifying":
 		f.status[key] = "available-next"
 		return status, true
+	case "created-next":
+		f.status[key] = "backing-up"
+		return "available", true
+	case "backing-up":
+		delete(f.status, key)
+		return status, true
+	case "final-snapshot":
+		f.status[key] = "deleting"
+		return "backing-up", true
 	case "deleting":
 		f.status[key] = "deleted-next"
 		return status, true
@@ -128,10 +157,34 @@ func (f *fakeAPI) state(typeName string, id string) (string, bool) {
 	return status, true
 }
 
-// available reports whether the resource is available: it isn't being created, modified, or deleted.
+// available reports whether the resource is available: it isn't being created, backed up, modified, or deleted, and
+// holds no status.
 func (f *fakeAPI) available(typeName string, id string) bool {
-	status := f.status[statusKey(typeName, id)]
-	return status == "" || status == "available-next"
+	key := statusKey(typeName, id)
+	status := f.status[key]
+	return f.held[key] == "" && (status == "" || status == "available-next" || status == "created-next")
+}
+
+// holdStatus makes the resource report status, such as backing-up, until the returned function frees it.
+func (f *fakeAPI) holdStatus(typeName string, id string, status string) (free func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := statusKey(typeName, strings.ToLower(id))
+	f.held[key] = status
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.held, key)
+	}
+}
+
+// backupStarts starts a backup of the resource when name is the call backupBefore names, as when DocumentDB starts one
+// between the handler's read and its call.
+func (f *fakeAPI) backupStarts(name string, typeName string, id string) {
+	if f.backupBefore == name {
+		f.backupBefore = ""
+		f.status[statusKey(typeName, id)] = "backing-up"
+	}
 }
 
 // create stores a new cluster or instance with properties, in the creating status.
@@ -635,6 +688,7 @@ func (f *fakeAPI) release(typeName string, id string, values map[string]any) map
 func (f *fakeAPI) ModifyDBCluster(ctx context.Context, in *docdb.ModifyDBClusterInput, _ ...func(*docdb.Options)) (*docdb.ModifyDBClusterOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.backupStarts("ModifyDBCluster", clusterType, strings.ToLower(aws.ToString(in.DBClusterIdentifier)))
 	if err := f.call("ModifyDBCluster"); err != nil {
 		return nil, err
 	}
@@ -708,6 +762,7 @@ func (f *fakeAPI) members(cluster string) []string {
 func (f *fakeAPI) DeleteDBCluster(ctx context.Context, in *docdb.DeleteDBClusterInput, _ ...func(*docdb.Options)) (*docdb.DeleteDBClusterOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.backupStarts("DeleteDBCluster", clusterType, strings.ToLower(aws.ToString(in.DBClusterIdentifier)))
 	if err := f.call("DeleteDBCluster"); err != nil {
 		if f.goneAfterDelete {
 			f.store.Remove(clusterType, aws.ToString(in.DBClusterIdentifier))
@@ -741,6 +796,9 @@ func (f *fakeAPI) DeleteDBCluster(ctx context.Context, in *docdb.DeleteDBCluster
 		f.snapshots = append(f.snapshots, snapshot)
 	}
 	f.status[statusKey(clusterType, id)] = "deleting"
+	if !skip {
+		f.status[statusKey(clusterType, id)] = "final-snapshot"
+	}
 	return &docdb.DeleteDBClusterOutput{}, nil
 }
 
@@ -841,6 +899,7 @@ func (f *fakeAPI) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBI
 func (f *fakeAPI) ModifyDBInstance(ctx context.Context, in *docdb.ModifyDBInstanceInput, _ ...func(*docdb.Options)) (*docdb.ModifyDBInstanceOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.backupStarts("ModifyDBInstance", instanceType, strings.ToLower(aws.ToString(in.DBInstanceIdentifier)))
 	if err := f.call("ModifyDBInstance"); err != nil {
 		return nil, err
 	}
@@ -898,6 +957,7 @@ func (f *fakeAPI) ModifyDBInstance(ctx context.Context, in *docdb.ModifyDBInstan
 func (f *fakeAPI) DeleteDBInstance(ctx context.Context, in *docdb.DeleteDBInstanceInput, _ ...func(*docdb.Options)) (*docdb.DeleteDBInstanceOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.backupStarts("DeleteDBInstance", instanceType, strings.ToLower(aws.ToString(in.DBInstanceIdentifier)))
 	if err := f.call("DeleteDBInstance"); err != nil {
 		return nil, err
 	}

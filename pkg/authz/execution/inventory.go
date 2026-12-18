@@ -80,6 +80,13 @@ type OwnedOutput struct {
 	FenceEpoch uint64 `json:"fenceEpoch,omitempty"`
 }
 
+// OutputScope is the application and environment a created resource's own
+// properties name.
+type OutputScope struct {
+	Application string
+	Environment string
+}
+
 // Validate rejects entries UCP's store cannot have written.
 func (o OwnedOutput) Validate() error {
 	if err := validateResourceID(o.ResourceID); err != nil {
@@ -91,8 +98,10 @@ func (o OwnedOutput) Validate() error {
 	if err := o.Origin.Validate(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(o.Subject) == "" || strings.TrimSpace(o.Application) == "" || strings.TrimSpace(o.Environment) == "" {
-		return inventory("entry requires its record's subject, application and environment")
+	// A source may deploy several applications and environments, or none, so
+	// an entry names the ones its own resource does, when the record approved them.
+	if strings.TrimSpace(o.Subject) == "" {
+		return inventory("entry requires its record's subject")
 	}
 	e := o.Evidence
 	if !canonicalUUID(e.RecordID) || !canonicalUUID(e.OperationID) || !canonicalUUID(e.AttemptID) || !canonicalUUID(e.PreparationID) ||

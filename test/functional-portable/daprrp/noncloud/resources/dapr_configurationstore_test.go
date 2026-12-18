@@ -137,6 +137,8 @@ func Test_ConfigurationStore_Manual(t *testing.T) {
 				fmt.Sprintf("namespace=%s", appNamespace),
 				fmt.Sprintf("baseName=%s", name),
 			),
+			// Records the consumer pod's startup evidence before teardown (#14271).
+			FailureDiagnostics: logDaprStartupDiagnostics(appNamespace, name),
 			RPResources: &validation.RPResourceSet{
 				Resources: []validation.RPResource{
 					{

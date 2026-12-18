@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
 import changes from "./changes.mjs";
+import { parseNeededJobs } from "./check-needed-jobs.mjs";
 import { selectNonCloudTests } from "./functional-test-matrix.mjs";
 
 const workflow = (
@@ -236,6 +237,24 @@ for (const [files, expected] of [
     ],
     true
   ],
+  [["pkg/server/apiservice.go"], true],
+  [["pkg/server/asyncworker.go"], true],
+  [["pkg/corerp/frontend/controller/gateways/validator.go"], true],
+  [["pkg/corerp/frontend/controller/containers/validator.go"], true],
+  [["pkg/corerp/frontend/controller/volumes/validator.go"], true],
+  [["pkg/corerp/frontend/controller/extenders/listsecretsextender.go"], true],
+  [["pkg/corerp/frontend/controller/bicepsettings/validator.go"], true],
+  [["pkg/corerp/frontend/controller/terraformsettings/validator.go"], true],
+  [
+    ["pkg/corerp/frontend/controller/recipepacks/createorupdaterecipepack.go"],
+    true
+  ],
+  [["pkg/corerp/handlers/kubernetes.go"], true],
+  [["pkg/corerp/renderers/container/rbac.go"], true],
+  [["pkg/dynamicrp/frontend/service.go"], true],
+  [["pkg/recipes/engine/engine.go"], true],
+  [["pkg/recipes/driver/bicep/bicep.go"], true],
+  [["pkg/controller/reconciler/authorization.go"], true],
   [["pkg/kubeutil/namespace.go"], true],
   [["pkg/kubeutil/namespace_test.go"], true],
   [["pkg/cli/helm/cert_manager.go"], true],
@@ -283,7 +302,7 @@ for (const [files, expected] of [
       ...context,
       authzChanged: authzChanged !== "false"
     });
-    assert.equal(matrix.include.length, expected ? 18 : 10);
+    assert.equal(matrix.include.length, expected ? 19 : 10);
     assert.equal(
       matrix.include.some(({ authzDryRun }) => authzDryRun),
       expected
@@ -733,10 +752,61 @@ test("every heavy workflow consumer uses the shared filter without overriding it
   }
 });
 
+// Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
+function workflowJobs(file) {
+  const yq = spawnSync(
+    "yq",
+    [
+      "-o=json",
+      ".jobs",
+      fileURLToPath(new URL(`../workflows/${file}`, import.meta.url))
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
+  return JSON.parse(yq.stdout);
+}
+
+// The names the Jobs API shows for a job: each matrix leg's expanded name, or "<caller> / *" for every job of a
+// reusable workflow call, whose names differ by event.
+function expectedJobNames(id, definition) {
+  const name = definition.name ?? id;
+  if (definition.uses) return [`${name} / *`];
+  const matrix = definition.strategy?.matrix;
+  if (!matrix) return [name];
+  const { include, exclude, ...axes } = matrix;
+  assert.equal(exclude, undefined, `${id}: matrix exclude is not supported`);
+  let legs = [{}];
+  for (const [key, values] of Object.entries(axes)) {
+    legs = legs.flatMap((leg) =>
+      values.map((value) => ({ ...leg, [key]: value }))
+    );
+  }
+  if (include) {
+    assert.equal(
+      Object.keys(axes).length,
+      0,
+      `${id}: include with matrix axes is not supported`
+    );
+    legs = include;
+  }
+  return legs.map((leg) =>
+    name.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, key) => {
+      assert.ok(key in leg, `${id}: matrix.${key} is not set for every leg`);
+      return String(leg[key]);
+    })
+  );
+}
+
 test("Build Check includes change detection failures and cancellations", () => {
   for (const file of ["build-main.yaml", "build-validation.yaml"]) {
     const buildCheck = job(consumers[file], "build-check");
-    assert.match(buildCheck, /^    if: always\(\)$/m);
+    // A canceled run must end canceled, not fail on its canceled dependencies.
+    assert.match(buildCheck, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+    assert.match(
+      job(consumers[file], "build-summary"),
+      /^    if: \$\{\{ !cancelled\(\) \}\}$/m
+    );
     assert.match(buildCheck, /^    name: Build Check$/m);
     assert.match(
       buildCheck,
@@ -753,10 +823,81 @@ test("Build Check includes change detection failures and cancellations", () => {
   }
 });
 
+test("Unit Test Run needs every unit test job and fails on change detection failures and cancellations", () => {
+  const source = consumers["unit-tests.yaml"];
+  const unitTestRun = job(source, "unit-test-run");
+  assert.match(unitTestRun, /^    name: Unit Test Run$/m);
+  const jobs = workflowJobs("unit-tests.yaml");
+  // With always(), the job runs when a newer push cancels the run and reports a failure. Any extra condition could
+  // skip the job when change detection fails, and a skipped job satisfies a required check.
+  assert.equal(jobs["unit-test-run"].if, "${{ !cancelled() }}");
+  const otherJobs = Object.keys(jobs).filter(
+    (name) => name !== "unit-test-run"
+  );
+  assert.ok(otherJobs.includes("changes"));
+  assert.deepEqual(
+    [jobs["unit-test-run"].needs].flat().sort(),
+    otherJobs.sort()
+  );
+  const check = step(unitTestRun, "Check unit test results");
+  assert.match(
+    check,
+    /if: needs\.changes\.result != 'success' \|\| contains\(needs\.\*\.result, 'failure'\) \|\| contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+  assert.match(check, /exit 1/);
+  assert.match(
+    step(unitTestRun, "Unit tests succeeded"),
+    /needs\.changes\.result == 'success' && !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+});
+
+for (const [file, summary] of [
+  ["unit-tests.yaml", "unit-test-run"],
+  ["build-validation.yaml", "build-check"],
+  ["build-main.yaml", "build-check"]
+]) {
+  test(`${file} ${summary} checks every needed job and matrix leg through the Jobs API`, () => {
+    const jobs = workflowJobs(file);
+    const definition = jobs[summary];
+    assert.deepEqual(definition.permissions, {
+      actions: "read",
+      contents: "read"
+    });
+    const names = definition.steps.map((s) => s.name);
+    const checkoutIndex = names.indexOf("Checkout needed jobs check");
+    const checkIndex = names.indexOf("Check every needed job and matrix leg");
+    assert.ok(checkoutIndex >= 0, "missing checkout of the Jobs API check");
+    assert.ok(
+      checkIndex > checkoutIndex,
+      "missing Jobs API check after checkout"
+    );
+    const checkout = definition.steps[checkoutIndex];
+    const check = definition.steps[checkIndex];
+    assert.match(checkout.uses, /^actions\/checkout@[0-9a-f]{40}$/);
+    assert.equal(checkout.if, undefined);
+    assert.equal(
+      checkout.with["sparse-checkout"],
+      ".github/scripts/check-needed-jobs.mjs"
+    );
+    assert.match(check.uses, /^actions\/github-script@[0-9a-f]{40}$/);
+    assert.equal(
+      check.with.script,
+      "const { default: check } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/check-needed-jobs.mjs`)\nawait check({ github, context, core })\n"
+    );
+    assert.equal(check.if, undefined);
+    assert.equal(check.env.INPUT_NEEDS, "${{ toJSON(needs) }}");
+    const needed = [definition.needs].flat();
+    assert.deepEqual(
+      [...parseNeededJobs(check.env.INPUT_NEEDED_JOBS)],
+      needed.map((id) => [id, expectedJobNames(id, jobs[id])])
+    );
+  });
+}
+
 test("Lint keeps its required status and release tests without running unrelated tools", () => {
   const lint = job(consumers["lint.yaml"], "lint");
   assert.match(lint, /^    name: Lint$/m);
-  assert.match(lint, /^    if: always\(\) && /m);
+  assert.match(lint, /^    if: \$\{\{ !cancelled\(\) && /m);
   const guard = step(lint, "Check change detection");
   assert.match(guard, /if: needs\.changes\.result != 'success'/);
   assert.match(guard, /exit 1/);
@@ -795,11 +936,12 @@ test("Lint keeps its required status and release tests without running unrelated
 });
 
 const lintCondition = job(consumers["lint.yaml"], "lint").match(
-  /^    if: (.+)$/m
+  /^    if: (?:\$\{\{ )?(.+?)(?: \}\})?$/m
 )[1];
 const runLintCondition = new Function(
   "needs",
   "always",
+  "cancelled",
   `return ${lintCondition}`
 );
 
@@ -809,7 +951,7 @@ for (const [name, result, onlyChanged, releaseMetadata, expected] of [
   ["release metadata only", "success", "true", "true", true],
   ["ordinary docs/config/publisher only", "success", "true", "false", false],
   ["failed classification", "failure", "", "", true],
-  ["cancelled classification", "cancelled", "", "", true],
+  ["cancelled classification in a live run", "cancelled", "", "", true],
   ["skipped classification", "skipped", "", "", true]
 ]) {
   test(`Lint selection: ${name}`, () => {
@@ -824,12 +966,32 @@ for (const [name, result, onlyChanged, releaseMetadata, expected] of [
             }
           }
         },
-        () => true
+        () => true,
+        () => false
       ),
       expected
     );
   });
 }
+
+test("Lint ends canceled instead of failing when its run is canceled", () => {
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(
+      runLintCondition(
+        {
+          changes: {
+            result,
+            outputs: { only_changed: "false", release_metadata: "false" }
+          }
+        },
+        () => true,
+        () => true
+      ),
+      false,
+      result
+    );
+  }
+});
 
 const cloud = consumers["functional-test-cloud.yaml"];
 const report = job(cloud, "report-test-results");

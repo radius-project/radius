@@ -53,6 +53,7 @@ var statusForCode = map[string]int{
 	v1.CodeAdmissionPolicyDenied:     http.StatusForbidden,
 	v1.CodeSourceDeleting:            http.StatusConflict,
 	v1.CodeAuthorizationUnavailable:  http.StatusServiceUnavailable,
+	v1.CodeTargetClusterNotReady:     http.StatusServiceUnavailable,
 }
 
 // StatusForCode returns the HTTP status for an authorization error code. It returns
@@ -94,6 +95,9 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 		}
 		message += fmt.Sprintf(" by admission rule '%s'", e.Rule)
 	}
+	if e.code() == v1.CodeTargetClusterNotReady && e.Detail != "" {
+		message += " " + e.Detail
+	}
 
 	return v1.ErrorResponse{
 		Error: &v1.ErrorDetails{
@@ -110,6 +114,8 @@ func messageForCode(code, action, target string) string {
 		return fmt.Sprintf("Authorization could not be checked for action '%s' on target '%s'. Try again later.", action, target)
 	case v1.CodeInvalidAuthenticationInfo:
 		return fmt.Sprintf("Authentication failed for action '%s' on target '%s'", action, target)
+	case v1.CodeTargetClusterNotReady:
+		return fmt.Sprintf("The deployment target cluster is not ready for action %q on target %q.", action, target)
 	default:
 		return fmt.Sprintf("Authorization denied for action '%s' on target '%s'", action, target)
 	}
@@ -123,6 +129,8 @@ func GenericMessageForCode(code string) string {
 		return "Authorization could not be checked. Try again later."
 	case v1.CodeInvalidAuthenticationInfo:
 		return "Authentication failed"
+	case v1.CodeTargetClusterNotReady:
+		return "The deployment target cluster is not ready."
 	default:
 		return "Authorization denied"
 	}

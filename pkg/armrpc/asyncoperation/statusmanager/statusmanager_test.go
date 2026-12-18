@@ -33,7 +33,9 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/apiserverstore"
 	ucpv1alpha1 "github.com/radius-project/radius/pkg/components/database/apiserverstore/api/ucp.dev/v1alpha1"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/components/queue"
+	queueinmemory "github.com/radius-project/radius/pkg/components/queue/inmemory"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -461,4 +463,69 @@ func TestUpdateAsyncOperationStatus_SavesProperties(t *testing.T) {
 	err := aomTest.manager.Update(t.Context(), resources.MustParse(azureEnvResourceID), opID, v1.ProvisioningStateSucceeded, nil, nil, properties)
 	require.NoError(t, err)
 	require.Equal(t, properties, saved.Properties)
+}
+
+func TestQueueAsyncOperation_RequestCancelledAfterSave(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := &cancelAfterSave{Client: inmemory.NewClient(), cancel: cancel}
+	err := New(db, &contextQueue{Client: queueinmemory.NewNamedQueue(t.Name())}, "test-location").
+		QueueAsyncOperation(ctx, reqCtx, QueueOperationOptions{OperationTimeout: operationTimeoutDuration})
+	require.ErrorIs(t, err, context.Canceled)
+
+	_, err = db.Get(t.Context(), operationStatusID(reqCtx.ResourceID, "test-location", reqCtx.OperationID))
+	require.ErrorIs(t, err, &database.ErrNotFound{}, "a status whose operation wasn't queued must not stay behind")
+}
+
+// A store that stops answering must not hold the delete past its own deadline.
+func TestQueueAsyncOperation_DeleteStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		db := &cancelAfterSave{Client: inmemory.NewClient(), cancel: cancel, stall: true}
+		start := time.Now()
+		err := New(db, &contextQueue{Client: queueinmemory.NewNamedQueue(t.Name())}, "test-location").
+			QueueAsyncOperation(ctx, reqCtx, QueueOperationOptions{OperationTimeout: operationTimeoutDuration})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 30*time.Second, time.Since(start))
+	})
+}
+
+// cancelAfterSave cancels the request once a status is saved. Like the Kubernetes and PostgreSQL clients, it fails a
+// delete whose context is done. With stall set, a delete waits until its context is done, like a store that stopped
+// answering.
+type cancelAfterSave struct {
+	database.Client
+	cancel context.CancelFunc
+	stall  bool
+}
+
+func (c *cancelAfterSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	if err := c.Client.Save(ctx, obj, options...); err != nil {
+		return err
+	}
+	c.cancel()
+	return nil
+}
+
+func (c *cancelAfterSave) Delete(ctx context.Context, id string, options ...database.DeleteOptions) error {
+	if c.stall {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.Client.Delete(ctx, id, options...)
+}
+
+// contextQueue fails an enqueue whose context is done, like the Kubernetes queue client.
+type contextQueue struct {
+	queue.Client
+}
+
+func (q *contextQueue) Enqueue(ctx context.Context, msg *queue.Message, options ...queue.EnqueueOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return q.Client.Enqueue(ctx, msg, options...)
 }
