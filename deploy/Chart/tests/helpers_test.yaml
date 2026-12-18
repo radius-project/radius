@@ -653,7 +653,7 @@ tests:
           path: spec.template.spec.initContainers
           content:
             name: append-root-ca
-            image: applications-rp:edge
+            image: ghcr.io/radius-project/applications-rp:edge
             command:
               - sh
               - -c
@@ -794,7 +794,7 @@ tests:
           path: spec.template.spec.initContainers
           content:
             name: append-root-ca
-            image: applications-rp:latest
+            image: ghcr.io/radius-project/applications-rp:latest
             command:
               - sh
               - -c
@@ -853,7 +853,7 @@ tests:
           path: spec.template.spec.initContainers
           content:
             name: append-root-ca
-            image: applications-rp:latest
+            image: ghcr.io/radius-project/applications-rp:latest
             command:
               - sh
               - -c
@@ -912,7 +912,7 @@ tests:
           path: spec.template.spec.initContainers
           content:
             name: append-root-ca
-            image: applications-rp:edge
+            image: ghcr.io/radius-project/applications-rp:edge
             command:
               - sh
               - -c
@@ -965,7 +965,7 @@ tests:
           path: spec.template.spec.initContainers
           content:
             name: append-root-ca
-            image: applications-rp:edge
+            image: ghcr.io/radius-project/applications-rp:edge
             command:
               - sh
               - -c

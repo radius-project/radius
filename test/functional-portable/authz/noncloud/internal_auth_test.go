@@ -302,7 +302,6 @@ var internalCallers = []internalCaller{
 			requireAggregatedStatus(t, c.options, ucpResourceGroupsPath, http.StatusOK)
 		},
 		negative: func(t *testing.T, c *internalCallerEnv) {
-			testutil.SkipKnownFailureInMode(t, string(c.mode), testutil.AggregatedIngressPrerequisite)
 			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpResourceGroupsPath))
 			require.NoError(t, err)
 			requireRejected(t, c.mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
@@ -319,7 +318,6 @@ var internalCallers = []internalCaller{
 			testutil.RequireDispatchedNotFound(t, body, id)
 		},
 		negative: func(t *testing.T, c *internalCallerEnv) {
-			testutil.SkipKnownFailureInMode(t, string(c.mode), testutil.AggregatedIngressPrerequisite)
 			id := unknownOperationStatusID()
 			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpAggregatedPrefix+id))
 			require.NoError(t, err)

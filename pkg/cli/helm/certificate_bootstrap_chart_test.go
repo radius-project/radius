@@ -418,7 +418,7 @@ func TestLegacyBootstrapJournalRejectedBySelectedChart(t *testing.T) {
 				_, err = render()
 				require.ErrorContains(t, err, "Legacy aggregation bootstrap journal")
 				require.NoError(t, unstructured.SetNestedField(values, "lease-uid", "global", "rbac", bootstrapInvocationValue))
-				require.NoError(t, unstructured.SetNestedField(values, "different-image", "ucp", "image"))
+				require.NoError(t, unstructured.SetNestedField(values, "different-tag", "global", "imageTag"))
 				_, err = render()
 				require.ErrorContains(t, err, "Legacy aggregation bootstrap journal")
 			})

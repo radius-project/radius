@@ -684,9 +684,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPort(t *testing.T) {
 	}
 }
 
-// TestExecutionRuntimeWorkAdapterManagedTLS checks that the managed provider accepts the engine
-// over https, and over http, which its transport upgrades to https.
-func TestExecutionRuntimeWorkAdapterManagedTLS(t *testing.T) {
+func TestExecutionRuntimeWorkAdapterInternalModes(t *testing.T) {
 	t.Parallel()
 	certificates := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -700,24 +698,67 @@ func TestExecutionRuntimeWorkAdapterManagedTLS(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(certificates, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
 
-	config := &Config{Authorization: authz.Options{
-		Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderRadius,
-		Namespace: "radius-test", TokenDirectory: t.TempDir(), CertificateDirectory: certificates,
-	}}
-	config.Routing.AuthenticateDeploymentEngine = true
+	tokens := t.TempDir()
 	for _, receiver := range append(authenticatedDownstreams, "bicep-de") {
-		require.NoError(t, os.Mkdir(filepath.Join(config.Authorization.TokenDirectory, receiver), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, receiver, mtls.TokenFile), []byte("test-token"), 0o600))
+		require.NoError(t, os.Mkdir(filepath.Join(tokens, receiver), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(tokens, receiver, mtls.TokenFile), []byte("test-token"), 0o600))
 	}
-	for _, endpoint := range []string{"https://bicep-de.radius-test.svc:6443", "http://bicep-de.radius-test.svc:6443"} {
-		config.Initialization.Planes = []Plane{{ID: "/planes/radius/local", Properties: PlaneProperties{
-			ResourceProviders: map[string]string{"Microsoft.Resources": endpoint},
-		}}}
-		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
-		require.NoError(t, err)
-		var missing *execution.MissingAdaptersError
-		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
-		require.NotContains(t, missing.Missing, execution.AdapterWork, endpoint)
+	for _, provider := range []authz.TLSProvider{authz.TLSProviderRadius, authz.TLSProviderExternal} {
+		for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+			// Radius also accepts http and upgrades it to authenticated https.
+			endpoints := []string{"http://bicep-de.radius-test.svc:6443"}
+			if provider == authz.TLSProviderRadius {
+				endpoints = append(endpoints, "https://bicep-de.radius-test.svc:6443")
+			}
+			for _, endpoint := range endpoints {
+				t.Run(string(provider)+"/"+string(mode)+"/"+endpoint, func(t *testing.T) {
+					config := &Config{Authorization: authz.Options{
+						Mode: mode, TLSProvider: provider, Namespace: "radius-test",
+						TokenDirectory: tokens, CADirectory: certificates,
+					}}
+					config.Routing.AuthenticateDeploymentEngine = mode != authz.ModeOff
+					config.Initialization.Planes = []Plane{{ID: "/planes/radius/local", Properties: PlaneProperties{
+						ResourceProviders: map[string]string{"Microsoft.Resources": endpoint},
+					}}}
+					db := inmemory.NewClient()
+					r, err := NewExecutionRuntime(config, db, nil, nil, ControllerSource{})
+					require.NoError(t, err)
+					if mode == authz.ModeOff {
+						require.Nil(t, r)
+						return
+					}
+					require.NoError(t, r.Missing(execution.APIIssue), "internal work needs no user-policy runtime")
+					require.NoError(t, r.Missing(execution.APICallback))
+					var missing *execution.MissingAdaptersError
+					require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
+					require.NotContains(t, missing.Missing, execution.AdapterWork)
+					require.Contains(t, missing.Missing, execution.AdapterWorkNested, "root preflight does not approve nested deployments")
+
+					router := chi.NewRouter()
+					r.Mount(router, "")
+					req := httptest.NewRequest(http.MethodPost, execution.BasePath+"/leases/claim?api-version="+execution.APIVersion, strings.NewReader("{}"))
+					req = req.WithContext(authz.WithIdentity(t.Context(), authz.Identity{Component: "bicep-de", Namespace: "radius-test"}))
+					response := httptest.NewRecorder()
+					router.ServeHTTP(response, req)
+					require.Equal(t, http.StatusServiceUnavailable, response.Code)
+					code := "ExecutionEnforcementRequired"
+					if mode == authz.ModeEnforce {
+						code = "AuthorizationUnavailable"
+						require.Contains(t, response.Body.String(), "execution isolation readiness is unavailable")
+					}
+					require.Contains(t, response.Body.String(), code)
+					require.NotContains(t, response.Body.String(), "ExecutionAdapterUnavailable")
+					_, err = db.Get(t.Context(), model.FenceKey())
+					require.ErrorIs(t, err, &database.ErrNotFound{})
+
+					config.Routing.AuthenticateDeploymentEngine = false
+					legacy, err := NewExecutionRuntime(config, db, nil, nil, ControllerSource{})
+					require.NoError(t, err)
+					require.ErrorAs(t, legacy.Missing(execution.APIIssue), &missing)
+					require.Contains(t, missing.Missing, execution.AdapterWork, "never trust unauthenticated engine preflight")
+				})
+			}
+		}
 	}
 }
 

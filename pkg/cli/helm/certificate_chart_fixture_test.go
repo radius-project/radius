@@ -211,7 +211,7 @@ func newCertificateChartFixture(t *testing.T) *certificateChartFixture {
 		"mode": "issuerRef", "issuerRef": issuer,
 		"caBundle": "-----BEGIN CERTIFICATE-----\ndGVzdA==\n-----END CERTIFICATE-----\n",
 	}
-	f.values = map[string]any{"de": map[string]any{"internalAuth": map[string]any{"enabled": false}}, "global": map[string]any{"rbac": map[string]any{
+	f.values = map[string]any{"global": map[string]any{"rbac": map[string]any{
 		"enabled": true, "certificates": certificates,
 	}}}
 	return f
