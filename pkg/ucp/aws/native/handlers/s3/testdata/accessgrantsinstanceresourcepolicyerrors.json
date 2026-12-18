@@ -1,0 +1,81 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCOUNT_ID": "123456789012",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceResourcePolicyNotExists\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance Resource Policy does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eWW0DMHFVV0TYZN6S\u003c/RequestId\u003e\u003cHostId\u003eiciuJN+MbC+Bn1PnDiszKVwRBic76MkfxvqoihoZqeCGjnuWUpInKzxmlU998arEgZlTgBkpglE=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 403,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessDenied\u003c/Code\u003e\u003cMessage\u003eUser: arn:aws:iam::123456789012:user/radius-recording is not authorized to perform: s3:GetAccessGrantsInstanceResourcePolicy on resource: \u0026#34;arn:aws:s3:us-west-2:210987654321:access-grants/default\u0026#34; because no resource-based policy allows the s3:GetAccessGrantsInstanceResourcePolicy action\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eT9XS2RDD8P3GNDGC\u003c/RequestId\u003e\u003cHostId\u003e8RUAgXNy8Co8jrkNfLuxm28OjgsLoNG2HZps/4wEbeVANSffh2LuCdlQ4Orr2vpd4qG+DLCi1dE=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "DeleteAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceResourcePolicyNotExists\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance Resource Policy does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eT9XSXDYM2YGGE9VS\u003c/RequestId\u003e\u003cHostId\u003eQl5Jan74hcNgNzTtyxIaBPoGmeu28b4weh1yq3KD4CC1xyCbFdZT27ZbHrdZqi0qAg+DTnC8lCs=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003enot json\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eInvalidResourcePolicy\u003c/Code\u003e\u003cMessage\u003eThe specified Resource Policy is invalid\u003c/Message\u003e\u003cValidationFailure\u003eParse Exception\u003c/ValidationFailure\u003e\u003c/Error\u003e\u003cRequestId\u003eT9XXP12GBHV3WR7T\u003c/RequestId\u003e\u003cHostId\u003eLx01ziKEmyJHCKlOPfChGiT/eBt2IA6PWKxCEdA8YTcI0F/6mTrgbPNDUikNKz/MDgRzxd+otao=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003e{\u0026#34;Version\u0026#34;:\u0026#34;2012-10-17\u0026#34;,\u0026#34;Statement\u0026#34;:[{\u0026#34;Effect\u0026#34;:\u0026#34;Allow\u0026#34;,\u0026#34;Principal\u0026#34;:{\u0026#34;AWS\u0026#34;:\u0026#34;210987654321\u0026#34;},\u0026#34;Action\u0026#34;:\u0026#34;s3:GetObject\u0026#34;,\u0026#34;Resource\u0026#34;:\u0026#34;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026#34;}]}\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eInvalidResourcePolicy\u003c/Code\u003e\u003cMessage\u003eThe specified Resource Policy is invalid\u003c/Message\u003e\u003cValidationFailure\u003eInvalidPolicy: Input policy containing action that is not allowed for resource type s3:AccessGrants\u003c/ValidationFailure\u003e\u003c/Error\u003e\u003cRequestId\u003eT9XP0ND39AWAQNDE\u003c/RequestId\u003e\u003cHostId\u003ezTr3kx81IWjYsaYA9mvTJHZPNncs+JuNjCfOAemaFAdnVKPp1krLJW9kVy3TwNULt6XMJzd8n2I=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003e{\u0026#34;Version\u0026#34;:\u0026#34;2012-10-17\u0026#34;,\u0026#34;Statement\u0026#34;:[{\u0026#34;Effect\u0026#34;:\u0026#34;Allow\u0026#34;,\u0026#34;Principal\u0026#34;:{\u0026#34;AWS\u0026#34;:\u0026#34;210987654321\u0026#34;},\u0026#34;Action\u0026#34;:\u0026#34;s3:GetDataAccess\u0026#34;,\u0026#34;Resource\u0026#34;:\u0026#34;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026#34;}]}\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eInvalidResourcePolicy\u003c/Code\u003e\u003cMessage\u003eThe specified Resource Policy is invalid\u003c/Message\u003e\u003cValidationFailure\u003eInflightPolicy: There is an existing policy inflight for resource: arn:aws:s3:us-west-2:123456789012:access-grants/default\u003c/ValidationFailure\u003e\u003c/Error\u003e\u003cRequestId\u003eH9HWY7MVK95KXAVC\u003c/RequestId\u003e\u003cHostId\u003e1gA1oua82FW24cbf+VvuAiR3rHFItLwlRamO5UwZNXMtCxLmrPnnIk6SjMYCz97R2D5WcVhQtbh/IRrix5YDxEJloiBygVKK\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "DeleteAccessGrantsInstanceResourcePolicy",
+      "status": 204,
+      "body": ""
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceResourcePolicyNotExists\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance Resource Policy does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003e89YZ5FE35ZAVF2R5\u003c/RequestId\u003e\u003cHostId\u003eVmQo7MiXHe/DtZ9oHx1uAvRe4jsA2ZH1cxnB69j9b0npQUyWqXoMjk8Tzyq84nZ+wn/6xL4wKvBFt+Yq/TvFRU6kRqP25pvE\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    }
+  ]
+}

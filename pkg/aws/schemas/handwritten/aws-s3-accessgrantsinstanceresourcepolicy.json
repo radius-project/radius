@@ -1,0 +1,47 @@
+{
+  "typeName": "AWS::S3::AccessGrantsInstanceResourcePolicy",
+  "description": "The resource policy of the S3 Access Grants instance of an account in a Region, which shares the instance with other accounts. Set it with S3 Control's PutAccessGrantsInstanceResourcePolicy. The account must have an S3 Access Grants instance in the Region. Deleting the resource deletes the policy.",
+  "additionalProperties": false,
+  "properties": {
+    "AccountId": {
+      "type": "string",
+      "description": "The ID of the account that owns the S3 Access Grants instance: the account of the deployment.",
+      "pattern": "^[0-9]{12}$"
+    },
+    "Policy": {
+      "type": "string",
+      "description": "The policy, as JSON. S3 takes only Allow statements whose principals are accounts, as an account ID or the account's root ARN, whose resource, if any, is the instance's ARN (arn:aws:s3:REGION:ACCOUNT:access-grants/default), and whose actions are among s3:GetDataAccess, s3:ListAccessGrants, s3:ListAccessGrantsLocations, s3:ListCallerAccessGrants, and s3:GetAccessGrantsInstanceForPrefix, with no wildcards. S3 stores it in its own form, such as an account ID as the account's root ARN, a list of one value as the value, and Version 2008-10-17 when the policy has none; a value in either form counts as the same.",
+      "minLength": 1,
+      "maxLength": 350000
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["AccountId", "Policy"],
+  "createOnlyProperties": ["/properties/AccountId"],
+  "primaryIdentifier": ["/properties/AccountId"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "s3:PutAccessGrantsInstanceResourcePolicy",
+        "s3:GetAccessGrantsInstanceResourcePolicy"
+      ]
+    },
+    "read": {
+      "permissions": ["s3:GetAccessGrantsInstanceResourcePolicy"]
+    },
+    "update": {
+      "permissions": [
+        "s3:PutAccessGrantsInstanceResourcePolicy",
+        "s3:GetAccessGrantsInstanceResourcePolicy"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "s3:DeleteAccessGrantsInstanceResourcePolicy",
+        "s3:GetAccessGrantsInstanceResourcePolicy"
+      ]
+    }
+  }
+}

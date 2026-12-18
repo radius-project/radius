@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	acmpcasdk "github.com/aws/aws-sdk-go-v2/service/acmpca"
 	amplifysdk "github.com/aws/aws-sdk-go-v2/service/amplify"
 	appsyncsdk "github.com/aws/aws-sdk-go-v2/service/appsync"
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
@@ -48,12 +49,14 @@ import (
 	licensemanagersdk "github.com/aws/aws-sdk-go-v2/service/licensemanager"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
+	networkfirewallsdk "github.com/aws/aws-sdk-go-v2/service/networkfirewall"
 	networkmanagersdk "github.com/aws/aws-sdk-go-v2/service/networkmanager"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
 	redshiftsdk "github.com/aws/aws-sdk-go-v2/service/redshift"
 	redshiftserverlesssdk "github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
+	route53sdk "github.com/aws/aws-sdk-go-v2/service/route53"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
 	s3tablessdk "github.com/aws/aws-sdk-go-v2/service/s3tables"
@@ -68,6 +71,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/acmpca"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/amplify"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/appsync"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chime"
@@ -96,12 +100,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/licensemanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkfirewall"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkmanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/route53"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
@@ -118,6 +124,7 @@ func All(cfg aws.Config) []native.Handler {
 	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), awsapi.RecordAttempts)
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
 	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
+	codebuildAPI := codebuildsdk.NewFromConfig(cfg)
 	codecommitAPI := codecommitsdk.NewFromConfig(cfg)
 	datazoneAPI := datazonesdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
@@ -126,6 +133,7 @@ func All(cfg aws.Config) []native.Handler {
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
 	rdsAPI := rdssdk.NewFromConfig(cfg)
 	s3API := s3sdk.NewFromConfig(cfg)
+	s3controlAPI := s3controlsdk.NewFromConfig(cfg)
 	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
@@ -154,7 +162,8 @@ func All(cfg aws.Config) []native.Handler {
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
 		lakeformation.NewResource(lakeformationAPI),
 		lakeformation.NewTagExpression(lakeformationAPI, stsAPI),
-		codebuild.NewProject(codebuildsdk.NewFromConfig(cfg)),
+		codebuild.NewProject(codebuildAPI),
+		codebuild.NewResourcePolicy(codebuildAPI),
 		codecommit.NewApprovalRuleTemplate(codecommitAPI),
 		codecommit.NewApprovalRuleTemplateAssociation(codecommitAPI),
 		medialive.NewChannel(medialivesdk.NewFromConfig(cfg)),
@@ -187,7 +196,8 @@ func All(cfg aws.Config) []native.Handler {
 		redshiftserverless.NewCustomDomainAssociation(redshiftServerlessAPI),
 		redshiftserverless.NewScheduledAction(redshiftServerlessAPI),
 		s3.NewBucketRequestPayment(s3API),
-		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
+		s3.NewMultiRegionAccessPointRoutes(s3controlAPI),
+		s3.NewAccessGrantsInstanceResourcePolicy(s3controlAPI),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
 		iot.NewThingGroupMembership(iotsdk.NewFromConfig(cfg)),
 		transfer.NewAccess(transfersdk.NewFromConfig(cfg)),
@@ -196,6 +206,9 @@ func All(cfg aws.Config) []native.Handler {
 		chime.NewOrigination(chimeAPI),
 		chime.NewTermination(chimeAPI),
 		kms.NewGrant(kmssdk.NewFromConfig(cfg)),
+		acmpca.NewPolicy(acmpcasdk.NewFromConfig(cfg)),
+		networkfirewall.NewResourcePolicy(networkfirewallsdk.NewFromConfig(cfg)),
+		route53.NewVPCAssociationAuthorization(route53sdk.NewFromConfig(cfg)),
 		ses.NewEmailIdentityPolicy(sesv2API),
 		ses.NewIdentityNotificationTopic(sessdk.NewFromConfig(cfg)),
 		ses.NewDedicatedIPAssignment(sesv2API),

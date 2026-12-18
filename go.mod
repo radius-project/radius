@@ -27,6 +27,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.48.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.22
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.4
+	github.com/aws/aws-sdk-go-v2/service/acmpca v1.57.1
 	github.com/aws/aws-sdk-go-v2/service/amplify v1.49.8
 	github.com/aws/aws-sdk-go-v2/service/appsync v1.62.13
 	github.com/aws/aws-sdk-go-v2/service/chimesdkvoice v1.38.13
@@ -58,12 +59,14 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/licensemanager v1.48.6
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1
+	github.com/aws/aws-sdk-go-v2/service/networkfirewall v1.82.1
 	github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2
 	github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2
 	github.com/aws/aws-sdk-go-v2/service/rds v1.134.1
 	github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0
 	github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6
+	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2
 	github.com/aws/aws-sdk-go-v2/service/s3tables v1.27.1

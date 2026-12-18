@@ -114,6 +114,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.13 h1:0pHWAgLjLZWSc9Gtdp
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.13/go.mod h1:yVcS5ysT0fDsQKA6mqaI5QU1p9q5bj7NyM4bu91yNmU=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.13 h1:a6vUTTG7Vsf0LTCuy/GPJsLhz3L6YcS1WkwR5Nxyz8g=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.13/go.mod h1:vlylLTRubgSLfSBOy7blRhV2CC1nVY1VDIgV5nlKi5Y=
+github.com/aws/aws-sdk-go-v2/service/acmpca v1.57.1 h1:oH4dbP/B0lPR38DFa82NvFBPjFqig8Fbmn5VjixBTrU=
+github.com/aws/aws-sdk-go-v2/service/acmpca v1.57.1/go.mod h1:Apt7s2LT8nbOSbusbWGpiPccx/HjyoemwRJfx8JnfUY=
 github.com/aws/aws-sdk-go-v2/service/amplify v1.49.8 h1:80fwuaNqNgqfofqX6/3WnVaJEPfJbC/NZGz6XSjJN2s=
 github.com/aws/aws-sdk-go-v2/service/amplify v1.49.8/go.mod h1:A03n7pKsp0iysC8qdhIGCoDcPPcd1R+XtGi1ktjkP0Y=
 github.com/aws/aws-sdk-go-v2/service/appsync v1.62.13 h1:Soi0qPWtQz1bm9k5o0WNMN9ZK8qbz+aJJ+pia6HxcBw=
@@ -184,6 +186,8 @@ github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1 h1:oHzy6sMYvU7b0EuG4T4zY
 github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1/go.mod h1:TPBMe30UfHg4fCnqz5hMBTsNW1t5+bUlFVyHc6zWOlM=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1 h1:Qfp6tGHyjCZRdIQB7CTBf3JriemBoMYWFApOH/vn55E=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1/go.mod h1:t39cLDppnhev53+/17NNgjmVUbV7bWqGidguarBpmIc=
+github.com/aws/aws-sdk-go-v2/service/networkfirewall v1.82.1 h1:KLYYgPK5T33j0AvHCmRzEgF5HHyfbVA7slBS1ivwbr0=
+github.com/aws/aws-sdk-go-v2/service/networkfirewall v1.82.1/go.mod h1:ZuhF2TcUagpZO1OJPnikr6LJ1hTwf6TW/MVmfzUrMiE=
 github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1 h1:Yh6mEMMRrxPjGObau83+fu3tlJLJfbx9tGpo5i7PqMY=
 github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1/go.mod h1:+HJ53y1oNvj8m61zG0zcv7uuNKalpkLeouAG8JjvT7M=
 github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2 h1:b6zhmpPsgweoJTXSiB2HI6Co6vWTSph8/oWE7uB5uPE=
@@ -196,6 +200,8 @@ github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0 h1:vtF/8ZZCV7LGIZYzGkj98wB
 github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0/go.mod h1:b6ZAf/KxWo6e+5k3URL4bnjxi73Nil7WOIGQtW+olEM=
 github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6 h1:JF3DpE5yS8TM0uzXpfjPI6EqHxtLJAMxHHWmblVKfv4=
 github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6/go.mod h1:jEdPpyRCk/J7+nj1PyW5ARZLzhhXNjDUwRR/KaxoYUQ=
+github.com/aws/aws-sdk-go-v2/service/route53 v1.73.1 h1:Ntuzred9TbKdYyi42KJhx64JsHmRZ8fVFoHuEsV3V9E=
+github.com/aws/aws-sdk-go-v2/service/route53 v1.73.1/go.mod h1:zAO2tYBWrq72zQ5XEsqNedC2nmFSgE8Qh5US3/TSqDo=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1 h1:qFQ1JjNGG8fdKBFNdQ641PXCaPdDulXlIpk3kntgqb0=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1/go.mod h1:VRFKxGYoQGYL9sQM49YVbB8TlgRnBkfqURzqesn06jA=
 github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2 h1:hSPWB5+gTjRZiUxiM/JrZOf+/klnz/ivSabuLLxRIGM=

@@ -1,0 +1,51 @@
+{
+  "typeName": "AWS::ACMPCA::Policy",
+  "description": "The resource-based policy of an AWS Private CA certificate authority, which shares the CA with other accounts. Set it with AWS Private CA's PutPolicy. Deleting the resource deletes the policy.",
+  "additionalProperties": false,
+  "properties": {
+    "ResourceArn": {
+      "type": "string",
+      "description": "The ARN of the certificate authority, in the account and Region of the deployment, such as the Arn of an AWS::ACMPCA::CertificateAuthority.",
+      "pattern": "^arn:aws[a-z-]*:acm-pca:[a-z0-9-]+:[0-9]{12}:certificate-authority/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "Policy": {
+      "type": "string",
+      "description": "The policy, as JSON. AWS Private CA takes only Allow statements, whose resource, if any, is ResourceArn, and only the actions a CA can share: acm-pca:DescribeCertificateAuthority, acm-pca:GetCertificate, acm-pca:GetCertificateAuthorityCertificate, acm-pca:ListPermissions, acm-pca:ListTags, acm-pca:IssueCertificate, and acm-pca:RevokeCertificate. AWS Private CA stores it in its own form, such as an account ID as the account's root ARN, a list of one value as the value, and Version 2008-10-17 when the policy has none; a value in either form counts as the same.",
+      "minLength": 1,
+      "maxLength": 81920,
+      "pattern": "^[\\t\\n\\r\u0020-\u00ff]+$"
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["ResourceArn", "Policy"],
+  "createOnlyProperties": ["/properties/ResourceArn"],
+  "primaryIdentifier": ["/properties/ResourceArn"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "acm-pca:PutPolicy",
+        "acm-pca:GetPolicy",
+        "acm-pca:DescribeCertificateAuthority"
+      ]
+    },
+    "read": {
+      "permissions": ["acm-pca:GetPolicy"]
+    },
+    "update": {
+      "permissions": [
+        "acm-pca:PutPolicy",
+        "acm-pca:GetPolicy",
+        "acm-pca:DescribeCertificateAuthority"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "acm-pca:DeletePolicy",
+        "acm-pca:GetPolicy",
+        "acm-pca:DescribeCertificateAuthority"
+      ]
+    }
+  }
+}

@@ -33,6 +33,7 @@ import (
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"acmpca":                   "acm-pca",
 	"amplify":                  "amplify",
 	"appsync":                  "appsync",
 	"chimesdkvoice":            "chime",
@@ -60,12 +61,14 @@ var iamPrefixes = map[string]string{
 	"licensemanager":           "license-manager",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
+	"networkfirewall":          "network-firewall",
 	"networkmanager":           "networkmanager",
 	"opensearch":               "es",
 	"quicksight":               "quicksight",
 	"rds":                      "rds",
 	"redshift":                 "redshift",
 	"redshiftserverless":       "redshift-serverless",
+	"route53":                  "route53",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
