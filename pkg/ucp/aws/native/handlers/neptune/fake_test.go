@@ -167,10 +167,12 @@ func (f *fakeAPI) clusterOf(id string) map[string]any {
 	return f.store.Resource(clusterType, strings.ToLower(id))
 }
 
-// clusterBusy reports whether the cluster with the identifier isn't available. Neptune's pages don't say which states
-// reject a change, so every one but available does.
+// clusterBusy reports whether the cluster with the identifier is in a state that rejects an endpoint call. Neptune's
+// pages don't say which states do. A run against AWS showed it takes them while the cluster is backing-up or modifying
+// (Test_Replay_ClusterBusy), so every other state but available rejects them.
 func (f *fakeAPI) clusterBusy(id string) bool {
-	return f.clusterStatus[strings.ToLower(id)] != ""
+	status := f.clusterStatus[strings.ToLower(id)]
+	return status != "" && status != "backing-up" && status != "modifying"
 }
 
 // endpointStatus returns the status of the endpoint with the identifier that isn't available, or "".

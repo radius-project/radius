@@ -139,7 +139,7 @@ func Test_Suite_ClusterEndpoint(t *testing.T) {
 		API:           clusterEndpointAPI,
 		EmptyRejected: []string{"DBClusterIdentifier", "EndpointType"},
 		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
-			return fs.of(h).hold(true, strings.ToLower(awsapi.String(properties, "DBClusterIdentifier")), "backing-up")
+			return fs.of(h).hold(true, strings.ToLower(awsapi.String(properties, "DBClusterIdentifier")), "maintenance")
 		},
 	})
 }

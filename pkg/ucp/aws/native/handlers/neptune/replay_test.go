@@ -17,6 +17,7 @@ limitations under the License.
 package neptune
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -129,9 +130,7 @@ func rebooter(t *testing.T, s *awsreplay.Session, instance string) func() {
 	if !s.Recording() {
 		return func() {}
 	}
-	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(awsreplay.Region), config.WithSharedConfigProfile(os.Getenv("RADIUS_REC_SETUP_PROFILE")))
-	require.NoError(t, err)
-	api := neptune.NewFromConfig(cfg)
+	api := setupAPI(t)
 	return func() {
 		_, err := api.RebootDBInstance(t.Context(), &neptune.RebootDBInstanceInput{DBInstanceIdentifier: aws.String(instance)})
 		require.NoError(t, err)
@@ -163,4 +162,110 @@ func waitEndpoint(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id str
 		s.Wait(15 * time.Second)
 	}
 	t.Fatalf("the %s of %s never finished", op, id)
+}
+
+// setupAPI returns a Neptune client whose calls aren't recorded, with the AWS profile RADIUS_REC_SETUP_PROFILE names,
+// or the default credentials when it is unset, for a recording's setup.
+func setupAPI(t *testing.T) *neptune.Client {
+	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(awsreplay.Region), config.WithSharedConfigProfile(os.Getenv("RADIUS_REC_SETUP_PROFILE")))
+	require.NoError(t, err)
+	return neptune.NewFromConfig(cfg)
+}
+
+// Test_Replay_ClusterBusy creates and changes a custom endpoint while its cluster is modifying, and deletes it while
+// the cluster is backing-up, against AWS's responses. Neptune takes each call, so the handler doesn't wait for a busy
+// cluster before a call (see busyEndpoint). Each step first reads the cluster through the handler, so the cassette
+// shows its status. To record it, create a Neptune cluster with one instance, export the cluster and RADIUS_REC_RUN,
+// and set RADIUS_REC_SETUP_PROFILE to an AWS profile that can create and delete endpoints and cluster snapshots, so the
+// recording itself can run with only the type's declared permissions. The setup makes the cluster modifying by
+// creating and deleting another endpoint, and backing-up by taking a cluster snapshot; its calls aren't recorded.
+func Test_Replay_ClusterBusy(t *testing.T) {
+	s := awsreplay.New(t, "testdata/clusterbusy.json")
+	h := NewClusterEndpoint(neptune.NewFromConfig(s.Config(t.Context())))
+	cluster, run := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_RUN")
+	id, other, snapshot := "radius-rec-"+run, "radius-rec-"+run+"-other", "radius-rec-"+run+"-snap"
+	busy := clusterBusier(t, s, cluster, other, snapshot)
+	requireCluster := func(want string) {
+		t.Helper()
+		c, err := h.cluster(t.Context(), awsreplay.Region, cluster)
+		require.NoError(t, err)
+		require.Equal(t, want, aws.ToString(c.Status))
+	}
+
+	properties := map[string]any{
+		"DBClusterEndpointIdentifier": id,
+		"DBClusterIdentifier":         cluster,
+		"EndpointType":                "ANY",
+		"Tags":                        tags("radius-recording", run),
+	}
+	busy("create")
+	requireCluster("modifying")
+	got, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	require.NoError(t, err, "Neptune takes a create while the cluster is modifying")
+	require.Equal(t, id, got)
+	waitEndpoint(t, s, h, id, native.OperationCreate)
+
+	busy("delete")
+	requireCluster("modifying")
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
+		Region: awsreplay.Region, Identifier: id, Current: properties, Desired: with(properties, map[string]any{"EndpointType": "READER"}),
+		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/EndpointType", Value: "READER"}},
+	}), "Neptune takes a change while the cluster is modifying")
+	waitEndpoint(t, s, h, id, native.OperationUpdate)
+
+	busy("snapshot")
+	requireCluster("backing-up")
+	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, id), "Neptune takes a delete while the cluster is backing-up")
+	waitEndpoint(t, s, h, id, native.OperationDelete)
+}
+
+// clusterBusier returns a function that, when recording, makes the cluster busy and waits until it reads so: "create"
+// creates the endpoint other and "delete" deletes it, which leave the cluster modifying, and "snapshot" takes the
+// cluster snapshot snapshot, which leaves it backing-up. Its calls aren't recorded, and it does nothing when replaying.
+// When recording, the test's cleanup deletes the endpoint and the snapshot.
+func clusterBusier(t *testing.T, s *awsreplay.Session, cluster string, other string, snapshot string) func(step string) {
+	if !s.Recording() {
+		return func(string) {}
+	}
+	api := setupAPI(t)
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_, _ = api.DeleteDBClusterEndpoint(ctx, &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(other)})
+		_, _ = api.DeleteDBClusterSnapshot(ctx, &neptune.DeleteDBClusterSnapshotInput{DBClusterSnapshotIdentifier: aws.String(snapshot)})
+	})
+	return func(step string) {
+		var err error
+		want := "modifying"
+		switch step {
+		case "create":
+			_, err = api.CreateDBClusterEndpoint(t.Context(), &neptune.CreateDBClusterEndpointInput{
+				DBClusterIdentifier: aws.String(cluster), DBClusterEndpointIdentifier: aws.String(other), EndpointType: aws.String("ANY"),
+			})
+		case "delete":
+			for range 60 {
+				out, describeErr := api.DescribeDBClusterEndpoints(t.Context(), &neptune.DescribeDBClusterEndpointsInput{DBClusterEndpointIdentifier: aws.String(other)})
+				require.NoError(t, describeErr)
+				if aws.ToString(out.DBClusterEndpoints[0].Status) == "available" {
+					break
+				}
+				time.Sleep(5 * time.Second)
+			}
+			_, err = api.DeleteDBClusterEndpoint(t.Context(), &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(other)})
+		case "snapshot":
+			want = "backing-up"
+			_, err = api.CreateDBClusterSnapshot(t.Context(), &neptune.CreateDBClusterSnapshotInput{
+				DBClusterIdentifier: aws.String(cluster), DBClusterSnapshotIdentifier: aws.String(snapshot),
+			})
+		}
+		require.NoError(t, err)
+		for range 60 {
+			out, err := api.DescribeDBClusters(t.Context(), &neptune.DescribeDBClustersInput{DBClusterIdentifier: aws.String(cluster)})
+			require.NoError(t, err)
+			if aws.ToString(out.DBClusters[0].Status) == want {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatalf("the cluster %s never read as %s", cluster, want)
+	}
 }
