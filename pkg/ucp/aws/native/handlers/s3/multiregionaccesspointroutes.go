@@ -341,7 +341,7 @@ func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, region string,
 	if len(updates) == 0 {
 		return nil
 	}
-	return notFoundOrRejected(h.submit(ctx, region, account, identifier, updates), noSuchMrapCode)
+	return awsapi.Rejected(awsapi.NotFound(h.submit(ctx, region, account, identifier, updates), noSuchMrapCode))
 }
 
 // Delete resets the routes, as Reset does. The type's metadata makes UCP call Reset.

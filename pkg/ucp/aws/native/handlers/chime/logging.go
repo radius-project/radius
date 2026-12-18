@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice/types"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const (
@@ -46,12 +47,12 @@ var (
 // there, and a delete would never finish.
 type LoggingConfiguration struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewLoggingConfiguration returns the handler for a Voice Connector's logging setting.
 func NewLoggingConfiguration(api API) *LoggingConfiguration {
-	return &LoggingConfiguration{api: api, wait: sleep}
+	return &LoggingConfiguration{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Chime::VoiceConnectorLoggingConfiguration.
@@ -75,7 +76,7 @@ func (h *LoggingConfiguration) Read(ctx context.Context, region string, identifi
 	}
 	out, err := h.api.GetVoiceConnectorLoggingConfiguration(ctx, &chimesdkvoice.GetVoiceConnectorLoggingConfigurationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, notFound(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	return properties(identifier, loggingProperty, loggingOf(out.LoggingConfiguration)), nil
 }
@@ -143,7 +144,7 @@ func (h *LoggingConfiguration) Update(ctx context.Context, request native.Update
 
 // Reset turns both logs off, AWS's default. It returns ErrNotFound when AWS has no such Voice Connector.
 func (h *LoggingConfiguration) Reset(ctx context.Context, region string, identifier string) error {
-	return notFoundOrRejected(h.put(ctx, region, identifier, types.LoggingConfiguration{}))
+	return awsapi.Rejected(awsapi.NotFound(h.put(ctx, region, identifier, types.LoggingConfiguration{}), notFoundCode))
 }
 
 // Delete resets the setting, as Reset does. The type's metadata makes UCP call Reset.

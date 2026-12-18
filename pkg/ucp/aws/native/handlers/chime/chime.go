@@ -85,31 +85,8 @@ type API interface {
 
 var inRegion = awsapi.InRegion[chimesdkvoice.Options]
 
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 // reader reads the settings of the Voice Connector with the identifier, as a handler's Read does.
 type reader func(ctx context.Context, region string, identifier string) (map[string]any, error)
-
-// notFound returns err as ErrNotFound for a Voice Connector, or settings, AWS doesn't have, and err otherwise. Reads use
-// it and not awsapi.Rejected, because the worker takes a *native.Failure from Progress as the operation's end: a
-// throttled read must leave the operation waiting, not fail it as rejected.
-func notFound(err error) error {
-	return awsapi.NotFound(err, notFoundCode)
-}
-
-// notFoundOrRejected returns err as ErrNotFound for a Voice Connector, or settings, AWS doesn't have, and otherwise as
-// awsapi.Rejected does, for a call that changes AWS.
-func notFoundOrRejected(err error) error {
-	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
-}
 
 // sendFailed returns the error of a call that changes AWS. An error the SDK returns before it sends the call, for a
 // required parameter the call leaves out, is a client failure AWS applied none of, as awsapi.Rejected makes a 4xx.
@@ -176,37 +153,18 @@ func patched(request native.UpdateRequest) (map[string]any, error) {
 	return out, nil
 }
 
-// confirm reads the settings until a read returns want, what the Put returned, so the next read shows the Put, for up
-// to confirmReads reads. AWS accepted the Put, but until a read shows it, a later deploy could read the earlier
-// settings and keep, or send again, a value the template removed. So when no read shows it, confirm returns a failure
-// whose outcome is unknown, which keeps the template's values as possibly applied: the next deploy sends the
-// template's value at each of them.
-func confirm(ctx context.Context, wait pause, read reader, region string, identifier string, want map[string]any) error {
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
-			break
-		}
-		var got map[string]any
-		if got, err = read(ctx, region, identifier); err == nil && reflect.DeepEqual(got, want) {
-			return nil
-		}
-	}
-	message := fmt.Sprintf("AWS accepted the change to the settings of Voice Connector %q, but no read showed it within %s, so UCP can't tell what AWS has. Deploy again.", identifier, confirmReads*confirmPause)
-	if err != nil {
-		message += " The last read failed: " + err.Error()
-	}
-	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
+// confirm waits until a read of the settings returns want, what the Put returned, so the next read shows the Put, as
+// awsapi.Confirm does.
+func confirm(ctx context.Context, wait awsapi.Pause, read reader, region string, identifier string, want map[string]any) error {
+	return awsapi.Confirm(ctx, wait, confirmReads, confirmPause, fmt.Sprintf("the settings of Voice Connector %q", identifier),
+		func(ctx context.Context) (map[string]any, error) { return read(ctx, region, identifier) },
+		func(got map[string]any) bool { return reflect.DeepEqual(got, want) })
 }
 
 // voiceConnectorExists reports whether AWS has the Voice Connector with id.
 func voiceConnectorExists(ctx context.Context, api API, region string, id string) (bool, error) {
 	_, err := api.GetVoiceConnector(ctx, &chimesdkvoice.GetVoiceConnectorInput{VoiceConnectorId: aws.String(id)}, inRegion(region))
-	err = notFound(err)
+	err = awsapi.NotFound(err, notFoundCode)
 	if errors.Is(err, native.ErrNotFound) {
 		return false, nil
 	}

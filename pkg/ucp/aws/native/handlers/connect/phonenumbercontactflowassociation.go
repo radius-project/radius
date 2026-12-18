@@ -76,16 +76,6 @@ var (
 	flowARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:connect:[a-z0-9-]+:[0-9]{12}:instance/[^/]+/contact-flow/([^/]+)$`)
 )
 
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 var (
 	_ native.Handler           = (*PhoneNumberContactFlowAssociation)(nil)
 	_ native.IdentifierEncoder = (*PhoneNumberContactFlowAssociation)(nil)
@@ -107,12 +97,12 @@ var (
 // leaves the phone number without a flow.
 type PhoneNumberContactFlowAssociation struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewPhoneNumberContactFlowAssociation returns the handler for Amazon Connect phone number flow associations.
 func NewPhoneNumberContactFlowAssociation(api API) *PhoneNumberContactFlowAssociation {
-	return &PhoneNumberContactFlowAssociation{api: api, wait: sleep}
+	return &PhoneNumberContactFlowAssociation{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Connect::PhoneNumberContactFlowAssociation.
@@ -163,11 +153,6 @@ func rejected(format string, args ...any) error {
 	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
 }
 
-// notFound returns err wrapped with ErrNotFound when AWS has no such instance or phone number.
-func notFound(err error) error {
-	return awsapi.NotFound(err, notFoundCode)
-}
-
 // parseIdentifier returns the phone number and the instance an identifier gives.
 func parseIdentifier(identifier string) (phoneNumber string, instance string, err error) {
 	phoneNumber, instance, _ = strings.Cut(identifier, "|")
@@ -208,7 +193,7 @@ func (h *PhoneNumberContactFlowAssociation) Read(ctx context.Context, region str
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx, inRegion(region))
 		if err != nil {
-			return nil, notFound(err)
+			return nil, awsapi.NotFound(err, notFoundCode)
 		}
 		for _, association := range page.FlowAssociationSummaryList {
 			if aws.ToString(association.ResourceId) == phoneNumber && aws.ToString(association.FlowId) != "" {
@@ -282,7 +267,7 @@ func (h *PhoneNumberContactFlowAssociation) Update(ctx context.Context, request 
 	if !slices.Contains(awsapi.Changed(request), contactFlowIDProperty) {
 		return nil
 	}
-	return awsapi.Rejected(notFound(h.associate(ctx, request.Region, request.Identifier, awsapi.String(request.Desired, contactFlowIDProperty))))
+	return awsapi.Rejected(awsapi.NotFound(h.associate(ctx, request.Region, request.Identifier, awsapi.String(request.Desired, contactFlowIDProperty)), notFoundCode))
 }
 
 // Delete removes the phone number's flow. It returns ErrNotFound when AWS has no such instance or number.
@@ -295,7 +280,7 @@ func (h *PhoneNumberContactFlowAssociation) Delete(ctx context.Context, region s
 		PhoneNumberId: aws.String(phoneNumber),
 		InstanceId:    aws.String(instance),
 	}, inRegion(region))
-	return awsapi.Rejected(notFound(err))
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because associations can be listed only under their instance.

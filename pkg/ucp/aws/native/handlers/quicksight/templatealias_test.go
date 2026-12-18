@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -310,7 +311,7 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	// A context that ends stops the wait.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	h.wait = sleep
+	h.wait = awsapi.Sleep
 	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3)
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, context.Canceled.Error())

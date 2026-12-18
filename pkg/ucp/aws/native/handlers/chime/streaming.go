@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice/types"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const (
@@ -37,12 +38,12 @@ var _ native.Handler = (*StreamingConfiguration)(nil)
 // settings. A Voice Connector has none until a Put sets them, and a delete deletes them.
 type StreamingConfiguration struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewStreamingConfiguration returns the handler for a Voice Connector's streaming settings.
 func NewStreamingConfiguration(api API) *StreamingConfiguration {
-	return &StreamingConfiguration{api: api, wait: sleep}
+	return &StreamingConfiguration{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Chime::VoiceConnectorStreamingConfiguration.
@@ -60,7 +61,7 @@ func (h *StreamingConfiguration) Options() native.Options {
 func (h *StreamingConfiguration) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	out, err := h.api.GetVoiceConnectorStreamingConfiguration(ctx, &chimesdkvoice.GetVoiceConnectorStreamingConfigurationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, notFound(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	return properties(identifier, streamingProperty, out.StreamingConfiguration), nil
 }
@@ -104,7 +105,7 @@ func (h *StreamingConfiguration) Update(ctx context.Context, request native.Upda
 // an error, and the delete's progress reports them gone. It returns ErrNotFound when AWS has no such Voice Connector.
 func (h *StreamingConfiguration) Delete(ctx context.Context, region string, identifier string) error {
 	_, err := h.api.DeleteVoiceConnectorStreamingConfiguration(ctx, &chimesdkvoice.DeleteVoiceConnectorStreamingConfigurationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
-	return notFoundOrRejected(err)
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because the settings can't be listed.

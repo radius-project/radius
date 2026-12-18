@@ -18,12 +18,8 @@ package ses
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"reflect"
 	"regexp"
-	"slices"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
@@ -45,9 +41,6 @@ const (
 // policyName matches a name SES takes for a policy.
 var policyName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-// accountID matches an AWS account ID, which SES stores in a principal as the account's root ARN.
-var accountID = regexp.MustCompile(`^[0-9]{12}$`)
-
 var (
 	_ native.Handler           = (*EmailIdentityPolicy)(nil)
 	_ native.IdentifierEncoder = (*EmailIdentityPolicy)(nil)
@@ -57,12 +50,12 @@ var (
 // Its identifier is the identity and the policy's name, joined with "|". A delete deletes the policy.
 type EmailIdentityPolicy struct {
 	api  V2API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewEmailIdentityPolicy returns the handler for an email identity's sending authorization policies.
 func NewEmailIdentityPolicy(api V2API) *EmailIdentityPolicy {
-	return &EmailIdentityPolicy{api: api, wait: sleep}
+	return &EmailIdentityPolicy{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::SES::EmailIdentityPolicy.
@@ -78,7 +71,7 @@ func (h *EmailIdentityPolicy) Options() native.Options {
 	o.Equivalent = func(path string, template any, aws any) bool {
 		t, tok := template.(string)
 		a, aok := aws.(string)
-		return path == "Policy" && tok && aok && samePolicy(t, a)
+		return path == "Policy" && tok && aok && awsapi.SamePolicy(t, a, defaultPolicyVersion)
 	}
 	return o
 }
@@ -103,7 +96,7 @@ func (h *EmailIdentityPolicy) Read(ctx context.Context, region string, identifie
 	}
 	out, err := h.api.GetEmailIdentityPolicies(ctx, &sesv2.GetEmailIdentityPoliciesInput{EmailIdentity: aws.String(identity)}, inRegionV2(region))
 	if err != nil {
-		return nil, readError(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	policy, ok := out.Policies[name]
 	if !ok {
@@ -115,7 +108,7 @@ func (h *EmailIdentityPolicy) Read(ctx context.Context, region string, identifie
 // shows returns whether a read shows policy, in any form that means the same.
 func shows(policy string) func(map[string]any) bool {
 	return func(got map[string]any) bool {
-		return samePolicy(policy, awsapi.String(got, "Policy"))
+		return awsapi.SamePolicy(policy, awsapi.String(got, "Policy"), defaultPolicyVersion)
 	}
 }
 
@@ -192,7 +185,7 @@ func (h *EmailIdentityPolicy) Delete(ctx context.Context, region string, identif
 		return err
 	}
 	_, err = h.api.DeleteEmailIdentityPolicy(ctx, &sesv2.DeleteEmailIdentityPolicyInput{EmailIdentity: aws.String(identity), PolicyName: aws.String(name)}, inRegionV2(region))
-	return notFoundOrRejected(err)
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because the policies can't be listed without reading every identity.
@@ -210,113 +203,4 @@ func (h *EmailIdentityPolicy) Progress(ctx context.Context, region string, ident
 		return deleteProgress(ctx, h.Read, region, identifier)
 	}
 	return native.Progress{Done: true}, nil
-}
-
-// samePolicy reports whether two policies, as JSON, mean the same in the forms SES stores them: with any whitespace
-// and key order, a list in any order and without duplicates, a list of one value as the value, an account ID in a
-// principal as the account's root ARN in the partition of the policy's resource, and Version 2008-10-17 when the
-// policy has none. A root ARN counts only as itself, so one in another partition, which SES rejects, never matches.
-// It reports false when either isn't JSON.
-func samePolicy(a string, b string) bool {
-	ca, ok := canonicalPolicy(a)
-	if !ok {
-		return false
-	}
-	cb, ok := canonicalPolicy(b)
-	return ok && reflect.DeepEqual(ca, cb)
-}
-
-// canonicalPolicy returns policy in one form for each meaning, as samePolicy describes, and whether it is a JSON
-// object.
-func canonicalPolicy(policy string) (any, bool) {
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(policy), &doc); err != nil || doc == nil {
-		return nil, false
-	}
-	if _, ok := doc["Version"]; !ok {
-		doc["Version"] = defaultPolicyVersion
-	}
-	return canonical(doc, partitionOf(doc), false), true
-}
-
-// partitionOf returns the partition of the first resource ARN in doc's statements, such as aws-cn, or aws when it has
-// none. SES takes only the identity's own ARN as a policy's resource.
-func partitionOf(doc map[string]any) string {
-	statements, _ := doc["Statement"].([]any)
-	if statement, ok := doc["Statement"].(map[string]any); ok {
-		statements = []any{statement}
-	}
-	for _, s := range statements {
-		statement, _ := s.(map[string]any)
-		resources, _ := statement["Resource"].([]any)
-		if resource, ok := statement["Resource"].(string); ok {
-			resources = []any{resource}
-		}
-		for _, r := range resources {
-			parts := strings.SplitN(fmt.Sprint(r), ":", 3)
-			if len(parts) == 3 && parts[0] == "arn" && parts[1] != "" {
-				return parts[1]
-			}
-		}
-	}
-	return "aws"
-}
-
-// canonical returns v in one form for each meaning. principal is true inside the AWS principals of a statement,
-// where an account ID means the root ARN of the account in partition.
-func canonical(v any, partition string, principal bool) any {
-	switch v := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, value := range v {
-			switch key {
-			case "Principal", "NotPrincipal":
-				if principals, ok := value.(map[string]any); ok {
-					value = withAWSPrincipals(principals, partition)
-				}
-			}
-			out[key] = canonical(value, partition, false)
-		}
-		return out
-	case []any:
-		type item struct {
-			key   string
-			value any
-		}
-		items := []item{}
-		for _, value := range v {
-			c := canonical(value, partition, principal)
-			b, _ := json.Marshal(c)
-			if !slices.ContainsFunc(items, func(i item) bool { return i.key == string(b) }) {
-				items = append(items, item{key: string(b), value: c})
-			}
-		}
-		if len(items) == 1 {
-			return items[0].value
-		}
-		slices.SortFunc(items, func(a, b item) int { return strings.Compare(a.key, b.key) })
-		out := make([]any, len(items))
-		for i, item := range items {
-			out[i] = item.value
-		}
-		return out
-	case string:
-		if principal && accountID.MatchString(v) {
-			return "arn:" + partition + ":iam::" + v + ":root"
-		}
-		return v
-	}
-	return v
-}
-
-// withAWSPrincipals returns principals with its AWS principals in canonical form, for a policy in partition.
-func withAWSPrincipals(principals map[string]any, partition string) map[string]any {
-	out := make(map[string]any, len(principals))
-	for key, value := range principals {
-		if key == "AWS" {
-			value = canonical(value, partition, true)
-		}
-		out[key] = value
-	}
-	return out
 }

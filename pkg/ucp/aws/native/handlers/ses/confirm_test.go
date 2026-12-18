@@ -26,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 // Test_ChangeNoReadShows checks that each change a read never shows fails with an unknown outcome that says to deploy
@@ -197,7 +198,7 @@ func Test_Confirm_Canceled(t *testing.T) {
 			cancel()
 		}
 		reads := 0
-		err := confirm(ctx, sleep, func(context.Context, string, string) (map[string]any, error) {
+		err := confirm(ctx, awsapi.Sleep, func(context.Context, string, string) (map[string]any, error) {
 			reads++
 			if reads == cancelAfter {
 				cancel()

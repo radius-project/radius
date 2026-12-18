@@ -53,7 +53,9 @@ func HasCode(err error, codes ...string) bool {
 }
 
 // NotFound returns err wrapped with native.ErrNotFound when it is an AWS API error with one of codes, and err
-// otherwise.
+// otherwise. A read returns its error through NotFound alone, not Rejected: the worker takes a *native.Failure from
+// Progress, which reads too, as the operation's end, so a throttled read must leave the operation waiting, not fail it
+// as rejected. A call that changes AWS uses Rejected(NotFound(err, codes...)).
 func NotFound(err error, codes ...string) error {
 	if err != nil && HasCode(err, codes...) {
 		return fmt.Errorf("%w: %w", native.ErrNotFound, err)

@@ -59,12 +59,12 @@ var (
 // set.
 type IdentityNotificationTopic struct {
 	api  V1API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewIdentityNotificationTopic returns the handler for the notification topics of SES identities.
 func NewIdentityNotificationTopic(api V1API) *IdentityNotificationTopic {
-	return &IdentityNotificationTopic{api: api, wait: sleep}
+	return &IdentityNotificationTopic{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::SES::IdentityNotificationTopic.
@@ -120,7 +120,7 @@ func topicAndHeaders(attributes types.IdentityNotificationAttributes, kind types
 }
 
 // attributes returns the notification attributes of identity, or ErrNotFound when SES has no such identity. Any other
-// error is returned as it is, as readError says.
+// error is returned as it is, as awsapi.NotFound says a read does.
 func (h *IdentityNotificationTopic) attributes(ctx context.Context, region string, identity string) (types.IdentityNotificationAttributes, error) {
 	out, err := h.api.GetIdentityNotificationAttributes(ctx, &ses.GetIdentityNotificationAttributesInput{Identities: []string{identity}}, inRegionV1(region))
 	if err != nil {

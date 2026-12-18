@@ -64,12 +64,12 @@ var (
 // deploy that changes none sends none.
 type TerminationCredentials struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewTerminationCredentials returns the handler for the SIP credentials of a Voice Connector.
 func NewTerminationCredentials(api API) *TerminationCredentials {
-	return &TerminationCredentials{api: api, wait: sleep}
+	return &TerminationCredentials{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Chime::VoiceConnectorTerminationCredentials.
@@ -210,7 +210,7 @@ func (h *TerminationCredentials) Validate(properties map[string]any) error {
 func (h *TerminationCredentials) usernames(ctx context.Context, region string, vc string) ([]string, error) {
 	out, err := h.api.ListVoiceConnectorTerminationCredentials(ctx, &chimesdkvoice.ListVoiceConnectorTerminationCredentialsInput{VoiceConnectorId: aws.String(vc)}, inRegion(region))
 	if err != nil {
-		return nil, notFound(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	return out.Usernames, nil
 }
@@ -519,7 +519,7 @@ func (h *TerminationCredentials) DeleteScoped(ctx context.Context, region string
 	if len(names) == 0 {
 		return native.ErrNotFound
 	}
-	return notFoundOrRejected(h.remove(ctx, region, vc, names))
+	return awsapi.Rejected(awsapi.NotFound(h.remove(ctx, region, vc, names), notFoundCode))
 }
 
 // List fails, because credentials can't be listed by the identifiers UCP generates.
