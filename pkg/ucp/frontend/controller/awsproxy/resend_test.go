@@ -173,7 +173,48 @@ func Test_Resend_NotSent(t *testing.T) {
 	})
 }
 
-// Test_Resend_FailedCreateMadeTheResource checks a create AWS failed after it reported the resource's identifier,
+// Test_Resend_NamedCreate checks a create whose properties give the identifier. Cloud Control reports that identifier
+// on a failed create even when it made nothing, so the worker still sends it again. When the first call made the
+// resource, the call sent again finds the name taken, so AWS makes no second resource.
+func Test_Resend_NamedCreate(t *testing.T) {
+	t.Run("the first call made nothing", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+		require.Equal(t, http.StatusCreated, h.put(bktPath, map[string]any{"BucketName": "app-bucket"}).status)
+		requireSucceeded(t, h.finish())
+		require.Len(t, ccCallsOf(h.cc.Calls(), "CreateResource"), 2)
+		require.Equal(t, "app-bucket", h.record(bktPath).Properties.AWSIdentifier)
+		require.Len(t, h.cc.List(bucketType), 1)
+	})
+
+	t.Run("the first call made the resource", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext, h.cc.FailNextMade = cctypes.HandlerErrorCodeNetworkFailure, true
+		require.Equal(t, http.StatusCreated, h.put(bktPath, map[string]any{"BucketName": "app-bucket"}).status)
+		results := h.finish()
+		require.NotNil(t, results[0].Error)
+		require.Len(t, ccCallsOf(h.cc.Calls(), "CreateResource"), 2)
+		require.Len(t, h.cc.List(bucketType), 1)
+	})
+}
+
+// Test_Resend_DeleteGone checks a delete AWS failed for a temporary reason after it deleted the resource: the call
+// sent again finds nothing, so the delete succeeds.
+func Test_Resend_DeleteGone(t *testing.T) {
+	h := newHarness(t)
+	require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
+	requireSucceeded(t, h.finish())
+	identifier := h.record(vpcPath).Properties.AWSIdentifier
+
+	h.cc.FailNext = cctypes.HandlerErrorCodeInternalFailure
+	require.Equal(t, http.StatusAccepted, h.delete(vpcPath, testOwner).status)
+	h.cc.Remove(vpcType, identifier)
+	requireSucceeded(t, h.finish())
+	require.Len(t, ccCallsOf(h.cc.Calls(), "DeleteResource"), 2)
+	require.Nil(t, h.record(vpcPath))
+}
+
+// Test_Resend_FailedCreateMadeTheResource checks a create AWS failed after it reported the identifier AWS assigned,
 // which may have made the resource: it isn't sent again, the record keeps the identifier, and the next deploy updates
 // the resource rather than creating a second one.
 func Test_Resend_FailedCreateMadeTheResource(t *testing.T) {

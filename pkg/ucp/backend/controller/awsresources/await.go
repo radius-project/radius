@@ -220,12 +220,12 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if failed != nil {
 		failure := failureOf(failed, request)
 		if saveErr := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
-			// A failed create removes the record, so the next deploy starts over, unless AWS reported the resource's
-			// identifier: then the create may have made it, so the record keeps it, and the next deploy reads it. A
+			// A failed create removes the record, so the next deploy starts over, unless it may have made the resource
+			// (see mayHaveMade): then the record keeps the identifier AWS assigned, and the next deploy reads it. A
 			// failed create or update may have applied part of its values before it failed, as for a native operation
 			// whose outcome is unknown, so they are kept as possibly applied.
 			if op == records.OperationCreate {
-				if failed.Identifier == "" {
+				if !mayHaveMade(rec, failed) {
 					return true
 				}
 				rec.Properties.AWSIdentifier = failed.Identifier
@@ -277,7 +277,8 @@ func (c *AwaitController) OwnsResource(resource *database.Object, request *ctrl.
 
 // noRecord finishes an operation whose record is gone. A finished delete and a failed create remove the record, so
 // UCP stopped, or failed to save the operation's result, after it removed the record. The operation ID is the Cloud
-// Control request token, so the result is read from Cloud Control again. Cloud Control has no request for a native
+// Control request token, so the result is read from Cloud Control again. A delete whose first request failed for a
+// temporary reason finished with a call the worker sent again (see waitCloudControl). Cloud Control has no request for a native
 // operation, so UCP never asks it about one: a native delete is done, and any other native operation was replaced by a
 // new request, so it ends canceled.
 func (c *AwaitController) noRecord(ctx context.Context, id resources.ID, request *ctrl.Request) (ctrl.Result, error) {
@@ -299,6 +300,10 @@ func (c *AwaitController) noRecord(ctx context.Context, id resources.ID, request
 
 	var failed *ucp_aws.RequestStatus
 	if errors.As(err, &failed) {
+		if c.method == v1.OperationDelete && failed.IsTemporary() {
+			// Only a delete that finished removes its record, so the worker sent the delete again and it succeeded.
+			return ctrl.Result{}, nil
+		}
 		return ctrl.NewFailedResult(failureOf(failed, request)), nil
 	} else if err != nil {
 		if ctx.Err() != nil {

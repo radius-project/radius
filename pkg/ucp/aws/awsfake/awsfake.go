@@ -68,6 +68,8 @@ type request struct {
 	identifier string
 	failure    *cctypes.ProgressEvent
 	made       bool
+	// named is true when the create's properties give the identifier, so a failed create reports it.
+	named bool
 }
 
 // CloudControl is an in-memory Cloud Control. Resources are keyed by type and identifier.
@@ -112,8 +114,8 @@ type CloudControl struct {
 	PendingReads int
 
 	// FailNext, when set, makes the next accepted create, update, or delete fail with this error code when its status
-	// is read. AWS changes nothing for a failed request, and a failed create reports no identifier, as AWS does for a
-	// create that made nothing, even when the template names the resource.
+	// is read. AWS changes nothing for a failed request. A failed create reports the identifier only when its
+	// properties give it, as AWS does for a create that made nothing.
 	FailNext cctypes.HandlerErrorCode
 
 	// FailNextMade, with FailNext, makes the failed create make the resource and report its identifier, as a resource
@@ -362,8 +364,10 @@ func (c *CloudControl) CreateResource(ctx context.Context, params *cloudcontrol.
 	if err := json.Unmarshal([]byte(aws.ToString(params.DesiredState)), &props); err != nil {
 		return nil, err
 	}
+	named := c.identifierOf(typeName, props) != ""
 	identifier, props := c.name(typeName, props)
 	token := c.accept(cctypes.OperationCreate, typeName, identifier)
+	c.requests[token].named = named
 	if _, exists := c.resources[key(typeName, identifier)]; exists && c.requests[token].failure == nil {
 		// AWS accepts the create and fails it, as it does for a resource whose identifier is taken.
 		c.requests[token].failure = &cctypes.ProgressEvent{ErrorCode: cctypes.HandlerErrorCodeAlreadyExists, StatusMessage: aws.String("the resource already exists")}
@@ -466,7 +470,7 @@ func (c *CloudControl) GetResourceRequestStatus(ctx context.Context, params *clo
 		event.OperationStatus = cctypes.OperationStatusFailed
 		event.ErrorCode = req.failure.ErrorCode
 		event.StatusMessage = req.failure.StatusMessage
-		if req.operation == cctypes.OperationCreate && !req.made {
+		if req.operation == cctypes.OperationCreate && !req.made && !req.named {
 			event.Identifier = nil
 		}
 	}

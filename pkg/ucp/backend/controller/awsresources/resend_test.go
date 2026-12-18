@@ -17,7 +17,6 @@ limitations under the License.
 package awsresources
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -40,7 +39,8 @@ func (f *fixture) failedCreate(code cctypes.HandlerErrorCode) {
 	f.t.Helper()
 	f.cc.FailNext = code
 	f.accept(records.OperationCreate)
-	f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Resend = &datamodel.AWSResend{} })
+	since := time.Now()
+	f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Resend = &datamodel.AWSResend{Since: &since} })
 }
 
 // Test_Resend_UnknownOutcome checks a create the worker sends again whose answer it doesn't get, such as when the
@@ -127,12 +127,32 @@ func Test_CanResend(t *testing.T) {
 		{"a failure that isn't temporary", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: "NotStabilized"}, false},
 		{"a call that carries a write-only value", record(func(p *datamodel.AWSResourceProperties) { p.Resend = nil }), records.OperationUpdate, temporary, false},
 		{"sent too many times", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = maxResends }), records.OperationDelete, temporary, false},
-		{"a create that reported an identifier", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, false},
+		{"a create that reported the identifier its properties give", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, true},
+		{"a create that reported an identifier AWS assigned", record(func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, false},
 		{"a create that finished", record(func(p *datamodel.AWSResourceProperties) { p.ClientToken = "" }), records.OperationCreate, temporary, false},
 		{"an update without a patch", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Patch = nil }), records.OperationUpdate, temporary, false},
 		{"a delete without an identifier", record(func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }), records.OperationDelete, temporary, false},
 	} {
 		require.Equal(t, tt.want, canResend(tt.rec, tt.op, tt.failed), tt.name)
+	}
+}
+
+func Test_MayHaveMade(t *testing.T) {
+	named := &datamodel.AWSResource{}
+	named.Properties.AWSIdentifier = "id-1"
+	assigned := &datamodel.AWSResource{}
+	for _, tt := range []struct {
+		name   string
+		rec    *datamodel.AWSResource
+		failed *ucp_aws.RequestStatus
+		want   bool
+	}{
+		{"AWS assigned the identifier it reported", assigned, &ucp_aws.RequestStatus{Code: "InternalFailure", Identifier: "id-1"}, true},
+		{"no identifier", assigned, &ucp_aws.RequestStatus{Code: "InternalFailure"}, false},
+		{"the properties give the identifier", named, &ucp_aws.RequestStatus{Code: "InternalFailure", Identifier: "id-1"}, false},
+		{"the identifier is taken", assigned, &ucp_aws.RequestStatus{Code: "AlreadyExists", Identifier: "id-1"}, false},
+	} {
+		require.Equal(t, tt.want, mayHaveMade(tt.rec, tt.failed), tt.name)
 	}
 }
 
@@ -143,8 +163,9 @@ func Test_ResendDelay(t *testing.T) {
 		[]time.Duration{resendDelay(1), resendDelay(2), resendDelay(3), resendDelay(4), resendDelay(5)})
 }
 
-// Test_Resend_TimeoutCutsShort checks that when the operation's timeout would pass before the worker sends a call
-// again, the operation fails now with AWS's error, instead of the worker waiting until it times out.
+// Test_Resend_TimeoutCutsShort checks that when the operation's timeout, counted from when UCP queued it, would pass
+// before the worker sends a call again, the operation fails now with AWS's error, instead of the worker waiting until
+// it times out. The run's context has no deadline, as the worker's doesn't.
 func Test_Resend_TimeoutCutsShort(t *testing.T) {
 	f := newFixture(t)
 	f.failedCreate(cctypes.HandlerErrorCodeNetworkFailure)
@@ -152,10 +173,8 @@ func Test_Resend_TimeoutCutsShort(t *testing.T) {
 	t.Cleanup(func() { ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond })
 	f.cc.Calls()
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
 	start := time.Now()
-	result := f.runWith(ctx, v1.OperationPut, f.db)
+	result := f.run(v1.OperationPut)
 	require.Less(t, time.Since(start), 10*time.Second)
 	require.Equal(t, v1.CodeInternal, result.Error.Code)
 	require.Contains(t, result.Error.Message, "NetworkFailure")

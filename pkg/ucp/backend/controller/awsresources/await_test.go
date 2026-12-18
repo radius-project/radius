@@ -508,6 +508,21 @@ func Test_Await_Redelivery(t *testing.T) {
 		require.Contains(t, result.Error.Message, "ResourceConflict")
 	})
 
+	// A delete whose first request failed for a temporary reason removed its record only after the worker sent it
+	// again and that call succeeded.
+	t.Run("after a delete the worker sent again removed the record", func(t *testing.T) {
+		f := newFixture(t)
+		f.cc.Put(vpcType, "id-1", map[string]any{"CidrBlock": "10.0.0.0/16"})
+		f.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+		out, err := f.cc.DeleteResource(t.Context(), &cloudcontrol.DeleteResourceInput{TypeName: aws.String(vpcType), Identifier: aws.String("id-1")})
+		require.NoError(t, err)
+		f.op = uuid.MustParse(aws.ToString(out.ProgressEvent.RequestToken))
+
+		result := f.run(v1.OperationDelete)
+		require.Nil(t, result.Error)
+		require.False(t, result.Requeue)
+	})
+
 	t.Run("with no record, polling fails, so the operation is retried", func(t *testing.T) {
 		f := newFixture(t)
 		f.cc.Errors["GetResourceRequestStatus"] = errors.New("throttled")

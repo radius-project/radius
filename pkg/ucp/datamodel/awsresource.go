@@ -190,6 +190,10 @@ type AWSResend struct {
 
 	// Attempts is how many times the worker sent the call again.
 	Attempts int `json:"attempts,omitempty"`
+
+	// Since is when UCP queued the operation. The worker sends the call again only while the operation's timeout,
+	// counted from then, leaves time for it.
+	Since *time.Time `json:"since,omitempty"`
 }
 
 // AWSExecution is the execution record work a queued AWS operation continues.

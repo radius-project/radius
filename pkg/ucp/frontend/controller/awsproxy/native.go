@@ -266,7 +266,8 @@ func resendable(r *request, ok bool) *datamodel.AWSResend {
 	if r.handler != nil || !ok {
 		return nil
 	}
-	return &datamodel.AWSResend{}
+	since := records.Now().UTC()
+	return &datamodel.AWSResend{Since: &since}
 }
 
 // patchMaps returns patch as the record stores it. A patch of JSON values always converts.

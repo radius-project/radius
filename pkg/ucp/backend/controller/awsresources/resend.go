@@ -27,6 +27,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
+	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -49,9 +50,10 @@ func resendDelay(attempt int) time.Duration {
 
 // waitCloudControl waits for the Cloud Control request of rec's operation op, as ucp_aws.WaitForRequest does. When AWS
 // fails the request for a temporary reason and the call can be sent again (see canResend), it waits resendDelay and
-// sends it again with resend, up to maxResends times. When the operation's timeout would pass before the call is sent,
-// it fails with AWS's error instead. It returns a result instead when a resend ends the run, such as
-// when the record can't be saved.
+// sends it again with resend, up to maxResends times. When the operation's timeout, counted from when UCP queued it,
+// would pass before the call is sent, it fails with AWS's error instead. The worker's context has no deadline: the
+// worker ends a timed-out operation as canceled, without AWS's error. It returns a result instead when a resend ends
+// the run, such as when the record can't be saved, or a delete found the resource gone.
 func (c *AwaitController) waitCloudControl(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, rec *datamodel.AWSResource, op string) (*ucp_aws.RequestStatus, *ctrl.Result, error) {
 	region := id.FindScope(resources_aws.ScopeRegions)
 	for {
@@ -62,7 +64,7 @@ func (c *AwaitController) waitCloudControl(ctx context.Context, store *records.S
 		}
 		attempt := rec.Properties.Resend.Attempts + 1
 		delay := resendDelay(attempt)
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay {
+		if since := rec.Properties.Resend.Since; since != nil && Now().Add(delay).After(since.Add(request.Timeout())) {
 			// The operation would time out before the call is sent, so it fails now with AWS's error.
 			return status, nil, err
 		}
@@ -91,8 +93,8 @@ func pollToken(rec *datamodel.AWSResource) string {
 
 // canResend reports whether the worker sends op's call again after AWS failed it with failed. AWS must have failed it
 // for a temporary reason, the record must hold what the call needs (see datamodel.AWSResend), and the worker must not
-// have sent it maxResends times. A create AWS failed after it reported the resource's identifier may have made the
-// resource, so it isn't sent again, and a delete needs the identifier to send.
+// have sent it maxResends times. A create that may have made the resource (see mayHaveMade) isn't sent again, and an
+// update or a delete needs the identifier to send.
 func canResend(rec *datamodel.AWSResource, op string, failed *ucp_aws.RequestStatus) bool {
 	resend := rec.Properties.Resend
 	if !failed.IsTemporary() || resend == nil || resend.Attempts >= maxResends {
@@ -100,12 +102,19 @@ func canResend(rec *datamodel.AWSResource, op string, failed *ucp_aws.RequestSta
 	}
 	switch op {
 	case records.OperationCreate:
-		return failed.Identifier == "" && records.IsFirstCreate(rec)
+		return !mayHaveMade(rec, failed) && records.IsFirstCreate(rec)
 	case records.OperationUpdate:
 		return len(resend.Patch) > 0 && rec.Properties.AWSIdentifier != ""
 	default:
 		return rec.Properties.AWSIdentifier != ""
 	}
+}
+
+// mayHaveMade reports whether a create AWS failed with failed may have made the resource: AWS assigns the resource's
+// identifier, and reported one. Cloud Control reports the identifier of a create whose properties give it even when the
+// create made nothing, and a create that found the identifier taken made nothing.
+func mayHaveMade(rec *datamodel.AWSResource, failed *ucp_aws.RequestStatus) bool {
+	return failed.Identifier != "" && rec.Properties.AWSIdentifier == "" && failed.Code != string(cctypes.HandlerErrorCodeAlreadyExists)
 }
 
 // resendToken returns the client token of the attempt-th call the worker sends again for the operation operationID.
@@ -140,6 +149,16 @@ func (c *AwaitController) resend(ctx context.Context, store *records.Store, id r
 	attempts := attempt
 	switch {
 	case err == nil:
+	case op == records.OperationDelete && ucp_aws.IsAWSResourceNotFoundError(err):
+		// AWS deleted the resource, such as before it failed the earlier request, so the delete is done.
+		if err := update(ctx, store, id, request.OperationID, func(*datamodel.AWSResource) bool { return true }); errors.Is(err, errSuperseded) {
+			r := superseded(id)
+			return nil, &r
+		} else if err != nil {
+			r := requeue(ctx, err)
+			return nil, &r
+		}
+		return nil, &ctrl.Result{}
 	case !ucp_aws.IsClientFault(err) || awsapi.Retried(err):
 		// An earlier attempt of the call may have reached AWS (see awsapi.Retried), so the next run sends it again
 		// with the same token.
