@@ -1,0 +1,74 @@
+{
+  "typeName": "AWS::NetworkManager::TransitGatewayConnectPeerAssociation",
+  "description": "The association of a transit gateway Connect peer with a device, and optionally a link, in an AWS Network Manager global network, made with AssociateTransitGatewayConnectPeer. The Connect peer's transit gateway must be registered with the global network. A global network belongs to the account, not a Region, so a deploy in any Region of the partition manages the same association.",
+  "properties": {
+    "GlobalNetworkId": {
+      "type": "string",
+      "description": "The ID of the global network, such as global-network-01231231231231231.",
+      "minLength": 32,
+      "maxLength": 32,
+      "pattern": "^global-network-[0-9a-f]{17}$"
+    },
+    "TransitGatewayConnectPeerArn": {
+      "type": "string",
+      "description": "The ARN of the transit gateway Connect peer, such as arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-01231231231231231, in lowercase.",
+      "maxLength": 500,
+      "pattern": "^arn:aws[a-z-]*:ec2:[a-z0-9-]+:[0-9]{12}:transit-gateway-connect-peer/tgw-connect-peer-[0-9a-f]{17}$"
+    },
+    "DeviceId": {
+      "type": "string",
+      "description": "The ID of the device, such as device-01231231231231231.",
+      "minLength": 24,
+      "maxLength": 24,
+      "pattern": "^device-[0-9a-f]{17}$"
+    },
+    "LinkId": {
+      "type": "string",
+      "description": "The ID of a link of the device, such as link-01231231231231231. The link must be associated with the device.",
+      "minLength": 22,
+      "maxLength": 22,
+      "pattern": "^link-[0-9a-f]{17}$"
+    }
+  },
+  "required": ["GlobalNetworkId", "TransitGatewayConnectPeerArn", "DeviceId"],
+  "additionalProperties": false,
+  "primaryIdentifier": [
+    "/properties/GlobalNetworkId",
+    "/properties/TransitGatewayConnectPeerArn"
+  ],
+  "createOnlyProperties": [
+    "/properties/GlobalNetworkId",
+    "/properties/TransitGatewayConnectPeerArn",
+    "/properties/DeviceId",
+    "/properties/LinkId"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "networkmanager:AssociateTransitGatewayConnectPeer",
+        "networkmanager:GetTransitGatewayConnectPeerAssociations",
+        "networkmanager:GetTransitGatewayRegistrations",
+        "ec2:DescribeTransitGatewayConnectPeers",
+        "ec2:DescribeTransitGatewayAttachments"
+      ]
+    },
+    "read": {
+      "permissions": ["networkmanager:GetTransitGatewayConnectPeerAssociations"]
+    },
+    "update": {
+      "permissions": ["networkmanager:GetTransitGatewayConnectPeerAssociations"]
+    },
+    "delete": {
+      "permissions": [
+        "networkmanager:DisassociateTransitGatewayConnectPeer",
+        "networkmanager:GetTransitGatewayConnectPeerAssociations"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "networkmanager:DescribeGlobalNetworks",
+        "networkmanager:GetTransitGatewayConnectPeerAssociations"
+      ]
+    }
+  }
+}

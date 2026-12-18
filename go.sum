@@ -176,6 +176,8 @@ github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1 h1:oHzy6sMYvU7b0EuG4T4zY
 github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1/go.mod h1:TPBMe30UfHg4fCnqz5hMBTsNW1t5+bUlFVyHc6zWOlM=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1 h1:Qfp6tGHyjCZRdIQB7CTBf3JriemBoMYWFApOH/vn55E=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1/go.mod h1:t39cLDppnhev53+/17NNgjmVUbV7bWqGidguarBpmIc=
+github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1 h1:Yh6mEMMRrxPjGObau83+fu3tlJLJfbx9tGpo5i7PqMY=
+github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1/go.mod h1:+HJ53y1oNvj8m61zG0zcv7uuNKalpkLeouAG8JjvT7M=
 github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2 h1:b6zhmpPsgweoJTXSiB2HI6Co6vWTSph8/oWE7uB5uPE=
 github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2/go.mod h1:kk/0pqKl5YZO8vteJURHP1cttS7knaiT3et2PKbejsA=
 github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2 h1:fm4FfmUjSDtBOYuVWN6ziKPlUZGjeqE6A3VlEXN+b5A=

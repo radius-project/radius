@@ -44,6 +44,7 @@ import (
 	lambdamicrovmssdk "github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
+	networkmanagersdk "github.com/aws/aws-sdk-go-v2/service/networkmanager"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
@@ -87,6 +88,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lambda"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkmanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
@@ -154,6 +156,7 @@ func All(cfg aws.Config) []native.Handler {
 		amplify.NewBackendEnvironment(amplifysdk.NewFromConfig(cfg)),
 		lambda.NewMicrovm(lambdamicrovmssdk.NewFromConfig(cfg)),
 		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
+		networkmanager.NewTransitGatewayConnectPeerAssociation(networkmanagersdk.NewFromConfig(cfg), ec2API),
 		glue.NewPartitionIndex(gluesdk.NewFromConfig(cfg)),
 		rds.NewActivityStream(rdsAPI),
 		quicksight.NewFolderMembership(quicksightAPI),
