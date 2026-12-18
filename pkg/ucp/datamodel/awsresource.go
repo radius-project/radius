@@ -221,6 +221,11 @@ type AWSFingerprints struct {
 	// the record is older than fingerprints. A path with no digest then has an unknown value. Otherwise a path with no
 	// digest was not set by the last deploy.
 	Partial bool `json:"partial,omitempty"`
+
+	// Unknown are the write-only property paths whose value UCP doesn't know and didn't send, such as a value that
+	// can't change after create, which the template set after the key changed. They have no digest, and a deploy
+	// reads them as unknown, not as values the last deploy didn't set.
+	Unknown []string `json:"unknown,omitempty"`
 }
 
 // ResourceTypeName returns the resource type of the record, such as AWS.EC2/VPC.

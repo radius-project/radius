@@ -190,9 +190,9 @@ func valueAt(properties map[string]any, path string) (any, bool) {
 }
 
 // compareFingerprints compares the fingerprints of this deploy with the record's, and returns the status of each
-// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing:
-// UCP took the resource over, or the record is older than fingerprints. Then, and when a different key made the
-// record's fingerprint, the path is unknown.
+// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing
+// (UCP took the resource over, or the record is older than fingerprints), or list the path as unknown (see
+// forgetUnsent). Then, and when a different key made the record's fingerprint, the path is unknown.
 func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel.AWSFingerprints) map[string]fingerprintStatus {
 	out := map[string]fingerprintStatus{}
 	if current == nil {
@@ -204,7 +204,7 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 			recorded, ok = previous.Digests[path]
 		}
 		switch {
-		case previous == nil || (!ok && previous.Partial):
+		case previous == nil || (!ok && (previous.Partial || slices.Contains(previous.Unknown, path))):
 			out[path] = fingerprintUnknown
 		case !ok:
 			out[path] = fingerprintMissing

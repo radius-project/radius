@@ -386,7 +386,7 @@ func Test_WriteOnly_NoUsableFingerprint(t *testing.T) {
 			rec := h.record(clusterPath)
 			require.Equal(t, keyID(t, h.key), rec.Properties.Fingerprints.KeyID)
 			require.ElementsMatch(t, []string{"MasterUserPassword"}, slices.Collect(maps.Keys(rec.Properties.Fingerprints.Digests)))
-			require.True(t, rec.Properties.Fingerprints.Partial)
+			require.Equal(t, []string{"SnapshotIdentifier"}, rec.Properties.Fingerprints.Unknown)
 
 			resp = h.put(clusterPath, cluster)
 			require.Equal(t, http.StatusOK, resp.status, resp.raw)
@@ -1248,15 +1248,17 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		setup func(t *testing.T) *harness
+		// takenOver is true when UCP doesn't know any write-only value the broker was created with.
+		takenOver bool
 	}{
 		{"taken over", func(t *testing.T) *harness {
 			h := newHarness(t)
 			h.cc.Put(brokerType, "b1", broker("RABBITMQ", password))
 			return h
-		}},
+		}, true},
 		{"a new fingerprint key", func(t *testing.T) *harness {
 			return deployed(t, brokerPath, broker("RABBITMQ", password)).restart(keyOf(7))
-		}},
+		}, false},
 	} {
 		t.Run(tt.name+", then the broker's own user", func(t *testing.T) {
 			h := tt.setup(t)
@@ -1268,8 +1270,26 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 				requireNoUsers(t, h)
 				fingerprints := h.record(brokerPath).Properties.Fingerprints
 				require.NotContains(t, fingerprints.Digests, "Users")
-				require.True(t, fingerprints.Partial)
+				require.Equal(t, []string{"Users"}, fingerprints.Unknown)
 			}
+
+			// Another value that can't change after create, which no deploy set. After a new key, only Users is
+			// unknown, so it fails. A broker UCP took over may have been created with it, so it isn't sent.
+			properties := broker("RABBITMQ", password)
+			properties["DataReplicationPrimaryBrokerArn"] = "arn:aws:mq:us-east-1:111111111111:broker:primary:b-1"
+			resp := h.put(brokerPath, properties)
+			if tt.takenOver {
+				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+				h.finish()
+				for _, call := range h.cc.Calls() {
+					if call.Operation == "UpdateResource" {
+						require.NotContains(t, patchOps(t, call.Document), "add /DataReplicationPrimaryBrokerArn")
+					}
+				}
+				return
+			}
+			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			require.Contains(t, resp.message(), "the template changes them: DataReplicationPrimaryBrokerArn.")
 		})
 	}
 

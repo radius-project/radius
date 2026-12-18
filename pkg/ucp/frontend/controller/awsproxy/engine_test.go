@@ -137,7 +137,7 @@ var harnessSchemas = map[string]string{
 	brokerType: `{
 		"primaryIdentifier": ["/properties/BrokerName"],
 		"createOnlyProperties": ["/properties/BrokerName", "/properties/EngineType"],
-		"writeOnlyProperties": ["/properties/EngineVersion", "/properties/Users"]
+		"writeOnlyProperties": ["/properties/EngineVersion", "/properties/Users", "/properties/DataReplicationPrimaryBrokerArn"]
 	}`,
 	overlapType: `{
 		"primaryIdentifier": ["/properties/Name"],
@@ -192,7 +192,7 @@ func newHarness(t *testing.T) *harness {
 	cc.Identifiers[overlapType] = "Name"
 	cc.WriteOnly[overlapType] = []string{"Auth"}
 	cc.Identifiers[brokerType] = "BrokerName"
-	cc.WriteOnly[brokerType] = []string{"EngineVersion", "Users"}
+	cc.WriteOnly[brokerType] = []string{"EngineVersion", "Users", "DataReplicationPrimaryBrokerArn"}
 	db := inmemory.NewClient()
 	q := queueinmemory.New(queueinmemory.NewInMemQueue(time.Minute))
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
