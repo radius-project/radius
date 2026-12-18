@@ -127,7 +127,7 @@ func (h *LoggingConfiguration) Update(ctx context.Context, request native.Update
 	if err := settingsOf(request.Desired, loggingProperty, &settings); err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the settings")
 	if err != nil {
 		return err
 	}

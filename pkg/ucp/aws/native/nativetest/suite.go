@@ -33,6 +33,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -3032,7 +3033,8 @@ func (h *harness) remove() response {
 	return resp
 }
 
-// removeEventually deletes after an interrupted create, as deployEventually deploys.
+// removeEventually deletes after an interrupted create, as deployEventually deploys. A 409 for a create AWS may not
+// show yet says how long to wait, and the clock moves ahead by that much before the next delete, as a caller waits.
 func (h *harness) removeEventually() {
 	h.t.Helper()
 	for range maxAttempts {
@@ -3041,6 +3043,11 @@ func (h *harness) removeEventually() {
 		if resp.status != http.StatusConflict {
 			require.Contains(h.t, []int{http.StatusAccepted, http.StatusNoContent}, resp.status, resp.raw)
 			return
+		}
+		if match := waitPattern.FindStringSubmatch(resp.raw); match != nil {
+			seconds, err := strconv.Atoi(match[1])
+			require.NoError(h.t, err)
+			h.clock.advance(time.Duration(seconds) * time.Second)
 		}
 	}
 	require.Fail(h.t, "the delete kept getting 409")

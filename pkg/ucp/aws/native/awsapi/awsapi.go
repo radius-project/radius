@@ -277,6 +277,45 @@ func Empty(path string, want string) error {
 	}
 }
 
+// Invalid returns the rejected client failure for a template whose property name of typeName, such as
+// AWS::Redshift::SnapshotAuthorization, has a value AWS wouldn't take. It names the property and what it must be,
+// want, never the value.
+func Invalid(typeName string, name string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
+}
+
+// StringRule is what a string property of a template must be: Valid reports whether AWS takes a value, and Want says
+// what that is, for the failure of one it doesn't.
+type StringRule struct {
+	Name  string
+	Want  string
+	Valid func(string) bool
+}
+
+// CheckStrings returns the failure of the first property of rules whose template value AWS wouldn't take: "" (see
+// Empty), a value that isn't a string, or one Valid rejects (see Invalid). A property the template leaves out, or
+// sets to null, passes.
+func CheckStrings(typeName string, properties map[string]any, rules ...StringRule) error {
+	for _, rule := range rules {
+		value, ok := properties[rule.Name]
+		if !ok || value == nil {
+			continue
+		}
+		s, ok := value.(string)
+		switch {
+		case ok && s == "":
+			return Empty(rule.Name, rule.Want)
+		case !ok || !rule.Valid(s):
+			return Invalid(typeName, rule.Name, rule.Want)
+		}
+	}
+	return nil
+}
+
 // Encode returns the properties of v, an AWS SDK struct or a slice of them, by field name. Unset fields are left out,
 // and so are empty strings, lists, and objects, because AWS returns them for values the template never set. An empty
 // tag value is kept, because a tag's value can be empty.

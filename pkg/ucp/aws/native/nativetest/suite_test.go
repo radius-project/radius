@@ -394,6 +394,35 @@ func Test_Suite_DeleteToken(t *testing.T) {
 	})
 }
 
+// waitsToDelete is a fake handler whose delete AWS refuses, with a 409 that says when to delete again, until the
+// suite's clock passes until.
+type waitsToDelete struct {
+	*nativefake.Handler
+	until time.Time
+}
+
+func (h waitsToDelete) Delete(ctx context.Context, region string, identifier string) error {
+	if records.Now().Before(h.until) {
+		return &native.Failure{Message: "AWS is busy. Delete again in 300 seconds.", Conflict: true, Outcome: native.OutcomeRejected}
+	}
+	return h.Handler.Delete(ctx, region, identifier)
+}
+
+// Test_RemoveEventually_WaitsAsAsked checks that the suite's delete after an interrupted create moves its clock
+// ahead by the wait a 409 asks for, as a caller waits, so a type whose delete AWS refuses for longer than the suite's
+// attempts take still finishes.
+func Test_RemoveEventually_WaitsAsAsked(t *testing.T) {
+	suite := settingSuite(schemas.OnDeleteDelete, schemas.IdentityScopeRegion, nil)
+	settings := suite.NewHandler
+	suite.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		return waitsToDelete{Handler: settings(store).(*nativefake.Handler), until: records.Now().Add(300 * time.Second)}
+	}
+	h := suite.newHarness(t)
+	h.deploy(suite.Properties)
+	h.removeEventually()
+	h.requireRemoved(nil)
+}
+
 // Test_Suite_Scoped runs the suite for a type whose resource is some members of a parent, like users a template adds
 // to an IAM group. Members added outside Radius stay through a take-over, an update, and a delete, and an update that
 // fails while it removes members keeps every member it may still have to remove.

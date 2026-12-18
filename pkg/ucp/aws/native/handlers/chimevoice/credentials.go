@@ -444,7 +444,7 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 	if err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the credentials")
 	if err != nil {
 		return err
 	}

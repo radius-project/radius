@@ -111,7 +111,7 @@ func (h *Termination) Update(ctx context.Context, request native.UpdateRequest) 
 	if err := settingsOf(request.Desired, terminationProperty, &types.Termination{}); err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the settings")
 	if err != nil {
 		return err
 	}

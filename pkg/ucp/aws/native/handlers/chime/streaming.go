@@ -94,7 +94,7 @@ func (h *StreamingConfiguration) Update(ctx context.Context, request native.Upda
 	if err := settingsOf(request.Desired, streamingProperty, &types.StreamingConfiguration{}); err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the settings")
 	if err != nil {
 		return err
 	}

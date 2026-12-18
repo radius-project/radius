@@ -27,13 +27,11 @@ package chimevoice
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
-	jsonpatch "github.com/evanphx/json-patch/v5"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -68,30 +66,4 @@ var inRegion = awsapi.InRegion[chimesdkvoice.Options]
 // rejected returns a client failure AWS applied none of, with message.
 func rejected(format string, args ...any) error {
 	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
-}
-
-// patched returns the properties an update applies: the request's current properties with its patch applied. They
-// are the template's, without the write-only values UCP leaves out because their fingerprints show they didn't
-// change.
-func patched(request native.UpdateRequest) (map[string]any, error) {
-	current, err := json.Marshal(request.Current)
-	if err != nil {
-		return nil, err
-	}
-	ops, err := json.Marshal(request.Patch)
-	if err != nil {
-		return nil, err
-	}
-	patch, err := jsonpatch.DecodePatch(ops)
-	if err == nil {
-		current, err = patch.Apply(current)
-	}
-	if err != nil {
-		return nil, &native.Failure{Message: "UCP's update doesn't apply to the credentials AWS has: " + err.Error() + ". Deploy again.", Outcome: native.OutcomeRejected}
-	}
-	out := map[string]any{}
-	if err := json.Unmarshal(current, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }

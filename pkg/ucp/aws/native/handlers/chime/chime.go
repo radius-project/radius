@@ -31,7 +31,6 @@ package chime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -40,7 +39,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	"github.com/aws/smithy-go"
-	jsonpatch "github.com/evanphx/json-patch/v5"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -132,25 +130,6 @@ func settingsOf(properties map[string]any, name string, out any) error {
 func properties(identifier string, name string, settings any) map[string]any {
 	encoded, _ := awsapi.EncodeObject(settings)
 	return map[string]any{voiceConnectorIDProperty: identifier, name: encoded}
-}
-
-// patched returns the properties an update sends: the settings AWS has, with the update's patch applied. A Put
-// replaces all of the settings, so values AWS filled in that the template never set, such as a CpsLimit of 1, are sent
-// as AWS has them, and a value the template no longer sets is left out, which clears it.
-func patched(request native.UpdateRequest) (map[string]any, error) {
-	// Both are JSON values already, so they always encode.
-	current, _ := json.Marshal(request.Current)
-	ops, _ := json.Marshal(request.Patch)
-	patch, err := jsonpatch.DecodePatch(ops)
-	if err == nil {
-		current, err = patch.Apply(current)
-	}
-	if err != nil {
-		return nil, &native.Failure{Message: "UCP's update doesn't apply to the settings AWS has: " + err.Error() + ". Deploy again.", Outcome: native.OutcomeRejected}
-	}
-	out := map[string]any{}
-	_ = json.Unmarshal(current, &out)
-	return out, nil
 }
 
 // confirm waits until a read of the settings returns want, what the Put returned, so the next read shows the Put, as
