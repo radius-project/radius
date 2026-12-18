@@ -220,7 +220,8 @@ func Test_Resend_AWSAssignedCreate(t *testing.T) {
 }
 
 // Test_Resend_RecordFromOlderUCP checks an operation an older UCP's frontend queued, whose record doesn't say how to
-// send the call again: it fails on a temporary failure, as before.
+// send the call again: it fails on a temporary failure, as before, and its record is marked, since AWS may have made
+// the VPC.
 func Test_Resend_RecordFromOlderUCP(t *testing.T) {
 	f := newFixture(t)
 	f.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
@@ -231,7 +232,7 @@ func Test_Resend_RecordFromOlderUCP(t *testing.T) {
 	for _, c := range f.cc.Calls() {
 		require.NotEqual(t, "CreateResource", c.Operation)
 	}
-	require.Nil(t, f.record())
+	require.NotNil(t, f.record().Properties.UnconfirmedCreate)
 }
 
 // Test_Resend_Superseded checks that a worker whose operation a newer request replaced while it waited to send a call

@@ -32,6 +32,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -146,7 +147,7 @@ func Test_Resend_NotSent(t *testing.T) {
 		require.Nil(t, h.record(vpcPath).Properties.Resend)
 		require.Equal(t, v1.CodeInternal, h.finish()[0].Error.Code)
 		require.Len(t, ccCallsOf(h.cc.Calls(), "CreateResource"), 1)
-		require.Nil(t, h.record(vpcPath))
+		require.NotNil(t, h.record(vpcPath).Properties.UnconfirmedCreate)
 		require.Empty(t, h.cc.List(vpcType))
 	})
 
@@ -474,4 +475,94 @@ func Test_Resend_NativeTypeOnCloudControl(t *testing.T) {
 	requireSucceeded(t, h.finish())
 	require.Len(t, ccCallsOf(h.cc.Calls(), "DeleteResource"), 2)
 	require.Empty(t, h.cc.List(nativeType))
+}
+
+// Test_UnconfirmedCreate checks a first create of a VPC, whose identifier AWS assigns, that AWS failed without
+// reporting an identifier. A rejection made nothing, so the next deploy creates the VPC. A failure on AWS's side may have
+// made a VPC UCP can't find, so the next deploy fails with 409 and calls nothing in AWS, and a delete of the alias clears
+// the record without calling AWS, after which a deploy creates the VPC.
+func Test_UnconfirmedCreate(t *testing.T) {
+	vpc := map[string]any{"CidrBlock": "10.0.0.0/16"}
+
+	t.Run("AWS rejected the create", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext = cctypes.HandlerErrorCodeInvalidRequest
+		require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+		require.Equal(t, v1.CodeInvalid, h.finish()[0].Error.Code)
+		require.Nil(t, h.record(vpcPath))
+
+		require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+		requireSucceeded(t, h.finish())
+		require.Len(t, ccCallsOf(h.cc.Calls(), "CreateResource"), 2)
+		require.Len(t, h.cc.List(vpcType), 1, "one VPC")
+		require.Equal(t, h.cc.List(vpcType)[0], h.record(vpcPath).Properties.AWSIdentifier)
+	})
+
+	for name, made := range map[string]bool{"AWS made nothing": false, "AWS made the VPC": true} {
+		t.Run("a failure on AWS's side, and "+name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cc.FailNext, h.cc.FailNextMade, h.cc.FailNextHidesIdentifier = cctypes.HandlerErrorCodeInternalFailure, made, made
+			require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+			request := h.record(vpcPath).Properties.RequestToken
+			require.Equal(t, v1.CodeInternal, h.finish()[0].Error.Code)
+			rec := h.record(vpcPath)
+			require.Equal(t, &datamodel.AWSUnconfirmedCreate{RequestToken: request, Code: "InternalFailure"}, rec.Properties.UnconfirmedCreate)
+			wantVPCs := 0
+			if made {
+				wantVPCs = 1
+			}
+			require.Len(t, h.cc.List(vpcType), wantVPCs)
+			h.cc.Calls()
+
+			// The next deploy fails, and calls nothing in AWS, however often it runs.
+			for range 2 {
+				resp := h.put(vpcPath, vpc)
+				require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+				require.Equal(t, `AWS may have made the AWS resource "app-vpc" of type AWS::EC2::VPC: the AWS Cloud Control request `+request+` that created it failed with InternalFailure, and AWS assigns its identifier, so UCP can't find it. UCP won't create it again, which could make a second resource. Check AWS for the resource. To create it again, delete "app-vpc" (with rad resource delete, or by removing it from the template), which clears UCP's record without changing AWS, and deploy again. To use a resource AWS made, reference it with existing instead.`, resp.message())
+			}
+			require.Empty(t, h.cc.Calls())
+			require.Len(t, h.cc.List(vpcType), wantVPCs)
+			require.NotNil(t, h.record(vpcPath).Properties.UnconfirmedCreate)
+
+			// A delete clears the record without calling AWS, which keeps any VPC it made.
+			resp := h.delete(vpcPath, testOwner)
+			require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, resp.status, resp.raw)
+			require.Empty(t, h.cc.Calls())
+			require.Nil(t, h.record(vpcPath))
+			require.Len(t, h.cc.List(vpcType), wantVPCs)
+
+			// Then a deploy creates the VPC.
+			require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+			requireSucceeded(t, h.finish())
+			require.Len(t, h.cc.List(vpcType), wantVPCs+1)
+			require.NotEmpty(t, h.record(vpcPath).Properties.AWSIdentifier)
+			require.Nil(t, h.record(vpcPath).Properties.UnconfirmedCreate)
+		})
+	}
+
+	t.Run("another owner can't clear it", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+		require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+		h.finish()
+		resp := h.delete(vpcPath, "someone-else")
+		require.NotEqual(t, http.StatusNoContent, resp.status, resp.raw)
+		require.NotNil(t, h.record(vpcPath).Properties.UnconfirmedCreate)
+	})
+
+	// An older UCP's worker removes the record of any failed create without an identifier, as before, so the next
+	// deploy creates the VPC.
+	t.Run("an older worker removed the record", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+		require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+		h.finish()
+		id, err := resources.ParseResource(vpcPath)
+		require.NoError(t, err)
+		require.NoError(t, h.db.Delete(t.Context(), id.String()))
+
+		require.Equal(t, http.StatusCreated, h.put(vpcPath, vpc).status)
+		requireSucceeded(t, h.finish())
+		require.Len(t, h.cc.List(vpcType), 1)
+	})
 }

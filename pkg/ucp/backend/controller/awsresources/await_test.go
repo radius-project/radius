@@ -153,27 +153,60 @@ func Test_Await_CreateSucceeds(t *testing.T) {
 }
 
 func Test_Await_Failures(t *testing.T) {
-	// A failed create removes the record whichever fault Cloud Control reports, and the worker result carries that
-	// fault: Throttled when AWS limited the rate of calls, which isn't the request's fault, Invalid when the request
-	// caused the failure, and Internal only when AWS itself failed.
+	// The worker result carries the fault Cloud Control reports: Throttled when AWS limited the rate of calls, which
+	// isn't the request's fault, Invalid when the request caused the failure, and Internal only when AWS itself failed.
+	// A create of a VPC, whose identifier AWS assigns, that AWS rejected made nothing, so its record is removed. One
+	// that failed on AWS's side may have made a VPC UCP can't find, so its record stays, marked (see
+	// datamodel.AWSUnconfirmedCreate).
 	for _, tt := range []struct {
-		fault cctypes.HandlerErrorCode
-		code  string
+		fault       cctypes.HandlerErrorCode
+		code        string
+		unconfirmed bool
 	}{
-		{cctypes.HandlerErrorCodeInvalidRequest, v1.CodeInvalid},
-		{cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, v1.CodeInvalid},
-		{cctypes.HandlerErrorCodeThrottling, v1.CodeThrottled},
-		{cctypes.HandlerErrorCodeInternalFailure, v1.CodeInternal},
+		{cctypes.HandlerErrorCodeInvalidRequest, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeAccessDenied, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeNotFound, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeAlreadyExists, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeServiceLimitExceeded, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeThrottling, v1.CodeThrottled, true},
+		{cctypes.HandlerErrorCodeInternalFailure, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeNetworkFailure, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeServiceInternalError, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeGeneralServiceException, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeNotStabilized, v1.CodeInternal, true},
+		{"SomeNewCode", v1.CodeInternal, true},
 	} {
-		t.Run("failed create removes the record: "+string(tt.fault), func(t *testing.T) {
+		t.Run("failed create: "+string(tt.fault), func(t *testing.T) {
 			f := newFixture(t)
 			f.cc.FailNext = tt.fault
 			f.accept(records.OperationCreate)
 			result := f.run(v1.OperationPut)
 			require.Equal(t, tt.code, result.Error.Code)
-			require.Nil(t, f.record())
+			rec := f.record()
+			if !tt.unconfirmed {
+				require.Nil(t, rec)
+				return
+			}
+			require.NotNil(t, rec)
+			require.Equal(t, &datamodel.AWSUnconfirmedCreate{RequestToken: f.op.String(), Code: string(tt.fault)}, rec.Properties.UnconfirmedCreate)
+			require.Empty(t, rec.Properties.AWSIdentifier)
+			require.Empty(t, rec.Properties.ClientToken, "a deploy doesn't send the create again")
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+
+			// The operation, delivered again, reports the same result.
+			require.Equal(t, result.Error, f.run(v1.OperationPut).Error)
 		})
 	}
+
+	t.Run("a named create that failed on AWS's side removes the record", func(t *testing.T) {
+		f := newFixture(t)
+		f.named = true
+		f.cc.FailNext = cctypes.HandlerErrorCodeInternalFailure
+		f.accept(records.OperationCreate)
+		require.Equal(t, v1.CodeInternal, f.run(v1.OperationPut).Error.Code)
+		require.Nil(t, f.record(), "the next deploy finds a resource the create made by its identifier")
+	})
 
 	t.Run("failed update keeps its values as possibly applied", func(t *testing.T) {
 		f := newFixture(t)

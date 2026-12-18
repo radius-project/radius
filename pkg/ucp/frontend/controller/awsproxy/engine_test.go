@@ -919,7 +919,7 @@ func Test_Create_FailurePaths(t *testing.T) {
 		require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 		results := h.finish()
 		require.Equal(t, v1.CodeInternal, results[0].Error.Code)
-		require.Nil(t, h.record(vpcPath))
+		require.NotNil(t, h.record(vpcPath).Properties.UnconfirmedCreate, "AWS may have made the VPC")
 	})
 
 	t.Run("the create call fails in a way AWS may have accepted it", func(t *testing.T) {

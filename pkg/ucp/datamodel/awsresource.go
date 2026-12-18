@@ -167,6 +167,11 @@ type AWSResourceProperties struct {
 	// whose identifier AWS assigns, since UCP can't tell whether a failed one made a resource.
 	Resend *AWSResend `json:"resend,omitempty"`
 
+	// UnconfirmedCreate is set when the first create of a resource whose identifier AWS assigns failed for a reason
+	// on AWS's side without reporting an identifier, so AWS may have made a resource UCP can't find. A PUT then fails
+	// with 409 until a DELETE removes the record, so UCP never makes a second resource on its own.
+	UnconfirmedCreate *AWSUnconfirmedCreate `json:"unconfirmedCreate,omitempty"`
+
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
 	// or nil when it succeeded. A redelivered operation that already finished reports this result instead of polling
 	// AWS again.
@@ -194,6 +199,15 @@ type AWSResend struct {
 	// Since is when UCP queued the operation. The worker sends the call again only while the operation's timeout,
 	// counted from then, leaves time for it.
 	Since *time.Time `json:"since,omitempty"`
+}
+
+// AWSUnconfirmedCreate is a failed create that may have made a resource UCP can't find.
+type AWSUnconfirmedCreate struct {
+	// RequestToken is the Cloud Control request of the create.
+	RequestToken string `json:"requestToken"`
+
+	// Code is the error code AWS failed the request with, such as NetworkFailure.
+	Code string `json:"code"`
 }
 
 // AWSExecution is the execution record work a queued AWS operation continues.

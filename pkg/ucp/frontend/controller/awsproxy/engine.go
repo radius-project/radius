@@ -700,6 +700,9 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		if resp != nil || err != nil {
 			return resp, err
 		}
+		if rec != nil && rec.Properties.UnconfirmedCreate != nil {
+			return unconfirmedCreateConflict(r, rec.Properties.UnconfirmedCreate), nil
+		}
 		if rec != nil && name != "" && rec.Properties.AWSIdentifier != "" && name != rec.Properties.AWSIdentifier {
 			return conflict("The alias %q already refers to the AWS resource %q, so it cannot take over %q.", r.id.Name(), rec.Properties.AWSIdentifier, name), nil
 		}
@@ -769,6 +772,12 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return e.update(ctx, r, rec, etag, current, identifier, properties, applied, typeInfo, parsed, secrets)
 	}
 	return e.create(ctx, r, rec, etag, name, properties, applied, typeInfo, parsed, secrets)
+}
+
+// unconfirmedCreateConflict returns the 409 for a PUT of an alias whose first create may have made a resource UCP can't
+// find (see datamodel.AWSUnconfirmedCreate). Creating it again could make a second resource, so the user decides.
+func unconfirmedCreateConflict(r *request, unconfirmed *datamodel.AWSUnconfirmedCreate) armrpc_rest.Response {
+	return conflict("AWS may have made the AWS resource %q of type %s: the AWS Cloud Control request %s that created it failed with %s, and AWS assigns its identifier, so UCP can't find it. UCP won't create it again, which could make a second resource. Check AWS for the resource. To create it again, delete %q (with rad resource delete, or by removing it from the template), which clears UCP's record without changing AWS, and deploy again. To use a resource AWS made, reference it with existing instead.", r.id.Name(), r.typeName, unconfirmed.RequestToken, unconfirmed.Code, r.id.Name())
 }
 
 // applied is what a successful deploy records: the properties without write-only and secret values, and the
