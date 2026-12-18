@@ -146,6 +146,10 @@ type typeSchema struct {
 	// createTimeOnly). A record with fingerprints but none for one of them lost it: an older UCP dropped it after an
 	// update that sent the value failed.
 	alwaysSet []string
+
+	// optional are the write-only properties a createTimeOnly rule marks always set, that this resource could have
+	// been created without, such as the users of a RabbitMQ broker that uses OAuth 2.0. They are never always set.
+	optional []string
 }
 
 func parseTypeSchema(typeInfo *cloudformation.DescribeTypeOutput) (*typeSchema, error) {

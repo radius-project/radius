@@ -1316,6 +1316,24 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 		}
 	})
 
+	// A broker that signs users in with OAuth 2.0 can be created without users, so a record without a Users
+	// fingerprint may have none. A template that adds a user fails, rather than reporting a user AWS never got.
+	t.Run("an OAuth 2.0 broker created without users", func(t *testing.T) {
+		for _, strategy := range []string{"CONFIG_MANAGED", "config_managed"} {
+			properties := broker("RABBITMQ", password)
+			delete(properties, "Users")
+			properties["AuthenticationStrategy"] = strategy
+			h := deployed(t, brokerPath, properties)
+			h.cc.Calls()
+
+			properties["Users"] = broker("RABBITMQ", password)["Users"]
+			resp := h.put(brokerPath, properties)
+			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			require.Contains(t, resp.message(), "the template changes them: Users.")
+			require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+		}
+	})
+
 	t.Run("ActiveMQ users can change", func(t *testing.T) {
 		h := deployed(t, brokerPath, broker("ACTIVEMQ", password))
 		h.cc.Calls()
@@ -1323,6 +1341,31 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
 		require.Equal(t, []string{"add /Users"}, patchOps(t, h.cc.Calls()[1].Document))
 	})
+}
+
+func Test_AddCreateTimeOnly_AlwaysSet(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		calls []map[string]any
+		want  []string
+	}{
+		{"simple", []map[string]any{{"EngineType": "RABBITMQ", "AuthenticationStrategy": "simple"}}, []string{"Users"}},
+		{"no strategy", []map[string]any{{"EngineType": "RABBITMQ"}}, []string{"Users"}},
+		{"OAuth 2.0", []map[string]any{{"EngineType": "RABBITMQ", "AuthenticationStrategy": "CONFIG_MANAGED"}}, nil},
+		{"OAuth 2.0 in AWS only", []map[string]any{{"EngineType": "RABBITMQ"}, {"EngineType": "RABBITMQ", "AuthenticationStrategy": "config_managed"}}, nil},
+		{"OAuth 2.0 in the template only", []map[string]any{{"EngineType": "RABBITMQ", "AuthenticationStrategy": "CONFIG_MANAGED"}, {"EngineType": "RABBITMQ"}}, nil},
+	} {
+		s := &typeSchema{}
+		for _, properties := range tt.calls {
+			s.addCreateTimeOnly("AWS::AmazonMQ::Broker", properties)
+		}
+		if tt.want == nil {
+			require.Empty(t, s.alwaysSet, tt.name)
+		} else {
+			require.Equal(t, tt.want, s.alwaysSet, tt.name)
+		}
+		require.Contains(t, s.CreateOnlyProperties, "/properties/Users", tt.name)
+	}
 }
 
 func Test_AddCreateTimeOnly(t *testing.T) {

@@ -30,11 +30,13 @@ import (
 // createTimeOnly are write-only properties that AWS takes only when it creates the resource, although the type's
 // CloudFormation schema doesn't mark them create-only. Their descriptions say so. when, if set, says whether the rule
 // applies to a template. always is true when every resource the rule applies to was created with the property, so a
-// record without its fingerprint lost it (see typeSchema.alwaysSet).
+// record without its fingerprint lost it (see typeSchema.alwaysSet), unless optional, if set, says a resource with
+// these properties can be created without it.
 var createTimeOnly = map[string][]struct {
-	path   string
-	when   func(properties map[string]any) bool
-	always bool
+	path     string
+	when     func(properties map[string]any) bool
+	always   bool
+	optional func(properties map[string]any) bool
 }{
 	// "For RabbitMQ, this should be one user, created when the broker is created, and changes thereafter are ignored."
 	// Cloud Control rejects an update that sends Users to a RabbitMQ broker, even with the same values. ActiveMQ users
@@ -43,6 +45,11 @@ var createTimeOnly = map[string][]struct {
 		{path: "Users", always: true, when: func(properties map[string]any) bool {
 			engine, _ := properties["EngineType"].(string)
 			return strings.EqualFold(engine, "RABBITMQ")
+		}, optional: func(properties map[string]any) bool {
+			// A broker that signs users in some other way than with its own users, such as OAuth 2.0
+			// (config_managed), can have none.
+			strategy, _ := properties["AuthenticationStrategy"].(string)
+			return strategy != "" && !strings.EqualFold(strategy, "SIMPLE")
 		}},
 		// "This field is only used at creation-time. Changes to it subsequently are ignored."
 		{path: "DataReplicationPrimaryBrokerArn"},
@@ -58,7 +65,7 @@ var createTimeOnly = map[string][]struct {
 // addCreateTimeOnly adds to the schema's create-only properties the write-only properties of typeName that AWS takes
 // only at create, for a resource with properties (see createTimeOnly). An update calls it again with the properties
 // AWS has, because a template that takes a resource over can leave out what a rule reads, such as a broker's
-// EngineType. Adding a rule twice changes nothing.
+// EngineType. Adding a rule twice changes nothing. A property either call finds optional is never always set.
 func (s *typeSchema) addCreateTimeOnly(typeName string, properties map[string]any) {
 	for name, rules := range createTimeOnly {
 		if !strings.EqualFold(name, typeName) {
@@ -71,7 +78,12 @@ func (s *typeSchema) addCreateTimeOnly(typeName string, properties map[string]an
 			if p := "/properties/" + rule.path; !slices.Contains(s.CreateOnlyProperties, p) {
 				s.CreateOnlyProperties = append(s.CreateOnlyProperties, p)
 			}
-			if rule.always && !slices.Contains(s.alwaysSet, rule.path) {
+			switch {
+			case !rule.always:
+			case rule.optional != nil && rule.optional(properties):
+				s.alwaysSet = slices.DeleteFunc(s.alwaysSet, func(p string) bool { return p == rule.path })
+				s.optional = append(s.optional, rule.path)
+			case !slices.Contains(s.alwaysSet, rule.path) && !slices.Contains(s.optional, rule.path):
 				s.alwaysSet = append(s.alwaysSet, rule.path)
 			}
 		}
