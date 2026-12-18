@@ -17,11 +17,16 @@ limitations under the License.
 package neptune
 
 import (
+	"errors"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/neptune"
 	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
@@ -70,4 +75,92 @@ func Test_Replay_RejectedCreate(t *testing.T) {
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Contains(t, failure.Message, "InvalidParameterValue")
+}
+
+// Test_Replay_BusyMember creates a custom endpoint whose static member is rebooting, then changes it to exclude that
+// member while it reboots again, and deletes it, against AWS's responses. Neptune takes both calls, so the handler
+// doesn't wait for a member (see memberStates). To record it, create a Neptune cluster with two instances, export the
+// cluster, one instance to reboot, and RADIUS_REC_RUN, and set RADIUS_REC_SETUP_PROFILE to an AWS profile that can
+// reboot the instance, so the recording itself can run with only the type's declared permissions. The reboots and
+// the waits for them aren't recorded.
+func Test_Replay_BusyMember(t *testing.T) {
+	s := awsreplay.New(t, "testdata/busymember.json")
+	h := NewClusterEndpoint(neptune.NewFromConfig(s.Config(t.Context())))
+	cluster, member, run := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_NEPTUNE_INSTANCE"), s.Input("RADIUS_REC_RUN")
+	id := "radius-rec-" + run
+	reboot := rebooter(t, s, member)
+
+	properties := map[string]any{
+		"DBClusterEndpointIdentifier": id,
+		"DBClusterIdentifier":         cluster,
+		"EndpointType":                "ANY",
+		"StaticMembers":               []any{member},
+		"Tags":                        tags("radius-recording", run),
+	}
+	reboot()
+	got, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	require.NoError(t, err, "Neptune takes a static member that is rebooting")
+	require.Equal(t, id, got)
+	waitEndpoint(t, s, h, id, native.OperationCreate)
+
+	excluded := with(properties, map[string]any{"StaticMembers": nil, "ExcludedMembers": []any{member}})
+	reboot()
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
+		Region: awsreplay.Region, Identifier: id, Current: properties, Desired: excluded,
+		Patch: jsondiff.Patch{
+			{Type: jsondiff.OperationRemove, Path: "/StaticMembers"},
+			{Type: jsondiff.OperationAdd, Path: "/ExcludedMembers", Value: []any{member}},
+		},
+	}), "Neptune takes an excluded member that is rebooting")
+	waitEndpoint(t, s, h, id, native.OperationUpdate)
+	read, err := h.Read(t.Context(), awsreplay.Region, id)
+	require.NoError(t, err)
+	require.Equal(t, []any{member}, read["ExcludedMembers"])
+	require.Equal(t, []any{}, read["StaticMembers"])
+
+	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, id))
+	waitEndpoint(t, s, h, id, native.OperationDelete)
+}
+
+// rebooter returns a function that, when recording, reboots the DB instance and waits until it reads as rebooting,
+// with the AWS profile RADIUS_REC_SETUP_PROFILE names, or the default credentials when it is unset. Its calls aren't
+// recorded, and it does nothing when replaying.
+func rebooter(t *testing.T, s *awsreplay.Session, instance string) func() {
+	if !s.Recording() {
+		return func() {}
+	}
+	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(awsreplay.Region), config.WithSharedConfigProfile(os.Getenv("RADIUS_REC_SETUP_PROFILE")))
+	require.NoError(t, err)
+	api := neptune.NewFromConfig(cfg)
+	return func() {
+		_, err := api.RebootDBInstance(t.Context(), &neptune.RebootDBInstanceInput{DBInstanceIdentifier: aws.String(instance)})
+		require.NoError(t, err)
+		for range 60 {
+			out, err := api.DescribeDBInstances(t.Context(), &neptune.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String(instance)})
+			require.NoError(t, err)
+			if aws.ToString(out.DBInstances[0].DBInstanceStatus) == "rebooting" {
+				return
+			}
+			time.Sleep(2 * time.Second)
+		}
+		t.Fatalf("%s never read as rebooting", instance)
+	}
+}
+
+// waitEndpoint reads the endpoint's progress until op is done, or for a delete until the endpoint is gone.
+func waitEndpoint(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id string, op native.Operation) {
+	t.Helper()
+	for range 80 {
+		p, err := h.Progress(t.Context(), awsreplay.Region, id, op)
+		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
+			return
+		}
+		require.NoError(t, err)
+		if p.Done {
+			require.Nil(t, p.Failure)
+			return
+		}
+		s.Wait(15 * time.Second)
+	}
+	t.Fatalf("the %s of %s never finished", op, id)
 }

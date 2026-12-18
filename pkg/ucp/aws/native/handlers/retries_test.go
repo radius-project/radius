@@ -122,9 +122,9 @@ func Test_Replay_BusyDocDBCluster(t *testing.T) {
 }
 
 // Test_Replay_BusyNeptuneEndpoint checks how the Neptune custom endpoint handler from All reports AWS rejecting a delete
-// or a create because the endpoint's cluster or a member instance is busy, against Neptune's error responses. A call
-// the SDK sent once changed nothing, so UCP waits for the cluster or instance (native.NotReady). After a retry, an
-// earlier attempt may have started the delete, so the outcome is unknown.
+// or a create because the endpoint's cluster is busy, against Neptune's error responses. A call the SDK sent once
+// changed nothing, so UCP waits for the cluster (native.NotReady). After a retry, an earlier attempt may have started
+// the delete, so the outcome is unknown.
 func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 	if awsreplay.Recording() {
 		t.Skip("the cassette is written by hand from Neptune's error responses; recording it needs a backup to start between two calls")
@@ -151,45 +151,6 @@ func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the create wait")
 	require.Contains(t, notReady.Reason, "is backing-up")
 	require.Empty(t, id, "AWS made nothing")
-
-	id, err = endpoints.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
-		"DBClusterEndpointIdentifier": "radius-rec-members",
-		"DBClusterIdentifier":         cluster,
-		"EndpointType":                "READER",
-		"StaticMembers":               []any{cluster + "-1"},
-	}})
-	require.ErrorAs(t, err, &notReady, "a member that started rebooting after the read makes the create wait")
-	require.Equal(t, `the Neptune DB instance "radius-rec-graph-1" is rebooting, and Neptune creates or changes a custom endpoint only while its members are available`, notReady.Reason)
-	require.Empty(t, id, "AWS made nothing")
-}
-
-// Test_Replay_BusyTenantDatabase checks how the RDS tenant database handler from All reports RDS rejecting a create or
-// a delete with InvalidDBInstanceState, against RDS's error responses. RDS changes one tenant database of an instance at
-// a time, and the SDK sent the call once, so AWS changed nothing, and UCP waits (native.NotReady) when the instance then
-// reads as busy, or as available while another tenant database changes.
-func Test_Replay_BusyTenantDatabase(t *testing.T) {
-	if awsreplay.Recording() {
-		t.Skip("the cassette is written by hand from RDS's error responses; recording it needs a change to start between two calls")
-	}
-	s := awsreplay.New(t, "testdata/rdstenantbusy.json")
-	tenants := retrying(t, s)["AWS::RDS::TenantDatabase"]
-	require.NotNil(t, tenants)
-	instance := s.Input("RADIUS_REC_ORACLE_CDB_INSTANCE")
-	properties := map[string]any{"DBInstanceIdentifier": instance, "TenantDBName": "pdbtwo", "MasterUsername": "admin", "ManageMasterUserPassword": true}
-
-	var notReady *native.NotReady
-	id, err := tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
-	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the create wait")
-	require.Equal(t, `the DB instance "radius-rec-cdb" is backing-up, and RDS changes its tenant databases only while it is available`, notReady.Reason)
-	require.Empty(t, id, "AWS made nothing")
-
-	_, err = tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
-	require.ErrorAs(t, err, &notReady, "another tenant database changing makes the create wait")
-	require.Equal(t, `the tenant database "PDBREC" of the DB instance "radius-rec-cdb" is modifying, and RDS changes one tenant database of an instance at a time`, notReady.Reason)
-
-	err = tenants.(native.DeletePreparer).DeleteWithToken(t.Context(), awsreplay.Region, instance+"|pdbrec", instance+"-pdbrec-final")
-	require.ErrorAs(t, err, &notReady, "the delete waits too")
-	require.Contains(t, notReady.Reason, "is backing-up")
 }
 
 // Test_Replay_BusyActivityStream checks how the RDS activity stream handler from All reports AWS rejecting a stop or a

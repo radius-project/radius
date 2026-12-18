@@ -568,8 +568,9 @@ func (h *TenantDatabase) instanceProgress(ctx context.Context, region string, id
 // instanceBusyStates are the statuses of a DB instance that aren't waited for. RDS documents storage-optimization and
 // storage-initialization as available for changes, and storage optimization can last more than 24 hours. The settled
 // ones won't become available without someone acting, or end with the instance gone, so waiting for them can't help.
-// Any other status is busy, such as backing-up after a tenant database change, so a status RDS adds later is waited
-// for rather than ignored.
+// Any other status is busy, such as creating-tenant-database or deleting-tenant-database during a tenant database
+// change and backing-up after it (see Test_Replay_BusyTenantDatabase), so a status RDS adds later is waited for rather
+// than ignored.
 var instanceBusyStates = awsapi.BusyStates{
 	Available: []string{"available", "storage-optimization", "storage-initialization"},
 	Settled:   []string{"deleting", "delete-precheck", "failed", "restore-error", "stopped", "storage-full", "inaccessible-", "incompatible-", "insufficient-"},

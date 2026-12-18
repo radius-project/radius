@@ -44,14 +44,6 @@ var clusterBusyStates = awsapi.BusyStates{
 	Settled:   []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "storage-full", "upgrade-failed", "inaccessible-", "incompatible-"},
 }
 
-// instanceBusyStates are the statuses of a DB instance that aren't waited for, by the same rules as clusterBusyStates.
-// Neptune doesn't list its instance statuses, so these are the RDS family's, from "Viewing Amazon RDS DB instance
-// status" in the RDS User Guide. Neptune rejects an endpoint whose member isn't available with InvalidDBInstanceState.
-var instanceBusyStates = awsapi.BusyStates{
-	Available: []string{"available", "storage-optimization"},
-	Settled:   []string{"delete-precheck", "deleting", "failed", "restore-error", "stopped", "stopping", "storage-full", "inaccessible-", "incompatible-", "insufficient-"},
-}
-
 // endpointBusy reports whether an endpoint with status is changing and will be available again on its own: creating,
 // modifying, or a status Neptune adds later. An inactive endpoint is a finished state (see endpointStates), and a
 // deleting one is gone soon, so neither is busy.
@@ -70,10 +62,4 @@ func endpointNotReady(identifier string, status string) error {
 // yet, because the cluster is status.
 func clusterNotReady(identifier string, status string) error {
 	return &native.NotReady{Reason: fmt.Sprintf("the Neptune cluster %q is %s, and Neptune changes its custom endpoints only while it is available", identifier, status)}
-}
-
-// memberNotReady returns that Neptune can't create or change an endpoint with the DB instance with the identifier as a
-// member yet, because the instance is status.
-func memberNotReady(identifier string, status string) error {
-	return &native.NotReady{Reason: fmt.Sprintf("the Neptune DB instance %q is %s, and Neptune creates or changes a custom endpoint only while its members are available", identifier, status)}
 }

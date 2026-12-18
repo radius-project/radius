@@ -98,35 +98,8 @@ var endpoint = map[string]any{
 }
 
 func Test_Suite_ClusterEndpoint(t *testing.T) {
-	nativetest.Run(t, endpointSuite(t, &fakes{}))
-}
-
-// Test_Suite_ClusterEndpointBusyMember runs the suite with a member instance busy instead of the cluster, such as one
-// rebooting or still creating. A delete sends no members, so only the create and the update wait.
-func Test_Suite_ClusterEndpointBusyMember(t *testing.T) {
-	fs := &fakes{}
-	suite := endpointSuite(t, fs)
-	suite.Busy = func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
-		api := fs.of(h)
-		frees := []func(){}
-		for _, name := range []string{"StaticMembers", "ExcludedMembers"} {
-			for _, member := range awsapi.Strings(properties, name) {
-				frees = append(frees, api.hold(api.instanceStatus, member, "rebooting"))
-			}
-		}
-		return func() {
-			for _, free := range frees {
-				free()
-			}
-		}
-	}
-	suite.BusyOperations = []native.Operation{native.OperationCreate, native.OperationUpdate}
-	nativetest.Run(t, suite)
-}
-
-// endpointSuite returns the suite for the endpoint, whose handlers' fakes fs maps.
-func endpointSuite(t *testing.T, fs *fakes) nativetest.Suite {
-	return nativetest.Suite{
+	var fs fakes
+	nativetest.Run(t, nativetest.Suite{
 		TypeName:    endpointType,
 		Schema:      readFile(t, "aws-neptune-dbclusterendpoint.json"),
 		Metadata:    readFile(t, "aws-neptune-dbclusterendpoint.metadata.json"),
@@ -166,10 +139,9 @@ func endpointSuite(t *testing.T, fs *fakes) nativetest.Suite {
 		API:           clusterEndpointAPI,
 		EmptyRejected: []string{"DBClusterIdentifier", "EndpointType"},
 		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
-			api := fs.of(h)
-			return api.hold(api.clusterStatus, strings.ToLower(awsapi.String(properties, "DBClusterIdentifier")), "backing-up")
+			return fs.of(h).hold(true, strings.ToLower(awsapi.String(properties, "DBClusterIdentifier")), "backing-up")
 		},
-	}
+	})
 }
 
 func Test_InRegion(t *testing.T) {

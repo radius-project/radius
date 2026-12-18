@@ -101,8 +101,7 @@
         "rds:CreateDBClusterEndpoint",
         "rds:AddTagsToResource",
         "rds:DescribeDBClusterEndpoints",
-        "rds:DescribeDBClusters",
-        "rds:DescribeDBInstances"
+        "rds:DescribeDBClusters"
       ]
     },
     "read": {
@@ -118,8 +117,7 @@
         "rds:AddTagsToResource",
         "rds:RemoveTagsFromResource",
         "rds:DescribeDBClusterEndpoints",
-        "rds:DescribeDBClusters",
-        "rds:DescribeDBInstances"
+        "rds:DescribeDBClusters"
       ]
     },
     "delete": {

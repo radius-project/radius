@@ -18,16 +18,6 @@
     },
     {
       "service": "Neptune",
-      "operation": "DescribeDBInstances",
-      "request": "Action=DescribeDBInstances&Filters.Filter.1.Name=db-cluster-id&Filters.Filter.1.Values.Value.1=radius-rec-graph&Version=2014-10-31",
-      "status": 200,
-      "headers": {
-        "Content-Type": "text/xml"
-      },
-      "body": "<DescribeDBInstancesResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>radius-rec-graph-1</DBInstanceIdentifier><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><DBInstanceStatus>available</DBInstanceStatus></DBInstance></DBInstances></DescribeDBInstancesResult>\n  <ResponseMetadata><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ResponseMetadata>\n</DescribeDBInstancesResponse>\n"
-    },
-    {
-      "service": "Neptune",
       "operation": "CreateDBClusterEndpoint",
       "request": "Action=CreateDBClusterEndpoint&DBClusterEndpointIdentifier=radius-rec-rn1e2b&DBClusterIdentifier=radius-rec-graph&EndpointType=READER&StaticMembers.member.1=radius-rec-graph-1&Tags.Tag.1.Key=radius-recording&Tags.Tag.1.Value=rn1e2b&Version=2014-10-31",
       "status": 200,
