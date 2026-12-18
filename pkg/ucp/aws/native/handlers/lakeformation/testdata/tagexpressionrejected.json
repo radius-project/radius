@@ -1,0 +1,31 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_LF_TAG_KEY": "radius-rec-13670c-key",
+    "RADIUS_REC_RUN": "13670c-te"
+  },
+  "interactions": [
+    {
+      "service": "LakeFormation",
+      "operation": "CreateLFTagExpression",
+      "request": "{\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"missing\"]}],\"Name\":\"radius-rec-13670c-te-rejected\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "EntityNotFoundException:http://internal.amazon.com/coral/com.amazonaws.michigan.common.exceptions/"
+      },
+      "body": "{\"Message\":\"Invalid tag expression provided. Either tags do not exist or requester does not have access.\"}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "DeleteLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te-rejected\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "EntityNotFoundException:http://internal.amazon.com/coral/com.amazonaws.michigan.common.exceptions/"
+      },
+      "body": "{\"Message\":\"Tag expression not found.\"}"
+    }
+  ]
+}

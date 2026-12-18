@@ -1,0 +1,101 @@
+{
+  "typeName": "AWS::LakeFormation::TagExpression",
+  "description": "A named LF-tag expression, made with Lake Formation's CreateLFTagExpression: a list of LF-tag keys, each with the values that match it, which Lake Formation permissions can name instead of listing the LF-tags. The LF-tags must exist, and the caller needs CREATE_LF_TAG_EXPRESSION on the catalog and GRANT_WITH_LF_TAG_EXPRESSION on each LF-tag, such as a data lake administrator has. Lake Formation stores the name, keys, and values in lowercase, so they must be in lowercase. Deleting the expression also deletes the Lake Formation permissions granted on it.",
+  "definitions": {
+    "LFTag": {
+      "type": "object",
+      "description": "An LF-tag key and the values of it that match.",
+      "properties": {
+        "TagKey": {
+          "type": "string",
+          "description": "The key of an LF-tag that exists, in lowercase.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\p{Ll}\\p{Lm}\\p{Lo}\\p{Z}\\p{N}_.:/=+\\-@%]+$"
+        },
+        "TagValues": {
+          "type": "array",
+          "description": "Values of the LF-tag, in lowercase, each once. \"*\" matches every value. AWS returns them in its own order.",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "insertionOrder": false,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[\\p{Ll}\\p{Lm}\\p{Lo}\\p{Z}\\p{N}_.:*/=+\\-@%]+$"
+          }
+        }
+      },
+      "required": ["TagKey", "TagValues"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "CatalogId": {
+      "type": "string",
+      "description": "The ID of the Data Catalog, an AWS account ID. It defaults to the account that deploys.",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^[0-9]{12}$"
+    },
+    "Name": {
+      "type": "string",
+      "description": "The name of the expression, in lowercase. It can't start or end with a space or tab, which AWS drops. In the expression's identifier, \"%\" and \"|\" in the name are written as \"%25\" and \"%7C\".",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^\\x00-\\x20\\p{Lu}\\p{Lt}\\x{FFFE}\\x{FFFF}]([^\\x00-\\x08\\x0A-\\x1F\\p{Lu}\\p{Lt}\\x{FFFE}\\x{FFFF}]*[^\\x00-\\x20\\p{Lu}\\p{Lt}\\x{FFFE}\\x{FFFF}])?$"
+    },
+    "Description": {
+      "type": "string",
+      "description": "A description of the expression.",
+      "maxLength": 2048,
+      "pattern": "^[\\t\\n\\r\\x{20}-\\x{D7FF}\\x{E000}-\\x{FFFD}\\x{10000}-\\x{10FFFF}]*$"
+    },
+    "Expression": {
+      "type": "array",
+      "description": "The LF-tags of the expression, each key once. A resource matches when it has, for every key, one of the key's values. AWS returns them in its own order.",
+      "minItems": 1,
+      "insertionOrder": false,
+      "items": {
+        "$ref": "#/definitions/LFTag"
+      }
+    }
+  },
+  "required": ["Name", "Expression"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/CatalogId", "/properties/Name"],
+  "createOnlyProperties": ["/properties/CatalogId", "/properties/Name"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "lakeformation:CreateLFTagExpression",
+        "lakeformation:GetLFTagExpression",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "read": {
+      "permissions": [
+        "lakeformation:GetLFTagExpression",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "update": {
+      "permissions": [
+        "lakeformation:UpdateLFTagExpression",
+        "lakeformation:GetLFTagExpression",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "lakeformation:DeleteLFTagExpression",
+        "lakeformation:GetLFTagExpression"
+      ]
+    },
+    "list": {
+      "permissions": ["lakeformation:ListLFTagExpressions"]
+    }
+  }
+}

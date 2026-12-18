@@ -153,6 +153,7 @@ func All(cfg aws.Config) []native.Handler {
 		lakeformation.NewDataLakeSettings(lakeformationAPI),
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
 		lakeformation.NewResource(lakeformationAPI),
+		lakeformation.NewTagExpression(lakeformationAPI, stsAPI),
 		codebuild.NewProject(codebuildsdk.NewFromConfig(cfg)),
 		codecommit.NewApprovalRuleTemplate(codecommitAPI),
 		codecommit.NewApprovalRuleTemplateAssociation(codecommitAPI),
