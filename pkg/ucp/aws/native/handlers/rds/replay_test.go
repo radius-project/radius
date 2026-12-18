@@ -30,6 +30,7 @@ import (
 	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -148,7 +149,13 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	if s.Recording() {
 		cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(awsreplay.Region), config.WithSharedConfigProfile(os.Getenv("RADIUS_REC_SETUP_PROFILE")))
 		require.NoError(t, err)
-		_, err = rds.NewFromConfig(cfg).CreateTenantDatabase(t.Context(), &rds.CreateTenantDatabaseInput{
+		setup := rds.NewFromConfig(cfg)
+		t.Cleanup(func() {
+			if t.Failed() {
+				deleteTenantOnFailure(t, setup, instance, "pdbbusy")
+			}
+		})
+		_, err = setup.CreateTenantDatabase(t.Context(), &rds.CreateTenantDatabaseInput{
 			DBInstanceIdentifier: aws.String(instance),
 			TenantDBName:         aws.String("pdbbusy"),
 			MasterUsername:       aws.String("admin"),
@@ -185,6 +192,28 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	waitBusyTenant(t, s, h, busy, native.OperationCreate)
 	require.NoError(t, h.DeleteWithToken(t.Context(), awsreplay.Region, busy, token), "the instance is free")
 	waitBusyTenant(t, s, h, busy, native.OperationDelete)
+}
+
+// deleteTenantOnFailure deletes the tenant database name of instance, without a final snapshot, after a recording
+// failed before the test deleted it. RDS changes one tenant database of an instance at a time, so it tries again while
+// the instance is busy.
+func deleteTenantOnFailure(t *testing.T, api *rds.Client, instance string, name string) {
+	ctx, cancel := awsreplay.CleanupContext(t)
+	defer cancel()
+	for {
+		_, err := api.DeleteTenantDatabase(ctx, &rds.DeleteTenantDatabaseInput{
+			DBInstanceIdentifier: aws.String(instance), TenantDBName: aws.String(name), SkipFinalSnapshot: aws.Bool(true),
+		})
+		switch {
+		case err == nil, awsapi.HasCode(err, "TenantDatabaseNotFound"):
+			return
+		case awsapi.HasCode(err, "InvalidDBInstanceState") && ctx.Err() == nil:
+			time.Sleep(15 * time.Second)
+		default:
+			t.Errorf("failed to delete the tenant database %s of %s after the recording failed, so delete it in AWS: %v", name, instance, err)
+			return
+		}
+	}
 }
 
 // waitBusyTenant reads the tenant database's progress until op is done, or for a delete until it is gone.

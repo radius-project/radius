@@ -168,6 +168,16 @@ func New(t *testing.T, file string) *Session {
 	return s
 }
 
+// cleanupTimeout bounds a recording's cleanup, including the wait for AWS to finish a delete.
+const cleanupTimeout = 10 * time.Minute
+
+// CleanupContext returns the context for a recording's cleanup, such as deleting what a failed recording made. Go
+// cancels t.Context() before it runs cleanups, so a cleanup can't use it, and this one ends after cleanupTimeout, so a
+// cleanup that hangs fails the test instead of blocking it.
+func CleanupContext(t testing.TB) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(t.Context()), cleanupTimeout)
+}
+
 // Recording reports whether the session calls AWS.
 func (s *Session) Recording() bool {
 	return s.recording

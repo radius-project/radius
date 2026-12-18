@@ -66,16 +66,35 @@ func Test_Replay_RabbitMQUsers(t *testing.T) {
 		}
 	}
 
+	// A broker costs money while it runs, so a recording that fails deletes it, once AWS has assigned its identifier.
+	var identifier string
+	deleted := false
+	if s.Recording() {
+		t.Cleanup(func() {
+			if deleted {
+				return
+			}
+			if identifier == "" {
+				t.Logf("delete any broker tagged radius-recording=%s in AWS: the recording failed before it read the broker's identifier", run)
+				return
+			}
+			ctx, cancel := awsreplay.CleanupContext(t)
+			defer cancel()
+			out, err := cc.DeleteResource(ctx, &cloudcontrol.DeleteResourceInput{TypeName: aws.String(brokerType), Identifier: aws.String(identifier)})
+			if err == nil {
+				_, err = ucp_aws.WaitForRequest(ctx, cc, awsreplay.Region, aws.ToString(out.ProgressEvent.RequestToken))
+			}
+			if err != nil && !ucp_aws.IsAWSResourceNotFoundError(err) {
+				t.Errorf("failed to delete the broker %s after the recording failed, so delete it in AWS: %v", identifier, err)
+			}
+		})
+	}
+
 	resp := h.put(path, properties(password, "a"))
 	require.Equal(t, http.StatusCreated, resp.status, resp.raw)
 	requireSucceeded(t, h.finish())
-	identifier := h.record(path).Properties.AWSIdentifier
+	identifier = h.record(path).Properties.AWSIdentifier
 	require.NotEmpty(t, identifier)
-	t.Cleanup(func() {
-		if s.Recording() && h.record(path) != nil {
-			_, _ = cc.DeleteResource(t.Context(), &cloudcontrol.DeleteResourceInput{TypeName: aws.String(brokerType), Identifier: aws.String(identifier)})
-		}
-	})
 
 	resp = h.put(path, properties(password, "b"))
 	require.Equal(t, http.StatusCreated, resp.status, resp.raw)
@@ -105,6 +124,7 @@ func Test_Replay_RabbitMQUsers(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
 	requireSucceeded(t, h.finish())
 	require.Nil(t, h.record(path))
+	deleted = true
 }
 
 // requireSucceeded requires every operation the worker ran to have succeeded.

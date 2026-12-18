@@ -76,9 +76,6 @@ type Lifecycle struct {
 	settle time.Duration
 }
 
-// cleanupTimeout bounds the delete a failed recording makes in cleanup, including the wait for AWS to finish it.
-const cleanupTimeout = 10 * time.Minute
-
 // cleanupSettle is how long a failed recording's cleanup keeps finding no resource before it concludes there is none.
 // Some AWS reads lag a create by seconds, such as SNS's list of platform applications, so a resource the create made
 // may not show yet.
@@ -117,7 +114,7 @@ func (l Lifecycle) Run(t testing.TB) string {
 			if deleted {
 				return
 			}
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			cleanupCtx, cancel := awsreplay.CleanupContext(t)
 			defer cancel()
 			if err := l.cleanup(cleanupCtx, identifier, deleting, deleteToken); err != nil {
 				t.Errorf("failed to delete %s after the recording failed, so delete it in AWS: %v", identifier, err)

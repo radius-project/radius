@@ -17,7 +17,6 @@ limitations under the License.
 package neptune
 
 import (
-	"context"
 	"errors"
 	"os"
 	"testing"
@@ -30,6 +29,7 @@ import (
 	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -90,6 +90,7 @@ func Test_Replay_BusyMember(t *testing.T) {
 	cluster, member, run := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_NEPTUNE_INSTANCE"), s.Input("RADIUS_REC_RUN")
 	id := "radius-rec-" + run
 	reboot := rebooter(t, s, member)
+	deleteOnFailure(t, s, h, id)
 
 	properties := map[string]any{
 		"DBClusterEndpointIdentifier": id,
@@ -146,6 +147,23 @@ func rebooter(t *testing.T, s *awsreplay.Session, instance string) func() {
 	}
 }
 
+// deleteOnFailure deletes the endpoint id with h when a recording fails before the test deletes it.
+func deleteOnFailure(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id string) {
+	if !s.Recording() {
+		return
+	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := awsreplay.CleanupContext(t)
+		defer cancel()
+		if err := h.Delete(ctx, awsreplay.Region, id); err != nil && !errors.Is(err, native.ErrNotFound) {
+			t.Errorf("failed to delete the endpoint %s after the recording failed, so delete it in AWS: %v", id, err)
+		}
+	})
+}
+
 // waitEndpoint reads the endpoint's progress until op is done, or for a delete until the endpoint is gone.
 func waitEndpoint(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id string, op native.Operation) {
 	t.Helper()
@@ -185,6 +203,7 @@ func Test_Replay_ClusterBusy(t *testing.T) {
 	cluster, run := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_RUN")
 	id, other, snapshot := "radius-rec-"+run, "radius-rec-"+run+"-other", "radius-rec-"+run+"-snap"
 	busy := clusterBusier(t, s, cluster, other, snapshot)
+	deleteOnFailure(t, s, h, id)
 	requireCluster := func(want string) {
 		t.Helper()
 		c, err := h.cluster(t.Context(), awsreplay.Region, cluster)
@@ -229,9 +248,17 @@ func clusterBusier(t *testing.T, s *awsreplay.Session, cluster string, other str
 	}
 	api := setupAPI(t)
 	t.Cleanup(func() {
-		ctx := context.WithoutCancel(t.Context())
-		_, _ = api.DeleteDBClusterEndpoint(ctx, &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(other)})
-		_, _ = api.DeleteDBClusterSnapshot(ctx, &neptune.DeleteDBClusterSnapshotInput{DBClusterSnapshotIdentifier: aws.String(snapshot)})
+		ctx, cancel := awsreplay.CleanupContext(t)
+		defer cancel()
+		// The test deletes the other endpoint, so it is usually gone. A snapshot costs money until it is deleted.
+		_, err := api.DeleteDBClusterEndpoint(ctx, &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(other)})
+		if err != nil && !awsapi.HasCode(err, "DBClusterEndpointNotFoundFault") {
+			t.Errorf("failed to delete the endpoint %s after the recording, so delete it in AWS: %v", other, err)
+		}
+		_, err = api.DeleteDBClusterSnapshot(ctx, &neptune.DeleteDBClusterSnapshotInput{DBClusterSnapshotIdentifier: aws.String(snapshot)})
+		if err != nil && !awsapi.HasCode(err, "DBClusterSnapshotNotFoundFault") {
+			t.Errorf("failed to delete the cluster snapshot %s after the recording, so delete it in AWS: %v", snapshot, err)
+		}
 	})
 	return func(step string) {
 		var err error
