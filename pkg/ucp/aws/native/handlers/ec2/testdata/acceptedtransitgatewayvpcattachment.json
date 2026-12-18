@@ -1,0 +1,329 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321",
+    "RADIUS_REC_TGW_VPC_ATTACHMENT_ID": "tgw-attach-095831849bbea8c69"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "AcceptTransitGatewayVpcAttachment",
+      "request": "Action=AcceptTransitGatewayVpcAttachment\u0026TransitGatewayAttachmentId=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cAcceptTransitGatewayVpcAttachmentResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e1a92b87b-6158-4b93-8505-162bbf7f8131\u003c/requestId\u003e\u003ctransitGatewayVpcAttachment\u003e\u003cstate\u003epending\u003c/state\u003e\u003csubnetIds\u003e\u003citem\u003esubnet-06f5e6e174f57030e\u003c/item\u003e\u003c/subnetIds\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003cvpcId\u003evpc-0f108c56daa5a68e0\u003c/vpcId\u003e\u003cvpcOwnerId\u003e210987654321\u003c/vpcOwnerId\u003e\u003c/transitGatewayVpcAttachment\u003e\u003c/AcceptTransitGatewayVpcAttachmentResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e27d7fea9-1ac4-4f1c-bd15-1bd733a469dc\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e311dab30-fd67-4236-a6a7-cbe80be7a13a\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea3548853-6766-4635-ae28-9fd7edb57735\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e0a1433fd-8404-47c2-bc54-49336d7df53f\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eefcabd8c-9e05-422d-a107-ac3239801ff7\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e938b080f-76f4-441b-96f4-7c46874c04d1\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7385e682-506c-4015-b8c6-e6cd940d4b1e\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e6b4072d5-653f-4125-ab19-67cbce8050c4\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e22a4d3b8-e612-4f6b-b2e8-1359cbea7eb3\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e398a6ef4-74ef-466e-ac9c-6ae2b83276d4\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ee97d4443-d487-4005-a6af-0f80f467c893\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e3fac51a7-fa11-476e-901a-d380601a8b35\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eef55ffe1-2a94-4b4e-bda0-b2cfe05c1697\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eee063994-bd7e-4c3f-805f-e451a3ad40b2\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e191eb100-87fb-4b23-9972-5ae36aad3429\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ef86e139e-8b1f-4396-abae-abe522984642\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea4d4a7a1-3ff6-48bf-a7ca-62625df08061\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ea9046c2d-ff5e-4145-8263-455d67af92dd\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e64032029-9c79-4e51-be21-44458fa27640\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e55c8fdaf-61ba-4e63-a2a2-8c9e07b07dd7\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayVpcAttachments",
+      "request": "Action=DescribeTransitGatewayVpcAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayVpcAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ec72a4c55-2bf0-4b84-bcb5-3be84fc40a1f\u003c/requestId\u003e\u003ctransitGatewayVpcAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003coptions\u003e\u003capplianceModeSupport\u003edisable\u003c/applianceModeSupport\u003e\u003cdnsSupport\u003eenable\u003c/dnsSupport\u003e\u003cipv6Support\u003edisable\u003c/ipv6Support\u003e\u003csecurityGroupReferencingSupport\u003eenable\u003c/securityGroupReferencingSupport\u003e\u003c/options\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003csubnetIds\u003e\u003citem\u003esubnet-06f5e6e174f57030e\u003c/item\u003e\u003c/subnetIds\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003cvpcId\u003evpc-0f108c56daa5a68e0\u003c/vpcId\u003e\u003cvpcOwnerId\u003e210987654321\u003c/vpcOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayVpcAttachments\u003e\u003c/DescribeTransitGatewayVpcAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e069777b0-4ca8-433b-ba08-948c8dd79709\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e34b6e117-5daf-4220-b339-2373aed713cf\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTransitGatewayVpcAttachment",
+      "request": "Action=DeleteTransitGatewayVpcAttachment\u0026TransitGatewayAttachmentId=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteTransitGatewayVpcAttachmentResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2e0115b9-f161-4eb5-8ee3-8f92e00ce5ff\u003c/requestId\u003e\u003ctransitGatewayVpcAttachment\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003cvpcId\u003evpc-0f108c56daa5a68e0\u003c/vpcId\u003e\u003cvpcOwnerId\u003e210987654321\u003c/vpcOwnerId\u003e\u003c/transitGatewayVpcAttachment\u003e\u003c/DeleteTransitGatewayVpcAttachmentResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e66a720e6-a860-497c-b804-97c0f345a3c8\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e62c3ee70-1041-405f-bb28-40edbc6355ec\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ee073dfb1-72d3-4531-9461-3e6aacca16e4\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ee4c8efaa-43b4-463e-b244-f776de712957\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2c25f3d9-337f-414c-a05c-70d57da0c792\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e1f8e3f29-31a2-45e7-8144-0e8c1508b34f\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-07c7ba2b6fe429317\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-095831849bbea8c69\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e82f3224e-a921-4ea3-a778-7b7c13b2ee55\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:54:53.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003evpc-0f108c56daa5a68e0\u003c/resourceId\u003e\u003cresourceOwnerId\u003e210987654321\u003c/resourceOwnerId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003cstate\u003edeleted\u003c/state\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-095831849bbea8c69\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    }
+  ]
+}

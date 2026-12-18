@@ -54,10 +54,14 @@ var iamPrefixes = map[string]string{
 	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
 	"lambdamicrovms":           "lambda",
+	"licensemanager":           "license-manager",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
+	"networkfirewall":          "network-firewall",
+	"networkmanager":           "networkmanager",
 	"opensearch":               "es",
 	"quicksight":               "quicksight",
+	"ram":                      "ram",
 	"rds":                      "rds",
 	"redshift":                 "redshift",
 	"redshiftserverless":       "redshift-serverless",
@@ -236,6 +240,12 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	}
 	for _, op := range []string{"create", "update", "delete"} {
 		implied[op] = append(implied[op], opensearchEC2...)
+	}
+	// AWS also checks OpenSearch's older action names for an inbound connection's accept and describe, as a run with
+	// an explicit deny of every other action showed.
+	implied["create"] = append(implied["create"], "es:AcceptInboundCrossClusterSearchConnection")
+	for _, op := range []string{"create", "read", "update", "delete", "list"} {
+		implied[op] = append(implied[op], "es:DescribeInboundCrossClusterSearchConnections")
 	}
 	registry, err := NewRegistry(aws.Config{})
 	require.NoError(t, err)
