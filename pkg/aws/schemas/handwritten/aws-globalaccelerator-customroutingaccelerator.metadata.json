@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::GlobalAccelerator::CustomRoutingAccelerator",
+  "identityScope": "account",
+  "onDelete": "delete",
+  "arnProperty": "AcceleratorArn"
+}

@@ -34,6 +34,7 @@ import (
 	elbv2sdk "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	emrsdk "github.com/aws/aws-sdk-go-v2/service/emr"
 	fsxsdk "github.com/aws/aws-sdk-go-v2/service/fsx"
+	globalacceleratorsdk "github.com/aws/aws-sdk-go-v2/service/globalaccelerator"
 	gluesdk "github.com/aws/aws-sdk-go-v2/service/glue"
 	grafanasdk "github.com/aws/aws-sdk-go-v2/service/grafana"
 	iamsdk "github.com/aws/aws-sdk-go-v2/service/iam"
@@ -78,6 +79,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/elbv2"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/emr"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/fsx"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/globalaccelerator"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/glue"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/grafana"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iam"
@@ -112,6 +114,7 @@ func All(cfg aws.Config) []native.Handler {
 	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
+	globalacceleratorAPI := globalacceleratorsdk.NewFromConfig(cfg)
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
 	rdsAPI := rdssdk.NewFromConfig(cfg)
 	s3API := s3sdk.NewFromConfig(cfg)
@@ -152,6 +155,9 @@ func All(cfg aws.Config) []native.Handler {
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
+		globalaccelerator.NewCustomRoutingAccelerator(globalacceleratorAPI),
+		globalaccelerator.NewCustomRoutingListener(globalacceleratorAPI),
+		globalaccelerator.NewCustomRoutingEndpointGroup(globalacceleratorAPI),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
 		amplify.NewBackendEnvironment(amplifysdk.NewFromConfig(cfg)),
 		lambda.NewMicrovm(lambdamicrovmssdk.NewFromConfig(cfg)),

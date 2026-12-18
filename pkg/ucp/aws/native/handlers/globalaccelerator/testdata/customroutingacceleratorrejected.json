@@ -1,0 +1,38 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCOUNT": "123456789012"
+  },
+  "interactions": [
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingAccelerator",
+      "request": "{\"Enabled\":true,\"IdempotencyToken\":\"458c5908-4284-4996-96e3-88265a7adfd0\",\"IpAddresses\":[\"203.0.113.10\"],\"Name\":\"radius-rec-13670c-rejected\",\"Tags\":[{\"Key\":\"radius-operation-id\",\"Value\":\"458c5908-4284-4996-96e3-88265a7adfd0\"}]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidArgumentException\",\"Message\":\"The specified IP address is not associated with a valid IP address pool\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"AcceleratorNotFoundException\",\"Message\":\"Accelerator arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000 not found.\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"AcceleratorNotFoundException\",\"Message\":\"Accelerator arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000 not found.\"}"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCOUNT": "123456789012"
+  },
+  "interactions": [
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingListener",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000\",\"IdempotencyToken\":\"2dd03e3c-72ca-4504-b407-118bf7f584b3\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"AcceleratorNotFoundException\",\"Message\":\"Could not find accelerator.\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingEndpointGroups",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000/listener/00000000\",\"MaxResults\":1}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ListenerNotFoundException\",\"Message\":\"Listener arn:aws:globalaccelerator::123456789012:accelerator/00000000-0000-4000-8000-000000000000/listener/00000000 not found.\"}"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_LISTENER_ARN": "arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622"
+  },
+  "interactions": [
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingEndpointGroup",
+      "request": "{\"DestinationConfigurations\":[{\"FromPort\":80,\"Protocols\":[\"TCP\"],\"ToPort\":81}],\"EndpointGroupRegion\":\"us-nowhere-1\",\"IdempotencyToken\":\"7fb801b1-d328-4eeb-bdf4-900c496d539a\",\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidArgumentException\",\"Message\":\"Invalid Endpoint Group region us-nowhere-1\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DeleteCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/000000000005\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"EndpointGroupNotFoundException\",\"Message\":\"EndpointGroup arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/000000000005 does not exist.\"}"
+    }
+  ]
+}

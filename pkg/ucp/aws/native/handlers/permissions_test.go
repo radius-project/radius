@@ -46,6 +46,7 @@ var iamPrefixes = map[string]string{
 	"elasticloadbalancingv2":   "elasticloadbalancing",
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
+	"globalaccelerator":        "globalaccelerator",
 	"glue":                     "glue",
 	"grafana":                  "grafana",
 	"iam":                      "iam",
@@ -194,7 +195,7 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 		"create": {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
-			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags",
+			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags", "globalaccelerator:TagResource",
 			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
 			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
