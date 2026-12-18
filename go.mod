@@ -53,6 +53,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.1
 	github.com/aws/aws-sdk-go-v2/service/lakeformation v1.59.1
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.13.1
+	github.com/aws/aws-sdk-go-v2/service/licensemanager v1.48.6
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1
 	github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1

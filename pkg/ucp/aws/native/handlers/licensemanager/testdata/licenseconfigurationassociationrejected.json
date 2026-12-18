@@ -1,0 +1,69 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_GONE_AMI_ARN": "arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d",
+    "RADIUS_REC_LICENSE_CONFIGURATION_ARN": "arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301"
+  },
+  "interactions": [
+    {
+      "service": "License Manager",
+      "operation": "UpdateLicenseSpecificationsForResource",
+      "request": "{\"AddLicenseSpecifications\":[{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}],\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0fffffffffffffff0\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidParameterValueException\",\"Message\":\"Invalid EC2 AMI id ami-0fffffffffffffff0\"}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0fffffffffffffff0\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidParameterValueException\",\"Message\":\"Resource ARN is invalid arn:aws:ec2:us-west-2::image/ami-0fffffffffffffff0.\"}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-14d14347b1b9a36321e15589eda74f73\"},{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}]}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-14d14347b1b9a36321e15589eda74f73\"},{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}]}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "UpdateLicenseSpecificationsForResource",
+      "request": "{\"RemoveLicenseSpecifications\":[{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}],\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidParameterValueException\",\"Message\":\"Invalid EC2 AMI id ami-0cf0ecdcd1096b20d\"}"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeImages",
+      "request": "Action=DescribeImages\u0026ImageId.1=ami-0cf0ecdcd1096b20d\u0026IncludeDisabled=true\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeImagesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea4515ede-5d98-4a22-9d44-8119bf72fa90\u003c/requestId\u003e\u003cimagesSet/\u003e\u003c/DescribeImagesResponse\u003e"
+    }
+  ]
+}

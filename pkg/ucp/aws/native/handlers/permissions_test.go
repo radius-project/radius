@@ -55,6 +55,7 @@ var iamPrefixes = map[string]string{
 	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
 	"lambdamicrovms":           "lambda",
+	"licensemanager":           "license-manager",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
 	"networkmanager":           "networkmanager",

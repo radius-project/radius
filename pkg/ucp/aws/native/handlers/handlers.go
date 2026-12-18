@@ -43,6 +43,7 @@ import (
 	kmssdk "github.com/aws/aws-sdk-go-v2/service/kms"
 	lakeformationsdk "github.com/aws/aws-sdk-go-v2/service/lakeformation"
 	lambdamicrovmssdk "github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
+	licensemanagersdk "github.com/aws/aws-sdk-go-v2/service/licensemanager"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
 	networkmanagersdk "github.com/aws/aws-sdk-go-v2/service/networkmanager"
@@ -88,6 +89,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lakeformation"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lambda"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/licensemanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkmanager"
@@ -158,6 +160,7 @@ func All(cfg aws.Config) []native.Handler {
 		globalaccelerator.NewCustomRoutingAccelerator(globalacceleratorAPI),
 		globalaccelerator.NewCustomRoutingListener(globalacceleratorAPI),
 		globalaccelerator.NewCustomRoutingEndpointGroup(globalacceleratorAPI),
+		licensemanager.NewLicenseConfigurationAssociation(licensemanagersdk.NewFromConfig(cfg), ec2API),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
 		amplify.NewBackendEnvironment(amplifysdk.NewFromConfig(cfg)),
 		lambda.NewMicrovm(lambdamicrovmssdk.NewFromConfig(cfg)),
