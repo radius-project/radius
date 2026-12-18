@@ -103,11 +103,16 @@ func memberOf(share string, member bool, invited bool) shareCall {
 		if listed := err == nil; listed != member {
 			return fmt.Errorf("AWS lists the share for the account: %t, not %t (%v)", listed, member, err)
 		}
-		out, err := f.GetResourceShareInvitations(ctx, &awsram.GetResourceShareInvitationsInput{ResourceShareArns: []string{share}})
-		if err != nil {
-			return err
+		count := 0
+		pages := awsram.NewGetResourceShareInvitationsPaginator(f, &awsram.GetResourceShareInvitationsInput{ResourceShareArns: []string{share}})
+		for pages.HasMorePages() {
+			out, err := pages.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			count += len(out.ResourceShareInvitations)
 		}
-		if listed := len(out.ResourceShareInvitations) > 0; listed != invited {
+		if listed := count > 0; listed != invited {
 			return fmt.Errorf("AWS lists an invitation of the share: %t, not %t", listed, invited)
 		}
 		return nil

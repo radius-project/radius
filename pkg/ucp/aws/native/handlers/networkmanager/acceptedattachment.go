@@ -250,13 +250,31 @@ func (h *AcceptedAttachment) Read(ctx context.Context, region string, identifier
 }
 
 // coreNetworkBusy returns why the core network of a can't take an accept, such as while a change to its policy runs,
-// or "" when it can, or the read fails.
-func (h *AcceptedAttachment) coreNetworkBusy(ctx context.Context, region string, a *types.Attachment) string {
+// or "" when it can, and the read's error when it fails.
+func (h *AcceptedAttachment) coreNetworkBusy(ctx context.Context, region string, a *types.Attachment) (string, error) {
 	out, err := h.api.GetCoreNetwork(ctx, &networkmanagersdk.GetCoreNetworkInput{CoreNetworkId: a.CoreNetworkId}, inRegion(region))
-	if err != nil || out.CoreNetwork == nil || out.CoreNetwork.State != types.CoreNetworkStateUpdating {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("the Cloud WAN core network %q is %s, and AWS accepts its attachments only once that finishes", aws.ToString(a.CoreNetworkId), out.CoreNetwork.State)
+	if out.CoreNetwork == nil || out.CoreNetwork.State != types.CoreNetworkStateUpdating {
+		return "", nil
+	}
+	return fmt.Sprintf("the Cloud WAN core network %q is %s, and AWS accepts its attachments only once that finishes", aws.ToString(a.CoreNetworkId), out.CoreNetwork.State), nil
+}
+
+// unreadCoreNetwork returns the failure of an accept AWS rejected with acceptErr, when the read of the core network
+// that would show whether it is busy failed with readErr, such as for a role without networkmanager:GetCoreNetwork.
+// The accept applied nothing, so its outcome is rejected. It is throttled, and not the request's fault, when AWS
+// throttled the read.
+func unreadCoreNetwork(id string, acceptErr error, readErr error) error {
+	throttled := awsapi.Throttled(readErr)
+	return &native.Failure{
+		Message: fmt.Sprintf("AWS rejected the accept of the Cloud WAN attachment %q: %s. Reading its core network to see whether "+
+			"it is busy with a change failed: %s", id, acceptErr.Error(), readErr.Error()),
+		ClientError: !throttled && ucp_aws.IsClientFault(readErr),
+		Throttled:   throttled,
+		Outcome:     native.OutcomeRejected,
+	}
 }
 
 // Create accepts the attachment.
@@ -281,7 +299,11 @@ func (h *AcceptedAttachment) Create(ctx context.Context, request native.CreateRe
 				return id, nil
 			}
 			if a.State == types.AttachmentStatePendingAttachmentAcceptance && !awsapi.Retried(err) {
-				if reason := h.coreNetworkBusy(ctx, request.Region, a); reason != "" {
+				reason, readErr := h.coreNetworkBusy(ctx, request.Region, a)
+				if readErr != nil {
+					return "", unreadCoreNetwork(id, err, readErr)
+				}
+				if reason != "" {
 					return "", &native.NotReady{Reason: reason}
 				}
 			}

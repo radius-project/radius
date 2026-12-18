@@ -166,16 +166,20 @@ func (h *AcceptedResourceShare) accepted(ctx context.Context, region string, arn
 	if err := checkShare(region, arn); err != nil {
 		return nil, err
 	}
-	out, err := h.api.GetResourceShares(ctx, &awsram.GetResourceSharesInput{
+	// AWS can answer with an empty page while NextToken says there are more, so the handler reads every page.
+	pages := awsram.NewGetResourceSharesPaginator(h.api, &awsram.GetResourceSharesInput{
 		ResourceOwner:     types.ResourceOwnerOtherAccounts,
 		ResourceShareArns: []string{arn},
-	}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, shareNotFound)
-	}
-	for _, s := range out.ResourceShares {
-		if aws.ToString(s.ResourceShareArn) == arn && s.Status == types.ResourceShareStatusActive {
-			return &s, nil
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, shareNotFound)
+		}
+		for _, s := range page.ResourceShares {
+			if aws.ToString(s.ResourceShareArn) == arn && s.Status == types.ResourceShareStatusActive {
+				return &s, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound

@@ -191,6 +191,11 @@ func Test_AcceptedVPCPeeringConnection_Read(t *testing.T) {
 
 	_, err = h.Create(t.Context(), createRequest(peeringProps(nil)))
 	require.NoError(t, err)
+	_, err = h.Read(t.Context(), "us-east-1", peeringTestID)
+	require.ErrorIs(t, err, native.ErrNotFound, "AWS describes a connection between Regions in the requester's Region too")
+	resources, err := h.List(t.Context(), "us-east-1")
+	require.NoError(t, err)
+	require.Empty(t, resources, "the requester's Region lists no acceptance")
 	api.errs["GetCallerIdentity"] = errors.New("sts down")
 	_, err = h.Read(t.Context(), testRegion, peeringTestID)
 	require.ErrorContains(t, err, "sts down")

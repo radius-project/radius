@@ -197,8 +197,9 @@ func peeringStatus(c *types.VpcPeeringConnection) types.VpcPeeringConnectionStat
 	return c.Status.Code
 }
 
-// accepted returns the connection with the ID when the account accepts it and it is accepted, and ErrNotFound when it
-// is pending acceptance, ended, another account accepts it, or AWS doesn't have it.
+// accepted returns the connection with the ID when the account accepts it in the Region and it is accepted, and
+// ErrNotFound when it is pending acceptance, ended, accepted by another account or in another Region, or AWS doesn't
+// have it.
 func (h *AcceptedVPCPeeringConnection) accepted(ctx context.Context, region string, id string) (*types.VpcPeeringConnection, error) {
 	c, err := h.describe(ctx, region, id)
 	if err != nil {
@@ -213,10 +214,17 @@ func (h *AcceptedVPCPeeringConnection) acceptedBy(ctx context.Context, region st
 	if err != nil {
 		return nil, err
 	}
-	if c.AccepterVpcInfo == nil || aws.ToString(c.AccepterVpcInfo.OwnerId) != account || !slices.Contains(peeringAccepted, peeringStatus(c)) {
+	if !acceptsVPCPeering(c, account, region) {
 		return nil, native.ErrNotFound
 	}
 	return c, nil
+}
+
+// acceptsVPCPeering reports whether the account accepts c with a VPC in region, and c is accepted. AWS describes a
+// connection between Regions in both, so the Region tells this side's acceptance from the requester's view of it.
+func acceptsVPCPeering(c *types.VpcPeeringConnection, account string, region string) bool {
+	return c.AccepterVpcInfo != nil && aws.ToString(c.AccepterVpcInfo.OwnerId) == account && aws.ToString(c.AccepterVpcInfo.Region) == region &&
+		slices.Contains(peeringAccepted, peeringStatus(c))
 }
 
 // vpcInfo returns the properties of one side of a connection.
@@ -346,7 +354,7 @@ func (h *AcceptedVPCPeeringConnection) List(ctx context.Context, region string) 
 			return nil, err
 		}
 		for _, c := range page.VpcPeeringConnections {
-			if c.AccepterVpcInfo == nil || aws.ToString(c.AccepterVpcInfo.OwnerId) != account || !slices.Contains(peeringAccepted, peeringStatus(&c)) {
+			if !acceptsVPCPeering(&c, account, region) {
 				continue
 			}
 			out = append(out, native.Resource{Identifier: aws.ToString(c.VpcPeeringConnectionId), Properties: peeringProperties(&c)})

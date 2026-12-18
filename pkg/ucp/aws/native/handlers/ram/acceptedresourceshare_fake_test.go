@@ -228,6 +228,11 @@ func page[T any](items []T, maxResults *int32, nextToken *string) ([]T, *string,
 	if maxResults != nil && (*maxResults < 1 || *maxResults > 500) {
 		return nil, nil, shareFault(shareInvalidMax, "The specified value for MaxResults is not valid.")
 	}
+	// AWS's pages can be empty while NextToken says there are more, as the API reference warns, so the fake answers
+	// the first call with an empty page whenever there is anything to list.
+	if nextToken == nil && len(items) > 0 {
+		return nil, aws.String("0"), nil
+	}
 	start := 0
 	if nextToken != nil {
 		var err error

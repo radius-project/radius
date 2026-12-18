@@ -174,12 +174,33 @@ func Test_AcceptedAttachment_Busy(t *testing.T) {
 	require.Contains(t, notReady.Reason, attachmentTestCoreNetwork)
 	free()
 
-	// AWS rejects the accept for the busy core network, but the read of the core network fails, so AWS's answer stands.
+	// AWS rejects the accept for the busy core network, but the read of the core network fails, such as for a role
+	// without networkmanager:GetCoreNetwork, or a throttle. The failure names both errors, and the accept applied
+	// nothing.
 	free = api.hold(attachmentTestCoreNetwork)
-	api.errs["GetCoreNetwork"] = attachmentFault(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
-	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
-	require.ErrorContains(t, err, "Core network state is invalid")
-	requireOutcome(t, err, native.OutcomeRejected, true)
+	for _, tc := range []struct {
+		name      string
+		readErr   error
+		client    bool
+		throttled bool
+	}{
+		{"access denied", attachmentFault(http.StatusForbidden, attachmentAccessDenied, "not authorized to perform: networkmanager:GetCoreNetwork"), true, false},
+		{"throttled", attachmentFault(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api.errs["GetCoreNetwork"] = tc.readErr
+			id, err := h.Create(t.Context(), createRequest(attachmentProps(nil)))
+			require.Empty(t, id)
+			require.False(t, errors.As(err, new(*native.NotReady)))
+			require.ErrorContains(t, err, "Core network state is invalid")
+			require.ErrorContains(t, err, tc.readErr.Error())
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Equal(t, tc.client, failure.ClientError)
+			require.Equal(t, tc.throttled, failure.Throttled)
+		})
+	}
 	api.errs["GetCoreNetwork"] = nil
 	free()
 
