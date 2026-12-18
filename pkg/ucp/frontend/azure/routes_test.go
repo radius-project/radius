@@ -250,11 +250,14 @@ func Test_ComponentAllowListRouterContract(t *testing.T) {
 // authorization mode. A trailer's values only exist once the request body reaches EOF, which is
 // long after this middleware runs, and Request.Clone deep-copies Trailer, so the clone that
 // reaches the planes controller has to point back at the map the server fills in.
+//
+// Not parallel: the planes proxy sends through http.DefaultTransport, and httptest.Server.Close
+// closes that transport's idle connections. For a response with no body the transport pools the
+// connection just before handing the response back, so another test's Close can drop a request
+// that is still in flight and the proxy answers 502.
 func TestAzureExecutionProxyAdmissionForwardsTrailers(t *testing.T) {
-	t.Parallel()
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		t.Run(string(mode), func(t *testing.T) {
-			t.Parallel()
 			require.Equal(t, "v1", admissionTrailer(t, mode),
 				"%s must forward the trailer value the client sent after its body", mode)
 		})
