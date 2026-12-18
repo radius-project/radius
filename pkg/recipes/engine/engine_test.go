@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -25,6 +26,8 @@ import (
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	recipedriver "github.com/radius-project/radius/pkg/recipes/driver"
+	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
+	rputil "github.com/radius-project/radius/pkg/rp/util"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
@@ -1282,4 +1285,171 @@ func Test_Engine_Delete_With_Secrets_Success(t *testing.T) {
 		OutputResources: outputResources,
 	})
 	require.NoError(t, err)
+}
+
+// Test_Engine_Delete_Bicep_DoesNotResolveSecrets pins that deleting a Bicep recipe resolves no
+// registry credential at all. The driver's Delete never reads them, so loading them first only
+// adds a way for the delete to fail: a resource whose recipe comes from the authenticated registry
+// could not be deleted while that registry's secret was unreadable, which is the stuck state
+// #14007 describes. The environment here configures a credential for the very registry the recipe
+// pulls from, so secret resolution would be attempted if it were still wired up.
+func Test_Engine_Delete_Bicep_DoesNotResolveSecrets(t *testing.T) {
+	const registrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	recipeMetadata, _, outputResources := getRecipeInputs()
+	recipeDefinition := recipes.EnvironmentDefinition{
+		Name:         "mongo-azure",
+		Driver:       recipes.TemplateKindBicep,
+		TemplatePath: "test.azurecr.io/recipes/mongo:1.0",
+		ResourceType: "Applications.Datastores/mongoDatabases",
+	}
+	envConfig := &recipes.Configuration{
+		Runtime: recipes.RuntimeConfiguration{
+			Kubernetes: &recipes.KubernetesRuntime{Namespace: "default"},
+		},
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: registrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	configLoader := configloader.NewMockConfigurationLoader(ctrl)
+	secretsLoader := configloader.NewMockSecretsLoader(ctrl)
+	// The Bicep slot is deliberately a driver that implements DriverWithSecrets, as the real one
+	// does. Wiring a plain Driver here would make getRecipeConfigSecrets return early on the type
+	// assertion and the test would pass without the change under test.
+	bicepDriver := recipedriver.NewMockDriverWithSecrets(ctrl)
+	engine := engine{options: Options{
+		ConfigurationLoader: configLoader,
+		SecretsLoader:       secretsLoader,
+		Drivers:             map[string]recipedriver.Driver{recipes.TemplateKindBicep: bicepDriver},
+	}}
+
+	configLoader.EXPECT().
+		LoadRecipe(ctx, &recipeMetadata).
+		Times(1).
+		Return(&recipeDefinition, nil)
+	configLoader.EXPECT().
+		LoadConfiguration(ctx, recipeMetadata).
+		Times(1).
+		Return(envConfig, nil)
+
+	// Neither half of secret resolution may be reached on the delete path.
+	bicepDriver.EXPECT().
+		FindSecretIDs(gomock.Any(), gomock.Any(), gomock.Any()).
+		Times(0)
+	secretsLoader.EXPECT().
+		LoadSecrets(gomock.Any(), gomock.Any()).
+		Times(0)
+
+	bicepDriver.EXPECT().
+		Delete(ctx, recipedriver.DeleteOptions{
+			Configuration:   *envConfig,
+			Recipe:          recipeMetadata,
+			Definition:      recipeDefinition,
+			OutputResources: outputResources,
+		}).
+		Times(1).
+		Return(nil)
+
+	err := engine.Delete(ctx, DeleteOptions{
+		Recipe:          recipeMetadata,
+		OutputResources: outputResources,
+	})
+	require.NoError(t, err)
+}
+
+// failIfAskedForSecretsLoader records every filter it is handed and fails the test if one names a
+// secret it should never have been asked for.
+type failIfAskedForSecretsLoader struct {
+	t         *testing.T
+	forbidden string
+	filters   []map[string][]string
+}
+
+func (l *failIfAskedForSecretsLoader) LoadSecrets(ctx context.Context, secretStoreIDs map[string][]string) (map[string]recipes.SecretData, error) {
+	l.t.Helper()
+	l.filters = append(l.filters, secretStoreIDs)
+	if _, ok := secretStoreIDs[l.forbidden]; ok {
+		l.t.Errorf("LoadSecrets was asked for %q, which this recipe does not pull from", l.forbidden)
+	}
+	return map[string]recipes.SecretData{}, nil
+}
+
+// Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret protects the boundary between
+// secret selection and secret loading with the real Bicep driver, rather than a mock that would
+// only restate what the driver's own unit tests already cover. The environment holds a credential
+// for one registry and the recipe pulls from another with no entry of its own, so nothing should
+// be asked of the secrets loader on its behalf and execution should carry on into the driver.
+func Test_Engine_Execute_Bicep_DoesNotResolveAnotherRegistrysSecret(t *testing.T) {
+	const otherRegistrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	recipeMetadata, _, _ := getRecipeInputs()
+	recipeDefinition := recipes.EnvironmentDefinition{
+		Name:   "mongo-azure",
+		Driver: recipes.TemplateKindBicep,
+		// A well-formed reference to a registry with no authentication entry of its own. The host
+		// is under the reserved .invalid TLD so that the pull fails the same way everywhere
+		// instead of depending on what a real registry happens to serve.
+		TemplatePath: "registry.invalid/radius-project/recipes/mongodatabases:1.0",
+		ResourceType: "Applications.Datastores/mongoDatabases",
+	}
+	envConfig := &recipes.Configuration{
+		Runtime: recipes.RuntimeConfiguration{
+			Kubernetes: &recipes.KubernetesRuntime{Namespace: "default"},
+		},
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: otherRegistrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	configLoader := configloader.NewMockConfigurationLoader(ctrl)
+	secretsLoader := &failIfAskedForSecretsLoader{t: t, forbidden: otherRegistrySecretID}
+	engine := engine{options: Options{
+		ConfigurationLoader: configLoader,
+		SecretsLoader:       secretsLoader,
+		Drivers: map[string]recipedriver.Driver{
+			recipes.TemplateKindBicep: bicep.NewBicepDriver(nil, nil, nil, bicep.BicepOptions{}),
+		},
+	}}
+
+	configLoader.EXPECT().
+		LoadRecipe(ctx, &recipeMetadata).
+		Times(1).
+		Return(&recipeDefinition, nil)
+	configLoader.EXPECT().
+		LoadConfiguration(ctx, recipeMetadata).
+		Times(1).
+		Return(envConfig, nil)
+
+	// Guard the setup itself: the point of the test is a recipe on a registry that parses and has
+	// no entry, not one whose template path cannot be read as a registry reference at all.
+	registryName, err := rputil.RegistryName(recipeDefinition.TemplatePath)
+	require.NoError(t, err)
+	require.NotContains(t, envConfig.RecipeConfig.Bicep.Authentication, registryName)
+
+	_, _, err = engine.executeCore(ctx, ExecuteOptions{BaseOptions: BaseOptions{Recipe: recipeMetadata}})
+
+	// Execution is expected to fail: there is no registry to pull from here. What matters is where
+	// it failed. Reaching the download stage means secret resolution was passed, so the recipe was
+	// not held up by a credential belonging to a registry it never pulls from.
+	require.Error(t, err)
+	recipeErr := &recipes.RecipeError{}
+	require.ErrorAs(t, err, &recipeErr)
+	require.Equal(t, recipes.RecipeDownloadFailed, recipeErr.ErrorDetails.Code)
+
+	for _, filter := range secretsLoader.filters {
+		require.NotContains(t, filter, otherRegistrySecretID)
+	}
 }
