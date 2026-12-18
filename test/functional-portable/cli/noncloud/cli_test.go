@@ -40,7 +40,6 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/radinit"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/framework"
-	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/objectformats"
 	"github.com/radius-project/radius/pkg/cli/recipepack"
 	"github.com/radius-project/radius/pkg/cli/workspaces"
@@ -541,7 +540,7 @@ func Test_CLI_Delete(t *testing.T) {
 	envName := namespace + "-env"
 	envID := fmt.Sprintf("%s/providers/Radius.Core/environments/%s", options.Workspace.Scope, envName)
 
-	require.NoError(t, kubernetes.EnsureNamespace(ctx, options.K8sClient, namespace), "failed to create namespace")
+	createEnvironmentNamespace(ctx, t, options, namespace, envID)
 	_, err = cli.EnvironmentCreatePreview(ctx, envName, "", namespace)
 	require.NoError(t, err, "failed to create preview environment")
 	t.Cleanup(func() {
@@ -734,7 +733,7 @@ func Test_InitCreateEnvironment(t *testing.T) {
 	})
 
 	// Radius.Core requires the environment's namespace to exist.
-	createKubernetesNamespace(ctx, t, options, envNamespace)
+	createEnvironmentNamespace(ctx, t, options, envNamespace, radiusCoreEnvironmentID(envName, envName))
 
 	runner := radinit.NewRunner(&framework.Impl{ConnectionFactory: connections.DefaultFactory})
 	runner.UpdateEnvironmentOptions(true, envName, envNamespace)
@@ -888,7 +887,7 @@ func Test_RadiusCoreEnv(t *testing.T) {
 		// the default namespace is already claimed by the install-time environment. Radius
 		// requires the namespace to exist on the cluster before the environment can claim it.
 		envNamespace := "env-test-update"
-		createKubernetesNamespace(ctx, t, options, envNamespace)
+		createEnvironmentNamespace(ctx, t, options, envNamespace, radiusCoreEnvironmentID("test-group", "env-test-update"))
 
 		// ctx is derived from the parent test's context, which outlives this subtest's cleanup.
 		// t.Context() would be wrong here: it is canceled just before cleanup functions run.

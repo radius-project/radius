@@ -39,6 +39,11 @@ type GitOpsTestStep struct {
 	// The expected Radius resources that should not exist on the cluster.
 	// This is used to verify that the resources were deleted.
 	expectedResourcesToNotExist [][]string
+	// The Radius resources this step's DeploymentTemplates no longer declare.
+	// Off and DryRun delete them. Enforce only reports them, so they stay and
+	// every DeploymentTemplate of the step stays ReadyPendingCleanup until it
+	// is deleted.
+	undeclaredResources [][]string
 }
 
 // addFilesToRepository adds all files from the given path to the repository.

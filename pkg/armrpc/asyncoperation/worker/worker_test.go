@@ -168,7 +168,7 @@ func TestErrorHandling(t *testing.T) {
 			err: fmt.Errorf("deploy: %w", &authz.DeniedError{Code: v1.CodeAdmissionPolicyDenied, Action: "Applications.Core/containers/write", Target: "/c", Rule: authz.RuleControlPlaneSecret}),
 			expectedArmErr: v1.ErrorDetails{
 				Code:    v1.CodeAdmissionPolicyDenied,
-				Message: "Authorization denied for action 'Applications.Core/containers/write' on target '/c' by admission rule 'control-plane-secret'",
+				Message: "Authorization denied for action \"Applications.Core/containers/write\" on target \"/c\" by admission rule \"control-plane-secret\"",
 				Target:  "/c",
 			},
 		},

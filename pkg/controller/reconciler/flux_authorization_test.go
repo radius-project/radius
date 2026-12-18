@@ -541,10 +541,12 @@ func TestC9FluxTrustedSources(t *testing.T) {
 		enforceFetch  int
 		enforceWrites int
 		enforceKept   []client.ObjectKey
+		// enforceRetained expects an allowed Enforce reconcile to report its kept stale template with one TemplateRetained event.
+		enforceRetained bool
 	}{
 		{
 			name: "registered source never prunes in Enforce", objects: staleTemplate, legacyWrites: 3,
-			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey, stale},
+			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey, stale}, enforceRetained: true,
 		},
 		{
 			name:         "normalized URL equivalent",
@@ -745,9 +747,14 @@ func TestC9FluxTrustedSources(t *testing.T) {
 				}
 				require.Equal(t, tc.enforceFetch, fetcher.fetches)
 				require.Equal(t, tc.enforceWrites, writer.writes)
-				if tc.enforceEvent == "" {
+				switch {
+				case tc.enforceRetained:
+					require.Len(t, events, 1)
+					require.Equal(t, corev1.EventTypeWarning+" "+EventTemplateRetained+" GitRepository "+client.ObjectKeyFromObject(repo).String()+
+						" no longer declares this template. Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed.", events[0])
+				case tc.enforceEvent == "":
 					require.Empty(t, events)
-				} else {
+				default:
 					require.Len(t, events, 1)
 					require.True(t, strings.HasPrefix(events[0], corev1.EventTypeWarning+" "+tc.enforceCode+" "), events[0])
 					require.Contains(t, events[0], tc.enforceEvent)

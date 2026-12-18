@@ -159,6 +159,9 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	}
 
 	options.StatusManager = statusmanager.New(databaseClient, queueClient, config.Environment.RoleLocation)
+	if err := installOutputDeletes(&options, databaseClient); err != nil {
+		return nil, err
+	}
 
 	options.SpecLoader, err = validator.LoadSpec(ctx, "ucp", swagger.SpecFilesUCP, []string{config.Server.PathBase}, "")
 	if err != nil {

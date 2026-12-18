@@ -109,6 +109,7 @@ type requestOptions struct {
 	trustDomain string
 	tokenDir    string
 	tlsProvider string
+	authority   string
 }
 
 func request(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -157,6 +158,7 @@ func parseRequest(args []string, stderr io.Writer) (requestOptions, error) {
 	fs.StringVar(&opts.trustDomain, "radius-trust-domain", "", "SPIFFE trust domain of the receiver")
 	fs.StringVar(&opts.tokenDir, "radius-token-dir", "", "directory holding <receiver>/token (default <radius-dir>/tokens)")
 	fs.StringVar(&opts.tlsProvider, "radius-tls-provider", "", "Radius TLS provider: radius (default) or external, which sends the token over HTTP")
+	fs.StringVar(&opts.authority, "radius-authority", "", "with --radius-tls-provider external, the receiver address the transport is configured with (default: the URL's host)")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
@@ -176,6 +178,9 @@ func parseRequest(args []string, stderr io.Writer) (requestOptions, error) {
 		}
 	} else if opts.tokenDir != "" || opts.tlsProvider != "" {
 		return opts, errors.New("--radius-token-dir and --radius-tls-provider require --radius-receiver")
+	}
+	if opts.authority != "" && opts.tlsProvider == "" {
+		return opts, errors.New("--radius-authority requires --radius-tls-provider")
 	}
 	return opts, nil
 }
@@ -202,6 +207,10 @@ func buildRequest(ctx context.Context, opts requestOptions) (*http.Request, *htt
 		if tokenDir == "" {
 			tokenDir = filepath.Join(opts.radiusDir, "tokens")
 		}
+		authority := opts.authority
+		if authority == "" {
+			authority = req.URL.Host
+		}
 		transport, err := mtls.NewClientTransport(authz.Options{
 			Mode:                 authz.ModeEnforce,
 			CertificateDirectory: opts.radiusDir,
@@ -209,7 +218,7 @@ func buildRequest(ctx context.Context, opts requestOptions) (*http.Request, *htt
 			TrustDomain:          opts.trustDomain,
 			Namespace:            opts.namespace,
 			TLSProvider:          authz.TLSProvider(opts.tlsProvider),
-		}, opts.receiver, req.URL.Host) // The external transport only dials configured authorities.
+		}, opts.receiver, authority) // The external transport only dials configured authorities.
 		if err != nil {
 			return nil, nil, fmt.Errorf("creating Radius client transport: %w", err)
 		}

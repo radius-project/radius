@@ -1,0 +1,229 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package execution
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/stretchr/testify/require"
+)
+
+// outputDeleteProvider simulates UCP's proxy and the owning provider: it
+// builds the forwarded DELETE, binds it, and, unless told otherwise, claims
+// the bound operation as the provider and runs the data-access delete's
+// prepare/finish protocol.
+type outputDeleteProvider struct {
+	t     *testing.T
+	store *Store
+	// path overrides the forwarded path, and binds sets how many times bind
+	// is called.
+	path  string
+	binds int
+	// refuse fails after binding, as a provider error response does; pending
+	// accepts without finishing.
+	refuse  error
+	pending bool
+	calls   int
+	ops     []*model.Operation
+}
+
+func (p *outputDeleteProvider) DispatchOutputDelete(ctx context.Context, id resources.ID, bind OutputDeleteBinder) error {
+	t := p.t
+	p.calls++
+	path := id.String()
+	if p.path != "" {
+		path = p.path
+	}
+	var bound *http.Request
+	for range max(p.binds, 1) {
+		req := httptest.NewRequestWithContext(ctx, http.MethodDelete, path+"?api-version=2023-10-01-preview", nil)
+		var err error
+		if bound, err = bind(req, req.URL.EscapedPath()); err != nil {
+			return err
+		}
+		routed, ok := bound.Context().Value(routedOperationKey{}).(routedOperation)
+		require.True(t, ok, "the forwarded delete must be bound to an operation")
+		p.ops = append(p.ops, routed.op)
+	}
+	op := p.ops[len(p.ops)-1]
+	if p.refuse != nil {
+		return p.refuse
+	}
+	if p.pending {
+		return nil
+	}
+	input, err := model.InputFromRequest(bound, "", model.MaxRoutedBodyBytes)
+	require.NoError(t, err)
+	claim, err := p.store.ClaimOperation(ctx, op.Envelope(), worker,
+		model.RoutedWork{ResourceID: op.Approval.ResourceID, Action: op.Approval.Action, Input: input}, DefaultLeaseDuration)
+	require.NoError(t, err)
+	require.Equal(t, ClaimAcquired, claim.Outcome)
+	token, err := p.store.PrepareDelete(ctx, op.Envelope(), worker, claim.Attempt(), op.Approval.ResourceID)
+	require.NoError(t, err)
+	return p.store.FinishDelete(ctx, op.Envelope(), worker, claim.Attempt(), op.Approval.ResourceID, token, nil)
+}
+
+type outputDeleteFixture struct {
+	authority *ControllerAuthority
+	source    *c4SourceFixture
+	ctx       context.Context
+	store     *Store
+	router    *routerFake
+	isolation error
+	provider  *outputDeleteProvider
+	output    *model.OwnedOutput
+}
+
+func newOutputDeleteFixture(t *testing.T) *outputDeleteFixture {
+	t.Helper()
+	f, a, source, ctx := c4Authority(t)
+	x := &outputDeleteFixture{
+		authority: a, source: source, ctx: ctx, store: f.store,
+		router:   &routerFake{owners: map[string]string{"applications.core/containers": worker}},
+		provider: &outputDeleteProvider{t: t, store: f.store},
+		output:   c4Owned(t, f, source),
+	}
+	catalog, err := authorization.NewCatalog(nil)
+	require.NoError(t, err)
+	runtime := NewRuntime(RuntimeOptions{
+		ComponentMode: authz.ModeEnforce, Router: x.router, Submitter: f.component, Store: f.store, Catalog: catalog,
+		IsolationReadiness: func(context.Context) error { return x.isolation },
+	})
+	a.deletions.outputs = &controllerOutputDeleter{
+		authority: func() (*ControllerAuthority, error) { return a, nil },
+		store:     f.store, runtime: runtime, dispatch: x.provider,
+	}
+	return x
+}
+
+func (x *outputDeleteFixture) reconcile() (bool, error) {
+	return x.authority.ReconcileSourceDeletion(x.ctx, c4DeleteRequest(), x.source.prov.Source, x.authority.deletions)
+}
+
+// The production executor deletes a terminating source's owned output under
+// its delete-only authority, assigned to the owning provider, and the
+// provider's prepare/finish receipt lets the finalizer go.
+func TestControllerOutputDeleteReleasesFinalizer(t *testing.T) {
+	x := newOutputDeleteFixture(t)
+	c8ReachCleanup(t, x.authority, x.source, x.ctx)
+
+	released, err := x.reconcile()
+	require.NoError(t, err)
+	require.False(t, released)
+	require.Len(t, x.provider.ops, 1)
+	op := x.provider.ops[0]
+	require.Equal(t, worker, op.Approval.AssignedComponent, "the delete is assigned to the owning provider")
+	require.True(t, model.SameID(ownedResource, op.Approval.ResourceID))
+	require.Equal(t, ownedDelete, op.Approval.Action)
+	r, _, err := x.store.GetRecord(t.Context(), op.RecordID)
+	require.NoError(t, err)
+	require.True(t, r.Approval.DeleteOnly)
+	require.Equal(t, x.source.prov.Ref(), r.Approval.Provenance.Ref())
+
+	for range 4 {
+		if released, err = x.reconcile(); err != nil || released {
+			break
+		}
+	}
+	require.NoError(t, err)
+	require.True(t, released)
+	require.Equal(t, 1, x.provider.calls, "a receipt ends the output's deletes")
+}
+
+// A delete the provider accepted but has not finished keeps the finalizer and
+// is not sent again.
+func TestControllerOutputDeleteWaitsForReceipt(t *testing.T) {
+	x := newOutputDeleteFixture(t)
+	x.provider.pending = true
+	c8ReachCleanup(t, x.authority, x.source, x.ctx)
+	for range 3 {
+		released, err := x.reconcile()
+		require.NoError(t, err)
+		require.False(t, released)
+	}
+	require.Equal(t, 1, x.provider.calls)
+}
+
+// Every failure to issue, bind or forward the delete keeps the finalizer and
+// leaves no open operation that would block a retry.
+func TestControllerOutputDeleteFailsClosed(t *testing.T) {
+	refused := errors.New("provider returned 500")
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*outputDeleteFixture)
+		code     string
+		dispatch bool
+	}{
+		{name: "authority unavailable", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) {
+			x.authority.deletions.outputs.(*controllerOutputDeleter).authority = func() (*ControllerAuthority, error) {
+				return nil, deny(v1.CodeAuthorizationUnavailable, http.MethodDelete, ownedResource, ErrControllerAuthorityUnavailable)
+			}
+		}},
+		{name: "unowned type", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) { x.router.owners = nil }},
+		{name: "deployment engine owner", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) {
+			x.router.owners["applications.core/containers"] = "bicep-de.radius-system.svc"
+		}},
+		{name: "noncanonical owner", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) {
+			x.router.owners["applications.core/containers"] = "Dynamic-RP"
+		}},
+		{name: "router error", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) { x.router.err = errors.New("router down") }},
+		{name: "isolation unavailable", code: v1.CodeAuthorizationUnavailable, mutate: func(x *outputDeleteFixture) { x.isolation = errors.New("provider can write") }},
+		{name: "another path", code: v1.CodeOperationInputMismatch, dispatch: true, mutate: func(x *outputDeleteFixture) {
+			x.provider.path = "/planes/radius/local/resourcegroups/dev/providers/applications.core/containers/other"
+		}},
+		{name: "double bind", code: v1.CodeOperationInputMismatch, dispatch: true, mutate: func(x *outputDeleteFixture) { x.provider.binds = 2 }},
+		{name: "provider refused", code: v1.CodeAuthorizationUnavailable, dispatch: true, mutate: func(x *outputDeleteFixture) { x.provider.refuse = refused }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newOutputDeleteFixture(t)
+			c8ReachCleanup(t, x.authority, x.source, x.ctx)
+			tc.mutate(x)
+
+			released, err := x.reconcile()
+			require.False(t, released)
+			requireAuthorityCode(t, err, tc.code)
+			require.Equal(t, tc.dispatch, x.provider.calls == 1)
+			for _, op := range x.provider.ops {
+				read, err := x.store.GetOperation(t.Context(), op.RecordID, op.ID)
+				require.NoError(t, err)
+				require.Equal(t, model.OperationCancelled, read.Operation.Status, "an unaccepted delete must not stay open")
+			}
+			require.Equal(t, SourceDeletionCleanup, c8Load(t, x.authority.deletions, x.source.prov.Ref()).Phase)
+		})
+	}
+}
+
+// An output outside a radius plane has no routed delete path and stays.
+func TestControllerOutputDeleteRefusesCloudOutputs(t *testing.T) {
+	x := newOutputDeleteFixture(t)
+	deleter := x.authority.deletions.outputs.(*controllerOutputDeleter)
+	err := deleter.StartOutputDelete(x.ctx, x.source.prov.Ref(), model.OwnedOutput{
+		ID: "aws", ResourceID: "/planes/aws/aws/accounts/000/regions/us-east-1/providers/AWS.S3/Bucket/b",
+	})
+	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
+	require.ErrorIs(t, err, ErrAdapterUnavailable)
+	require.Zero(t, x.provider.calls)
+}

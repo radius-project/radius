@@ -638,7 +638,8 @@ func validApprovedBodies(bodies []model.ApprovedBody) error {
 // validBodySlots checks body's runtime slots: bounded, sorted and distinct by
 // path, JSON Pointers that overlap no secure path, whole-value or combined
 // (see validSlotParts), and each output from the target of a PUT body in the
-// same approval or from a list action (see validSlotRef).
+// same approval, from a read of a Radius resource it never writes, or from a
+// list action (see validSlotRef).
 func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error {
 	slots := body.Slots
 	if (slots != nil && len(slots) == 0) || len(slots) > model.MaxBodySlots ||
@@ -651,7 +652,7 @@ func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error 
 		if !preflight.ValidSecurePath(slot.Path) {
 			return invalid("approved body slot paths must be JSON Pointers")
 		}
-		if slot.Parts != nil && (slot.Source != "" || slot.Action != "" || slot.Output != "" ||
+		if slot.Parts != nil && (slot.Source != "" || slot.SourceKind != "" || slot.Action != "" || slot.Output != "" ||
 			!model.ValidRender(slot.Render) || !validSlotParts(slot.Parts, slot.Render)) {
 			return invalid("approved body combined slots must have only a render mode and bounded, alternating parts with an output")
 		}
@@ -660,7 +661,7 @@ func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error 
 		}
 		for _, ref := range slot.Refs() {
 			if !validSlotRef(ref, bodies) {
-				return invalid("approved body slots must be JSON Pointers from an approved write or list action")
+				return invalid("approved body slots must be JSON Pointers from an approved write, read or list action")
 			}
 			refs++
 		}
@@ -677,7 +678,8 @@ func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error 
 
 // validSlotParts checks a combined slot's parts: at most model.MaxSlotParts,
 // each text or an output, at least one output and no two adjacent texts. A
-// text may be empty only in render mode model.RenderConcat.
+// text may be empty only in render mode model.RenderConcat, and a slot in
+// render mode model.RenderString has exactly one part, an output.
 func validSlotParts(parts []model.SlotPart, render string) bool {
 	if len(parts) == 0 || len(parts) > model.MaxSlotParts {
 		return false
@@ -690,24 +692,29 @@ func validSlotParts(parts []model.SlotPart, render string) bool {
 				return false
 			}
 			refs++
-		case (part.Text == "" && render != model.RenderConcat) || part.Action != "" || part.Output != "" || (i > 0 && !parts[i-1].Ref()):
+		case (part.Text == "" && render != model.RenderConcat) || part.SourceKind != "" || part.Action != "" || part.Output != "" || (i > 0 && !parts[i-1].Ref()):
 			return false
 		}
 	}
-	return refs > 0
+	return refs > 0 && (render != model.RenderString || len(parts) == 1)
 }
 
 // validSlotRef checks an output a slot reads: a JSON Pointer in the resource
-// of the target of a PUT body in bodies, or in the response of a list action:
+// of the target of a PUT body in bodies; in the response to a read of a
+// Radius resource that no PUT body in bodies targets, so its evidence is
+// never a write's; or in the response of a list action:
 // listOutputsWithSecureValues of such a nested deployment, or a list* action
 // of a Radius resource.
 func validSlotRef(ref model.SlotRef, bodies []model.ApprovedBody) bool {
-	if ref.Source == "" || !preflight.ValidSecurePath(ref.Output) {
+	if ref.Source == "" || !preflight.ValidSecurePath(ref.Output) || !model.ValidSlotSourceKind(ref.SourceKind) {
 		return false
 	}
 	written := slices.ContainsFunc(bodies, func(b model.ApprovedBody) bool {
 		return b.Method == http.MethodPut && model.SameID(b.Target, ref.Source)
 	})
+	if ref.Read() {
+		return ref.Action == "" && !written && strings.HasPrefix(strings.ToLower(ref.Source), "/planes/radius/")
+	}
 	if ref.Action == "" || strings.EqualFold(ref.Action, model.ListOutputsWithSecureValues) {
 		return written
 	}

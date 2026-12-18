@@ -135,6 +135,35 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	if statusErr != nil && !errors.As(statusErr, &rowErrors) {
 		return errors.Join(operationErr, approvalErr, statusErr)
 	}
+	// A read's pinned outputs go with their record.
+	readErr := s.sweep(ctx, readOutputsType, func(obj database.Object) (bool, error) {
+		var o readOutputs
+		if err := obj.As(&o); err != nil {
+			return false, &cleanupRowError{err: fmt.Errorf("decode cleanup read outputs: %w", err)}
+		}
+		key, err := o.key()
+		if err != nil || key != obj.ID {
+			return false, &cleanupRowError{err: invalid("invalid cleanup read outputs identity")}
+		}
+		r, _, err := s.GetRecord(ctx, o.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return true, nil
+		}
+		if err != nil {
+			if errors.Is(err, &database.ErrInvalid{}) {
+				return false, &cleanupRowError{err: err}
+			}
+			return false, err
+		}
+		due, err := cleanupDue(r, now)
+		if err != nil {
+			return false, &cleanupRowError{err: err}
+		}
+		return due, nil
+	})
+	if readErr != nil && !errors.As(readErr, &rowErrors) {
+		return errors.Join(operationErr, approvalErr, statusErr, readErr)
+	}
 	recordErr := s.sweep(ctx, model.RecordType, func(obj database.Object) (bool, error) {
 		var r model.Record
 		if err := obj.As(&r); err != nil {
@@ -150,7 +179,7 @@ func (s *Store) Cleanup(ctx context.Context) error {
 		}
 		return due, nil
 	})
-	return errors.Join(operationErr, approvalErr, statusErr, recordErr)
+	return errors.Join(operationErr, approvalErr, statusErr, readErr, recordErr)
 }
 
 // Only malformed row data is recoverable within a pass; listing and storage

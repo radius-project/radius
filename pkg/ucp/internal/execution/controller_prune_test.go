@@ -102,7 +102,7 @@ func c10Root(t *testing.T, s *Store, now *time.Time, base model.Approval, bind b
 		model.RoutedWork{ResourceID: targets[0], Action: ownedWrite, Input: input}, DefaultLeaseDuration)
 	require.NoError(t, err)
 	if status != "" {
-		_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), status, nil)
+		_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), status, json.RawMessage(`{"outputs":{"n":1}}`))
 		require.NoError(t, err)
 	}
 	return r
@@ -433,7 +433,7 @@ func TestC10PruneSourceStoreFaults(t *testing.T) {
 	}{
 		{name: "records unreadable", kind: model.RecordType, nth: 2, err: "query execution state"},
 		{name: "operations unreadable", kind: model.OperationType, nth: 1, err: "query execution state"},
-		{name: "operation undecodable", kind: model.OperationType, nth: 1, row: "corrupt", err: "decode execution operation corrupt"},
+		{name: "operation undecodable", kind: model.OperationType, nth: 1, row: "corrupt", err: "read corrupt: decode execution operation"},
 		{name: "listed outputs unreadable", kind: model.InventoryType, nth: 2, err: "query owned outputs"},
 		{name: "inventory undecodable", kind: model.InventoryType, nth: 3, row: "corrupt", err: "decode owned output corrupt"},
 		{name: "inventory entry invalid", kind: model.InventoryType, nth: 3, row: map[string]any{}, err: "inventory"},

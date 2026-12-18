@@ -357,7 +357,7 @@ func Test_HandlerForController_DeniedError(t *testing.T) {
 			},
 			wantStatus:     http.StatusForbidden,
 			wantCode:       v1.CodeOperationNotAssigned,
-			wantMessage:    "Authorization denied for action 'Applications.Core/containers/write' on target '" + target + "'",
+			wantMessage:    "Authorization denied for action \"Applications.Core/containers/write\" on target \"" + target + "\"",
 			wantTargetBody: target,
 		},
 		{
@@ -369,7 +369,7 @@ func Test_HandlerForController_DeniedError(t *testing.T) {
 			},
 			wantStatus:     http.StatusServiceUnavailable,
 			wantCode:       v1.CodeAuthorizationUnavailable,
-			wantMessage:    "Authorization could not be checked for action 'read' on target '" + target + "'. Try again later.",
+			wantMessage:    "Authorization could not be checked for action \"read\" on target \"" + target + "\". Try again later.",
 			wantTargetBody: target,
 		},
 		{

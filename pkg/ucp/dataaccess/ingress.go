@@ -121,15 +121,31 @@ func (i *FrontendIngress) Admit(next http.Handler) http.Handler {
 		held, _ := OperationFromContext(claimed)
 		tracked := &heldResponseWriter{ResponseWriter: w, ctx: claimed, client: i.client, held: held}
 		next.ServeHTTP(tracked, r.WithContext(withHandoffTracker(claimed, &tracked.handedOff)))
+		if !tracked.wroteHeader {
+			// net/http would answer 200 implicitly, after the operation could be settled.
+			tracked.WriteHeader(http.StatusOK)
+		}
 	})
 }
 
-// heldResponseWriter releases the claimed operation when the controller rejects the request
-// without handing the work off. Otherwise the operation stays held until its lease expires, and UCP
+// heldResponseWriter settles the claimed operation when the controller answers without handing the
+// work off. Once a provider claims an operation, only its holder may end it, so the response alone
+// never does.
+//
+// A rejection releases the operation. Otherwise it stays held until its lease expires, and UCP
 // answers the caller's retry of the same callback with a conflict that hides the controller's
 // error. The lease is released before the rejection is written, so the retry claims the operation
 // again and runs the controller, which reports the error again or, once its cause is fixed,
 // succeeds. Completing the operation instead would make the retry replay it as a success.
+//
+// A synchronous success, such as a listSecrets action or a synchronous PUT, completes the
+// operation as succeeded before the response is written. UCP pins the evidence of the response's
+// outputs as it receives the response, before it relays it, so a dependent write whose runtime
+// slots read those outputs can be checked against them. Left running, the operation has no
+// evidence and every such write is denied. The completion records the same result a worker
+// records, never the response body, so UCP stores no secret a synchronous action returned. A
+// redelivery of the same envelope replays that result, not the response; a write built from the
+// replay fails the check of its runtime slots.
 type heldResponseWriter struct {
 	http.ResponseWriter
 	ctx         context.Context
@@ -140,10 +156,15 @@ type heldResponseWriter struct {
 }
 
 func (w *heldResponseWriter) WriteHeader(status int) {
-	if !w.wroteHeader {
+	if !w.wroteHeader && status >= http.StatusOK {
 		w.wroteHeader = true
-		if status >= http.StatusBadRequest && !w.handedOff.Load() {
-			w.release()
+		if !w.handedOff.Load() {
+			switch {
+			case status >= http.StatusBadRequest:
+				w.release()
+			case status < http.StatusMultipleChoices:
+				w.complete()
+			}
 		}
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -165,7 +186,21 @@ func (w *heldResponseWriter) release() {
 	}
 }
 
-// heldReleaseTimeout bounds releasing a rejected request's operation.
+// complete ends a synchronous success's operation as succeeded. A failure leaves the operation
+// running, so a write that reads its outputs is still denied rather than admitted without evidence.
+func (w *heldResponseWriter) complete() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), heldReleaseTimeout)
+	defer cancel()
+	if err := w.client.Complete(ctx, Complete{Operation: w.held, State: execution.OperationSucceeded, Result: syncSucceededResult}); err != nil {
+		ucplog.FromContextOrDiscard(w.ctx).Error(err, "Failed to complete a synchronous routed request's operation; writes that read its outputs are denied",
+			"recordId", w.held.Envelope.RecordID, "operationId", w.held.Envelope.OperationID)
+	}
+}
+
+// syncSucceededResult is the result a worker records for a succeeded operation.
+var syncSucceededResult = json.RawMessage(`{"state":"` + string(v1.ProvisioningStateSucceeded) + `"}`)
+
+// heldReleaseTimeout bounds settling a routed request's operation.
 const heldReleaseTimeout = 10 * time.Second
 
 type handoffKey struct{}

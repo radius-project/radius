@@ -23,32 +23,15 @@ import "testing"
 // Each is enabled by the pull request that implements the boundary. Expected results use the
 // design's error codes; see pkg/authz for their HTTP status codes.
 
-// Expected: a pod calling applications-rp directly without a ServiceAccount token is
-// rejected with InvalidAuthenticationInfo (401), or logged as a would-deny in dryRun.
-//
-// The test calls applications-rp from a rogue pod rather than through UCP, which attaches
-// its own token.
-func Test_Boundary_UnauthenticatedCallToApplicationsRP(t *testing.T) {
-	testUnauthenticatedCallToApplicationsRP(t)
-}
-
-// Expected: a valid token for a component that is not an allowed caller of applications-rp
-// (dynamic-rp; only UCP is allowed) is rejected with AuthorizationFailed (403), or logged as
-// a would-deny in dryRun.
-func Test_Boundary_DisallowedCaller(t *testing.T) {
-	testDisallowedCaller(t)
-}
-
-// Expected: a ServiceAccount token issued for one receiver and replayed to another component
-// is rejected with InvalidAuthenticationInfo (401) because the audience does not match.
-func Test_Boundary_TokenReplay(t *testing.T) {
-	testTokenReplay(t)
-}
-
-// Expected: a Radius client calling a server whose certificate carries another component's
-// SPIFFE ID fails the handshake with PeerCertificateInvalid and sends no token.
-func Test_Boundary_WrongServerSPIFFEID(t *testing.T) {
-	testWrongServerSPIFFEID(t)
+// Expected, for calls made directly to applications-rp rather than through UCP, which
+// attaches its own token: a call without a ServiceAccount token, or with a token issued for
+// another receiver, is rejected with InvalidAuthenticationInfo (401); a valid token from a
+// component that is not an allowed caller (dynamic-rp; only UCP is allowed) is rejected with
+// AuthorizationFailed (403); dryRun logs each as a would-deny. A Radius client calling a server
+// whose certificate carries another component's SPIFFE ID fails the handshake with
+// PeerCertificateInvalid and sends no token.
+func Test_Boundary_ApplicationsRPCallers(t *testing.T) {
+	testApplicationsRPCallers(t)
 }
 
 // Expected: a request to UCP carrying a forged x-remote-user header, without a verified
@@ -57,16 +40,22 @@ func Test_Boundary_ForgedRemoteUserHeader(t *testing.T) {
 	testForgedRemoteUserHeader(t)
 }
 
+// Expected: rad through the aggregation proxy, async operation polling, and health and metrics
+// scrapes work in every mode, and the same paths reject callers without credentials in enforce.
+func Test_Boundary_InternalCallers(t *testing.T) {
+	testInternalCallers(t)
+}
+
 // Expected: a deployment engine request for a resource outside the execution record's
 // actions or targets is rejected by UCP with GrantScopeExceeded (403).
 func Test_Boundary_RecordScopeExceeded(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: needs a live deployment engine execution grant to replay out of scope, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); GrantScopeExceeded is covered by the UCP broker and ARM-RPC handler unit tests")
+	t.Skip("not yet runnable in Enforce: needs a harness hook that captures a live deployment engine execution grant so the test can replay it out of scope (tracked in https://github.com/radius-project/radius/issues/14047); GrantScopeExceeded is covered by the UCP broker and ARM-RPC handler unit tests")
 }
 
 // Expected: a resource provider or worker receiving inputs that do not hash to the
 // operation's inputHash rejects the work with OperationInputMismatch (409).
 func Test_Boundary_OperationInputMismatch(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: needs a live operation assigned to a provider so the test can resend it with mismatched inputs, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); OperationInputMismatch is covered by the data-access controller unit tests")
+	t.Skip("not yet runnable in Enforce: needs a harness hook that captures a live operation assigned to a provider so the test can resend it with mismatched inputs (tracked in https://github.com/radius-project/radius/issues/14047); OperationInputMismatch is covered by the data-access controller unit tests")
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
@@ -82,7 +71,7 @@ func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
 // recreated template or namespace, or a non-terminating template, is refused with
 // ExecutionRecordNotActive (403) and keeps its finalizer and outputs.
 func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: the cluster-backed cases (exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, finalizer release only after durable receipts) need a DeploymentTemplate deployed through the engine in enforce, blocked by radius-project/deployment-engine#764 (R12/R14), and a UCP fault-injection hook the functional harness lacks; the lifecycle is covered by pkg/ucp/internal/execution controller deletion unit and envtest suites")
+	t.Skip("not yet runnable in Enforce: the cluster-backed cases (exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, finalizer release only after durable receipts) need a UCP fault-injection hook the functional harness lacks (tracked in https://github.com/radius-project/radius/issues/14047); the lifecycle is covered by pkg/ucp/internal/execution controller deletion unit and envtest suites")
 }
 
 // Expected: a provider writing to the data-access service for an operation it is not

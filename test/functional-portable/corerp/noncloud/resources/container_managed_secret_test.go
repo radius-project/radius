@@ -184,6 +184,9 @@ func Test_Container_ManagedSecretConnection(t *testing.T) {
 		}, 30*time.Second, time.Second)
 	}
 
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup(name+"-env", name)
+
 	test.Test(t)
 }
 

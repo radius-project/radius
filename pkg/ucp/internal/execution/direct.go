@@ -253,6 +253,11 @@ func (a *Authority) planDirect(ctx context.Context, req *http.Request, check aut
 		return model.Approval{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
 	checks, err := directReferenceChecks(a.options.Catalog, req.Method, check.Target, body)
+	// A malformed resource reference is the caller's error, answered with 400
+	// as a callback's is; no record is issued and the write is not forwarded.
+	if errors.Is(err, authorization.ErrInvalidReference) {
+		return model.Approval{}, user, badRequest(err)
+	}
 	if err != nil {
 		return model.Approval{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
@@ -337,6 +342,9 @@ func directReferenceChecks(catalog *authorization.Catalog, method, target string
 			continue
 		}
 		found, err := catalog.ReferenceChecks(method, target, map[string]any{"properties": properties}, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
+		if errors.Is(err, authorization.ErrInvalidReference) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("invalid resource reference: %w", err)
 		}

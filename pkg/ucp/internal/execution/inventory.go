@@ -507,6 +507,11 @@ func (s *Store) finishDelete(ctx context.Context, resourceID, token string, hold
 // fenced; a crash after this write can replay completion even if removal failed
 // or another create replaced the inventory. No executable lease is issued.
 func (s *Store) recordFinishedDelete(ctx context.Context, token model.PendingDelete, attempt model.Attempt) error {
+	_, err := retryChanged(func() (struct{}, error) { return struct{}{}, s.recordFinishedDeleteOnce(ctx, token, attempt) })
+	return err
+}
+
+func (s *Store) recordFinishedDeleteOnce(ctx context.Context, token model.PendingDelete, attempt model.Attempt) error {
 	holder := token.Holder
 	read, err := s.GetOperation(ctx, holder.RecordID, holder.OperationID)
 	if err != nil {

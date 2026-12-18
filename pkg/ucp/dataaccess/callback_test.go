@@ -142,6 +142,7 @@ func TestRoutedCallbackReachesProviderIngress(t *testing.T) {
 	require.Equal(t, record.ID, seen.held.Envelope.RecordID)
 	require.Empty(t, seen.header, "the envelope header is not passed to the controller")
 	// The provider claimed the operation UCP bound. A leased operation belongs to its holder, so UCP
-	// never terminalizes it from the provider's HTTP response; it stays running until the holder finishes.
-	require.Equal(t, model.OperationRunning, h.status(t, seen.held.Envelope))
+	// never terminalizes it from the provider's HTTP response; the provider's ingress completed its
+	// synchronous success before answering.
+	require.Equal(t, model.OperationSucceeded, h.status(t, seen.held.Envelope))
 }
