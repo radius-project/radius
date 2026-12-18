@@ -163,7 +163,8 @@ type AWSResourceProperties struct {
 
 	// Resend is set while a Cloud Control operation runs whose call UCP's worker can send again from the record when
 	// AWS fails it for a temporary reason, such as NetworkFailure (see awsresources). It is nil for a native operation,
-	// and for a create or an update that carries a write-only or secret value, which UCP never stores.
+	// for a create or an update that carries a write-only or secret value, which UCP never stores, and for a create
+	// whose identifier AWS assigns, since UCP can't tell whether a failed one made a resource.
 	Resend *AWSResend `json:"resend,omitempty"`
 
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
@@ -178,12 +179,11 @@ type AWSResourceProperties struct {
 	Execution *AWSExecution `json:"execution,omitempty"`
 }
 
-// AWSResend is what UCP's worker needs to send a Cloud Control operation's call again.
+// AWSResend is what UCP's worker needs to send a Cloud Control operation's call again. A create sends
+// PendingLastApplied again. An update sends a patch the worker computes from a fresh read of the resource and
+// PendingLastApplied, never the patch it sent before, which may not be safe to apply twice. A delete sends the AWS
+// identifier.
 type AWSResend struct {
-	// Patch is an update's patch, without write-only or secret values. A create sends PendingLastApplied, and a
-	// delete the AWS identifier.
-	Patch []map[string]any `json:"patch,omitempty"`
-
 	// RequestToken is the Cloud Control request of the last call the worker sent again, which the worker polls
 	// instead of the operation's first request, RequestToken of the record. It stays the operation ID.
 	RequestToken string `json:"requestToken,omitempty"`

@@ -34,9 +34,11 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
-// failedCreate accepts a create AWS fails with code, whose call the worker can send again.
+// failedCreate accepts a create AWS fails with code, whose call the worker can send again: its properties give the
+// identifier.
 func (f *fixture) failedCreate(code cctypes.HandlerErrorCode) {
 	f.t.Helper()
+	f.named = true
 	f.cc.FailNext = code
 	f.accept(records.OperationCreate)
 	since := time.Now()
@@ -107,9 +109,45 @@ func Test_CanResend(t *testing.T) {
 	temporary := &ucp_aws.RequestStatus{Code: string(cctypes.HandlerErrorCodeNetworkFailure)}
 	record := func(change func(p *datamodel.AWSResourceProperties)) *datamodel.AWSResource {
 		rec := &datamodel.AWSResource{}
-		rec.Properties.Resend = &datamodel.AWSResend{Patch: []map[string]any{{"op": "add", "path": "/A", "value": 1}}}
+		rec.Properties.Resend = &datamodel.AWSResend{}
 		rec.Properties.ClientToken = "token"
 		rec.Properties.AWSIdentifier = "id-1"
+		change(&rec.Properties)
+		return rec
+	}
+	none := func(*datamodel.AWSResourceProperties) {}
+	assigned := func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }
+	for _, tt := range []struct {
+		name   string
+		rec    *datamodel.AWSResource
+		op     string
+		failed *ucp_aws.RequestStatus
+		want   bool
+	}{
+		{"a create whose properties give the identifier", record(none), records.OperationCreate, temporary, true},
+		{"a create whose properties give the identifier, which AWS reported", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, true},
+		{"a create whose identifier AWS assigns", record(assigned), records.OperationCreate, temporary, false},
+		{"a create whose identifier AWS assigns, which AWS reported", record(assigned), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, false},
+		{"update", record(none), records.OperationUpdate, temporary, true},
+		{"delete", record(none), records.OperationDelete, temporary, true},
+		{"a failure that isn't temporary", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: "NotStabilized"}, false},
+		{"a call that carries a write-only value", record(func(p *datamodel.AWSResourceProperties) { p.Resend = nil }), records.OperationUpdate, temporary, false},
+		{"sent too many times", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = maxResends }), records.OperationDelete, temporary, false},
+		{"a create that finished", record(func(p *datamodel.AWSResourceProperties) { p.ClientToken = "" }), records.OperationCreate, temporary, false},
+		{"an update without an identifier", record(assigned), records.OperationUpdate, temporary, false},
+		{"a delete without an identifier", record(assigned), records.OperationDelete, temporary, false},
+	} {
+		require.Equal(t, tt.want, canResend(tt.rec, tt.op, tt.failed), tt.name)
+	}
+}
+
+func Test_MadeByEarlierCall(t *testing.T) {
+	exists := &ucp_aws.RequestStatus{Code: string(cctypes.HandlerErrorCodeAlreadyExists)}
+	record := func(change func(p *datamodel.AWSResourceProperties)) *datamodel.AWSResource {
+		rec := &datamodel.AWSResource{}
+		rec.Properties.Resend = &datamodel.AWSResend{Attempts: 1}
+		rec.Properties.ClientToken = "token"
+		rec.Properties.AWSIdentifier = "app-bucket"
 		change(&rec.Properties)
 		return rec
 	}
@@ -121,38 +159,14 @@ func Test_CanResend(t *testing.T) {
 		failed *ucp_aws.RequestStatus
 		want   bool
 	}{
-		{"create", record(none), records.OperationCreate, temporary, true},
-		{"update", record(none), records.OperationUpdate, temporary, true},
-		{"delete", record(none), records.OperationDelete, temporary, true},
-		{"a failure that isn't temporary", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: "NotStabilized"}, false},
-		{"a call that carries a write-only value", record(func(p *datamodel.AWSResourceProperties) { p.Resend = nil }), records.OperationUpdate, temporary, false},
-		{"sent too many times", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = maxResends }), records.OperationDelete, temporary, false},
-		{"a create that reported the identifier its properties give", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, true},
-		{"a create that reported an identifier AWS assigned", record(func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, false},
-		{"a create that finished", record(func(p *datamodel.AWSResourceProperties) { p.ClientToken = "" }), records.OperationCreate, temporary, false},
-		{"an update without a patch", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Patch = nil }), records.OperationUpdate, temporary, false},
-		{"a delete without an identifier", record(func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }), records.OperationDelete, temporary, false},
+		{"a create sent again finds its identifier taken", record(none), records.OperationCreate, exists, true},
+		{"the first call finds the identifier taken", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = 0 }), records.OperationCreate, exists, false},
+		{"another failure", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: "InvalidRequest"}, false},
+		{"no calls left", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = maxResends }), records.OperationCreate, exists, false},
+		{"an update", record(none), records.OperationUpdate, exists, false},
+		{"a create that isn't sent again", record(func(p *datamodel.AWSResourceProperties) { p.Resend = nil }), records.OperationCreate, exists, false},
 	} {
-		require.Equal(t, tt.want, canResend(tt.rec, tt.op, tt.failed), tt.name)
-	}
-}
-
-func Test_MayHaveMade(t *testing.T) {
-	named := &datamodel.AWSResource{}
-	named.Properties.AWSIdentifier = "id-1"
-	assigned := &datamodel.AWSResource{}
-	for _, tt := range []struct {
-		name   string
-		rec    *datamodel.AWSResource
-		failed *ucp_aws.RequestStatus
-		want   bool
-	}{
-		{"AWS assigned the identifier it reported", assigned, &ucp_aws.RequestStatus{Code: "InternalFailure", Identifier: "id-1"}, true},
-		{"no identifier", assigned, &ucp_aws.RequestStatus{Code: "InternalFailure"}, false},
-		{"the properties give the identifier", named, &ucp_aws.RequestStatus{Code: "InternalFailure", Identifier: "id-1"}, false},
-		{"the identifier is taken", assigned, &ucp_aws.RequestStatus{Code: "AlreadyExists", Identifier: "id-1"}, false},
-	} {
-		require.Equal(t, tt.want, mayHaveMade(tt.rec, tt.failed), tt.name)
+		require.Equal(t, tt.want, madeByEarlierCall(tt.rec, tt.op, tt.failed), tt.name)
 	}
 }
 
@@ -182,6 +196,25 @@ func Test_Resend_TimeoutCutsShort(t *testing.T) {
 		require.NotEqual(t, "CreateResource", c.Operation)
 	}
 	require.Nil(t, f.record(), "the create made nothing")
+}
+
+// Test_Resend_AWSAssignedCreate checks a create whose identifier AWS assigns, which AWS fails for a temporary reason
+// after it made the resource without reporting its identifier: the worker doesn't send it again, so AWS has one VPC.
+func Test_Resend_AWSAssignedCreate(t *testing.T) {
+	f := newFixture(t)
+	f.cc.FailNext, f.cc.FailNextMade, f.cc.FailNextHidesIdentifier = cctypes.HandlerErrorCodeNetworkFailure, true, true
+	f.accept(records.OperationCreate)
+	since := time.Now()
+	f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Resend = &datamodel.AWSResend{Since: &since} })
+	f.cc.Calls()
+
+	result := f.run(v1.OperationPut)
+	require.Equal(t, v1.CodeInternal, result.Error.Code)
+	require.Contains(t, result.Error.Message, "NetworkFailure")
+	for _, c := range f.cc.Calls() {
+		require.NotEqual(t, "CreateResource", c.Operation)
+	}
+	require.Len(t, f.cc.List(vpcType), 1, "one VPC")
 }
 
 // Test_Resend_RecordFromOlderUCP checks an operation an older UCP's frontend queued, whose record doesn't say how to

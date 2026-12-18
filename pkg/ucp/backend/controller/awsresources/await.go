@@ -221,14 +221,18 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		failure := failureOf(failed, request)
 		if saveErr := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
 			// A failed create removes the record, so the next deploy starts over, unless it may have made the resource
-			// (see mayHaveMade): then the record keeps the identifier AWS assigned, and the next deploy reads it. A
+			// (see mayHaveMade and resentCreate): then the record keeps its identifier, and the next deploy reads it. A
 			// failed create or update may have applied part of its values before it failed, as for a native operation
 			// whose outcome is unknown, so they are kept as possibly applied.
 			if op == records.OperationCreate {
-				if !mayHaveMade(rec, failed) {
+				switch {
+				case mayHaveMade(rec, failed):
+					rec.Properties.AWSIdentifier = failed.Identifier
+				case resentCreate(rec, request.OperationID):
+					// A call the worker sent again may have made the resource under the template's identifier.
+				default:
 					return true
 				}
-				rec.Properties.AWSIdentifier = failed.Identifier
 				records.Settle(rec, native.OutcomeUnknown)
 				records.FinishCreate(rec)
 				records.Fail(rec, &failure)

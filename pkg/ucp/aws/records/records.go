@@ -28,6 +28,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wI2L/jsondiff"
+
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
@@ -689,4 +691,37 @@ func convert(in any, out any) error {
 		return err
 	}
 	return json.Unmarshal(b, out)
+}
+
+// UpdatePatch returns the JSON patch that updates the AWS resource of rec from current, its properties as AWS reports
+// them, to desired, and the create-only properties the patch would have to remove, which AWS can't clear. The frontend
+// calls it for a deploy, and the worker to send an update again after AWS failed it, so both compute the same patch
+// from the same record. It reads rec's last-applied properties and unresolved paths, which stay the same until the
+// operation settles. equivalent and failUncertain are as in awsoperations.PatchOptions.
+func UpdatePatch(rec *datamodel.AWSResource, current []byte, desired map[string]any, schema []byte, equivalent func(path string, template any, aws any) bool, failUncertain bool) (jsondiff.Patch, []string, error) {
+	currentProperties := map[string]any{}
+	if err := json.Unmarshal(current, &currentProperties); err != nil {
+		return nil, nil, err
+	}
+	removed := []string{}
+	if HasApplied(rec) {
+		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, desired)
+	}
+	createOnly, err := awsoperations.RemovedCreateOnly(currentProperties, schema, removed)
+	if err != nil || len(createOnly) > 0 {
+		return nil, createOnly, err
+	}
+	desiredState, err := json.Marshal(desired)
+	if err != nil {
+		return nil, nil, err
+	}
+	patch, err := awsoperations.GeneratePatchWithOptions(current, desiredState, schema, awsoperations.PatchOptions{
+		Removed:          removed,
+		Equivalent:       equivalent,
+		LastApplied:      rec.Properties.LastApplied,
+		Unresolved:       rec.Properties.UnresolvedPaths,
+		LegacyUnresolved: rec.Properties.LegacyUnresolvedPaths,
+		FailUncertain:    failUncertain,
+	})
+	return patch, nil, err
 }

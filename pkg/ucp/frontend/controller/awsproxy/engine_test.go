@@ -171,6 +171,9 @@ type harness struct {
 	// headers are added to every request.
 	headers map[string]string
 
+	// redeliveries is how many times finish delivers again an operation the worker requeues, as the queue does.
+	redeliveries int
+
 	// aws, when set, replaces the in-memory Cloud Control and CloudFormation, such as with clients that record or
 	// replay AWS's responses.
 	aws *ucp_aws.Clients
@@ -311,6 +314,10 @@ func (h *harness) finish() []ctrl.Result {
 		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error, result.Properties))
 		require.NoError(h.t, h.queue.FinishMessage(h.t.Context(), msg))
 		results = append(results, result)
+		if result.Requeue && h.redeliveries > 0 {
+			h.redeliveries--
+			require.NoError(h.t, h.queue.Enqueue(h.t.Context(), queue.NewMessage(msg.Data)))
+		}
 	}
 }
 

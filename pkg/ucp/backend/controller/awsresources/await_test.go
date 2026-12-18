@@ -18,6 +18,7 @@ package awsresources
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,8 @@ type fixture struct {
 	id    resources.ID
 	// op is the operation ID of the last accepted request: its Cloud Control request token.
 	op uuid.UUID
+	// named makes a create's properties give the VPC's identifier, Name, as a template that names the resource does.
+	named bool
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -74,15 +77,25 @@ func newFixture(t *testing.T) *fixture {
 // accept starts a create in AWS and saves the record the frontend would.
 func (f *fixture) accept(op string) {
 	f.t.Helper()
-	out, err := f.cc.CreateResource(f.t.Context(), &cloudcontrol.CreateResourceInput{TypeName: aws.String(vpcType), DesiredState: aws.String(`{"CidrBlock":"10.0.0.0/16"}`)})
+	desired := map[string]any{"CidrBlock": "10.0.0.0/16"}
+	if f.named {
+		f.cc.Identifiers[vpcType] = "Name"
+		desired["Name"] = "app-vpc"
+	}
+	state, err := json.Marshal(desired)
+	require.NoError(f.t, err)
+	out, err := f.cc.CreateResource(f.t.Context(), &cloudcontrol.CreateResourceInput{TypeName: aws.String(vpcType), DesiredState: aws.String(string(state))})
 	require.NoError(f.t, err)
 	rec := records.NewRecord(f.id, "owner")
 	rec.Properties.RequestToken = aws.ToString(out.ProgressEvent.RequestToken)
 	f.op = uuid.MustParse(rec.Properties.RequestToken)
 	rec.Properties.PendingOperation = op
-	rec.Properties.PendingLastApplied = map[string]any{"CidrBlock": "10.0.0.0/16"}
+	rec.Properties.PendingLastApplied = desired
 	if op == records.OperationCreate {
 		rec.Properties.ClientToken = "token"
+		if f.named {
+			rec.Properties.AWSIdentifier = "app-vpc"
+		}
 	} else {
 		rec.Properties.AWSIdentifier = "id-1"
 		rec.Properties.LastApplied = map[string]any{}
@@ -101,7 +114,8 @@ func (f *fixture) run(method v1.OperationMethod) ctrl.Result {
 
 func (f *fixture) runWith(ctx context.Context, method v1.OperationMethod, db database.Client) ctrl.Result {
 	f.t.Helper()
-	c, err := NewAwaitController(ctrl.Options{DatabaseClient: db}, ucp_aws.Clients{CloudControl: f.cc}, method)
+	cf := &awsfake.CloudFormation{Schemas: map[string]string{vpcType: `{"primaryIdentifier": ["/properties/VpcId"], "readOnlyProperties": ["/properties/VpcId"]}`}}
+	c, err := NewAwaitController(ctrl.Options{DatabaseClient: db}, ucp_aws.Clients{CloudControl: f.cc, CloudFormation: cf}, method)
 	require.NoError(f.t, err)
 	result, _ := c.Run(ctx, &ctrl.Request{ResourceID: vpcID, OperationID: f.op})
 	return result

@@ -806,30 +806,10 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	}
 
 	schema := []byte(aws.ToString(typeInfo.Schema))
-	removed := []string{}
-	if records.HasApplied(rec) {
-		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, properties)
-	}
-	createOnly, err := awsoperations.RemovedCreateOnly(currentProperties, schema, removed)
-	if err != nil {
-		return nil, err
-	}
+	patch, createOnly, err := records.UpdatePatch(rec, currentState, properties, schema, equivalentFor(r, rec.Properties.LastApplied != nil, properties), r.native != nil && r.native.Handler.Options().DisruptiveUpdate)
 	if len(createOnly) > 0 {
 		return badRequest(fmt.Sprintf("These create-only properties of the AWS resource %q were removed from the template, but AWS cannot clear them after create: %s. Set them again, or delete the resource and deploy again.", r.id.Name(), strings.Join(createOnly, ", "))), nil
 	}
-
-	desiredState, err := json.Marshal(properties)
-	if err != nil {
-		return nil, err
-	}
-	patch, err := awsoperations.GeneratePatchWithOptions(currentState, desiredState, schema, awsoperations.PatchOptions{
-		Removed:          removed,
-		Equivalent:       equivalentFor(r, rec.Properties.LastApplied != nil, properties),
-		LastApplied:      rec.Properties.LastApplied,
-		Unresolved:       rec.Properties.UnresolvedPaths,
-		LegacyUnresolved: rec.Properties.LegacyUnresolvedPaths,
-		FailUncertain:    r.native != nil && r.native.Handler.Options().DisruptiveUpdate,
-	})
 	var uncertain *awsoperations.UncertainError
 	if errors.As(err, &uncertain) {
 		paths := strings.Join(uncertain.Paths, ", ")
@@ -899,9 +879,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
-	if rec.Properties.Resend = resendable(r, !patchTouchesSecret(patch, secrets)); rec.Properties.Resend != nil {
-		rec.Properties.Resend.Patch = patchMaps(patch)
-	}
+	rec.Properties.Resend = resendable(r, !patchTouchesSecret(patch, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -998,7 +976,9 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if r.handler != nil {
 		records.MarkCreateSent(rec)
 	}
-	rec.Properties.Resend = resendable(r, !setsSecret(properties, secrets))
+	// A create whose identifier AWS assigns isn't sent again: a failed one may have made a resource without reporting
+	// it, and a second call would make another.
+	rec.Properties.Resend = resendable(r, known != "" && !setsSecret(properties, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
