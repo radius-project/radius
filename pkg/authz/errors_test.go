@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -205,6 +206,22 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 		{
 			name:        "unavailable",
 			err:         &DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target},
+			wantStatus:  http.StatusServiceUnavailable,
+			wantCode:    v1.CodeAuthorizationUnavailable,
+			wantMessage: "Authorization could not be checked for action '" + action + "' on target '" + target + "'. Try again later.",
+			wantTarget:  target,
+		},
+		{
+			name:        "target cluster not ready names what is missing",
+			err:         &DeniedError{Code: v1.CodeTargetClusterNotReady, Action: action, Target: target, Detail: "Create ServiceAccount radius-system/radius-recipe."},
+			wantStatus:  http.StatusServiceUnavailable,
+			wantCode:    v1.CodeTargetClusterNotReady,
+			wantMessage: "The deployment target cluster is not ready for action " + strconv.Quote(action) + " on target " + strconv.Quote(target) + ". Create ServiceAccount radius-system/radius-recipe.",
+			wantTarget:  target,
+		},
+		{
+			name:        "detail omitted for other codes",
+			err:         &DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target, Detail: "secret"},
 			wantStatus:  http.StatusServiceUnavailable,
 			wantCode:    v1.CodeAuthorizationUnavailable,
 			wantMessage: "Authorization could not be checked for action '" + action + "' on target '" + target + "'. Try again later.",

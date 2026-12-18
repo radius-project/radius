@@ -57,9 +57,9 @@ func TestDownloadBicepDoesNotRetryChecksumFailure(t *testing.T) {
 			require.NoError(t, os.WriteFile(filename, []byte("previous binary"), 0o755))
 			t.Setenv(BicepEnvVar, filename)
 			transport := &countingTransport{failFirstTransfer: failFirstTransfer}
-			previousClient := http.DefaultClient
-			http.DefaultClient = &http.Client{Transport: transport}
-			t.Cleanup(func() { http.DefaultClient = previousClient })
+			previousTransport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = previousTransport })
+			http.DefaultTransport = transport
 
 			err := DownloadBicep()
 			require.ErrorIs(t, err, tools.ErrChecksum)

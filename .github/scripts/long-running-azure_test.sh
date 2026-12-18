@@ -223,7 +223,7 @@ fresh_options="$(yq -r '.jobs[].steps[] |
     "\${{ matrix.name == 'authz-noncloud' && 'dryRun' || '' }}" ]] \
     || fail "fresh-install CI no longer requires dryRun mode"
 enforce_options="$(yq -r '.jobs[].steps[] |
-    select(.id == "authz-enforce-tests") | .env.AUTHZ_EXPECTED_MODE' \
+    select(.id == "enforce-tests") | .env.AUTHZ_EXPECTED_MODE' \
     "${FRESH_WORKFLOW}")"
 [[ "${enforce_options}" == "enforce" ]] \
     || fail "fresh-install CI no longer runs the authz boundary tests in enforce mode"
@@ -233,9 +233,11 @@ if [[ "${fresh_skip_options}" == *Test_AuthzMode_LoggedByEveryComponent* ]]; the
     fail "fresh-install CI excludes the startup-log smoke test"
 fi
 
-yq -e -r '.jobs[].steps[] | select(.id == "authz-enforce-tests") | .run' \
+yq -e -r '.jobs[].steps[] | select(.id == "enforce-tests") | .run' \
     "${FRESH_WORKFLOW}" >"${WORK_DIR}/enforce.sh"
 export RADIUS_CHART_LOCATION="${WORK_DIR}/chart with spaces"
+export MATRIX_NAME=authz-noncloud
+export ENFORCE_TESTS='Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression'
 cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
@@ -264,7 +266,10 @@ bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
 cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
 kubectl logs deployment/ucp -n radius-system --tail=-1
 rad-enforce
+kubectl rollout status deployment/ucp -n radius-system --timeout=5m
 kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
+kubectl rollout status deployment/dynamic-rp -n radius-system --timeout=5m
+kubectl rollout status deployment/bicep-de -n radius-system --timeout=5m
 make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)$$'
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"

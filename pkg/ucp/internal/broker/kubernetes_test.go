@@ -21,6 +21,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,7 +43,12 @@ const (
 	pinnedRecipe    = "ghcr.io/radius-project/recipes/redis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-var testIdentities = TargetIdentities{Namespace: "radius-identities", RecipeServiceAccount: "radius-recipe"}
+var testIdentities = TargetIdentities{
+	Namespace: "radius-identities", RecipeServiceAccount: "radius-recipe",
+	Provisioning: TargetProvisioning{TemplateRules: testTemplateRules},
+}
+
+var testTemplateRules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "create"}}}
 
 var testEndpoint = credentialbroker.KubernetesEndpoint{
 	Server: "https://target.example:6443", CertificateAuthorityData: []byte("target-ca"), TLSServerName: "target",
@@ -86,11 +92,18 @@ type tokenRequests struct {
 	// objects seed the target cluster.
 	objects []runtime.Object
 	client  *k8sfake.Clientset
+	// denied, when set, denies the SelfSubjectAccessReviews it returns true for. Others are allowed.
+	denied func(*authorizationv1.ResourceAttributes) bool
 }
 
 func (r *tokenRequests) clientset() *k8sfake.Clientset {
 	clientset := k8sfake.NewClientset(r.objects...)
 	r.client = clientset
+	clientset.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
+		review.Status.Allowed = r.denied == nil || !r.denied(review.Spec.ResourceAttributes)
+		return true, review, nil
+	})
 	clientset.PrependReactor("create", "serviceaccounts", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		create := action.(k8stesting.CreateActionImpl)
 		if create.GetSubresource() != "token" {
@@ -306,19 +319,29 @@ func TestKubernetesTokenRemoteTarget(t *testing.T) {
 		})
 	}
 
-	t.Run("a failed TokenRequest names the target service account and the prerequisite", func(t *testing.T) {
+	t.Run("a failed TokenRequest names the missing service account or permission", func(t *testing.T) {
 		resource := schema.GroupResource{Resource: "serviceaccounts"}
 		for name, test := range map[string]struct {
 			err  error
 			want string
+			// detail is the public detail of a TargetClusterNotReady denial, or empty when the
+			// failure is not a denial.
+			detail string
 		}{
 			"missing service account": {
-				err:  apierrors.NewNotFound(resource, account),
-				want: "service account radius-deployers/" + account + " does not exist on the remote target",
+				err:    apierrors.NewNotFound(resource, account),
+				want:   "Missing on the target cluster, and UCP could not create them: ServiceAccount radius-deployers/" + account,
+				detail: "ServiceAccount radius-deployers/" + account,
 			},
 			"kubeconfig may not request tokens": {
-				err:  apierrors.NewForbidden(resource, account, errors.New("no")),
-				want: `the target kubeconfig needs "create" on "serviceaccounts/token" for ` + account + ` in namespace radius-deployers`,
+				err:    rbacDenied(resource, account, "create", "serviceaccounts/token", DefaultTemplateNamespace),
+				want:   "The target kubeconfig is not allowed to: create serviceaccounts/token " + account + " in namespace radius-deployers",
+				detail: "The target kubeconfig is not allowed to: create serviceaccounts/token " + account + " in namespace radius-deployers",
+			},
+			"forbidden without the authorizer's reason": {
+				err:    apierrors.NewForbidden(resource, account, errors.New("no")),
+				want:   "The target kubeconfig is not allowed to: access serviceaccounts " + account,
+				detail: "The target kubeconfig is not allowed to: access serviceaccounts " + account,
 			},
 			"other failure": {
 				err:  errors.New("connection refused"),
@@ -333,7 +356,14 @@ func TestKubernetesTokenRemoteTarget(t *testing.T) {
 				require.ErrorContains(t, err, test.want)
 				require.ErrorIs(t, err, test.err)
 				var denied *authz.DeniedError
-				require.False(t, errors.As(err, &denied))
+				if test.detail == "" {
+					require.False(t, errors.As(err, &denied))
+					return
+				}
+				require.ErrorAs(t, err, &denied)
+				require.Equal(t, v1.CodeTargetClusterNotReady, denied.Code)
+				require.Contains(t, denied.Detail, test.detail)
+				require.NotContains(t, denied.Detail, test.err.Error(), "the API server message is not public")
 			})
 		}
 	})

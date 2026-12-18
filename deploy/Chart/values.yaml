@@ -111,21 +111,18 @@ global:
   # global.rbac.identities.templateNamespace there, binding it only in
   # namespaces Radius created for that environment.
   #
-  # Prerequisite on the target cluster before enabling enforcement; Radius
-  # does not create these objects there:
-  #   - ServiceAccount radius-recipe in identityNamespace, with a
-  #     ClusterRoleBinding to global.rbac.identities.recipeClusterRole.
-  #   - ClusterRole radius-template (the chart's in-cluster rules).
-  #   - RBAC for the kubeconfig identity: "create" serviceaccounts/token for
-  #     radius-recipe; ServiceAccounts get/list/create/delete and
-  #     serviceaccounts/token create in the template namespace; Namespaces
-  #     get/create; RoleBindings get/list/create/update/delete; and "bind" on
-  #     ClusterRole radius-template.
-  #   - A RoleBinding radius-template to the environment's ServiceAccount in any
-  #     pre-existing namespace Radius did not create.
-  # The manifest to apply is in the chart README, "Target cluster prerequisites
-  # under component authorization". Migration for existing installs:
-  # https://github.com/radius-project/radius/issues/14118
+  # Under enforcement UCP prepares the target cluster through the kubeconfig
+  # once it proves the target is not the control-plane cluster. When the
+  # kubeconfig may, it creates ServiceAccount radius-recipe in identityNamespace,
+  # ClusterRoleBinding radius-recipe-<global.rbac.identities.recipeClusterRole>
+  # and ClusterRole radius-template (the chart's in-cluster rules). It checks
+  # the kubeconfig's permissions with SelfSubjectAccessReview, and until the
+  # target is ready token and namespace requests fail with HTTP 503
+  # TargetClusterNotReady, naming each missing object and permission. A
+  # pre-existing namespace Radius did not create still needs a RoleBinding
+  # radius-template to the environment's ServiceAccount. The required
+  # permissions and a manifest for a narrower kubeconfig are in the chart
+  # README, "Target cluster prerequisites under component authorization".
   targetCluster:
     enabled: false
     # With authorization on, must not be a Secret that holds an authorization private key (see global.rootCA.secretName).

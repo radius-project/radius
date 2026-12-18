@@ -34,6 +34,9 @@ import (
 	"uuid"
 )
 
+// cleanupTimeout bounds the delete of a status whose operation couldn't be queued.
+const cleanupTimeout = 30 * time.Second
+
 // statusManager includes the necessary functions to manage asynchronous operations.
 type statusManager struct {
 	databaseClient database.Client
@@ -115,7 +118,11 @@ func (aom *statusManager) QueueAsyncOperation(ctx context.Context, sCtx *v1.ARMR
 	}
 
 	if err = aom.queueRequestMessage(ctx, sCtx, aos, options); err != nil {
-		delErr := aom.databaseClient.Delete(ctx, opID)
+		// Queueing often fails because the request was cancelled. Delete the status anyway, or it stays
+		// Accepted with no operation to finish it.
+		delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		delErr := aom.databaseClient.Delete(delCtx, opID)
 		if delErr != nil {
 			return delErr
 		}

@@ -18,7 +18,9 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/radius-project/radius/pkg/kubernetes"
@@ -780,6 +782,48 @@ func TestCheckDeploymentStatus_AllReady(t *testing.T) {
 
 	// Check that the deployment readiness was checked
 	require.Nil(t, err)
+
+	requireReturnsAfterStop(t, func(ctx context.Context) {
+		deploymentWaiter.checkDeploymentStatus(ctx, informerFactory, item, doneCh)
+	})
+}
+
+// requireReturnsAfterStop checks that status checks running after the waiter stopped don't block their informer handler.
+func requireReturnsAfterStop(t *testing.T, check func(context.Context)) {
+	t.Helper()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	returned := make(chan struct{})
+	go func() {
+		check(stopped)
+		check(stopped)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a status check after the waiter stopped blocked its informer handler")
+	}
+}
+
+// A send that is already waiting for a receiver must give up once the waiter stops.
+func TestSendResult_ReturnsWhenStoppedWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			sendResult(ctx, make(chan error), errors.New("deployment failed"))
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("the send returned before the waiter stopped")
+		default:
+		}
+		stop()
+		<-returned
+	})
 }
 
 func TestCheckDeploymentStatus_NoReplicaSetsFound(t *testing.T) {

@@ -279,6 +279,8 @@ func Test_HandlerDownstreamError(t *testing.T) {
 		{"conflict replaces unknown code", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusConflict, Code: "Other"}, http.StatusConflict, v1.CodeConflict},
 		{"not found stays internal", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusNotFound, Code: v1.CodeNotFound}, http.StatusInternalServerError, v1.CodeInternal},
 		{"server error stays internal", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusBadGateway, Code: "BadGateway"}, http.StatusInternalServerError, v1.CodeInternal},
+		{"target not ready stays unavailable", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: http.StatusServiceUnavailable, Code: v1.CodeTargetClusterNotReady, Message: "Create ServiceAccount radius-system/radius-recipe."}, http.StatusServiceUnavailable, v1.CodeTargetClusterNotReady},
+		{"other unavailable stays internal", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: http.StatusServiceUnavailable, Code: v1.CodeAuthorizationUnavailable, Message: "secret"}, http.StatusInternalServerError, v1.CodeInternal},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -291,6 +293,11 @@ func Test_HandlerDownstreamError(t *testing.T) {
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &armerr))
 			require.Equal(t, tt.wantCode, armerr.Error.Code)
 			require.NotContains(t, armerr.Error.Message, tt.downstream.Code)
+			if tt.wantCode == v1.CodeTargetClusterNotReady {
+				require.Equal(t, tt.downstream.Message, armerr.Error.Message)
+			} else if tt.downstream.Message != "" {
+				require.NotContains(t, armerr.Error.Message, tt.downstream.Message)
+			}
 		})
 	}
 }

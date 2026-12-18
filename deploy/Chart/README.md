@@ -97,7 +97,19 @@ Administrator-owned service configuration defines namespace authority under `aut
 
 ### Target cluster prerequisites under component authorization
 
-With `global.targetCluster.enabled=true` and `global.rbac.enabled=true`, only UCP's [credential broker](../../docs/architecture/ucp.md#kubernetes-tokens-and-remote-targets) reads the target kubeconfig. This also requires `de.internalAuth.enabled=true`; the chart fails to render without it, because an engine without the broker client would deploy to the control-plane cluster. Applications RP, Dynamic RP and the Deployment Engine deploy with short-lived tokens that the broker requests on the target cluster: for the shared `radius-recipe` service account in `global.targetCluster.identityNamespace` (the release namespace when empty), and for each environment's template service account in `global.rbac.identities.templateNamespace` (`radius-deployers` by default). Apply the objects below before you enable enforcement, or deployments fail and UCP logs the missing object. [radius-project/radius#14118](https://github.com/radius-project/radius/issues/14118) tracks a migration path for existing target-cluster installations.
+With `global.targetCluster.enabled=true` and `global.rbac.enabled=true`, only UCP's [credential broker](../../docs/architecture/ucp.md#kubernetes-tokens-and-remote-targets) reads the target kubeconfig. This also requires `de.internalAuth.enabled=true`; the chart fails to render without it, because an engine without the broker client would deploy to the control-plane cluster. Applications RP, Dynamic RP and the Deployment Engine deploy with short-lived tokens that the broker requests on the target cluster: for the shared `radius-recipe` service account in `global.targetCluster.identityNamespace` (the release namespace when empty), and for each environment's template service account in `global.rbac.identities.templateNamespace` (`radius-deployers` by default). Internal authorization grants users no Kubernetes RBAC; it needs only the objects below on the target.
+
+When UCP starts in enforce, and again before it issues a target token, it prepares the target cluster through the kubeconfig after it proves that the target is not the control-plane cluster:
+
+- It creates, when the kubeconfig may, the `identityNamespace` namespace, service account `radius-recipe` there, ClusterRoleBinding `radius-recipe-<recipeClusterRole>` (`radius-recipe-cluster-admin` by default) and ClusterRole `radius-template` from the same rules as the control-plane cluster, including `templateAdditionalRules`. It binds `radius-recipe` only if this installation created that service account, and it updates an existing binding only if it carries `app.kubernetes.io/managed-by: ucp`. It updates the rules of `radius-template` only if this installation created it; it records that with annotation `radius.dev/template-install`. Installations that share a target share that ClusterRole, so give them the same template rules: when its rules differ from another installation's, UCP doesn't change them and reports the role missing with this installation's rules. It never creates the ClusterRole named by `recipeClusterRole`.
+- It records what it creates. The service account gets annotation `radius.dev/recipe-install`, and each recipe binding gets `radius.dev/recipe-subject-<install>` naming the subject this installation added. `<install>` is derived from the control-plane cluster and release namespace, so installations sharing a target don't claim each other's objects. After `recipeClusterRole` or `identityNamespace` changes, UCP removes only the subject it recorded from its other recipe bindings, deletes a binding left without subjects, and deletes the previous `radius-recipe` service account if this installation created it. It never removes an unrecorded subject or deletes a service account an operator or another installation created, and it never deletes the previous identity namespace: delete that namespace yourself once nothing uses it. UCP repeats this cleanup every 10 minutes, so a grant an old UCP pod recreates during a rollout is removed again. Deleting the previous service account invalidates tokens already issued for it.
+- A kubeconfig that may not list ClusterRoleBindings skips the cleanup when it also may not create them, as with the manifest below: it could not have created a grant. One that may create them but not list them is reported as missing `list clusterrolebindings`, because it could hold grants it can't find. A binding the kubeconfig may not update or delete is reported, and UCP doesn't grant the current subject until that grant is removed. Listing is also required when this installation created the current `radius-recipe` service account, because it may have bound it before the kubeconfig was narrowed. If you narrow the kubeconfig and change `identityNamespace` at the same time, UCP can't find the old grant: it stays bound to the previous service account, for which UCP no longer issues tokens, until you delete it.
+- It reads each of those objects, and reports a read the kubeconfig may not make as a missing permission, such as `get serviceaccounts radius-recipe in namespace radius-system`, rather than assuming the object exists. An existing binding is accepted under any labels if it binds `radius-recipe` to `recipeClusterRole`. UCP also accepts ClusterRoleBinding `radius-recipe`, which earlier versions of this README described, if it binds `radius-recipe` to `recipeClusterRole` and the kubeconfig may `get clusterrolebindings radius-recipe`. UCP never modifies it.
+- It checks each permission the kubeconfig needs with a SelfSubjectAccessReview: `create serviceaccounts/token radius-recipe` in `identityNamespace`; `create serviceaccounts/token` and `get`, `list`, `create` and `delete serviceaccounts` in the template namespace; `get`, `list`, `create`, `update` and `delete rolebindings`; `bind clusterroles radius-template`; and `get`, `create` and `update namespaces`.
+
+Until the target is ready, token and namespace requests fail with HTTP 503 and error code `TargetClusterNotReady` instead of a generic 500. The message names each object UCP could not create and each permission as `<verb> <resource>[.<group>] [<name>] [in namespace <namespace>]`, and UCP logs the same. UCP keeps a successful check and repeats a failed one after 10 seconds, so fixing RBAC on the target takes effect without a restart. A kubeconfig with `cluster-admin` on the target needs no manual step. A narrower kubeconfig cannot create ClusterRole `radius-template` or bind `cluster-admin` unless it holds those permissions, so apply the manifest below for it.
+
+To migrate an existing DryRun target-cluster install, reinstall with `global.rbac.dryRun=false`, `global.rbac.enabled=true`, `de.internalAuth.enabled=true` and the latch token, as in [Resuming Enforce after Off or DryRun](#resuming-enforce-after-off-or-dryrun). An installed Off release cannot switch to DryRun or Enforce, as described above. Moving back to `off` mounts the kubeconfig into the resource providers and the engine again and restores direct-kubeconfig behavior; the objects UCP created on the target stay and are unused.
 
 Through the kubeconfig, UCP manages the rest on the target, as it does in-cluster:
 
@@ -107,7 +119,7 @@ Through the kubeconfig, UCP manages the rest on the target, as it does in-cluste
 
 Radius never binds a namespace it did not create for that environment, including a pre-existing environment namespace such as `default`, a pre-existing `<environment namespace>-<application>` namespace, the namespace of an environment created before enforce was enabled, or one that was deleted and recreated (it has a new UID). Deployments there fail with `Forbidden` until you create RoleBinding `radius-template` from ClusterRole `radius-template` to the environment's service account, as in the last manifest below. A namespace another environment uses is rejected. Find an environment's service account with `kubectl get serviceaccounts -n radius-deployers -o custom-columns=NAME:.metadata.name,ENVIRONMENT:.metadata.annotations.radius\.dev/environment`. With a target cluster, gateway hostname discovery is skipped, so set `rp.publicEndpointOverride` or give each gateway a hostname.
 
-The following manifest matches the chart defaults. Replace `radius-system` if you set `identityNamespace`, `radius-deployers` if you set `templateNamespace`, and the `User` subject with the kubeconfig's identity (for example a `ServiceAccount` or `Group`). Add any `global.rbac.identities.templateAdditionalRules` to the `radius-template` ClusterRole, and bind `radius-recipe` to `global.rbac.identities.recipeClusterRole` if you changed it from `cluster-admin`:
+The following manifest creates the same objects for a kubeconfig that may not and matches the chart defaults. Replace `radius-system` if you set `identityNamespace`, `radius-deployers` if you set `templateNamespace`, and the `User` subject with the kubeconfig's identity (for example a `ServiceAccount` or `Group`). Add any `global.rbac.identities.templateAdditionalRules` to the `radius-template` ClusterRole, and if you changed `global.rbac.identities.recipeClusterRole` from `cluster-admin`, bind `radius-recipe` to that role in ClusterRoleBinding `radius-recipe-<recipeClusterRole>` and use both names in the kubeconfig's `get` rules:
 
 ```yaml
 apiVersion: v1
@@ -179,7 +191,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: radius-recipe
+  name: radius-recipe-cluster-admin
   labels:
     app.kubernetes.io/name: radius-recipe
     app.kubernetes.io/part-of: radius
@@ -203,6 +215,10 @@ rules:
     resources: ["serviceaccounts/token"]
     resourceNames: ["radius-recipe"]
     verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["radius-recipe"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -254,7 +270,15 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames: ["radius-template"]
-    verbs: ["bind"]
+    verbs: ["get", "bind"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["cluster-admin"]
+    verbs: ["get"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    resourceNames: ["radius-recipe-cluster-admin"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "create", "update"]

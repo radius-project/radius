@@ -167,6 +167,7 @@ func extractString(o any) *string {
 }
 
 // TryUnfoldResponseError attempts to convert a ResponseError into an ErrorDetails object.
+// It returns nil if every ARM error field in the response is empty, such as for a Kubernetes Status body.
 func TryUnfoldResponseError(err error) *v1.ErrorDetails {
 	respErr, ok := err.(*azcore.ResponseError)
 	if !ok {
@@ -191,6 +192,11 @@ func unfoldResponseError(in *azcore.ResponseError) *v1.ErrorDetails {
 
 	err = json.Unmarshal(body, &raw)
 	if err != nil {
+		return nil
+	}
+
+	e := raw.Error
+	if e.Code == "" && e.Message == "" && e.Target == "" && len(e.Details) == 0 && len(e.AdditionalInfo) == 0 {
 		return nil
 	}
 

@@ -28,6 +28,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
+	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -137,14 +138,27 @@ func Test_Await_CreateSucceeds(t *testing.T) {
 }
 
 func Test_Await_Failures(t *testing.T) {
-	t.Run("failed create removes the record", func(t *testing.T) {
-		f := newFixture(t)
-		f.cc.FailNext = "InvalidRequest"
-		f.accept(records.OperationCreate)
-		result := f.run(v1.OperationPut)
-		require.Equal(t, v1.CodeInvalid, result.Error.Code)
-		require.Nil(t, f.record())
-	})
+	// A failed create removes the record whichever fault Cloud Control reports, and the worker result carries that
+	// fault: Throttled when AWS limited the rate of calls, which isn't the request's fault, Invalid when the request
+	// caused the failure, and Internal only when AWS itself failed.
+	for _, tt := range []struct {
+		fault cctypes.HandlerErrorCode
+		code  string
+	}{
+		{cctypes.HandlerErrorCodeInvalidRequest, v1.CodeInvalid},
+		{cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, v1.CodeInvalid},
+		{cctypes.HandlerErrorCodeThrottling, v1.CodeThrottled},
+		{cctypes.HandlerErrorCodeInternalFailure, v1.CodeInternal},
+	} {
+		t.Run("failed create removes the record: "+string(tt.fault), func(t *testing.T) {
+			f := newFixture(t)
+			f.cc.FailNext = tt.fault
+			f.accept(records.OperationCreate)
+			result := f.run(v1.OperationPut)
+			require.Equal(t, tt.code, result.Error.Code)
+			require.Nil(t, f.record())
+		})
+	}
 
 	t.Run("failed update keeps its values as possibly applied", func(t *testing.T) {
 		f := newFixture(t)

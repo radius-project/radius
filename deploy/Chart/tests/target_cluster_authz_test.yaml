@@ -100,6 +100,51 @@ tests:
           pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
         template: ucp/configmaps.yaml
 
+  - it: lets UCP provision the recipe binding and template ClusterRole on the target in enforce
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      global.rbac.identities.recipeClusterRole: radius-recipe-custom
+      global.rbac.identities.templateAdditionalRules:
+        - apiGroups: [example.com]
+          resources: [widgets]
+          verbs: [get]
+    template: ucp/configmaps.yaml
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^      namespace: "radius-system"\n      provisioning:\n        recipeClusterRole: "radius-recipe-custom"\n        templateRules:\n          # Explicit namespaced core resources'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^              - configmaps$'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^          - apiGroups:\n            - example.com\n            resources:\n            - widgets\n            verbs:\n            - get$'
+
+  - it: records the target provisioning in a UCP pod-template checksum in enforce
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+    template: ucp/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/target-provisioning"]
+          value: 6a16c443428dc58bafcba151664e712b56041f8516e98d2001bdd6e16651b297
+
+  - it: changes the UCP target-provisioning checksum with the recipe ClusterRole
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      global.rbac.identities.recipeClusterRole: radius-recipe-custom
+    template: ucp/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/target-provisioning"]
+          value: 66aa9b1f39108dfa2b5053ecfe539748fce86ea4adb2d7a8064280ab6f3b19c0
+
   - it: records the remote-target settings in a UCP pod-template checksum in enforce
     set:
       global.rbac.enabled: true
@@ -140,6 +185,8 @@ tests:
     asserts:
       - notExists:
           path: spec.template.metadata.annotations["checksum/target-cluster"]
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/target-provisioning"]
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
