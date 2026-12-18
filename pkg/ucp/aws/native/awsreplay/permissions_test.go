@@ -18,6 +18,7 @@ package awsreplay
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,11 +29,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	"github.com/radius-project/radius/pkg/aws/schemas"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,7 +57,7 @@ const (
 </AssumeRoleResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></AssumeRoleResponse>`
 
 	// sesPolicyCreate is the policy of the create of AWS::SES::EmailIdentityPolicy, from its schema.
-	sesPolicyCreate = `{"Statement":[{"Action":["ses:CreateEmailIdentityPolicy","ses:GetEmailIdentityPolicies"],"Effect":"Allow","Resource":"*"},` +
+	sesPolicyCreate = `{"Statement":[{"Action":"*","Effect":"Allow","Resource":"*"},` +
 		`{"Effect":"Deny","NotAction":["ses:CreateEmailIdentityPolicy","ses:GetEmailIdentityPolicies"],"Resource":"*"}],"Version":"2012-10-17"}`
 )
 
@@ -261,6 +270,36 @@ func Test_PolicyOf(t *testing.T) {
 	require.ErrorContains(t, err, "no schema for AWS::Radius::Missing")
 }
 
+// Test_PolicyOf_FitsEveryType checks that the policy of every phase of every type in pkg/aws/schemas fits AWS's limit,
+// so a type whose permissions don't fit fails here, not in a recording.
+func Test_PolicyOf_FitsEveryType(t *testing.T) {
+	catalog, err := schemas.Load()
+	require.NoError(t, err)
+	checked := 0
+	for _, all := range []map[string]string{catalog.Native, catalog.HandWritten} {
+		for typeName := range all {
+			for _, op := range []string{"create", "read", "update", "delete", "list"} {
+				policy, err := policyOf(typeName, op)
+				require.NoError(t, err)
+				require.LessOrEqual(t, len(policy), maxPolicy, "%s %s", typeName, op)
+				checked++
+			}
+		}
+	}
+	require.Greater(t, checked, 100)
+}
+
+// Test_PolicyOf_TooLarge checks that a policy over AWS's limit fails with the type and phase, before any STS call.
+func Test_PolicyOf_TooLarge(t *testing.T) {
+	actions := make([]string, 0, 200)
+	for i := range 200 {
+		actions = append(actions, fmt.Sprintf("test:Action%03d", i))
+	}
+	_, err := policyFor("AWS::Test::Big", "create", actions)
+	require.ErrorContains(t, err, "the policy of the create of AWS::Test::Big has ")
+	require.ErrorContains(t, err, "at most 2048")
+}
+
 func Test_Refused(t *testing.T) {
 	sc := &scope{typeName: "AWS::IAM::UserPolicy", op: "create"}
 	require.ErrorContains(t, refused(sc, true, "IAM", "PutUserPolicy"), "Set RADIUS_REC_ROLE_ARN")
@@ -294,6 +333,15 @@ func Test_Denied(t *testing.T) {
 		{"Chime's forbidden", sc, 403, http.Header{"X-Amzn-Errortype": {"ForbiddenException"}}, `{"Message":"denied"}`, "Add the IAM action of SESv2"},
 		{"Chime's unauthorized client", sc, 401, http.Header{"X-Amzn-Errortype": {"UnauthorizedClientException"}}, `{"Message":"denied"}`, "Add the IAM action of SESv2"},
 		{"another error", sc, 404, nil, `{"__type":"NotFoundException"}`, ""},
+		{"another error whose message mentions a denial", sc, 400, http.Header{"X-Amzn-Errortype": {"ValidationException:http://internal.amazon.com/coral/"}},
+			`{"message":"The Unauthorized and Forbidden tags are reserved"}`, ""},
+		{"a query error whose message mentions a denial", sc, 400, nil,
+			`<ErrorResponse><Error><Type>Sender</Type><Code>InvalidParameterValue</Code><Message>AccessDenied is not a valid name</Message></Error></ErrorResponse>`, ""},
+		{"a JSON code with a namespace", sc, 400, nil, `{"__type":"com.amazonaws.kms#AccessDeniedException","message":"no"}`, "Add the IAM action of SESv2"},
+		{"the query error header", sc, 403, http.Header{"X-Amzn-Query-Error": {"AccessDenied;Sender"}}, `{}`, "Add the IAM action of SESv2"},
+		{"IAM's message on another code", sc, 400, http.Header{"X-Amzn-Errortype": {"ClientException"}},
+			`{"message":"User is not authorized to perform: iam:PassRole on resource: r"}`, "Add iam:PassRole"},
+		{"a body with no code it can read", sc, 403, nil, "\xa1fAccessDeniedException", "Add the IAM action of SESv2"},
 		{"an expired token", sc, 403, nil, `<Error><Code>ExpiredToken</Code></Error>`, ""},
 		{"a success that mentions it", sc, 200, nil, `{"Name":"AccessDenied"}`, ""},
 		{"outside a scope", nil, 403, jsonDenied, `{}`, ""},
@@ -313,4 +361,60 @@ func Test_Denied(t *testing.T) {
 	err := denied(sc, "SESv2", "GetEmailIdentityPolicies", 403, nil, long)
 	require.ErrorContains(t, err, "Add ses:GetEmailIdentityPolicies", "the action is found before AWS's answer is shortened")
 	require.Less(t, len(err.Error()), 2*maxDenied)
+}
+
+// errorsTB is a testing.TB that keeps the errors a test reports instead of failing it.
+type errorsTB struct {
+	testing.TB
+	mu     sync.Mutex
+	errors []string
+}
+
+func (e *errorsTB) Error(args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.errors = append(e.errors, fmt.Sprint(args...))
+}
+
+func (e *errorsTB) Errorf(format string, args ...any) { e.Error(fmt.Sprintf(format, args...)) }
+
+// countingTransport counts the requests it sends to next.
+type countingTransport struct {
+	calls *atomic.Int32
+	next  http.RoundTripper
+}
+
+func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.calls.Add(1)
+	return c.next.RoundTrip(r)
+}
+
+// Test_Refused_AnsweredOnce checks that an IAM call a federation token can't make, sent through the SDK's standard
+// retryer, is answered with AWS's 403 once: the SDK doesn't retry it, the test reports the refusal once, and the
+// handler sees a call AWS denied, not one whose send failed and may have reached AWS.
+func Test_Refused_AnsweredOnce(t *testing.T) {
+	tb := &errorsTB{TB: t}
+	s := &Session{t: tb, recording: true, scope: &scope{typeName: "AWS::IAM::UserPolicy", op: "create"}}
+	var calls atomic.Int32
+	cfg := aws.Config{
+		Region:      Region,
+		Credentials: credentials.NewStaticCredentialsProvider("AKIA", "s", ""),
+		HTTPClient:  &http.Client{Transport: countingTransport{calls: &calls, next: recorder{s: s, next: http.DefaultTransport}}},
+		APIOptions:  []func(*middleware.Stack) error{awsapi.RecordAttempts},
+		Retryer: func() aws.Retryer {
+			return retry.NewStandard(func(o *retry.StandardOptions) {
+				o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			})
+		},
+	}
+	_, err := iam.NewFromConfig(cfg).GetUser(t.Context(), &iam.GetUserInput{})
+
+	require.Equal(t, int32(1), calls.Load(), "the SDK doesn't retry the refusal")
+	require.Len(t, tb.errors, 1)
+	require.Contains(t, tb.errors[0], "AWS denies IAM GetUser to federation tokens")
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, "AccessDenied", apiErr.ErrorCode())
+	require.False(t, awsapi.Retried(err))
+	require.Empty(t, s.cassette.Interactions, "a refused call never reaches AWS or the cassette")
 }
