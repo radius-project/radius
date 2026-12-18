@@ -136,16 +136,23 @@ func TestValidBodySlotsCombined(t *testing.T) {
 		slot model.BodySlot
 		ok   bool
 	}{
-		"format":                  {model.BodySlot{Parts: []model.SlotPart{ref, text(":"), ref}, Render: model.RenderFormat}, true},
-		"concat empty text":       {model.BodySlot{Parts: []model.SlotPart{text(""), ref}, Render: model.RenderConcat}, true},
-		"format empty text":       {model.BodySlot{Parts: []model.SlotPart{text(""), ref}, Render: model.RenderFormat}, false},
-		"secret list ref":         {model.BodySlot{Parts: []model.SlotPart{{Source: src, Action: "listSecrets", Output: "/password"}}, Render: model.RenderConcat}, true},
-		"no render":               {model.BodySlot{Parts: []model.SlotPart{ref}}, false},
-		"whole value with render": {model.BodySlot{Source: src, Output: "/properties/host", Render: model.RenderFormat}, false},
-		"no ref":                  {model.BodySlot{Parts: []model.SlotPart{text("a")}, Render: model.RenderFormat}, false},
-		"too many parts":          {model.BodySlot{Parts: many, Render: model.RenderFormat}, false},
-		"text and ref":            {model.BodySlot{Parts: []model.SlotPart{{Text: "a", Source: src, Output: "/x"}}, Render: model.RenderFormat}, false},
-		"unwritten source":        {model.BodySlot{Parts: []model.SlotPart{{Source: src + "x", Output: "/x"}}, Render: model.RenderFormat}, false},
+		"format":                      {model.BodySlot{Parts: []model.SlotPart{ref, text(":"), ref}, Render: model.RenderFormat}, true},
+		"concat empty text":           {model.BodySlot{Parts: []model.SlotPart{text(""), ref}, Render: model.RenderConcat}, true},
+		"format empty text":           {model.BodySlot{Parts: []model.SlotPart{text(""), ref}, Render: model.RenderFormat}, false},
+		"secret list ref":             {model.BodySlot{Parts: []model.SlotPart{{Source: src, Action: "listSecrets", Output: "/password"}}, Render: model.RenderConcat}, true},
+		"no render":                   {model.BodySlot{Parts: []model.SlotPart{ref}}, false},
+		"whole value with render":     {model.BodySlot{Source: src, Output: "/properties/host", Render: model.RenderFormat}, false},
+		"no ref":                      {model.BodySlot{Parts: []model.SlotPart{text("a")}, Render: model.RenderFormat}, false},
+		"too many parts":              {model.BodySlot{Parts: many, Render: model.RenderFormat}, false},
+		"text and ref":                {model.BodySlot{Parts: []model.SlotPart{{Text: "a", Source: src, Output: "/x"}}, Render: model.RenderFormat}, false},
+		"unwritten source":            {model.BodySlot{Parts: []model.SlotPart{{Source: src + "x", Output: "/x"}}, Render: model.RenderFormat}, false},
+		"read source":                 {model.BodySlot{Source: src + "x", SourceKind: model.SlotSourceRead, Output: "/x"}, true},
+		"read of a written source":    {model.BodySlot{Source: src, SourceKind: model.SlotSourceRead, Output: "/x"}, false},
+		"read with an action":         {model.BodySlot{Source: src + "x", SourceKind: model.SlotSourceRead, Action: "listSecrets", Output: "/x"}, false},
+		"read off the Radius plane":   {model.BodySlot{Source: "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b", SourceKind: model.SlotSourceRead, Output: "/x"}, false},
+		"unknown source kind":         {model.BodySlot{Source: src, SourceKind: "other", Output: "/x"}, false},
+		"text with a source kind":     {model.BodySlot{Parts: []model.SlotPart{{Text: "a", SourceKind: model.SlotSourceRead}, ref}, Render: model.RenderFormat}, false},
+		"combined with a source kind": {model.BodySlot{SourceKind: model.SlotSourceRead, Parts: []model.SlotPart{ref}, Render: model.RenderFormat}, false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

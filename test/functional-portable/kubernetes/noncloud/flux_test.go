@@ -24,10 +24,13 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/controller/reconciler"
 	"github.com/radius-project/radius/test/rp"
@@ -129,6 +132,9 @@ func Test_Flux_Complex(t *testing.T) {
 				{"Applications.Core/applications", "flux-complex-app"},
 				{"Applications.Core/containers", "flux-complex-container-2"},
 			},
+			undeclaredResources: [][]string{
+				{"Applications.Core/containers", "flux-complex-container"},
+			},
 		},
 		{
 			path:          "testdata/gitops/complex/step3",
@@ -165,6 +171,9 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 	require.NotEmpty(t, gitUsername, fmt.Sprintf("%s must be set", testGitUsernameEnvVariableName))
 	require.NotEmpty(t, gitEmail, fmt.Sprintf("%s must be set", testGitEmailEnvVariableName))
 	require.NotEmpty(t, gitPassword, fmt.Sprintf("%s must be set", testGitPasswordEnvVariableName))
+
+	// Only the CI enforce leg sets enforce; every other run expects Flux to prune.
+	enforce := os.Getenv("AUTHZ_EXPECTED_MODE") == string(authz.ModeEnforce)
 
 	cleanupGitRepo := ensureGitHTTPRepository(ctx, t, opts, gitRepoName)
 	defer cleanupGitRepo()
@@ -319,7 +328,9 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 		require.NoError(t, err)
 
 		// DeploymentTemplates from earlier steps that are no longer in the config
-		// must be pruned by the Radius Flux controller (not by the test).
+		// must be pruned by the Radius Flux controller (not by the test) in Off and
+		// DryRun. Enforce never prunes: it retains each one and reports it with a
+		// TemplateRetained event, and the user then deletes it explicitly.
 		currentDTs := map[types.NamespacedName]struct{}{}
 		for _, configEntry := range radiusConfig.Config {
 			name, namespace, _, _ := getValuesFromRadiusGitOpsConfig(configEntry)
@@ -336,30 +347,45 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 				}()
 			}
 		}
+		removedDTs := map[types.NamespacedName]struct{}{}
 		for _, previousStep := range steps[:stepIndex] {
 			previousConfig, err := reconciler.ParseRadiusGitOpsConfig(path.Join(previousStep.path, "radius-gitops-config.yaml"))
 			require.NoError(t, err)
 			for _, configEntry := range previousConfig.Config {
 				name, namespace, _, _ := getValuesFromRadiusGitOpsConfig(configEntry)
 				nn := types.NamespacedName{Name: name, Namespace: namespace}
-				if _, ok := currentDTs[nn]; ok {
-					continue
+				if _, ok := currentDTs[nn]; !ok {
+					removedDTs[nn] = struct{}{}
 				}
-				waitForDeploymentTemplateToBeDeleted(ctx, t, nn, opts.Client)
 			}
+		}
+		for nn := range removedDTs {
+			if enforce {
+				waitForDeploymentTemplateToBeRetained(ctx, t, nn, opts.Client)
+				t.Logf("Deleting retained DeploymentTemplate (and waiting): %s", nn)
+				deleteDeploymentTemplateAndWait(ctx, t, nn, opts)
+				continue
+			}
+			waitForDeploymentTemplateToBeDeleted(ctx, t, nn, opts.Client)
 		}
 
 		scope := fmt.Sprintf("/planes/radius/local/resourceGroups/%s", step.resourceGroup)
 
 		// Both checks must pass. Each returns nil for an empty list, so accepting
 		// either one alone would let every step pass without checking anything.
+		expectedResources, expectedResourcesToNotExist := step.expectedResources, step.expectedResourcesToNotExist
+		if enforce {
+			expectedResources = append(slices.Clone(expectedResources), step.undeclaredResources...)
+		} else {
+			expectedResourcesToNotExist = append(slices.Clone(expectedResourcesToNotExist), step.undeclaredResources...)
+		}
 		var lastAssertErr error
 		assertOK := pollUntil(ctx, func() bool {
-			if err := assertExpectedResourcesExist(ctx, scope, step.expectedResources, opts.Connection); err != nil {
+			if err := assertExpectedResourcesExist(ctx, scope, expectedResources, opts.Connection); err != nil {
 				lastAssertErr = err
 				return false
 			}
-			if err := assertExpectedResourcesToNotExist(ctx, scope, step.expectedResourcesToNotExist, opts.Connection); err != nil {
+			if err := assertExpectedResourcesToNotExist(ctx, scope, expectedResourcesToNotExist, opts.Connection); err != nil {
 				lastAssertErr = err
 				return false
 			}
@@ -372,6 +398,10 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 		// Wait for every DeploymentTemplate in this step to settle before moving
 		// on, so the next push does not race an in-flight deployment.
 		for nn := range currentDTs {
+			if enforce && len(step.undeclaredResources) != 0 {
+				waitForDeploymentTemplateToBePendingCleanup(ctx, t, nn, opts.Client)
+				continue
+			}
 			waitForDeploymentTemplateToBeReady(ctx, t, nn, opts.Client)
 		}
 	}
@@ -384,8 +414,9 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 
 	// Tear down any DeploymentTemplate that still exists (and wait for full
 	// drainage of its owned DeploymentResources) before deleting the K8s
-	// namespaces. DTs removed from the config were already pruned by Flux
-	// during the steps above, so this only cleans up what remains. This
+	// namespaces. DTs removed from the config were already pruned by Flux, or
+	// deleted by the test in Enforce, during the steps above, so this only
+	// cleans up what remains. This
 	// avoids racing parallel Radius delete cascades against the namespace
 	// delete; without it, Test_Flux_Complex intermittently times out for
 	// 10 minutes waiting for a stuck namespace.
@@ -481,6 +512,79 @@ func waitForDeploymentTemplateToBeReady(ctx context.Context, t *testing.T, nn ty
 			dt.Status.ObservedGeneration == dt.Generation
 	}, fluxDeploymentTemplateTimeout)
 	require.Truef(t, ok, "DeploymentTemplate %s did not become Ready; last state: %s", nn, lastState)
+}
+
+// waitForDeploymentTemplateToBePendingCleanup waits until the DeploymentTemplate
+// has applied its current generation and, in Enforce, keeps the outputs it no
+// longer declares: phrase ReadyPendingCleanup and DeletionAuthorized False with
+// reason AuthorizationUnavailable, because UCP reports those outputs but does
+// not delete the outputs of a live template.
+func waitForDeploymentTemplateToBePendingCleanup(ctx context.Context, t *testing.T, nn types.NamespacedName, client controller_runtime.Client) {
+	t.Helper()
+	lastState := "not observed"
+	ok := pollUntil(ctx, func() bool {
+		dt := &radappiov1alpha3.DeploymentTemplate{}
+		if err := client.Get(ctx, nn, dt); err != nil {
+			lastState = fmt.Sprintf("get error: %v", err)
+			return false
+		}
+		deletionAuthorized := "absent"
+		for _, c := range dt.Status.Conditions {
+			if c.Type == "DeletionAuthorized" {
+				deletionAuthorized = fmt.Sprintf("%s/%s", c.Status, c.Reason)
+			}
+		}
+		state := fmt.Sprintf("phrase=%s generation=%d observedGeneration=%d operationInFlight=%t deletionAuthorized=%s",
+			dt.Status.Phrase, dt.Generation, dt.Status.ObservedGeneration, dt.Status.Operation != nil, deletionAuthorized)
+		if state != lastState {
+			lastState = state
+			t.Logf("DeploymentTemplate %s: %s", nn, state)
+		}
+		return dt.DeletionTimestamp == nil &&
+			dt.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup &&
+			dt.Status.Operation == nil &&
+			dt.Status.ObservedGeneration == dt.Generation &&
+			deletionAuthorized == string(metav1.ConditionFalse)+"/"+v1.CodeAuthorizationUnavailable
+	}, fluxDeploymentTemplateTimeout)
+	require.Truef(t, ok, "DeploymentTemplate %s did not keep its undeclared outputs in Enforce; last state: %s", nn, lastState)
+}
+
+// waitForDeploymentTemplateToBeRetained waits for the Radius Flux controller to
+// report, in Enforce, that it keeps a DeploymentTemplate removed from the GitOps
+// config: the template is not being deleted and carries a TemplateRetained event.
+func waitForDeploymentTemplateToBeRetained(ctx context.Context, t *testing.T, nn types.NamespacedName, client controller_runtime.Client) {
+	t.Helper()
+	t.Logf("Waiting for Flux to retain DeploymentTemplate %s", nn)
+	lastState := "not observed"
+	ok := pollUntil(ctx, func() bool {
+		dt := &radappiov1alpha3.DeploymentTemplate{}
+		if err := client.Get(ctx, nn, dt); err != nil {
+			lastState = fmt.Sprintf("get error: %v", err)
+			return false
+		}
+		if dt.DeletionTimestamp != nil {
+			lastState = "template is being deleted"
+			return false
+		}
+		events := &corev1.EventList{}
+		selector := fields.Set{
+			"involvedObject.kind": "DeploymentTemplate",
+			"involvedObject.name": nn.Name,
+			"involvedObject.uid":  string(dt.UID),
+			"reason":              reconciler.EventTemplateRetained,
+			"type":                corev1.EventTypeWarning,
+		}.AsSelector()
+		if err := client.List(ctx, events, &controller_runtime.ListOptions{Namespace: nn.Namespace, FieldSelector: selector}); err != nil {
+			lastState = fmt.Sprintf("event list error: %v", err)
+			return false
+		}
+		if len(events.Items) == 0 {
+			lastState = "template exists without a TemplateRetained event"
+			return false
+		}
+		return true
+	}, fluxDeploymentTemplateTimeout)
+	require.Truef(t, ok, "DeploymentTemplate %s was not retained by Flux in Enforce; last state: %s", nn, lastState)
 }
 
 // waitForDeploymentTemplateToBeDeleted waits for the Radius Flux controller to

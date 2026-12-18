@@ -42,14 +42,17 @@ import (
 // takes, while it runs, from the output of an earlier operation the body's
 // work depends on. A whole-value slot carries one output's value; a combined
 // slot carries the string the engine renders from approved literal text and
-// outputs. An output is public, from a write's resource representation, or
-// secret, from the response of a list action.
+// outputs. An output is public, from a write's resource representation or an
+// existing resource's read, or secret, from the response of a list action.
 //
 // UCP pins evidence of each output a slot reads, once, on a callback
 // operation, from the response the engine consumed:
 //
 //   - a write's outputs from its own successful synchronous response, or the
 //     first 200 read of its resource after an asynchronous write succeeds;
+//   - an existing resource's outputs from the first 200 response to a planned
+//     read of it while the record is active, on a document of the record's
+//     own, since a read creates no operation (see readOutputs);
 //   - a Radius list action's outputs from its first 200 response;
 //   - a nested deployment's listOutputsWithSecureValues outputs from the first
 //     200 response after the deployment succeeded, on its latest operation.
@@ -186,13 +189,21 @@ func latestCallbackOperation(ctx context.Context, store interface {
 	return latest, nil
 }
 
-// evidenceFor returns the outputEvidence of recordID's callback operations.
-// key is the slot key; without it no secret output has evidence.
+// evidenceFor returns the outputEvidence of recordID's callback operations,
+// and of its reads of existing resources (see readOutputs). key is the slot
+// key; without it no secret output has evidence.
 func evidenceFor(store recordStore, catalog *authorization.Catalog, key []byte, recordID string) outputEvidence {
 	key = usableSlotKey(key)
 	return func(ctx context.Context, ref model.SlotRef) (slotEvidence, bool, error) {
 		if ref.Secret() && key == nil {
 			return slotEvidence{}, false, nil
+		}
+		if ref.Read() {
+			pinned, err := store.readEvidence(ctx, recordID, ref.Source)
+			if err != nil {
+				return slotEvidence{}, false, err
+			}
+			return lookupEvidence(pinned, ref.Output, publicDigest)
 		}
 		binding, err := refBinding(catalog, ref)
 		if err != nil {
@@ -352,9 +363,11 @@ type slotOutput struct {
 }
 
 // slotOutputs returns the outputs, sorted and distinct, that slots of bodies
-// read from the resource target.
+// read from the resource target that the approval writes.
 func slotOutputs(bodies []model.ApprovedBody, target string) []slotOutput {
-	return bodyOutputs(bodies, func(ref model.SlotRef) bool { return !ref.Secret() && model.SameID(ref.Source, target) })
+	return bodyOutputs(bodies, func(ref model.SlotRef) bool {
+		return !ref.Secret() && !ref.Read() && model.SameID(ref.Source, target)
+	})
 }
 
 // secretSlotOutputs returns the secret outputs, sorted and distinct, that

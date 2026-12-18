@@ -12,8 +12,12 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 // kubernetesPlanePrefix is the lowercased prefix of the targets of the
@@ -24,11 +28,21 @@ const kubernetesPlanePrefix = "/planes/kubernetes/"
 // `extension kubernetes` resource.
 const kubernetesExtension = "Kubernetes"
 
+// kubernetesSecretType is the type of a Kubernetes Secret, whose outputs a
+// runtime slot never reads.
+const kubernetesSecretType = "core/Secret"
+
 // ErrKubernetesNamespaceUnbound denies a deployment with a Kubernetes extension
 // operation outside every namespace UCP binds to an environment the deployment
 // binds, including a cluster-scoped resource, which has no namespace. See
 // Authority.checkKubernetesNamespaces.
 var ErrKubernetesNamespaceUnbound = errors.New("the deployment reads or writes a Kubernetes resource outside a namespace bound to an environment the deployment binds")
+
+// kubernetesWithoutEnvironmentHint tells the user how to fix a deployment whose
+// Kubernetes extension resources no environment binds.
+const kubernetesWithoutEnvironmentHint = "With component authorization enforced, a template that deploys `extension kubernetes` resources " +
+	"must also declare or reference a Radius environment or application, for example by setting an application's " +
+	"environment, so Radius can confirm the resources are in that environment's Kubernetes namespace"
 
 var kubernetesTargetPattern = regexp.MustCompile(`^/planes/kubernetes/local/namespaces/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)/providers/(core|[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)/([A-Z][A-Za-z0-9]{0,62})/([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$`)
 
@@ -112,7 +126,11 @@ func (e *expansion) kubernetes(op preflight.Operation, id string) error {
 // the namespace the expansion's own write of that environment names, with an
 // empty one resolved to the deployment target's default as the resource
 // provider resolves it, else the namespace the existing environment's stored
-// record names. It returns the sorted, distinct namespaces the operations use,
+// record names. When the plan binds one application of one environment, the
+// operations may also be in that application's namespace (see
+// applicationNamespace), which Applications RP creates for the environment
+// and in which the credential broker binds the environment's template
+// identity. It returns the sorted, distinct namespaces the operations use,
 // which the approval carries to the credential broker.
 func (a *Authority) checkKubernetesNamespaces(ctx context.Context, req *http.Request, plan DeploymentPlan) ([]string, error) {
 	if len(plan.Kubernetes) == 0 {
@@ -120,9 +138,10 @@ func (a *Authority) checkKubernetesNamespaces(ctx context.Context, req *http.Req
 	}
 	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
 	if len(environments) == 0 {
-		return nil, badRequest(fmt.Errorf("%w: the deployment names no environment", ErrKubernetesNamespaceUnbound))
+		return nil, badRequest(fmt.Errorf("%w: the deployment names no environment. %s", ErrKubernetesNamespaceUnbound, kubernetesWithoutEnvironmentHint))
 	}
-	bound := make([]string, 0, len(environments))
+	bound := make([]string, 0, len(environments)+1)
+	environmentNamespace := ""
 	for _, environment := range environments {
 		namespace, err := a.kubernetesNamespace(ctx, req, plan, environment)
 		if err != nil {
@@ -131,9 +150,23 @@ func (a *Authority) checkKubernetesNamespaces(ctx context.Context, req *http.Req
 		if namespace != "" {
 			bound = append(bound, namespace)
 		}
+		if model.SameID(environment, plan.Bounds.Environment) {
+			environmentNamespace = namespace
+		}
 	}
 	var namespaces []string
+	applicationResolved := false
 	for _, op := range plan.Kubernetes {
+		if !slices.Contains(bound, op.Namespace) && !applicationResolved {
+			namespace, err := a.applicationNamespace(ctx, req, plan, environmentNamespace)
+			if err != nil {
+				return nil, err
+			}
+			if namespace != "" {
+				bound = append(bound, namespace)
+			}
+			applicationResolved = true
+		}
 		if !slices.Contains(bound, op.Namespace) {
 			return nil, badRequest(ErrKubernetesNamespaceUnbound)
 		}
@@ -141,6 +174,56 @@ func (a *Authority) checkKubernetesNamespaces(ctx context.Context, req *http.Req
 	}
 	slices.Sort(namespaces)
 	return slices.Compact(namespaces), nil
+}
+
+// applicationNamespace returns the Kubernetes namespace of the one
+// application plan binds, or "" when it binds none or not exactly one of one
+// environment. An Applications.Core application the expansion writes has the
+// namespace Applications RP resolves for it: its kubernetesNamespace
+// extension's, else the environment's namespace suffixed with the
+// application's name. An existing application has the namespace its stored
+// record resolved, if that record names the environment. The credential broker issues the template identity's token
+// for the namespace only if the application's stored record, written by then,
+// resolved that same namespace for the same environment.
+func (a *Authority) applicationNamespace(ctx context.Context, req *http.Request, plan DeploymentPlan, environmentNamespace string) (string, error) {
+	application := plan.Bounds.Application
+	if application == "" || plan.Bounds.Environment == "" {
+		return "", nil
+	}
+	if extension, ok := plan.ApplicationNamespaces[strings.ToLower(application)]; ok {
+		if extension != "" {
+			return extension, nil
+		}
+		id, err := resources.ParseResource(application)
+		if err != nil || environmentNamespace == "" {
+			return "", nil
+		}
+		namespace := strings.ToLower(environmentNamespace + "-" + id.Name())
+		if len(validation.IsDNS1123Label(namespace)) > 0 {
+			return "", nil
+		}
+		return namespace, nil
+	}
+	if a.options.Environments == nil {
+		return "", denial(v1.CodeAuthorizationUnavailable, req, errors.New("Kubernetes extension resources require an environment reader"))
+	}
+	owner, err := a.options.Environments.ApplicationEnvironment(ctx, application)
+	switch {
+	case errors.Is(err, ErrApplicationNotFound):
+		return "", nil
+	case err != nil:
+		return "", denial(v1.CodeAuthorizationUnavailable, req, err)
+	case !model.SameID(owner, plan.Bounds.Environment):
+		return "", nil
+	}
+	namespace, err := a.options.Environments.ApplicationNamespace(ctx, application)
+	if errors.Is(err, ErrApplicationNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+	return namespace, nil
 }
 
 // kubernetesNamespace returns the Kubernetes namespace environment binds, or

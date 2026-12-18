@@ -108,8 +108,9 @@ func testControllerNamespaceMapping(t *testing.T) {
 	require.Truef(t, clientv2.Is404Error(err), "enforce must not create unmapped resource group %s: %v", neighbor, err)
 }
 
-// mappedGroup returns the resource group name mapped to mappedNamespace in the installed release.
-// CI sets AUTHZ_EXPECTED_MODE and installs the mapping, so a missing mapping fails there.
+// mappedGroup returns the resource group name mapped to mappedNamespace in the installed release,
+// and skips the test when the release has no such mapping. CI installs it for the authz legs, so
+// in CI (GITHUB_ACTIONS=true) a missing mapping fails the test rather than silently skipping it.
 func mappedGroup(t *testing.T) string {
 	t.Helper()
 	global, _ := installedValues(t)["global"].(map[string]any)
@@ -118,10 +119,10 @@ func mappedGroup(t *testing.T) string {
 	mapping, _ := mappings[mappedNamespace].(map[string]any)
 	groups, _ := mapping["resourceGroups"].([]any)
 	if len(groups) == 0 {
-		if os.Getenv(expectedModeEnv) != "" {
-			t.Fatalf("global.rbac.namespaceMappings.%s.resourceGroups is not installed", mappedNamespace)
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("CI installs the authz legs with global.rbac.namespaceMappings.%[1]s; the installed release has no mapping for %[1]s", mappedNamespace)
 		}
-		t.Skipf("install with global.rbac.namespaceMappings.%s.resourceGroups to run this test", mappedNamespace)
+		t.Skipf("requires an install with global.rbac.namespaceMappings.%[1]s.resourceGroups[0]=/planes/radius/local/resourceGroups/%[1]s; the installed release has no mapping for %[1]s", mappedNamespace)
 	}
 	group, _ := groups[0].(string)
 	require.True(t, strings.HasPrefix(group, "/planes/radius/local/resourceGroups/"), "unexpected mapped group %q", group)

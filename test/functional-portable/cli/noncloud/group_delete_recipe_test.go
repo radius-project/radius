@@ -89,7 +89,7 @@ func Test_GroupDelete_RecipeResources(t *testing.T) {
 
 	t.Logf("Creating resource group %s and namespace %s", groupName, namespace)
 	require.NoError(t, cli.GroupCreate(ctx, groupName), "failed to create resource group")
-	createKubernetesNamespace(ctx, t, options, namespace)
+	createEnvironmentNamespace(ctx, t, options, namespace, radiusCoreEnvironmentID(groupName, envName))
 
 	cwd, err := os.Getwd()
 	require.NoError(t, err)

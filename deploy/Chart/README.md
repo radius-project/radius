@@ -95,6 +95,34 @@ Without the opt-in, the engine mounts no internal component credentials and call
 
 Administrator-owned service configuration defines namespace authority under `authorization.namespaceMappings`, which the chart renders from [`global.rbac.namespaceMappings`](#controller-namespace-mappings); that section covers revisions and withdrawal. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
 
+### Namespaces Radius did not create
+
+In enforce, Radius deploys an environment's resources as that environment's template service account, not as the Radius components. That service account has no cluster-wide permissions: it can act only in a namespace with a RoleBinding from ClusterRole `radius-template` to it. Radius creates that RoleBinding only in the environment and application namespaces it creates for the environment. For any other namespace, such as one that already existed or one that another tool created, a cluster administrator must create the RoleBinding before the environment deploys there. This applies to in-cluster installations and to [target clusters](#target-cluster-prerequisites-under-component-authorization). Off and DryRun deploy as the Radius components and need no RoleBinding.
+
+Radius does not bind these namespaces itself. Otherwise anyone who can create an environment could name an existing namespace, such as `kube-system` or another team's namespace, and gain write access to it. Without the RoleBinding, Radius rejects a Radius.Core environment with HTTP 400 that names the missing RoleBinding and service account, and deployments into an unbound application namespace fail with `Forbidden`.
+
+To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. In enforce, a Radius.Core environment cannot be created until this binding exists. The service account is `radius-template-` followed by the first 20 hex characters of the SHA-256 of the lowercased environment ID, so you can compute it before creating the environment. For example, `printf '%s' '/planes/radius/local/resourcegroups/default/providers/radius.core/environments/dev' | shasum -a 256 | cut -c1-20` prints `8816ee8b8f751ae8e365`, giving `radius-template-8816ee8b8f751ae8e365`. The binding may have any name. Replace `my-namespace` and the service account name:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-template
+  namespace: my-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radius-template
+subjects:
+  - kind: ServiceAccount
+    name: radius-template-0123456789abcdef0123
+    namespace: radius-deployers
+```
+
+`rad init` creates this binding for the environment it creates, as the user running `rad init`, when Radius enforces component authorization. Plain `rad init` uses the `default` namespace, which Kubernetes creates with the cluster; `rad init --full` uses the namespace you choose. `rad init` never creates the namespace: it fails if the namespace does not exist, as Radius does in every mode. It keeps an existing binding to the environment's service account, and it creates RoleBinding `radius-template-<hash>`, named after the service account, so environments that share a namespace each have their own. If you can't create RoleBindings in the namespace, `rad init` fails and names the binding an administrator must create. With a [target cluster](#target-cluster-prerequisites-under-component-authorization), the namespace is on the target, so `rad init` creates nothing and reminds you to bind it there. Other ways to create an environment, such as `rad env create` or a Bicep template, don't create the binding: the namespace must already exist with it.
+
+Enforce checks a deployment before any resource provider runs, so some deployments that fail in every mode fail earlier, with UCP's error text rather than the resource provider's: an invalid resource ID, a reference to a resource that doesn't exist, or an environment whose namespace doesn't exist. The outcome is the same: the deployment fails and creates nothing. One outcome differs on purpose: enforce accepts `extension kubernetes` resources only in the namespace of an environment the deployment declares or references, so it rejects a template of only Kubernetes resources that Off and DryRun deploy. Add the environment, or an application that references it, to the template.
+
 ### Target cluster prerequisites under component authorization
 
 With `global.targetCluster.enabled=true` and `global.rbac.enabled=true`, only UCP's [credential broker](../../docs/architecture/ucp.md#kubernetes-tokens-and-remote-targets) reads the target kubeconfig. This also requires `de.internalAuth.enabled=true`; the chart fails to render without it, because an engine without the broker client would deploy to the control-plane cluster. Applications RP, Dynamic RP and the Deployment Engine deploy with short-lived tokens that the broker requests on the target cluster: for the shared `radius-recipe` service account in `global.targetCluster.identityNamespace` (the release namespace when empty), and for each environment's template service account in `global.rbac.identities.templateNamespace` (`radius-deployers` by default). Internal authorization grants users no Kubernetes RBAC; it needs only the objects below on the target.
@@ -113,11 +141,11 @@ To migrate an existing DryRun target-cluster install, reinstall with `global.rba
 
 Through the kubeconfig, UCP manages the rest on the target, as it does in-cluster:
 
-- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. In enforce, Radius creates a missing Applications.Core environment namespace. A Radius.Core environment's namespace must already exist with its `radius-template` RoleBinding: Radius rejects the environment when either is missing and never creates them. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
+- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. Radius never creates an environment. When a legacy Applications.Core environment is written, Radius creates its namespace if it is missing, as it does without component authorization. A Radius.Core environment, which `rad init` creates, never has its namespace created. The namespace must already exist with its `radius-template` RoleBinding, and Radius rejects the environment when either is missing. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
 - Applications RP asks UCP to create or validate environment and application namespaces, so they are created on the target, and records the UID of each namespace created for an application.
 - UCP compares the target's `kube-system` Namespace UID with the control-plane cluster's and refuses a kubeconfig that reaches the control-plane cluster.
 
-Radius never binds a namespace it did not create for that environment, including a pre-existing environment namespace such as `default`, a pre-existing `<environment namespace>-<application>` namespace, the namespace of an environment created before enforce was enabled, or one that was deleted and recreated (it has a new UID). Deployments there fail with `Forbidden` until you create RoleBinding `radius-template` from ClusterRole `radius-template` to the environment's service account, as in the last manifest below. A namespace another environment uses is rejected. Find an environment's service account with `kubectl get serviceaccounts -n radius-deployers -o custom-columns=NAME:.metadata.name,ENVIRONMENT:.metadata.annotations.radius\.dev/environment`. With a target cluster, gateway hostname discovery is skipped, so set `rp.publicEndpointOverride` or give each gateway a hostname.
+Radius never binds a namespace it did not create for that environment, including a pre-existing environment namespace such as `default`, a pre-existing `<environment namespace>-<application>` namespace, the namespace of an environment created before enforce was enabled, or one that was deleted and recreated (it has a new UID). Deployments there fail with `Forbidden` until you create RoleBinding `radius-template` from ClusterRole `radius-template` to the environment's service account, as in [Namespaces Radius did not create](#namespaces-radius-did-not-create). A namespace another environment uses is rejected. Find an environment's service account with `kubectl get serviceaccounts -n radius-deployers -o custom-columns=NAME:.metadata.name,ENVIRONMENT:.metadata.annotations.radius\.dev/environment`. With a target cluster, gateway hostname discovery is skipped, so set `rp.publicEndpointOverride` or give each gateway a hostname.
 
 The following manifest creates the same objects for a kubeconfig that may not and matches the chart defaults. Replace `radius-system` if you set `identityNamespace`, `radius-deployers` if you set `templateNamespace`, and the `User` subject with the kubeconfig's identity (for example a `ServiceAccount` or `Group`). Add any `global.rbac.identities.templateAdditionalRules` to the `radius-template` ClusterRole, and if you changed `global.rbac.identities.recipeClusterRole` from `cluster-admin`, bind `radius-recipe` to that role in ClusterRoleBinding `radius-recipe-<recipeClusterRole>` and use both names in the kubeconfig's `get` rules:
 
@@ -176,6 +204,9 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "get", "update", "patch", "delete"]
   - apiGroups:
       - apps
       - autoscaling
@@ -187,6 +218,18 @@ rules:
       - policy
     resources: ["*"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["projectcontour.io"]
+    resources: ["httpproxies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["secrets-store.csi.x-k8s.io"]
+    resources: ["secretproviderclasses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["dapr.io"]
+    resources: ["components"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "tlsroutes", "tcproutes", "udproutes"]
+    verbs: ["get", "create", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -294,24 +337,6 @@ roleRef:
 subjects:
   - kind: User
     name: radius-target-deployer
-```
-
-To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. In enforce, a Radius.Core environment cannot be created until this binding exists. The service account is `radius-template-` followed by the first 20 hex characters of the SHA-256 of the lowercased environment ID, so you can compute it before creating the environment. For example, `printf '%s' '/planes/radius/local/resourcegroups/default/providers/radius.core/environments/dev' | shasum -a 256 | cut -c1-20` prints `8816ee8b8f751ae8e365`, giving `radius-template-8816ee8b8f751ae8e365`. The binding may have any name. Replace `my-namespace` and the service account name:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: radius-template
-  namespace: my-namespace
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: radius-template
-subjects:
-  - kind: ServiceAccount
-    name: radius-template-0123456789abcdef0123
-    namespace: radius-deployers
 ```
 
 Tokens last until the operation record expires, at most one hour by default and at least 10 minutes. Revoking the Radius operation or its approval does not invalidate a Kubernetes token that was already issued; it stays valid until it expires. Deleting the service account invalidates every token issued for it. Removing a RoleBinding or ClusterRoleBinding removes its permissions from later requests, including requests made with tokens already issued. With authorization off or `global.rbac.dryRun=true`, nothing changes: the kubeconfig is mounted into the resource providers and the engine as before, and these objects are not used.

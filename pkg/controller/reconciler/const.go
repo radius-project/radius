@@ -33,6 +33,10 @@ const (
 	// child of a DeploymentTemplate whose deployment scope covers Spec.Id.
 	EventDeploymentResourceDeleteSkipped = "DeploymentResourceDeleteSkipped"
 
+	// EventTemplateRetained is emitted on a DeploymentTemplate that its GitOps source no longer
+	// declares. Enforce never prunes templates, so the user must delete it explicitly.
+	EventTemplateRetained = "TemplateRetained"
+
 	// deploymentTemplateKind is the Kind of the DeploymentTemplate CRD, used when checking the
 	// controller owner reference on a DeploymentResource.
 	deploymentTemplateKind = "DeploymentTemplate"

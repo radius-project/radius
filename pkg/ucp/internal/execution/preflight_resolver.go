@@ -219,10 +219,16 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	}
 	approval := work.Record.Approval
 	refs := sourceReferences(approval.PropertyReferences, path)
-	if err := checkApprovedBodyWith(ctx, approval.Bodies, req.Method, path, body, work.Outputs); err != nil {
+	matched, err := matchApprovedBody(ctx, approval.Bodies, req.Method, path, body, work.Outputs)
+	if err != nil {
 		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
-	if err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, len(routeBodies(approval.Bodies, req.Method, path)) <= 1); err != nil {
+	var slots []string
+	if matched != nil {
+		slots = slotPaths(matched.Slots)
+	}
+	runtimeRefs, err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, len(routeBodies(approval.Bodies, req.Method, path)) <= 1, slots)
+	if err != nil {
 		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
 	if err := checkCredentialFields(path, body, refs); err != nil {
@@ -230,9 +236,21 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	}
 	var extra []authorization.Check
 	if req.Method == http.MethodPut {
-		var err error
 		if extra, _, err = propertyChecks(r.catalog, refs); err != nil {
 			return WorkBounds{}, nil, err
+		}
+		// A reference a runtime slot filled in is checked like an approved
+		// one; the caller then requires its check to be in the approval's
+		// bounds, so a slot cannot name a resource the approval never
+		// checked.
+		runtime, _, err := propertyChecks(r.catalog, runtimeRefs)
+		if err != nil {
+			return WorkBounds{}, nil, fmt.Errorf("%w: runtime reference: %w", ErrUnplannedBody, err)
+		}
+		for _, check := range runtime {
+			if !slices.Contains(extra, check) {
+				extra = append(extra, check)
+			}
 		}
 	}
 	if !write {
@@ -252,7 +270,22 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 			if !model.SameID(name, "properties") {
 				continue
 			}
+			// A bare recipe pack name is no resource ID, so no property
+			// reference covers it. Its check must be one the approval holds,
+			// which the caller requires of every extra check.
+			named, err := r.catalog.RecipePackNameChecks(path, map[string]any{"properties": properties})
+			if err != nil {
+				return WorkBounds{}, nil, fmt.Errorf("%w: invalid recipe pack name: %w", ErrUnplannedBody, err)
+			}
+			for _, check := range named {
+				if !slices.Contains(extra, check) {
+					extra = append(extra, check)
+				}
+			}
 			checks, err := r.catalog.ReferenceChecks(req.Method, path, map[string]any{"properties": properties}, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
+			if errors.Is(err, authorization.ErrInvalidReference) {
+				return WorkBounds{}, nil, badRequest(invalidReferenceError{err})
+			}
 			if err != nil {
 				return WorkBounds{}, nil, fmt.Errorf("%w: invalid typed resource reference: %w", ErrUnplannedBody, err)
 			}
@@ -266,15 +299,28 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	return approvedBounds(approval), extra, nil
 }
 
+// invalidReferenceError is a callback body whose typed resource reference is
+// malformed. It is answered as an invalid request, but it is still not the
+// approved work wherever a caller denies unplanned bodies.
+type invalidReferenceError struct{ err error }
+
+func (e invalidReferenceError) Error() string   { return e.err.Error() }
+func (e invalidReferenceError) Unwrap() []error { return []error{ErrUnplannedBody, e.err} }
+
+// settingsSecretTypes are the secret types a settings credential may name. The
+// recipe config loader reads either, so enforce accepts the same types as a
+// deployment with internal authorization off.
+var settingsSecretTypes = []string{"Radius.Security/secrets", "Applications.Core/secretStores"}
+
 // credentialFields describes credential references in gateway and settings
-// writes. "*" matches any dictionary key.
+// writes and the secret types each may name. "*" matches any dictionary key.
 var credentialFields = map[string]struct {
-	path       []string
-	targetType string
+	path        []string
+	targetTypes []string
 }{
-	"applications.core/gateways":    {[]string{"properties", "tls", "certificateFrom"}, "Applications.Core/secretStores"},
-	"radius.core/bicepsettings":     {[]string{"properties", "registryAuthentications", "*", "basicAuthSecretId"}, "Radius.Security/secrets"},
-	"radius.core/terraformsettings": {[]string{"properties", "terraformrc", "credentials", "*", "secret"}, "Radius.Security/secrets"},
+	"applications.core/gateways":    {[]string{"properties", "tls", "certificateFrom"}, []string{"Applications.Core/secretStores"}},
+	"radius.core/bicepsettings":     {[]string{"properties", "registryAuthentications", "*", "basicAuthSecretId"}, settingsSecretTypes},
+	"radius.core/terraformsettings": {[]string{"properties", "terraformrc", "credentials", "*", "secret"}, settingsSecretTypes},
 }
 
 // checkCredentialFields requires every secret a gateway or settings body at
@@ -409,29 +455,36 @@ func checkApprovedBody(bodies []model.ApprovedBody, method, path string, body []
 // checkApprovedBodyWith is checkApprovedBody with the evidence of the
 // record's callback operations; see checkSlots.
 func checkApprovedBodyWith(ctx context.Context, bodies []model.ApprovedBody, method, path string, body []byte, evidence outputEvidence) error {
+	_, err := matchApprovedBody(ctx, bodies, method, path, body, evidence)
+	return err
+}
+
+// matchApprovedBody is checkApprovedBodyWith that also returns the approved
+// body that body matched, if it has one.
+func matchApprovedBody(ctx context.Context, bodies []model.ApprovedBody, method, path string, body []byte, evidence outputEvidence) (*model.ApprovedBody, error) {
 	routed := routeBodies(bodies, method, path)
 	if len(routed) == 0 {
 		if method != http.MethodPut && emptyBody(body) {
-			return nil
+			return nil, nil
 		}
-		return errors.New("the request body was not reported when the work was approved")
+		return nil, errors.New("the request body was not reported when the work was approved")
 	}
 	if _, err := preflight.Canonical(body); err != nil {
-		return errors.New("the request body is not canonical JSON")
+		return nil, errors.New("the request body is not canonical JSON")
 	}
 	var slotErr error
-	for _, approved := range routed {
-		if !matchesBody(approved, body) {
+	for i := range routed {
+		if !matchesBody(routed[i], body) {
 			continue
 		}
-		if slotErr = checkSlots(ctx, approved, body, evidence); slotErr == nil {
-			return nil
+		if slotErr = checkSlots(ctx, routed[i], body, evidence); slotErr == nil {
+			return &routed[i], nil
 		}
 	}
 	if slotErr != nil {
-		return slotErr
+		return nil, slotErr
 	}
-	return errors.New("the request body differs from the body approved for its route")
+	return nil, errors.New("the request body differs from the body approved for its route")
 }
 
 // stepDigest returns the digest that identifies a callback body's step on its
@@ -480,12 +533,21 @@ func emptyBody(body []byte) bool {
 
 // PreflightIncompleteError reports a deterministic expansion failure. Reason is
 // the engine's validated reason code, never its free-form detail or resource ID.
+// Kubernetes reports that the incomplete operation is a Kubernetes extension
+// resource whose identity the engine cannot resolve, which is a missing name or
+// namespace; the message then says so in UCP's own words.
 type PreflightIncompleteError struct {
-	Reason string
+	Reason     string
+	Kubernetes bool
 }
 
 // Error implements error.
 func (e *PreflightIncompleteError) Error() string {
+	if e.Kubernetes {
+		return fmt.Sprintf("the deployment cannot be authorized before execution: preflight is incomplete (%s): "+
+			"a Kubernetes resource has no concrete metadata.name and namespace; set the namespace in the environment's "+
+			"Kubernetes provider, the Kubernetes extension or the resource's metadata.namespace", e.Reason)
+	}
 	return fmt.Sprintf("the deployment cannot be authorized before execution: preflight is incomplete (%s); provide concrete deployment inputs", e.Reason)
 }
 
@@ -584,14 +646,14 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, errors.New("deployment engine preflight secure parameters do not match the request")
 	}
 	if !result.Complete {
-		return DeploymentPlan{}, &PreflightIncompleteError{Reason: incompleteReason(result.Deployment.Operations)}
+		return DeploymentPlan{}, incompleteError(result.Deployment.Operations)
 	}
 	scope := path[:len(path)-len("/providers/microsoft.resources/deployments/")-len(match[3])]
 	if !model.SameID(result.Deployment.ID, path) || !model.SameID(result.Deployment.Scope, scope) {
 		return DeploymentPlan{}, errors.New("deployment engine preflight describes another deployment")
 	}
 
-	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}, namespaces: map[string]EnvironmentNamespace{}}
+	e := expansion{catalog: r.catalog, seen: map[Route]bool{}, scopes: map[string]CloudScope{}, namespaces: map[string]EnvironmentNamespace{}, applicationNamespaces: map[string]string{}}
 	e.add(Route{Method: http.MethodPut, Path: path})
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
@@ -627,6 +689,10 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 			environmentNamespaces[strings.ToLower(id)] = namespace
 		}
 	}
+	var applicationNamespaces map[string]string
+	if len(e.kubernetesOperations) > 0 && len(e.applicationNamespaces) > 0 {
+		applicationNamespaces = e.applicationNamespaces
+	}
 	if len(e.environments) == 1 {
 		if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
 			environmentScope = &scope
@@ -637,6 +703,11 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, err
 	}
 	checks = append(checks, e.credentials...)
+	for _, check := range e.recipePacks {
+		if !slices.Contains(checks, check) {
+			checks = append(checks, check)
+		}
+	}
 	for _, target := range dependencies {
 		e.add(Route{Method: http.MethodGet, Path: target})
 	}
@@ -658,25 +729,31 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		ExistingApplications:  existing,
 		Kubernetes:            e.kubernetesOperations,
 		EnvironmentNamespaces: environmentNamespaces,
+		ApplicationNamespaces: applicationNamespaces,
 		ExpiresAt:             now.Add(DefaultLifetime),
 	}, nil
 }
 
-func incompleteReason(ops []preflight.Operation) string {
+// incompleteError reports the first unknown in ops.
+func incompleteError(ops []preflight.Operation) *PreflightIncompleteError {
 	for _, op := range ops {
 		if op.Unknown != nil {
-			return op.Unknown.Reason
+			return &PreflightIncompleteError{
+				Reason: op.Unknown.Reason,
+				Kubernetes: op.Unknown.Reason == "unresolvedIdentity" && op.Extension != nil &&
+					strings.EqualFold(*op.Extension, kubernetesExtension),
+			}
 		}
 		for _, ref := range op.References {
 			if ref.Unknown != nil {
-				return ref.Unknown.Reason
+				return &PreflightIncompleteError{Reason: ref.Unknown.Reason}
 			}
 		}
-		if reason := incompleteReason(op.Children); reason != "" {
-			return reason
+		if err := incompleteError(op.Children); err.Reason != "" {
+			return err
 		}
 	}
-	return ""
+	return &PreflightIncompleteError{}
 }
 
 func readBody(req *http.Request) ([]byte, error) {
@@ -696,6 +773,7 @@ func readBody(req *http.Request) ([]byte, error) {
 }
 
 type expansion struct {
+	catalog      *authorization.Catalog
 	routes       []Route
 	reads        []Route
 	seen         map[Route]bool
@@ -708,12 +786,19 @@ type expansion struct {
 	// credentials are credential use on the cloud planes the environment
 	// writes declare.
 	credentials []authorization.Check
+	// recipePacks are use of the recipe packs environment writes name by
+	// bare name rather than by resource ID.
+	recipePacks []authorization.Check
 	// scopes are the cloud scopes the expansion's environment writes declare,
 	// by lowercased environment ID.
 	scopes map[string]CloudScope
 	// namespaces are the Kubernetes namespaces the expansion's environment
 	// writes name, by lowercased environment ID.
 	namespaces map[string]EnvironmentNamespace
+	// applicationNamespaces are the kubernetesNamespace extension namespaces
+	// the expansion's Applications.Core application writes name, by
+	// lowercased application ID; an empty one names none.
+	applicationNamespaces map[string]string
 	// namespaceErr is why an environment write's Kubernetes namespace is
 	// unusable.
 	namespaceErr error
@@ -837,6 +922,11 @@ func (e *expansion) body(op preflight.Operation, route Route, level map[string]p
 	case op.Kind == preflight.KindRead && !isAWSLookup(route):
 		return fmt.Errorf("preflight read %q reports a request body", op.OperationID)
 	}
+	body, err := inlineKubernetesSlots(op, level)
+	if err != nil {
+		return err
+	}
+	op.Body = body
 	if route.Method == http.MethodPut {
 		for _, check := range cloudCredentialChecks(route.Path, op.Body.Content) {
 			if !slices.Contains(e.credentials, check) {
@@ -846,30 +936,140 @@ func (e *expansion) body(op preflight.Operation, route Route, level map[string]p
 		if err := e.environmentScope(route.Path, op.Body.Content); err != nil {
 			return err
 		}
+		e.applicationNamespace(route.Path, op.Body.Content)
+		if err := e.recipePackNames(route.Path, op.Body.Content); err != nil {
+			return err
+		}
 	}
 	slots, err := bodySlots(op, level)
 	if err != nil {
 		return err
 	}
-	body := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths, Slots: slots}
-	if model.ContainsBody(e.bodies, body) {
+	approved := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths, Slots: slots}
+	if model.ContainsBody(e.bodies, approved) {
 		return nil
 	}
 	if len(e.bodies) == model.MaxApprovedBodies {
 		return errors.New("preflight reports too many request bodies")
 	}
-	e.bodies = append(e.bodies, body)
+	e.bodies = append(e.bodies, approved)
 	return nil
+}
+
+// inlineKubernetesSlots returns op's body with each runtime value that reads
+// the output of a Kubernetes write at op's level replaced by that output as
+// the write's concrete preflight body holds it, so the approved digest pins
+// the value and the callback body must carry exactly it. UCP never sees a
+// Kubernetes write's response, so it has no evidence to check such a value
+// against at run time. The slot must be a whole-value slot, or a combined
+// slot in render mode model.RenderString with its one part; a combined slot
+// that joins a Kubernetes output with anything else is ErrRuntimeSlot. Any
+// other slot is left for bodySlots.
+func inlineKubernetesSlots(op preflight.Operation, level map[string]preflight.Operation) (*preflight.Body, error) {
+	if op.Kind != preflight.KindWrite && op.Kind != preflight.KindNestedDeployment {
+		return op.Body, nil
+	}
+	values := map[string][]byte{}
+	for _, slot := range op.Body.RuntimeSlots {
+		value, ok, err := kubernetesSlotValue(op, level, slot)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			values[slot.Path] = value
+		}
+	}
+	if len(values) == 0 {
+		return op.Body, nil
+	}
+	body, err := preflight.InlineSlots(*op.Body, values)
+	if err != nil {
+		return nil, fmt.Errorf("%w: preflight operation %q: %w", ErrRuntimeSlot, op.OperationID, err)
+	}
+	return &body, nil
+}
+
+// kubernetesSlotValue returns the JSON value slot takes when it reads the
+// output of a Kubernetes write, and false when it reads none.
+func kubernetesSlotValue(op preflight.Operation, level map[string]preflight.Operation, slot preflight.RuntimeSlot) ([]byte, bool, error) {
+	refs := slot.Parts
+	if refs == nil {
+		refs = []preflight.SlotPart{{Source: slot.Source, Output: slot.Output}}
+	}
+	if !slices.ContainsFunc(refs, func(p preflight.SlotPart) bool { return p.Ref() && kubernetesSource(level, p.Source) }) {
+		return nil, false, nil
+	}
+	if slot.Parts != nil && (slot.Render != model.RenderString || len(slot.Parts) != 1) {
+		return nil, false, fmt.Errorf("%w: preflight operation %q has a runtime value that combines a Kubernetes output with other parts", ErrRuntimeSlot, op.OperationID)
+	}
+	value, err := kubernetesOutput(op, level, refs[0].Source, refs[0].Output)
+	if err != nil {
+		return nil, false, err
+	}
+	if slot.Parts == nil {
+		return value.Canonical, true, nil
+	}
+	text, ok := value.Renderings[model.RenderString]
+	if !ok {
+		return nil, false, fmt.Errorf("%w: preflight operation %q has a runtime value that renders a Kubernetes output that is not an object or array", ErrRuntimeSlot, op.OperationID)
+	}
+	out, err := json.Marshal(text)
+	return out, err == nil, err
+}
+
+// kubernetesSource reports whether the operation at level whose operationId
+// is source targets a Kubernetes resource.
+func kubernetesSource(level map[string]preflight.Operation, source string) bool {
+	src, ok := level[source]
+	return ok && src.ID != nil && isKubernetesPath(armToUCP(*src.ID))
+}
+
+// kubernetesOutput returns the value at output in the concrete preflight
+// body of the Kubernetes write at op's level whose operationId is source.
+// The write must be a dependency of op with a body that has no runtime
+// values and no secure value at or inside output, and must not be of a
+// Secret.
+func kubernetesOutput(op preflight.Operation, level map[string]preflight.Operation, source, output string) (*preflight.SlotValue, error) {
+	deny := func(reason string) error {
+		return fmt.Errorf("%w: preflight operation %q has a runtime value whose Kubernetes source %s", ErrRuntimeSlot, op.OperationID, reason)
+	}
+	src := level[source]
+	switch {
+	case source == op.OperationID || !slices.Contains(op.DependsOn, source):
+		return nil, deny("is not a dependency at its level")
+	case src.Unknown != nil:
+		return nil, deny("is not concrete")
+	case src.Kind != preflight.KindWrite || src.Body == nil:
+		return nil, deny("is not a write with a reported body")
+	case len(src.Body.RuntimeSlots) > 0:
+		return nil, deny("has runtime values")
+	}
+	k, err := kubernetesTarget(armToUCP(*src.ID))
+	if err != nil {
+		return nil, deny("is not a valid Kubernetes target")
+	}
+	if strings.EqualFold(k.Type, kubernetesSecretType) {
+		return nil, deny("is a Secret")
+	}
+	if !preflight.ValidSecurePath(output) || preflight.PathsOverlap(append(slices.Clone(src.Body.SecurePaths), output)) {
+		return nil, deny("output is or holds a secure value")
+	}
+	values, err := preflight.SlotValues(src.Body.Content, []string{output})
+	if err != nil || values[0] == nil {
+		return nil, deny("has no value at its output")
+	}
+	return values[0], nil
 }
 
 // bodySlots returns the approved slots of op's runtime values. Each output a
 // slot reads must come from an operation at op's level that op depends on,
 // with a concrete target on the Radius plane: a write or nested deployment,
-// whose responses UCP observes and records digests of; or a list action, a
-// POST .../list* of a Radius resource or listOutputsWithSecureValues of a
-// nested deployment at op's level, whose first response UCP records keyed
-// digests of. Any other slot is ErrRuntimeSlot. Only a write or nested
-// deployment body may have slots.
+// whose responses UCP observes and records digests of; a read of an existing
+// resource that no operation at op's level writes, whose first 200 response
+// UCP records digests of; or a list action, a POST .../list* of a Radius
+// resource or listOutputsWithSecureValues of a nested deployment at op's
+// level, whose first response UCP records keyed digests of. Any other slot is
+// ErrRuntimeSlot. Only a write or nested deployment body may have slots.
 func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]model.BodySlot, error) {
 	if len(op.Body.RuntimeSlots) == 0 {
 		return nil, nil
@@ -885,7 +1085,7 @@ func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]
 			if err != nil {
 				return nil, err
 			}
-			approved.Source, approved.Action, approved.Output = ref.Source, ref.Action, ref.Output
+			approved.Source, approved.SourceKind, approved.Action, approved.Output = ref.Source, ref.SourceKind, ref.Action, ref.Output
 		} else {
 			approved.Render = slot.Render
 		}
@@ -898,7 +1098,7 @@ func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]
 			if err != nil {
 				return nil, err
 			}
-			approved.Parts = append(approved.Parts, model.SlotPart{Source: ref.Source, Action: ref.Action, Output: ref.Output})
+			approved.Parts = append(approved.Parts, model.SlotPart{Source: ref.Source, SourceKind: ref.SourceKind, Action: ref.Action, Output: ref.Output})
 		}
 		slots = append(slots, approved)
 	}
@@ -923,6 +1123,12 @@ func slotRef(op preflight.Operation, level map[string]preflight.Operation, sourc
 	switch src.Kind {
 	case preflight.KindWrite, preflight.KindNestedDeployment:
 		return model.SlotRef{Source: *src.ID, Output: output}, nil
+	case preflight.KindRead:
+		// A read's evidence is its own response, so the resource must not
+		// also be written here, where the response could be the write's.
+		if src.Method != nil && *src.Method == http.MethodGet && !writtenAt(level, *src.ID) {
+			return model.SlotRef{Source: *src.ID, SourceKind: model.SlotSourceRead, Output: output}, nil
+		}
 	case preflight.KindAction:
 		if src.ActionName == nil || !listAction(*src.ActionName) {
 			break
@@ -934,7 +1140,17 @@ func slotRef(op preflight.Operation, level map[string]preflight.Operation, sourc
 			return model.SlotRef{Source: *src.ID, Action: *src.ActionName, Output: output}, nil
 		}
 	}
-	return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write or list action", ErrRuntimeSlot, op.OperationID)
+	return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write, read or list action", ErrRuntimeSlot, op.OperationID)
+}
+
+// writtenAt reports whether level has a write or nested deployment of id.
+func writtenAt(level map[string]preflight.Operation, id string) bool {
+	for _, o := range level {
+		if (o.Kind == preflight.KindWrite || o.Kind == preflight.KindNestedDeployment) && o.ID != nil && model.SameID(*o.ID, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // nestedDeploymentAt reports whether level has a nested deployment of id.
@@ -1103,6 +1319,56 @@ func (e *expansion) environmentScope(path string, body []byte) error {
 	}
 	e.namespaces[key] = namespace
 	return nil
+}
+
+// recipePackNames records use of each recipe pack a write of a Radius.Core
+// environment at path names by bare name in body. The engine reports no
+// property reference for a name, but the environments frontend resolves it
+// to a pack in the environment's plane and resource group, so the user must
+// be allowed to use that pack. A masked entry is a runtime value the plan
+// cannot name; Callback denies it unless it resolves to an approved pack.
+func (e *expansion) recipePackNames(path string, body []byte) error {
+	id, err := resources.ParseResource(path)
+	if err != nil || !strings.EqualFold(id.Type(), "Radius.Core/environments") {
+		return nil
+	}
+	var object map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&object); err != nil {
+		return fmt.Errorf("%w: invalid resource body", ErrUnplannedBody)
+	}
+	checks, err := e.catalog.RecipePackNameChecks(path, object)
+	if err != nil {
+		return fmt.Errorf("%w: preflight write %q: %w", ErrInvalidPropertyReference, path, err)
+	}
+	for _, check := range checks {
+		if !slices.Contains(e.recipePacks, check) {
+			e.recipePacks = append(e.recipePacks, check)
+		}
+	}
+	return nil
+}
+
+// applicationNamespace records the kubernetesNamespace extension namespace a
+// write of an Applications.Core application at path names in body. Writes of
+// one application must agree.
+func (e *expansion) applicationNamespace(path string, body []byte) {
+	id, err := resources.ParseResource(path)
+	if err != nil || !model.SameID(id.Type(), "Applications.Core/applications") {
+		return
+	}
+	namespace, err := ApplicationNamespaceExtension(body)
+	if err != nil {
+		e.namespaceErr = fmt.Errorf("%w: application %q: %w", ErrKubernetesNamespaceUnbound, path, err)
+		return
+	}
+	key := strings.ToLower(path)
+	if previous, ok := e.applicationNamespaces[key]; ok && previous != namespace {
+		e.namespaceErr = fmt.Errorf("%w: preflight writes application %q: %w", ErrKubernetesNamespaceUnbound, path, errKubernetesNamespaceConflict)
+		return
+	}
+	e.applicationNamespaces[key] = namespace
 }
 
 // target validates a concrete UCP resource ID and records it if it names an
