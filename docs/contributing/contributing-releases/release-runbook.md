@@ -30,7 +30,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 - [ ] One-time setup is done (first release only): [setup and readiness](./README.md#prerequisites).
 - [ ] Every `supported` version in [`versions.yaml`](../../../versions.yaml) already has a Radius Git tag.
 - [ ] AWS channel prerequisites are in place and no AWS backports merge between preparation and tagging: [AWS prerequisites](./README.md#verify-the-approved-aws-source).
-- [ ] **Existing channel only (a later RC, the stable release, or a patch):** every fix you want in the release is backported. A *backport* is a copy of a fix already merged to `main` onto the release branch `release/X.Y`, so the release gets the fix without taking everything else on `main`. For each fix:
+- [ ] **Existing channel only (a later RC or a patch):** every fix you want in the release is backported. A *backport* is a copy of a fix already merged to `main` onto the release branch `release/X.Y`, so the release gets the fix without taking everything else on `main`. For each fix:
   1. Merge the fix to `main` first.
   2. Add the label `backport release/X.Y` to the merged PR. Automation opens a backport PR targeting `release/X.Y`.
   3. Review that backport PR, then **rebase-merge** it (not squash or merge commit, so the cherry-pick trailer is kept).
@@ -48,7 +48,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 3. Wait for each workflow to succeed. For each published release, confirm [Notify Radius](https://github.com/radius-project/resource-types-contrib/actions/workflows/notify-radius.yaml) succeeds and triggers Radius's [Update Resource Types](https://github.com/radius-project/radius/actions/workflows/update-resource-types.yaml).
 4. Review the generated `chore(resource-types-contrib): updates` PR (branch `bot/update-resource-types`) in `radius`. Confirm `deploy/manifest/defaults.yaml` pins the intended stable releases and the copied manifests and generated artifacts are included. If it changes the `kubernetes` pack pin, it should also update `deploy/manifest/recipe-packs/kubernetes/default.json`, unless the new release left the pack's Bicep unchanged.
 5. After checks and approval, merge it into `main` before preparing.
-6. For a later RC, the stable release, or a patch, label that PR `backport release/X.Y` and rebase-merge its backport into `release/X.Y`.
+6. For a later RC or patch, label that PR `backport release/X.Y` and rebase-merge its backport into `release/X.Y`.
 7. Post the namespace and pack releases and the merged PR in the Teams release thread.
 
 Stop if the update is missing or incomplete. If nothing changed and Radius already has the intended pins, no PR is needed. If a workflow or the generated PR fails, see [Troubleshooting](#troubleshooting).
@@ -102,7 +102,7 @@ Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product 
    - `docsSourceCommit` and `samplesSourceCommit` are the commits the last RC validated; the final publishes exactly those.
    - `recipeSourceCommit` (in `resource-types-contrib`) is frozen from its `main` during final preparation, so it can include changes made after the RC and is not RC-validated. Confirm its `main` push published the signed recipe inventory.
 4. Mark ready, get approval from both PMs (release notes and docs) and engineers, and **squash-merge** into `main`. A frozen first RC does not need regeneration because `main` advanced.
-5. Existing channel only: also **rebase-merge** the generated metadata backport PR into `release/X.Y`.
+5. Existing channel only (a later RC, the stable release, or a patch): also **rebase-merge** the generated metadata backport PR into `release/X.Y`.
 
 ### 4. Approve reconciliation
 
