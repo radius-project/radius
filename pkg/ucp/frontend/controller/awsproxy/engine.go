@@ -847,7 +847,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	}
 	status := compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints)
 	patch, unsent := withoutUnsentWriteOnly(patch, parsed, immutable, status)
-	forgetUnsent(applied.fingerprints, immutable, unsent, status)
+	markUnsent(applied.fingerprints, immutable, unsent)
 	if len(patch) > 0 {
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
 			return errResponse, nil

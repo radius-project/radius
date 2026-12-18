@@ -78,19 +78,17 @@ func (s *typeSchema) addCreateTimeOnly(typeName string, properties map[string]an
 	}
 }
 
-// forgetUnsent removes from fingerprints, the fingerprints this deploy saves, those of the values withoutUnsentWriteOnly
-// left out because the record had no usable fingerprint for them (unsent). AWS still has the value it had, which may
-// not be the template's, so UCP doesn't record the template's as applied, and a later deploy that sets the value AWS
-// has isn't rejected as a change. When the fingerprint was unknown, such as after a take-over or a new fingerprint
-// key, the path is listed as unknown, so a later deploy reads the value as unknown again, not as one the last deploy
-// didn't set. A create-and-delete-only type is left as it was.
-func forgetUnsent(fingerprints *datamodel.AWSFingerprints, immutable bool, unsent []string, status map[string]fingerprintStatus) {
+// markUnsent lists as unknown, in fingerprints, the fingerprints this deploy saves, the paths of the values
+// withoutUnsentWriteOnly left out because the record had no usable fingerprint for them (unsent), such as after a
+// take-over or a new fingerprint key. AWS still has the value it had, which may not be the template's, so a later
+// deploy reads the value as unknown again instead of comparing it with the template's digest, and setting the value
+// AWS has isn't rejected as a change. A create-and-delete-only type is left as it was.
+func markUnsent(fingerprints *datamodel.AWSFingerprints, immutable bool, unsent []string) {
 	if fingerprints == nil || immutable {
 		return
 	}
 	for _, path := range unsent {
-		delete(fingerprints.Digests, path)
-		if status[path] == fingerprintUnknown && !slices.Contains(fingerprints.Unknown, path) {
+		if !slices.Contains(fingerprints.Unknown, path) {
 			fingerprints.Unknown = append(fingerprints.Unknown, path)
 		}
 	}

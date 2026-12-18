@@ -190,9 +190,9 @@ func valueAt(properties map[string]any, path string) (any, bool) {
 }
 
 // compareFingerprints compares the fingerprints of this deploy with the record's, and returns the status of each
-// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing
-// (UCP took the resource over, or the record is older than fingerprints), or list the path as unknown (see
-// forgetUnsent). Then, and when a different key made the record's fingerprint, the path is unknown.
+// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing:
+// UCP took the resource over, or the record is older than fingerprints. Then, when the record lists the path as
+// unknown (see markUnsent), and when a different key made the record's fingerprint, the path is unknown.
 func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel.AWSFingerprints) map[string]fingerprintStatus {
 	out := map[string]fingerprintStatus{}
 	if current == nil {
@@ -204,7 +204,7 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 			recorded, ok = previous.Digests[path]
 		}
 		switch {
-		case previous == nil || (!ok && (previous.Partial || slices.Contains(previous.Unknown, path))):
+		case previous == nil || (!ok && previous.Partial) || slices.Contains(previous.Unknown, path):
 			out[path] = fingerprintUnknown
 		case !ok:
 			out[path] = fingerprintMissing
@@ -238,7 +238,7 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 // left.
 //
 // It also returns the fingerprint paths of the values it left out although their fingerprint didn't match, because
-// the record had none or an unknown one (see forgetUnsent).
+// the record had none or an unknown one (see markUnsent).
 func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) (jsondiff.Patch, []string) {
 	paths := fingerprintPaths(awsoperations.PropertyPaths(schema.WriteOnlyProperties))
 	out := jsondiff.Patch{}

@@ -385,7 +385,7 @@ func Test_WriteOnly_NoUsableFingerprint(t *testing.T) {
 			h.finish()
 			rec := h.record(clusterPath)
 			require.Equal(t, keyID(t, h.key), rec.Properties.Fingerprints.KeyID)
-			require.ElementsMatch(t, []string{"MasterUserPassword"}, slices.Collect(maps.Keys(rec.Properties.Fingerprints.Digests)))
+			require.ElementsMatch(t, []string{"MasterUserPassword", "SnapshotIdentifier"}, slices.Collect(maps.Keys(rec.Properties.Fingerprints.Digests)))
 			require.Equal(t, []string{"SnapshotIdentifier"}, rec.Properties.Fingerprints.Unknown)
 
 			resp = h.put(clusterPath, cluster)
@@ -395,6 +395,13 @@ func Test_WriteOnly_NoUsableFingerprint(t *testing.T) {
 			// AWS may have another snapshot identifier than the template's, so a different one isn't a change.
 			other := maps.Clone(cluster)
 			other["SnapshotIdentifier"] = "snap-2"
+			resp = h.put(clusterPath, other)
+			require.Equal(t, http.StatusOK, resp.status, resp.raw)
+			require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+
+			// An older UCP doesn't read Unknown. It finds the digest of the last template's value, so it doesn't send
+			// it again.
+			h = h.restore(clusterPath, h.key, func(rec *datamodel.AWSResource) { rec.Properties.Fingerprints.Unknown = nil })
 			resp = h.put(clusterPath, other)
 			require.Equal(t, http.StatusOK, resp.status, resp.raw)
 			require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
@@ -1222,7 +1229,7 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 			resp := h.put(brokerPath, broker("RABBITMQ", pw))
 			require.Equal(t, http.StatusOK, resp.status, resp.raw)
 			requireNoUsers(t, h)
-			require.NotContains(t, h.record(brokerPath).Properties.Fingerprints.Digests, "Users")
+			require.Equal(t, []string{"Users"}, h.record(brokerPath).Properties.Fingerprints.Unknown)
 		}
 	})
 
@@ -1268,9 +1275,7 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
 				h.finish()
 				requireNoUsers(t, h)
-				fingerprints := h.record(brokerPath).Properties.Fingerprints
-				require.NotContains(t, fingerprints.Digests, "Users")
-				require.Equal(t, []string{"Users"}, fingerprints.Unknown)
+				require.Equal(t, []string{"Users"}, h.record(brokerPath).Properties.Fingerprints.Unknown)
 			}
 
 			// Another value that can't change after create, which no deploy set. After a new key, only Users is

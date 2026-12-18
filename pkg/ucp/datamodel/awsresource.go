@@ -223,8 +223,9 @@ type AWSFingerprints struct {
 	Partial bool `json:"partial,omitempty"`
 
 	// Unknown are the write-only property paths whose value UCP doesn't know and didn't send, such as a value that
-	// can't change after create, which the template set after the key changed. They have no digest, and a deploy
-	// reads them as unknown, not as values the last deploy didn't set.
+	// can't change after create, which the template set after the key changed. A deploy reads them as unknown, and
+	// doesn't compare their digest, which is the template's value, not AWS's. The digest stays for an older UCP, which
+	// doesn't read Unknown and would otherwise send the value.
 	Unknown []string `json:"unknown,omitempty"`
 }
 
