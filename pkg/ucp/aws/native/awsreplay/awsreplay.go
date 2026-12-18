@@ -21,7 +21,8 @@ limitations under the License.
 //
 // Set RADIUS_AWS_RECORD=1, with AWS credentials, to call AWS and save the cassette instead. Recording keeps no request
 // or response headers except the few the SDK needs to read a response. In every value it keeps, it replaces the account
-// ID with 123456789012, and each value registered with Scrub, such as a password, with x characters of the same length.
+// ID with 123456789012, a second account's ID registered with ScrubAccount with 210987654321, and each value registered
+// with Scrub, such as a password, with x characters of the same length.
 // It also replaces the recording identity's user ID with AIDAREPLAY, and each name in its ARN (the user name, or the
 // role and session names of an assumed role) with radius-recording. It replaces those only in the string values of a
 // JSON, XML, form, or CBOR body, never in a key or the syntax, and only where the whole name appears, so a short name
@@ -43,6 +44,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -72,6 +74,10 @@ const (
 	UserID    = "AIDAREPLAY"
 	Principal = "radius-recording"
 
+	// OtherAccount is the account ID cassettes use in place of a second account a recording calls or names, such as
+	// the account on the other side of a cross-account resource (see ScrubAccount).
+	OtherAccount = "210987654321"
+
 	// Region is the region every cassette is recorded and replayed in.
 	Region = "us-west-2"
 
@@ -80,6 +86,9 @@ const (
 	SourceRecorded     = "recorded"
 	SourceAPIReference = "api-reference"
 )
+
+// accountID matches an AWS account ID.
+var accountID = regexp.MustCompile(`^[0-9]{12}$`)
 
 // keptHeaders are the response headers a cassette keeps, which the SDK reads to tell the protocol, the content, and
 // errors apart.
@@ -126,6 +135,9 @@ type Session struct {
 	next     int
 	identity *sts.GetCallerIdentityOutput
 	scrubbed []string
+
+	// otherAccount is the second account's ID that ScrubAccount registered, or "".
+	otherAccount string
 
 	// lose holds the operations whose next call loses its response (see LoseResponse), and denying the operation
 	// whose retry AWS denies next.
@@ -359,6 +371,25 @@ func (s *Session) Scrub(values ...string) {
 	}
 }
 
+// ScrubAccount registers id, the 12-digit ID of a second AWS account, such as the account that requests a
+// cross-account resource the handler accepts. A recording replaces it with OtherAccount everywhere it replaces the
+// recording account's ID, including inputs, so the cassette still holds a valid account ID, which Scrub's x
+// characters are not. A test has at most one second account.
+func (s *Session) ScrubAccount(id string) {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !accountID.MatchString(id):
+		s.t.Fatalf("awsreplay: ScrubAccount takes a 12-digit account ID, not %q", id)
+	case s.identity != nil && id == aws.ToString(s.identity.Account):
+		s.t.Fatalf("awsreplay: ScrubAccount takes a second account, not the recording account")
+	case s.otherAccount != "" && s.otherAccount != id:
+		s.t.Fatalf("awsreplay: ScrubAccount takes one second account per test, and %s is already registered", s.otherAccount)
+	}
+	s.otherAccount = id
+}
+
 // Wait sleeps for d when recording, such as between reads of a resource AWS is still creating, and returns at once
 // when replaying.
 func (s *Session) Wait(d time.Duration) {
@@ -367,15 +398,18 @@ func (s *Session) Wait(d time.Duration) {
 	}
 }
 
-// scrub returns b with the account ID replaced with Account, and every scrubbed value replaced with x characters of
-// the same length in each form a request or response can carry it in: as is, percent-encoded in a form body, escaped
-// in JSON, and base64 encoded. An account ID is always 12 digits, so every replacement keeps the length and the kind
-// of character, and a body such as CBOR stays valid. All values are replaced in one pass, longest first, so a value
+// scrub returns b with the account ID replaced with Account, the second account's ID with OtherAccount, and every
+// scrubbed value replaced with x characters of the same length in each form a request or response can carry it in: as
+// is, percent-encoded in a form body, escaped in JSON, and base64 encoded. An account ID is always 12 digits, so every
+// replacement keeps the length and the kind of character, and a body such as CBOR stays valid. All values are replaced in one pass, longest first, so a value
 // that contains another, such as a scrubbed value that contains the account ID, is replaced whole.
 func (s *Session) scrub(b []byte) []byte {
 	var pairs []replacement
 	if s.identity != nil && aws.ToString(s.identity.Account) != "" {
 		pairs = append(pairs, replacement{aws.ToString(s.identity.Account), Account})
+	}
+	if s.otherAccount != "" {
+		pairs = append(pairs, replacement{s.otherAccount, OtherAccount})
 	}
 	for _, v := range s.scrubbed {
 		for _, form := range encodings(v) {
