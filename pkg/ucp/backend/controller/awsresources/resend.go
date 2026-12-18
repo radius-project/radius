@@ -173,16 +173,21 @@ type notSent struct{ error }
 // which counts as an attempt.
 func (c *AwaitController) resend(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, rec *datamodel.AWSResource, op string, attempt int, converge bool) (*datamodel.AWSResource, bool, *ctrl.Result) {
 	token := resendToken(request.OperationID, attempt)
+	// Read the record again, so a call is sent only while this operation still owns it, and from its latest values.
+	var saved *datamodel.AWSResource
+	var err error
 	if op == records.OperationCreate && !converge {
-		saved, err := updateFound(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) (bool, error) {
+		saved, err = updateFound(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) (bool, error) {
 			rec.Properties.ClientToken = token
 			return false, nil
 		})
-		if result := savedResult(ctx, id, saved, err); result != nil {
-			return nil, false, result
-		}
-		rec = saved
+	} else {
+		saved, err = ownedRecord(ctx, store, id, request.OperationID)
 	}
+	if result := savedResult(ctx, id, saved, err); result != nil {
+		return nil, false, result
+	}
+	rec = saved
 
 	requestToken, done, err := c.send(ctx, id, rec, op, token, converge)
 	if done {
@@ -217,7 +222,7 @@ func (c *AwaitController) resend(ctx context.Context, store *records.Store, id r
 		// AWS rejected the call, so it won't succeed, and the operation fails with the earlier request's error.
 		attempts = maxResends
 	}
-	saved, err := updateFound(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) (bool, error) {
+	saved, err = updateFound(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) (bool, error) {
 		if rec.Properties.Resend == nil {
 			rec.Properties.Resend = &datamodel.AWSResend{}
 		}
@@ -231,6 +236,19 @@ func (c *AwaitController) resend(ctx context.Context, store *records.Store, id r
 		return nil, false, result
 	}
 	return saved, false, nil
+}
+
+// ownedRecord reads the record of id, and returns it while the operation operationID owns it, errSuperseded when a
+// newer request replaced the operation, and nil when the record is gone.
+func ownedRecord(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID) (*datamodel.AWSResource, error) {
+	rec, _, err := store.Get(ctx, id)
+	switch {
+	case err != nil || rec == nil:
+		return nil, err
+	case !sameRequest(rec.Properties.RequestToken, operationID):
+		return nil, errSuperseded
+	}
+	return rec, nil
 }
 
 // savedResult returns the result that ends the run after a save of the record of id returned saved and err, or nil

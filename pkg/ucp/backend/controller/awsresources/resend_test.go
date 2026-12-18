@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"uuid"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
@@ -230,4 +232,34 @@ func Test_Resend_RecordFromOlderUCP(t *testing.T) {
 		require.NotEqual(t, "CreateResource", c.Operation)
 	}
 	require.Nil(t, f.record())
+}
+
+// Test_Resend_Superseded checks that a worker whose operation a newer request replaced while it waited to send a call
+// again sends nothing, for each kind of call.
+func Test_Resend_Superseded(t *testing.T) {
+	for _, op := range []string{records.OperationCreate, records.OperationUpdate, records.OperationDelete} {
+		t.Run(op, func(t *testing.T) {
+			f := newFixture(t)
+			f.named = true
+			f.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+			f.accept(op)
+			since := time.Now()
+			f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Resend = &datamodel.AWSResend{Since: &since} })
+			f.cc.Before["GetResourceRequestStatus"] = func() {
+				delete(f.cc.Before, "GetResourceRequestStatus")
+				f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.RequestToken = uuid.New().String() })
+			}
+			f.cc.Calls()
+
+			method := v1.OperationPut
+			if op == records.OperationDelete {
+				method = v1.OperationDelete
+			}
+			result := f.run(method)
+			require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
+			for _, c := range f.cc.Calls() {
+				require.Contains(t, []string{"GetResourceRequestStatus"}, c.Operation)
+			}
+		})
+	}
 }
