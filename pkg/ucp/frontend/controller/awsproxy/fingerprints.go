@@ -236,9 +236,13 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 // When AWS omits an object because all of its properties are write-only, the patch adds the whole object in one
 // operation. Its values that are not sent are removed from the operation, and the operation is dropped when nothing is
 // left.
-func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) jsondiff.Patch {
+//
+// It also returns the fingerprint paths of the values it left out although their fingerprint didn't match, because
+// the record had none or an unknown one (see forgetUnsent).
+func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) (jsondiff.Patch, []string) {
 	paths := fingerprintPaths(awsoperations.PropertyPaths(schema.WriteOnlyProperties))
 	out := jsondiff.Patch{}
+	unmatched := []string{}
 	for _, op := range patch {
 		if op.Type != jsondiff.OperationAdd && op.Type != jsondiff.OperationReplace {
 			out = append(out, op)
@@ -248,6 +252,10 @@ func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable 
 		for _, leaf := range leafPaths(op.Path, op.Value) {
 			if schema.isUnsent(op.Path, leaf, paths, immutable, status) {
 				unsent[leaf] = true
+				pattern, _ := schema.writeOnlyPattern(leaf)
+				if p := coveringPath(paths, fingerprintPath(pattern)); status[p] != fingerprintUnchanged && !slices.Contains(unmatched, p) {
+					unmatched = append(unmatched, p)
+				}
 			}
 		}
 		if len(unsent) == 0 {
@@ -259,7 +267,7 @@ func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable 
 			out = append(out, op)
 		}
 	}
-	return out
+	return out, unmatched
 }
 
 // isUnsent reports whether the value at the JSON patch path patchPath, inside the operation at opPath, is a write-only

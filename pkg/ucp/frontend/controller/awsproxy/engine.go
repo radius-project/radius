@@ -798,6 +798,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if err := json.Unmarshal(currentState, &currentProperties); err != nil {
 		return nil, err
 	}
+	parsed.addCreateTimeOnly(r.typeName, currentProperties)
 
 	if dropped := droppedUnknown(r.unknown, properties, rec.Properties.LastApplied); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
@@ -845,8 +846,8 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		applied.fingerprints.Partial = true
 	}
 	status := compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints)
-	patch = withoutUnsentWriteOnly(patch, parsed, immutable, status)
-	forgetLost(applied.fingerprints, parsed, immutable, status)
+	patch, unsent := withoutUnsentWriteOnly(patch, parsed, immutable, status)
+	forgetUnsent(applied.fingerprints, immutable, unsent, status)
 	if len(patch) > 0 {
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
 			return errResponse, nil

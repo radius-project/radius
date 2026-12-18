@@ -313,8 +313,10 @@ func Test_WriteOnly_ImmutableType(t *testing.T) {
 }
 
 // Test_WriteOnly_NoUsableFingerprint covers each way a record can lack a usable fingerprint. An updatable value is
-// sent once, a create-only value is not sent and does not fail the deploy, and the fingerprints are saved with the
-// current key, so the next deploy sends nothing.
+// sent once, and its fingerprint is saved with the current key, so the next deploy sends nothing. A create-only value
+// is not sent and does not fail the deploy, and UCP doesn't record the template's value as applied, since AWS may have
+// another: a later deploy that sets a different one isn't rejected as a change, and sends nothing either. A
+// create-and-delete-only type saves every fingerprint, as before.
 func Test_WriteOnly_NoUsableFingerprint(t *testing.T) {
 	cluster := map[string]any{"Name": "c1", "MasterUserPassword": password, "SnapshotIdentifier": "snap-1"}
 	immutable := map[string]any{"Name": "i1", "Size": 1, "Password": password}
@@ -383,9 +385,17 @@ func Test_WriteOnly_NoUsableFingerprint(t *testing.T) {
 			h.finish()
 			rec := h.record(clusterPath)
 			require.Equal(t, keyID(t, h.key), rec.Properties.Fingerprints.KeyID)
-			require.ElementsMatch(t, []string{"MasterUserPassword", "SnapshotIdentifier"}, slices.Collect(maps.Keys(rec.Properties.Fingerprints.Digests)))
+			require.ElementsMatch(t, []string{"MasterUserPassword"}, slices.Collect(maps.Keys(rec.Properties.Fingerprints.Digests)))
+			require.True(t, rec.Properties.Fingerprints.Partial)
 
 			resp = h.put(clusterPath, cluster)
+			require.Equal(t, http.StatusOK, resp.status, resp.raw)
+			require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
+
+			// AWS may have another snapshot identifier than the template's, so a different one isn't a change.
+			other := maps.Clone(cluster)
+			other["SnapshotIdentifier"] = "snap-2"
+			resp = h.put(clusterPath, other)
 			require.Equal(t, http.StatusOK, resp.status, resp.raw)
 			require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 		})
@@ -692,7 +702,7 @@ func Test_WithoutUnsentWriteOnly(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := withoutUnsentWriteOnly(jsondiff.Patch{tt.op}, schema, tt.immutable, status)
+			got, _ := withoutUnsentWriteOnly(jsondiff.Patch{tt.op}, schema, tt.immutable, status)
 			if tt.want == nil {
 				require.Empty(t, got)
 				return
@@ -1232,6 +1242,55 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 		require.Equal(t, []string{"add /EngineVersion"}, patchOps(t, h.cc.Calls()[1].Document))
 	})
 
+	// UCP doesn't know the user a broker it takes over, or one whose fingerprint key changed, has. It sends no Users,
+	// and doesn't record the template's as applied, so no later template's user is rejected as a change, including
+	// the one AWS has.
+	for _, tt := range []struct {
+		name  string
+		setup func(t *testing.T) *harness
+	}{
+		{"taken over", func(t *testing.T) *harness {
+			h := newHarness(t)
+			h.cc.Put(brokerType, "b1", broker("RABBITMQ", password))
+			return h
+		}},
+		{"a new fingerprint key", func(t *testing.T) *harness {
+			return deployed(t, brokerPath, broker("RABBITMQ", password)).restart(keyOf(7))
+		}},
+	} {
+		t.Run(tt.name+", then the broker's own user", func(t *testing.T) {
+			h := tt.setup(t)
+			h.cc.Calls()
+			for _, pw := range []string{newPassword, password, newPassword} {
+				resp := h.put(brokerPath, broker("RABBITMQ", pw))
+				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+				h.finish()
+				requireNoUsers(t, h)
+				fingerprints := h.record(brokerPath).Properties.Fingerprints
+				require.NotContains(t, fingerprints.Digests, "Users")
+				require.True(t, fingerprints.Partial)
+			}
+		})
+	}
+
+	// A template that takes a broker over can leave out EngineType, which AWS has. The broker's engine decides.
+	t.Run("taken over by a template without EngineType", func(t *testing.T) {
+		for _, tt := range []struct {
+			engine    string
+			sendUsers bool
+		}{{"RABBITMQ", false}, {"ACTIVEMQ", true}} {
+			h := newHarness(t)
+			h.cc.Put(brokerType, "b1", broker(tt.engine, password))
+			properties := broker(tt.engine, password)
+			delete(properties, "EngineType")
+			resp := h.put(brokerPath, properties)
+			require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+			ops := patchOps(t, h.cc.Calls()[1].Document)
+			require.Equal(t, tt.sendUsers, slices.Contains(ops, "add /Users"), tt.engine)
+			h.finish()
+		}
+	})
+
 	t.Run("ActiveMQ users can change", func(t *testing.T) {
 		h := deployed(t, brokerPath, broker("ACTIVEMQ", password))
 		h.cc.Calls()
@@ -1254,6 +1313,9 @@ func Test_AddCreateTimeOnly(t *testing.T) {
 		{"AWS::S3::Bucket", nil, []string{"/properties/BrokerName"}},
 	} {
 		s := &typeSchema{CreateOnlyProperties: []string{"/properties/BrokerName"}}
+		s.addCreateTimeOnly(tt.typeName, tt.properties)
+		require.Equal(t, tt.want, s.CreateOnlyProperties, tt.typeName)
+		// An update adds the rules again for the properties AWS has.
 		s.addCreateTimeOnly(tt.typeName, tt.properties)
 		require.Equal(t, tt.want, s.CreateOnlyProperties, tt.typeName)
 	}

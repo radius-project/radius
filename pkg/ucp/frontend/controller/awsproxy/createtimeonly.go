@@ -56,34 +56,42 @@ var createTimeOnly = map[string][]struct {
 }
 
 // addCreateTimeOnly adds to the schema's create-only properties the write-only properties of typeName that AWS takes
-// only at create, for a template with properties (see createTimeOnly).
+// only at create, for a resource with properties (see createTimeOnly). An update calls it again with the properties
+// AWS has, because a template that takes a resource over can leave out what a rule reads, such as a broker's
+// EngineType. Adding a rule twice changes nothing.
 func (s *typeSchema) addCreateTimeOnly(typeName string, properties map[string]any) {
 	for name, rules := range createTimeOnly {
 		if !strings.EqualFold(name, typeName) {
 			continue
 		}
 		for _, rule := range rules {
-			if rule.when == nil || rule.when(properties) {
-				s.CreateOnlyProperties = append(s.CreateOnlyProperties, "/properties/"+rule.path)
-				if rule.always {
-					s.alwaysSet = append(s.alwaysSet, rule.path)
-				}
+			if rule.when != nil && !rule.when(properties) {
+				continue
+			}
+			if p := "/properties/" + rule.path; !slices.Contains(s.CreateOnlyProperties, p) {
+				s.CreateOnlyProperties = append(s.CreateOnlyProperties, p)
+			}
+			if rule.always && !slices.Contains(s.alwaysSet, rule.path) {
+				s.alwaysSet = append(s.alwaysSet, rule.path)
 			}
 		}
 	}
 }
 
-// forgetLost removes from fingerprints, the fingerprints this deploy saves, those of the values withoutUnsentWriteOnly
-// left out because the record lost their fingerprint (see typeSchema.alwaysSet). AWS has the value the resource was
-// created with, which may not be the template's, so UCP doesn't record the template's as applied, and a later deploy
-// that sets the original value isn't rejected as a change.
-func forgetLost(fingerprints *datamodel.AWSFingerprints, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) {
+// forgetUnsent removes from fingerprints, the fingerprints this deploy saves, those of the values withoutUnsentWriteOnly
+// left out because the record had no usable fingerprint for them (unsent). AWS still has the value it had, which may
+// not be the template's, so UCP doesn't record the template's as applied, and a later deploy that sets the value AWS
+// has isn't rejected as a change. When the fingerprint was unknown, such as after a take-over or a new fingerprint
+// key, the fingerprints become partial, so a later deploy reads the value as unknown again, not as one the last deploy
+// didn't set. A create-and-delete-only type is left as it was.
+func forgetUnsent(fingerprints *datamodel.AWSFingerprints, immutable bool, unsent []string, status map[string]fingerprintStatus) {
 	if fingerprints == nil || immutable {
 		return
 	}
-	for path, s := range status {
-		if s == fingerprintMissing && slices.Contains(schema.alwaysSet, path) {
-			delete(fingerprints.Digests, path)
+	for _, path := range unsent {
+		delete(fingerprints.Digests, path)
+		if status[path] == fingerprintUnknown {
+			fingerprints.Partial = true
 		}
 	}
 }
