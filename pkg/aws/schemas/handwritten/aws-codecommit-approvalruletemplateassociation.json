@@ -1,0 +1,56 @@
+{
+  "typeName": "AWS::CodeCommit::ApprovalRuleTemplateAssociation",
+  "description": "An approval rule template associated with an AWS CodeCommit repository, made with CodeCommit's AssociateApprovalRuleTemplateWithRepository. CodeCommit then adds the template's approval rule to each new pull request of the repository. A repository has at most 25 templates.",
+  "properties": {
+    "ApprovalRuleTemplateName": {
+      "type": "string",
+      "description": "The name of the template. It is case sensitive. A rename of the template outside Radius ends the association by this name.",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9._-]([A-Za-z0-9._ -]*[A-Za-z0-9._-])?$"
+    },
+    "RepositoryName": {
+      "type": "string",
+      "description": "The name of the repository. It is case sensitive, and doesn't end in .git.",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[\\w.-]+$"
+    }
+  },
+  "required": ["ApprovalRuleTemplateName", "RepositoryName"],
+  "additionalProperties": false,
+  "primaryIdentifier": [
+    "/properties/ApprovalRuleTemplateName",
+    "/properties/RepositoryName"
+  ],
+  "createOnlyProperties": [
+    "/properties/ApprovalRuleTemplateName",
+    "/properties/RepositoryName"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "codecommit:AssociateApprovalRuleTemplateWithRepository",
+        "codecommit:ListAssociatedApprovalRuleTemplatesForRepository"
+      ]
+    },
+    "read": {
+      "permissions": ["codecommit:ListAssociatedApprovalRuleTemplatesForRepository"]
+    },
+    "update": {
+      "permissions": ["codecommit:ListAssociatedApprovalRuleTemplatesForRepository"]
+    },
+    "delete": {
+      "permissions": [
+        "codecommit:DisassociateApprovalRuleTemplateFromRepository",
+        "codecommit:ListAssociatedApprovalRuleTemplatesForRepository"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "codecommit:ListApprovalRuleTemplates",
+        "codecommit:ListRepositoriesForApprovalRuleTemplate"
+      ]
+    }
+  }
+}

@@ -26,6 +26,7 @@ import (
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	codebuildsdk "github.com/aws/aws-sdk-go-v2/service/codebuild"
+	codecommitsdk "github.com/aws/aws-sdk-go-v2/service/codecommit"
 	connectsdk "github.com/aws/aws-sdk-go-v2/service/connect"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
 	daxsdk "github.com/aws/aws-sdk-go-v2/service/dax"
@@ -72,6 +73,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codecommit"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/connect"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dms"
@@ -114,6 +116,7 @@ func All(cfg aws.Config) []native.Handler {
 	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), awsapi.RecordAttempts)
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
 	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
+	codecommitAPI := codecommitsdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
 	globalacceleratorAPI := globalacceleratorsdk.NewFromConfig(cfg)
@@ -148,6 +151,8 @@ func All(cfg aws.Config) []native.Handler {
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
 		lakeformation.NewResource(lakeformationAPI),
 		codebuild.NewProject(codebuildsdk.NewFromConfig(cfg)),
+		codecommit.NewApprovalRuleTemplate(codecommitAPI),
+		codecommit.NewApprovalRuleTemplateAssociation(codecommitAPI),
 		medialive.NewChannel(medialivesdk.NewFromConfig(cfg)),
 		appsync.NewGraphQLSchema(appsyncsdk.NewFromConfig(cfg), s3API),
 		cloudwatch.NewAnomalyDetector(cloudwatchAPI, stsAPI),

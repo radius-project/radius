@@ -38,6 +38,7 @@ var iamPrefixes = map[string]string{
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
+	"codecommit":               "codecommit",
 	"connect":                  "connect",
 	"databasemigrationservice": "dms",
 	"dax":                      "dax",

@@ -34,6 +34,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cloudformation v1.86.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1
+	github.com/aws/aws-sdk-go-v2/service/codecommit v1.44.8
 	github.com/aws/aws-sdk-go-v2/service/connect v1.219.0
 	github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10
 	github.com/aws/aws-sdk-go-v2/service/dax v1.38.16

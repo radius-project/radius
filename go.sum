@@ -128,6 +128,8 @@ github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1 h1:CG+va9LHbJxYsGNTqsZWP
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1/go.mod h1:LR1FVB/KXUIOXCMOnqN2eWS5BlFEO2ZaeZNPpN+2YOE=
 github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1 h1:34tT5vYhN52fYu19cRENhPHQsKiKCC59YHzfgFm52lw=
 github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1/go.mod h1:oj3qiUvhmUbL/qekZhx+xasZzH+ej3buO8TUmE9fCBs=
+github.com/aws/aws-sdk-go-v2/service/codecommit v1.44.8 h1:vUfXyO4/AwiNtpHuNprVSNOeVSCpGaN8IpJ08elp/UI=
+github.com/aws/aws-sdk-go-v2/service/codecommit v1.44.8/go.mod h1:IKQ1dTn9q5rZmUrbEWT5c080OunX8k4Mdmkz7Ry9jyM=
 github.com/aws/aws-sdk-go-v2/service/connect v1.219.0 h1:XjUjXnb3HxNxeK+VwjCxCK8JhokOxOHxfY/BfCExMtk=
 github.com/aws/aws-sdk-go-v2/service/connect v1.219.0/go.mod h1:uSYeKm4F39dD3RUrhHT47zgCN84TH3/2Q6bacyIKMvg=
 github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10 h1:SqxnMDuqmmqBxMX96e6vBy4bi/5FWJnWBAKNrrQ7UQY=
