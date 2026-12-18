@@ -44,6 +44,10 @@ var clusterBusyStates = awsapi.BusyStates{
 	Settled:   []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "storage-full", "upgrade-failed", "inaccessible-", "incompatible-"},
 }
 
+// takenClusterStates are the busy states of a cluster in which Neptune took endpoint calls in a run against AWS
+// (Test_Replay_ClusterBusy).
+var takenClusterStates = []string{"backing-up", "modifying"}
+
 // endpointBusy reports whether an endpoint with status is changing and will be available again on its own: creating,
 // modifying, or a status Neptune adds later. An inactive endpoint is a finished state (see endpointStates), and a
 // deleting one is gone soon, so neither is busy.

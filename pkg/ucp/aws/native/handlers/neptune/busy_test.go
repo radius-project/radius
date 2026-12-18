@@ -29,10 +29,6 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
-// takenClusterStatuses are statuses of a busy cluster in which Neptune took endpoint calls in a run against AWS
-// (Test_Replay_ClusterBusy).
-var takenClusterStatuses = []string{"backing-up", "modifying"}
-
 // busyClusterStatuses are other statuses of a cluster that become available again on its own, from the RDS family's
 // cluster status list, and one Neptune may add later. The fake rejects endpoint calls in them, because no run showed
 // Neptune taking one.
@@ -115,7 +111,7 @@ func Test_Options_ReadyTimeout(t *testing.T) {
 // Neptune decides: it takes them while the cluster is backing-up or modifying, and when it rejects one for the cluster's
 // state, the call waits (native.NotReady). A cluster that won't become available on its own keeps AWS's error.
 func Test_BusyCluster(t *testing.T) {
-	for _, status := range takenClusterStatuses {
+	for _, status := range takenClusterStates {
 		t.Run("a cluster that is "+status+" takes the calls", func(t *testing.T) {
 			h, api := newHandler()
 			created(t, h, endpoint)
@@ -147,6 +143,11 @@ func Test_BusyCluster(t *testing.T) {
 			requireNotReady(t, modifyType(t, h, false), `the Neptune cluster "graph" is `+status)
 			requireNotReady(t, h.Delete(t.Context(), region, "reads"), `the Neptune cluster "graph" is `+status)
 			require.Equal(t, []string{"CreateDBClusterEndpoint", "ModifyDBClusterEndpoint", "DeleteDBClusterEndpoint"}, *calls, "Neptune rejected each call")
+
+			// Tags go before the modify, so the update waits before any call.
+			*calls = nil
+			requireNotReady(t, modifyType(t, h, true), `the Neptune cluster "graph" is `+status)
+			require.Empty(t, *calls, "the tags don't change before the modify waits")
 		})
 	}
 

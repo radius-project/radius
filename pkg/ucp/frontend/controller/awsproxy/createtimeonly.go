@@ -24,20 +24,23 @@ import (
 	"github.com/wI2L/jsondiff"
 
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
 // createTimeOnly are write-only properties that AWS takes only when it creates the resource, although the type's
 // CloudFormation schema doesn't mark them create-only. Their descriptions say so. when, if set, says whether the rule
-// applies to a template.
+// applies to a template. always is true when every resource the rule applies to was created with the property, so a
+// record without its fingerprint lost it (see typeSchema.alwaysSet).
 var createTimeOnly = map[string][]struct {
-	path string
-	when func(properties map[string]any) bool
+	path   string
+	when   func(properties map[string]any) bool
+	always bool
 }{
 	// "For RabbitMQ, this should be one user, created when the broker is created, and changes thereafter are ignored."
 	// Cloud Control rejects an update that sends Users to a RabbitMQ broker, even with the same values. ActiveMQ users
 	// can change.
 	"AWS::AmazonMQ::Broker": {
-		{path: "Users", when: func(properties map[string]any) bool {
+		{path: "Users", always: true, when: func(properties map[string]any) bool {
 			engine, _ := properties["EngineType"].(string)
 			return strings.EqualFold(engine, "RABBITMQ")
 		}},
@@ -62,7 +65,25 @@ func (s *typeSchema) addCreateTimeOnly(typeName string, properties map[string]an
 		for _, rule := range rules {
 			if rule.when == nil || rule.when(properties) {
 				s.CreateOnlyProperties = append(s.CreateOnlyProperties, "/properties/"+rule.path)
+				if rule.always {
+					s.alwaysSet = append(s.alwaysSet, rule.path)
+				}
 			}
+		}
+	}
+}
+
+// forgetLost removes from fingerprints, the fingerprints this deploy saves, those of the values withoutUnsentWriteOnly
+// left out because the record lost their fingerprint (see typeSchema.alwaysSet). AWS has the value the resource was
+// created with, which may not be the template's, so UCP doesn't record the template's as applied, and a later deploy
+// that sets the original value isn't rejected as a change.
+func forgetLost(fingerprints *datamodel.AWSFingerprints, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) {
+	if fingerprints == nil || immutable {
+		return
+	}
+	for path, s := range status {
+		if s == fingerprintMissing && slices.Contains(schema.alwaysSet, path) {
+			delete(fingerprints.Digests, path)
 		}
 	}
 }

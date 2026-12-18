@@ -844,7 +844,9 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		// value the resource has. That stays true after this deploy.
 		applied.fingerprints.Partial = true
 	}
-	patch = withoutUnsentWriteOnly(patch, parsed, immutable, compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints))
+	status := compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints)
+	patch = withoutUnsentWriteOnly(patch, parsed, immutable, status)
+	forgetLost(applied.fingerprints, parsed, immutable, status)
 	if len(patch) > 0 {
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
 			return errResponse, nil

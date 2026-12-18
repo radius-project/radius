@@ -224,9 +224,9 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 //   - a value whose fingerprint matches, because it did not change
 //   - a value with no usable fingerprint that cannot change after create, because UCP cannot tell whether it changed,
 //     and sending it would fail the update. Every value of a create-and-delete-only type cannot change after create.
-//   - a value that cannot change after create, of a type that can update, with no fingerprint on a record that has
-//     others. An older UCP dropped the fingerprint after an update that sent the value failed, and sending it again
-//     would fail every later deploy. A value the last deploy didn't set can't be added after create either.
+//   - a value every resource was created with and that cannot change after create, of a type that can update, with no
+//     fingerprint on a record that has others (see typeSchema.alwaysSet). An older UCP dropped the fingerprint after
+//     an update that sent the value failed, and sending it again would fail every later deploy.
 //
 // A value with no usable fingerprint that can change, such as a password, stays in the patch, so it is sent once. A
 // changed value that cannot change after create stays too, and the deploy fails before calling AWS (see
@@ -276,9 +276,9 @@ func (s *typeSchema) isUnsent(opPath string, patchPath string, paths []string, i
 	case fingerprintUnknown:
 		return immutable || s.isCreateOnly(pattern)
 	case fingerprintMissing:
-		// A create-and-delete-only type never updates, so no failed update dropped the fingerprint: the value is new,
-		// and the deploy fails before calling AWS (see checkRecordPatch).
-		return !immutable && s.isCreateOnly(pattern)
+		// The record lost the fingerprint of a value every resource was created with. Any other value is new, so it
+		// is sent like a changed one, and one AWS can't change after create fails the deploy before calling AWS.
+		return !immutable && slices.Contains(s.alwaysSet, pattern)
 	default:
 		return false
 	}

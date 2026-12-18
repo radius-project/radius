@@ -1113,26 +1113,24 @@ func Test_WriteOnly_FirstWriteOnlyValue(t *testing.T) {
 	})
 
 	t.Run("create-only on an updatable type", func(t *testing.T) {
-		// AWS can't add it after create, and the record can't tell it from a value whose fingerprint an older UCP
-		// dropped, so it isn't sent, and the record keeps its fingerprint from now on.
+		// AWS can't add it after create, so the deploy fails before AWS is called.
 		h := deployed(t, clusterPath, map[string]any{"Name": "c1"})
 		h.cc.Calls()
 		resp := h.put(clusterPath, map[string]any{"Name": "c1", "SnapshotIdentifier": "snap-1"})
-		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "the template changes them: SnapshotIdentifier.")
 		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
-		require.Contains(t, h.record(clusterPath).Properties.Fingerprints.Digests, "SnapshotIdentifier")
 	})
 
 	t.Run("a key the history does not have", func(t *testing.T) {
-		// The last deploy set only the password, with an earlier key. The password is sent once, and the snapshot,
-		// which AWS can't add after create, isn't.
+		// The last deploy set only the password, with an earlier key. The snapshot is still known to be new.
 		h := deployed(t, clusterPath, map[string]any{"Name": "c1", "MasterUserPassword": password})
 		h = h.restart(keyOf(7))
 		h.cc.Calls()
 		resp := h.put(clusterPath, map[string]any{"Name": "c1", "MasterUserPassword": password, "SnapshotIdentifier": "snap-1"})
-		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
-		calls := h.cc.Calls()
-		require.Equal(t, []string{"add /MasterUserPassword"}, patchOps(t, calls[len(calls)-1].Document))
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "the template changes them: SnapshotIdentifier.")
+		require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 	})
 
 	t.Run("taken over", func(t *testing.T) {
@@ -1203,17 +1201,19 @@ func Test_WriteOnly_RabbitMQUsers(t *testing.T) {
 	})
 
 	t.Run("a fingerprint an older UCP dropped after a failed update", func(t *testing.T) {
+		// The broker was created with password. An older UCP sent newPassword, AWS rejected it, and UCP dropped the
+		// fingerprint. Neither the template that still has newPassword nor the original sends Users or fails, and
+		// UCP doesn't record newPassword as the broker's.
 		h := deployed(t, brokerPath, broker("RABBITMQ", password))
 		h = h.restore(brokerPath, testFingerprintKey, func(rec *datamodel.AWSResource) {
 			delete(rec.Properties.Fingerprints.Digests, "Users")
 		})
-		resp := h.put(brokerPath, broker("RABBITMQ", password))
-		require.Equal(t, http.StatusOK, resp.status, resp.raw)
-		requireNoUsers(t, h)
-		require.Contains(t, h.record(brokerPath).Properties.Fingerprints.Digests, "Users", "the record heals")
-
-		resp = h.put(brokerPath, broker("RABBITMQ", password))
-		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		for _, pw := range []string{newPassword, password, password} {
+			resp := h.put(brokerPath, broker("RABBITMQ", pw))
+			require.Equal(t, http.StatusOK, resp.status, resp.raw)
+			requireNoUsers(t, h)
+			require.NotContains(t, h.record(brokerPath).Properties.Fingerprints.Digests, "Users")
+		}
 	})
 
 	t.Run("taken over, then a new fingerprint key", func(t *testing.T) {

@@ -172,7 +172,7 @@ func (f *fakeAPI) clusterOf(id string) map[string]any {
 // (Test_Replay_ClusterBusy), so every other state but available rejects them.
 func (f *fakeAPI) clusterBusy(id string) bool {
 	status := f.clusterStatus[strings.ToLower(id)]
-	return status != "" && status != "backing-up" && status != "modifying"
+	return status != "" && !slices.Contains(takenClusterStates, status)
 }
 
 // endpointStatus returns the status of the endpoint with the identifier that isn't available, or "".

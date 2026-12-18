@@ -187,8 +187,9 @@ func (h *ClusterEndpoint) describe(ctx context.Context, region string, identifie
 
 // busyEndpoint returns NotReady when the endpoint is busy, or nil. Neptune rejects a change, a tag change, or a delete
 // of an endpoint that is creating or modifying, so the handler checks it before the call. It doesn't check the cluster
-// before the call: Neptune took an endpoint create, change, and delete while the cluster was modifying
-// (Test_Replay_ClusterModifying), so a busy cluster makes a call wait only once Neptune rejects it (see busyAfter).
+// before the call: Neptune took an endpoint create, change, and delete while the cluster was modifying or backing-up
+// (Test_Replay_ClusterBusy), so a busy cluster makes a call wait only once Neptune rejects it (see busyAfter), or
+// before tag changes that go before a modify (see Update).
 func busyEndpoint(endpoint *types.DBClusterEndpoint) error {
 	if status := aws.ToString(endpoint.Status); endpointBusy(status) {
 		return endpointNotReady(aws.ToString(endpoint.DBClusterEndpointIdentifier), status)
@@ -468,7 +469,7 @@ func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateReque
 	if err != nil {
 		return err
 	}
-	endpoint, _, err := h.describe(ctx, request.Region, request.Identifier)
+	endpoint, cluster, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -515,7 +516,12 @@ func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateReque
 	if err := busyEndpoint(endpoint); err != nil {
 		return err
 	}
-	// Only the first call can wait: after it, AWS has changed something.
+	// Only the first call can wait: after it, AWS has changed something. When tags go before the modify, a busy
+	// cluster waits before them, so they don't change and then the modify fail, unless it is in a state Neptune was
+	// seen taking the modify in.
+	if status := aws.ToString(cluster.Status); modify && len(calls) > 1 && clusterBusyStates.Busy(status) && !slices.Contains(takenClusterStates, strings.ToLower(status)) {
+		return clusterNotReady(aws.ToString(cluster.DBClusterIdentifier), status)
+	}
 	first := calls[0]
 	calls[0] = func() error {
 		return h.busyAfter(ctx, request.Region, request.Identifier, first())
