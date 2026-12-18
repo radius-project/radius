@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,9 @@ import (
 const maxPolls = 360
 
 // Lifecycle is a create, read, optional update, and delete of one resource through a real handler, against AWS's
-// recorded responses (see awsreplay).
+// recorded responses (see awsreplay). When recording, each of them runs with only the permissions the handler's schema
+// lists for it (awsreplay.Session.Scope), and Between and the cleanup of a failed recording run with the recording
+// identity's own.
 type Lifecycle struct {
 	// Handler is the handler under test, using Session's AWS config.
 	Handler native.Handler
@@ -101,7 +104,9 @@ func (l Lifecycle) Run(t testing.TB) string {
 
 	// A new client token for every run, so a recording never gets a resource an earlier recording made. A replay
 	// doesn't compare request bodies, so the token can differ from the one recorded.
+	end := l.scope("create")
 	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: l.Properties, ClientToken: uuid.NewString()})
+	end()
 	if identifier == "" && err == nil {
 		encoder, ok := h.(native.IdentifierEncoder)
 		require.True(t, ok, "Create returned no identifier, and the handler has no identifier encoding")
@@ -140,11 +145,15 @@ func (l Lifecycle) Run(t testing.TB) string {
 		request := native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch, Owned: []map[string]any{current}}
 		if l.LoseUpdate != "" {
 			l.Session.LoseResponse(l.LoseUpdate)
-			err := h.Update(ctx, request)
+		}
+		end := l.scope("update")
+		err = h.Update(ctx, request)
+		end()
+		if l.LoseUpdate != "" {
 			require.Error(t, err, "the update's %s lost its response", l.LoseUpdate)
 			l.UpdateFailed(t, err)
 		} else {
-			require.NoError(t, h.Update(ctx, request))
+			require.NoError(t, err)
 		}
 		l.wait(t, ctx, identifier, native.OperationUpdate)
 		wantUpdated := l.WantUpdated
@@ -157,7 +166,9 @@ func (l Lifecycle) Run(t testing.TB) string {
 	if l.SkipDelete {
 		return identifier
 	}
+	end = l.scope("delete")
 	deleteToken, err = l.delete(ctx, identifier, "")
+	end()
 	require.NoError(t, err)
 	deleting = true
 	l.wait(t, ctx, identifier, native.OperationDelete)
@@ -282,11 +293,13 @@ func (l Lifecycle) read(t testing.TB, ctx context.Context, identifier string) ma
 	t.Helper()
 	var properties map[string]any
 	var err error
+	end := l.scope("read")
 	if scoped, ok := l.Handler.(native.ScopedReader); ok {
 		properties, err = scoped.ReadScoped(ctx, awsreplay.Region, identifier, l.managed())
 	} else {
 		properties, err = l.Handler.Read(ctx, awsreplay.Region, identifier)
 	}
+	end()
 	require.NoError(t, err)
 	catalog, err := schemas.Load()
 	require.NoError(t, err)
@@ -301,6 +314,7 @@ func (l Lifecycle) read(t testing.TB, ctx context.Context, identifier string) ma
 // wait reads the operation's progress until it finishes, or for a delete, until AWS no longer has the resource.
 func (l Lifecycle) wait(t testing.TB, ctx context.Context, identifier string, op native.Operation) {
 	t.Helper()
+	defer l.scope(strings.ToLower(string(op)))()
 	for range maxPolls {
 		progress, err := l.Handler.Progress(ctx, awsreplay.Region, identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
@@ -314,6 +328,12 @@ func (l Lifecycle) wait(t testing.TB, ctx context.Context, identifier string, op
 		l.Session.Wait(l.poll())
 	}
 	t.Fatalf("the %s of %s did not finish", op, identifier)
+}
+
+// scope makes the handler's AWS calls run with only the permissions its schema lists for op, such as create, until
+// end is called, when recording (see awsreplay.Session.Scope).
+func (l Lifecycle) scope(op string) (end func()) {
+	return l.Session.Scope(l.Handler.TypeName(), op)
 }
 
 // patchOf returns the patch from current to desired for the properties desired sets.

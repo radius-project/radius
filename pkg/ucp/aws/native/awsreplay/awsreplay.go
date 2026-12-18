@@ -26,6 +26,9 @@ limitations under the License.
 // role and session names of an assumed role) with radius-recording. It replaces those only in the string values of a
 // JSON, XML, form, or CBOR body, never in a key or the syntax, and only where the whole name appears, so a short name
 // such as "a" doesn't change other words. A recording fails when it can't replace them, such as in an XML attribute.
+//
+// While recording, each phase of a handler that a test runs in a Scope, such as the create of nativetest.Lifecycle,
+// has only the permissions the handler's schema lists for it, so a cassette shows the schema's permissions are enough.
 package awsreplay
 
 import (
@@ -128,6 +131,15 @@ type Session struct {
 	// whose retry AWS denies next.
 	lose    map[string]bool
 	denying string
+
+	// sts gets the credentials of each scope, as the recording identity, and roleARN is the role it assumes for them,
+	// or "" to get a federation token. scopes holds every scope the test used, by type and operation, and scope the
+	// current one, or nil. callers are the identities the recording called AWS as.
+	sts     *sts.Client
+	roleARN string
+	scopes  map[string]*scope
+	scope   *scope
+	callers []caller
 }
 
 // Recording reports whether RADIUS_AWS_RECORD is 1, so tests call AWS and save cassettes.
@@ -174,8 +186,8 @@ func (s *Session) Recording() bool {
 }
 
 // Config returns the AWS config for the handler under test. When recording, it uses the default credentials and
-// region us-west-2. When replaying, it uses fake credentials, and the SDK retries only a call whose response
-// LoseResponse lost, at once. Like the clients of every native handler, its clients keep the SDK's attempts of a
+// region us-west-2, and in a scope, the scope's credentials (see Scope). When replaying, it uses fake credentials, and
+// the SDK retries only a call whose response LoseResponse lost, at once. Like the clients of every native handler, its clients keep the SDK's attempts of a
 // failed call on its error (awsapi.RecordAttempts).
 func (s *Session) Config(ctx context.Context) aws.Config {
 	s.t.Helper()
@@ -203,7 +215,12 @@ func (s *Session) Config(ctx context.Context) aws.Config {
 	if err != nil {
 		s.t.Fatalf("failed to read the AWS account to record in: %v", err)
 	}
+	s.mu.Lock()
 	s.identity = identity
+	s.sts = sts.NewFromConfig(cfg)
+	s.roleARN = os.Getenv(RoleEnv)
+	s.mu.Unlock()
+	cfg.Credentials = phased{s: s, base: cfg.Credentials}
 	cfg.HTTPClient = &http.Client{Transport: losing{s: s, next: recorder{s: s, next: http.DefaultTransport}}}
 	cfg.APIOptions = append(cfg.APIOptions, awsapi.RecordAttempts)
 	return cfg
@@ -462,8 +479,17 @@ type recorder struct {
 	next http.RoundTripper
 }
 
-// RoundTrip calls AWS and adds the call to the cassette.
+// RoundTrip calls AWS and adds the call to the cassette. A call AWS denies in a scope fails the test.
 func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	s := r.s
+	service, op := operation(req)
+	s.mu.Lock()
+	sc, federated := s.scope, s.roleARN == ""
+	s.mu.Unlock()
+	if err := refused(sc, federated, service, op); err != nil {
+		s.t.Error(err)
+		return nil, err
+	}
 	var request []byte
 	if req.Body != nil {
 		var err error
@@ -483,10 +509,8 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
-	s := r.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	service, op := operation(req)
 	i := Interaction{Service: service, Operation: op, Status: resp.StatusCode, Headers: map[string]string{}}
 	for _, h := range keptHeaders {
 		if v := resp.Header.Get(h); v != "" {
@@ -507,6 +531,9 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		i.Body = base64.StdEncoding.EncodeToString(scrubbed)
 	} else {
 		i.Body = string(scrubbed)
+	}
+	if err := denied(sc, service, op, resp.StatusCode, resp.Header, string(scrubbed)); err != nil {
+		s.t.Errorf("awsreplay: %v", err)
 	}
 	s.cassette.Interactions = append(s.cassette.Interactions, i)
 	return resp, nil
