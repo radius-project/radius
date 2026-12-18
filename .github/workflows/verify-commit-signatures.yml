@@ -6,6 +6,9 @@ on:
   # This workflow uses the trusted base commit and never executes PR-head code.
   pull_request_target:
     types: [opened, reopened, synchronize]
+    # Only main requires signed commits. Release backport commits are unsigned.
+    branches:
+      - main
   # Required checks must report in the merge queue. Commits were verified
   # before queueing, so the steps are skipped and the job reports success.
   merge_group:

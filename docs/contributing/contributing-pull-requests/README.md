@@ -84,7 +84,7 @@ See the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) s
 
 The Developer Certificate of Origin (DCO) check requires every commit to include a `Signed-off-by` line. Every commit must also be cryptographically signed so that GitHub displays a **Verified** badge. These are separate requirements; see [Signing your commits](../contributing-code/contributing-code-first-commit/first-commit-06-creating-a-pr/index.md#signing-your-commits) in the first commit guide for setup and remediation guidance.
 
-The **Verify Commit Signatures** check fails when any commit does not show a **Verified** signature, and posts a comment listing those commits. It updates that comment while commits remain unverified and leaves it on the pull request after all commits are verified. A pull request with unverified commits cannot merge.
+The **Verify Commit Signatures** check fails when any commit in a pull request to `main` does not show a **Verified** signature, and posts a comment listing those commits. It updates that comment while commits remain unverified and leaves it on the pull request after all commits are verified. A pull request with unverified commits cannot merge.
 
 ### 5. Open the pull request and fill out the template
 
