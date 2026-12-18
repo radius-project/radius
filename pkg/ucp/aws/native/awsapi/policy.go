@@ -43,6 +43,17 @@ func SamePolicy(a string, b string, defaultVersion string) bool {
 	return ok && reflect.DeepEqual(ca, cb)
 }
 
+// PolicyEquivalent returns a native.Options.Equivalent that counts the value of property, a resource policy as JSON,
+// as unchanged when AWS stores it in another form that means the same, as SamePolicy says with defaultVersion. It
+// compares no other property, and no value that isn't a string.
+func PolicyEquivalent(property string, defaultVersion string) func(path string, template any, aws any) bool {
+	return func(path string, template any, aws any) bool {
+		t, tok := template.(string)
+		a, aok := aws.(string)
+		return path == property && tok && aok && SamePolicy(t, a, defaultVersion)
+	}
+}
+
 // canonicalPolicy returns policy in one form for each meaning, as SamePolicy describes, and whether it is a JSON
 // object.
 func canonicalPolicy(policy string, defaultVersion string) (any, bool) {

@@ -68,11 +68,7 @@ func (h *EmailIdentityPolicy) TypeName() string {
 func (h *EmailIdentityPolicy) Options() native.Options {
 	o := options()
 	o.CreateVisibility = createVisibility
-	o.Equivalent = func(path string, template any, aws any) bool {
-		t, tok := template.(string)
-		a, aok := aws.(string)
-		return path == "Policy" && tok && aok && awsapi.SamePolicy(t, a, defaultPolicyVersion)
-	}
+	o.Equivalent = awsapi.PolicyEquivalent("Policy", defaultPolicyVersion)
 	return o
 }
 

@@ -95,3 +95,12 @@ func Test_SamePolicy(t *testing.T) {
 		))
 	})
 }
+
+func Test_PolicyEquivalent(t *testing.T) {
+	equivalent := PolicyEquivalent("Policy", sesVersion)
+	require.True(t, equivalent("Policy", `{"Statement":[]}`, `{"Version":"2008-10-17","Statement":[]}`), "SamePolicy decides, with the default Version")
+	require.False(t, equivalent("Policy", `{"Statement":[]}`, `{"Version":"2012-10-17","Statement":[]}`))
+	require.False(t, equivalent("PolicyName", `{"Statement":[]}`, `{"Statement":[]}`), "only the policy property")
+	require.False(t, equivalent("Policy", map[string]any{}, `{}`), "only strings")
+	require.False(t, equivalent("Policy", `{}`, nil))
+}
