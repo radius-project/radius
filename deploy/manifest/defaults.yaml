@@ -73,6 +73,10 @@ resourceTypes:
     repo: github.com/radius-project/resource-types-contrib
     ref: 900d7f49d5883cfd158b6846a64cdb670e22c966
     tag: "Radius.Storage/v0.3.0"
+  - name: Radius.Dapr
+    repo: github.com/radius-project/resource-types-contrib
+    ref: 581148d94d2fc6a29371db487b52cf69ee6305ae
+    tag: "Radius.Dapr/v0.1.0"
 recipePacks:
   - name: azure-aks
     repo: github.com/radius-project/resource-types-contrib
@@ -106,3 +110,7 @@ defaultRegistration:
   - Radius.AI/models
   - Radius.Data/sqlServerDatabases
   - Radius.Storage/objectStorage
+  - Radius.Dapr/stateStores
+  - Radius.Dapr/pubSubBrokers
+  - Radius.Dapr/secretStores
+  - Radius.Dapr/configurationStores

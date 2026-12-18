@@ -20,7 +20,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^routing:\n  defaultDownstreamEndpoint: "http://dynamic-rp\.radius-system:8082"\n  componentOwners:\n    - component: "applications-rp\.radius-system\.svc"\n      namespaces:\n        - Applications\.Core\n        - Radius\.Core\n        - Applications\.Dapr\n        - Applications\.Datastores\n        - Applications\.Messaging\n    - component: "bicep-de\.radius-system\.svc"\n      namespaces:\n        - Microsoft\.Resources\n    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n        - Radius\.AI\n        - Radius\.Compute\n        - Radius\.Data\n        - Radius\.Messaging\n        - Radius\.Security\n        - Radius\.Storage\n'
+          pattern: '(?m)^routing:\n  defaultDownstreamEndpoint: "http://dynamic-rp\.radius-system:8082"\n  componentOwners:\n    - component: "applications-rp\.radius-system\.svc"\n      namespaces:\n        - Applications\.Core\n        - Radius\.Core\n        - Applications\.Dapr\n        - Applications\.Datastores\n        - Applications\.Messaging\n    - component: "bicep-de\.radius-system\.svc"\n      namespaces:\n        - Microsoft\.Resources\n    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n        - Radius\.AI\n        - Radius\.Compute\n        - Radius\.Dapr\n        - Radius\.Data\n        - Radius\.Messaging\n        - Radius\.Security\n        - Radius\.Storage\n'
       - notMatchRegex:
           path: data["ucp-config.yaml"]
           pattern: 'resourceTypes'
@@ -53,7 +53,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n(        - Radius\.[A-Za-z]+\n){6}      resourceTypes:\n        - "Contoso\.Example/widgets"\n'
+          pattern: '(?m)^    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n(        - Radius\.[A-Za-z]+\n){7}      resourceTypes:\n        - "Contoso\.Example/widgets"\n'
 
   - it: does not render dynamic-rp ownership when authorization is off
     template: ucp/configmaps.yaml
