@@ -382,7 +382,7 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 	t.Run("a final snapshot needs the tenant database available", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.status[tenantID] = "backing-up"
-		requireConflict(t, h.Delete(t.Context(), region, tenantID), "or the tenant database is busy")
+		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `the tenant database "pdb1" of the DB instance "app-cdb" is backing-up`)
 		require.Empty(t, api.snapshots)
 	})
 }
@@ -555,7 +555,7 @@ func Test_TenantDatabase_instanceBusy(t *testing.T) {
 		"a-status-rds-adds-later": true, "storage-optimization": false, "storage-initialization": false, "stopped": false, "deleting": false, "storage-full": false,
 		"incompatible-parameters": false, "inaccessible-encryption-credentials": false, "failed": false,
 	} {
-		require.Equal(t, busy, instanceBusy(status), status)
+		require.Equal(t, busy, instanceBusyStates.Busy(status), status)
 	}
 }
 
@@ -582,24 +582,72 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 	}
 	second := native.CreateRequest{Region: region, Properties: with(tenant, map[string]any{"TenantDBName": "pdb2"})}
 
-	t.Run("a second tenant database while RDS backs the instance up gets a conflict, then deploys", func(t *testing.T) {
+	t.Run("a second tenant database while RDS backs the instance up waits, then deploys", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		busy(api, "backing-up")
 		_, err := h.Create(t.Context(), second)
-		requireConflict(t, err, "is backing-up")
+		requireNotReady(t, err, `the DB instance "app-cdb" is backing-up`)
 		require.Nil(t, api.store.Resource(tenantDatabaseType, "app-cdb|pdb2"), "nothing is sent while the instance is busy")
 		_, err = h.Create(t.Context(), second)
 		require.NoError(t, err, "the instance is free once RDS finished the backup")
 	})
 
-	t.Run("a call RDS rejects while the instance reads available is a conflict", func(t *testing.T) {
+	t.Run("a call RDS rejects while another tenant database changes waits", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, tenant: "modifying"}
+		_, err := h.Create(t.Context(), second)
+		requireNotReady(t, err, `the tenant database "pdb1" of the DB instance "app-cdb" is modifying`)
+		_, err = h.Create(t.Context(), second)
+		require.NoError(t, err)
+	})
+
+	t.Run("a call RDS rejects while nothing reads as busy keeps RDS's error", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		rejects := 1
 		h.api = busyOnce{API: api, rejects: &rejects}
 		_, err := h.Create(t.Context(), second)
-		requireConflict(t, err, "or the tenant database is busy")
-		_, err = h.Create(t.Context(), second)
-		require.NoError(t, err)
+		requireRDSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a failed read of the tenant databases after RDS's rejection keeps RDS's error", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, tenant: "modifying", tenantReadErr: throttling()}
+		_, err := h.Create(t.Context(), second)
+		requireRDSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a call RDS rejects because the instance became busy after the read waits", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, status: "modifying"}
+		_, err := h.Create(t.Context(), second)
+		requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
+	})
+
+	t.Run("a call RDS rejects after the instance stopped keeps RDS's error", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, status: "stopped"}
+		_, err := h.Create(t.Context(), second)
+		requireRDSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a retried call RDS rejects keeps its error", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, retried: true}
+		_, err := h.Create(t.Context(), second)
+		requireRDSError(t, err, "InvalidDBInstanceState")
+	})
+
+	t.Run("a failed read after RDS's rejection keeps RDS's error", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		rejects := 1
+		h.api = busyOnce{API: api, rejects: &rejects, readErr: throttling()}
+		_, err := h.Create(t.Context(), second)
+		requireRDSError(t, err, "InvalidDBInstanceState")
 	})
 
 	t.Run("updates and deletes check the instance too", func(t *testing.T) {
@@ -608,20 +656,104 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		api.errs["ModifyTenantDatabase"] = fmt.Errorf("unexpected call")
 		api.errs["DeleteTenantDatabase"] = fmt.Errorf("unexpected call")
 		err := h.Update(t.Context(), native.UpdateRequest{
-			Region: region, Identifier: tenantID, Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
-			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/MasterUserPassword", Value: "pass-two-5678"}},
+			Region: region, Identifier: tenantID, Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true}),
+			Patch: jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true}},
 		})
-		requireConflict(t, err, "is modifying")
-		requireConflict(t, h.Delete(t.Context(), region, tenantID), "is modifying")
+		requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
+		require.False(t, notReadyOf(err).WriteOnly, "the call sends no write-only value, so UCP waits")
+		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `the DB instance "app-cdb" is modifying`)
+	})
+
+	t.Run("an update that sends a write-only value is marked, so UCP answers 409", func(t *testing.T) {
+		managed := with(tenant, map[string]any{"MasterUserPassword": nil, "ManageMasterUserPassword": true})
+		for _, tt := range []struct {
+			name    string
+			from    map[string]any
+			request native.UpdateRequest
+		}{
+			{
+				// The password's fingerprint is unchanged, so the patch doesn't hold it, but turning management off
+				// sends it.
+				name: "the password, to turn management off",
+				from: managed,
+				request: native.UpdateRequest{
+					Desired: with(tenant, map[string]any{"ManageMasterUserPassword": false}),
+					Patch:   jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/ManageMasterUserPassword", Value: false}},
+				},
+			},
+			{
+				name: "a new password",
+				from: tenant,
+				request: native.UpdateRequest{
+					Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
+					Patch:   jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/MasterUserPassword", Value: "pass-two-5678"}},
+				},
+			},
+			{
+				// The key applies only to the call that turns management on, which sends it whatever the patch holds.
+				name: "the key, to turn management on",
+				from: tenant,
+				request: native.UpdateRequest{
+					Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true, "MasterUserSecretKmsKeyId": keyID}),
+					Patch:   jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true}},
+				},
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				h, api := newTenant(t, tt.from)
+				tt.request.Region, tt.request.Identifier = region, tenantID
+				busy(api, "backing-up")
+				err := h.Update(t.Context(), tt.request)
+				requireNotReady(t, err, `the DB instance "app-cdb" is backing-up`)
+				require.True(t, notReadyOf(err).WriteOnly)
+
+				busy(api, "available")
+				rejects := 1
+				h.api = busyOnce{API: api, rejects: &rejects, status: "modifying"}
+				err = h.Update(t.Context(), tt.request)
+				requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
+				require.True(t, notReadyOf(err).WriteOnly, "RDS rejected the call after the read")
+			})
+		}
+	})
+
+	t.Run("a tag-only update is sent while the instance is busy, and waits if RDS rejects it", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		retag := native.UpdateRequest{
+			Region: region, Identifier: tenantID, Current: tenant, Desired: with(tenant, map[string]any{"Tags": tags("team", "b")}),
+			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Tags", Value: tags("team", "b")}},
+		}
+		busy(api, "modifying")
+		require.NoError(t, h.Update(t.Context(), retag), "RDS decides")
+
+		api.errs["RemoveTagsFromResource"] = fault("InvalidDBInstanceState")
+		err := h.Update(t.Context(), retag)
+		requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
+		require.False(t, notReadyOf(err).WriteOnly)
+	})
+
+	t.Run("a tag call rejected after the password changed fails instead of waiting", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		api.errs["RemoveTagsFromResource"] = fault("InvalidDBInstanceState")
+		err := h.Update(t.Context(), native.UpdateRequest{
+			Region: region, Identifier: tenantID, Current: tenant,
+			Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true, "Tags": tags("team", "b")}),
+			Patch: jsondiff.Patch{
+				{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true},
+				{Type: jsondiff.OperationReplace, Path: "/Tags", Value: tags("team", "b")},
+			},
+		})
+		requireRDSError(t, err, "InvalidDBInstanceState")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomePartial, failure.Outcome, "AWS changed the password's management")
 	})
 
 	t.Run("an instance that won't be available gets RDS's error", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		busy(api, "stopped")
 		_, err := h.Create(t.Context(), second)
-		require.ErrorContains(t, err, "InvalidDBInstanceState")
-		var failure *native.Failure
-		require.False(t, errors.As(err, &failure) && failure.Conflict, "deploying again won't help")
+		requireRDSError(t, err, "InvalidDBInstanceState")
 	})
 
 	t.Run("storage optimization leaves the instance available", func(t *testing.T) {
@@ -642,31 +774,83 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 	})
 }
 
-// requireConflict requires err to be a conflict with a busy instance, which UCP answers with 409, whose message has
-// state and tells the user to chain tenant databases with dependsOn.
-func requireConflict(t *testing.T, err error, state string) {
-	t.Helper()
-	var failure *native.Failure
-	require.ErrorAs(t, err, &failure)
-	require.True(t, failure.Conflict)
-	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.Contains(t, failure.Message, state)
-	require.Contains(t, failure.Message, "dependsOn")
+func Test_TenantDatabase_Options(t *testing.T) {
+	require.Equal(t, readyTimeout, NewTenantDatabase(nil).Options().ReadyTimeout, "a call while the instance is busy waits")
 }
 
-// busyOnce rejects the next rejects calls of CreateTenantDatabase with InvalidDBInstanceState, as RDS does when
-// another change starts between the handler's read of the instance and its call.
+// requireNotReady requires err to be NotReady, so UCP waits for the instance, with reason in its reason.
+func requireNotReady(t *testing.T, err error, reason string) {
+	t.Helper()
+	require.NotNil(t, notReadyOf(err), "%v", err)
+	require.Contains(t, notReadyOf(err).Reason, reason)
+}
+
+// notReadyOf returns the NotReady in err, or nil.
+func notReadyOf(err error) *native.NotReady {
+	var notReady *native.NotReady
+	if errors.As(err, &notReady) {
+		return notReady
+	}
+	return nil
+}
+
+// requireRDSError requires err to be RDS's error with the code, not NotReady.
+func requireRDSError(t *testing.T, err error, code string) {
+	t.Helper()
+	require.Nil(t, notReadyOf(err), "%v", err)
+	require.ErrorContains(t, err, code)
+}
+
+// busyOnce rejects the next rejects calls of CreateTenantDatabase and ModifyTenantDatabase with
+// InvalidDBInstanceState, as RDS does when another change starts between the handler's read of the instance and its
+// call. When status is set, the instance reads as status after the rejection, and when tenant is set, the tenant
+// database pdb1 does. When retried is true, the rejection is the SDK's last attempt of several. When readErr or
+// tenantReadErr is set, every read of the instance or of tenant databases after the rejection fails with it.
 type busyOnce struct {
 	API
-	rejects *int
+	rejects       *int
+	status        string
+	tenant        string
+	retried       bool
+	readErr       error
+	tenantReadErr error
+}
+
+func (b busyOnce) reject() error {
+	*b.rejects--
+	if b.status != "" {
+		store := b.API.(*fakeAPI).store
+		instance := store.Resource(instanceType, "app-cdb")
+		instance["Status"] = b.status
+		store.Put(instanceType, "app-cdb", instance)
+	}
+	if b.tenant != "" {
+		b.API.(*fakeAPI).status[tenantID] = b.tenant
+	}
+	if b.readErr != nil {
+		b.API.(*fakeAPI).errs["DescribeDBInstances"] = b.readErr
+	}
+	if b.tenantReadErr != nil {
+		b.API.(*fakeAPI).errs["DescribeTenantDatabases"] = b.tenantReadErr
+	}
+	if b.retried {
+		return &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBInstanceState")}
+	}
+	return fault("InvalidDBInstanceState")
 }
 
 func (b busyOnce) CreateTenantDatabase(ctx context.Context, in *rds.CreateTenantDatabaseInput, opts ...func(*rds.Options)) (*rds.CreateTenantDatabaseOutput, error) {
 	if *b.rejects > 0 {
-		*b.rejects--
-		return nil, fault("InvalidDBInstanceState")
+		return nil, b.reject()
 	}
 	return b.API.CreateTenantDatabase(ctx, in, opts...)
+}
+
+func (b busyOnce) ModifyTenantDatabase(ctx context.Context, in *rds.ModifyTenantDatabaseInput, opts ...func(*rds.Options)) (*rds.ModifyTenantDatabaseOutput, error) {
+	if *b.rejects > 0 {
+		return nil, b.reject()
+	}
+	return b.API.ModifyTenantDatabase(ctx, in, opts...)
 }
 
 // setSecretStatus sets the status of the secret RDS manages for the tenant database pdb1.
