@@ -26,6 +26,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
+	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
@@ -447,4 +448,30 @@ func Test_Resend_FailedCreateMadeTheResource(t *testing.T) {
 	h.finish()
 	require.Empty(t, ccCallsOf(h.cc.Calls(), "CreateResource"))
 	require.Len(t, h.cc.List(vpcType), 1)
+}
+
+// Test_Resend_NativeTypeOnCloudControl checks a type with a native handler that Cloud Control serves. A deploy computes
+// its patch with the handler's schema and rules, which the worker doesn't have, so the worker sends only a delete again.
+func Test_Resend_NativeTypeOnCloudControl(t *testing.T) {
+	h := newNativeHarness(t)
+	h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
+
+	h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+	require.Equal(t, http.StatusCreated, h.put(nativePath, nativeProperties(1)).status)
+	require.Nil(t, h.record(nativePath).Properties.Resend)
+	require.NotNil(t, h.finish()[0].Error)
+	require.Len(t, ccCallsOf(h.cc.Calls(), "CreateResource"), 1)
+
+	h.deploy(nativePath, nativeProperties(1))
+	h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+	require.Equal(t, http.StatusCreated, h.put(nativePath, nativeProperties(2)).status)
+	require.Nil(t, h.record(nativePath).Properties.Resend)
+	require.NotNil(t, h.finish()[0].Error)
+	require.Len(t, ccCallsOf(h.cc.Calls(), "UpdateResource"), 1)
+
+	h.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+	require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
+	requireSucceeded(t, h.finish())
+	require.Len(t, ccCallsOf(h.cc.Calls(), "DeleteResource"), 2)
+	require.Empty(t, h.cc.List(nativeType))
 }

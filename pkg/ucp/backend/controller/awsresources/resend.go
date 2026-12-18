@@ -88,7 +88,7 @@ func (c *AwaitController) waitCloudControl(ctx context.Context, store *records.S
 			return nil, nil, fmt.Errorf("stopped before sending the AWS Cloud Control request again: %w", ctx.Err())
 		case <-time.After(delay):
 		}
-		next, done, result := c.resend(ctx, store, id, request, rec, op, attempt, converge)
+		next, done, result := c.resend(ctx, store, id, request, op, attempt, converge)
 		if result != nil {
 			return nil, result, nil
 		}
@@ -119,6 +119,9 @@ func pollToken(rec *datamodel.AWSResource) string {
 //     one may have made a resource without reporting it, and another call would make a second one.
 //   - An update: the worker computes the patch again from a fresh read of the resource, so it sends only what AWS
 //     doesn't have yet, never the patch it sent before, which may add an item to a list twice.
+//
+// The frontend doesn't mark a create or an update of a type with a native handler that Cloud Control serves, because
+// its patch depends on the handler's schema and rules.
 func canResend(rec *datamodel.AWSResource, op string, failed *ucp_aws.RequestStatus) bool {
 	resend := rec.Properties.Resend
 	if !failed.IsTemporary() || resend == nil || resend.Attempts >= maxResends || rec.Properties.AWSIdentifier == "" {
@@ -171,7 +174,7 @@ type notSent struct{ error }
 // reached AWS but UCP can't tell, it requeues the operation, and the next run sends the same attempt again with the
 // same token. When AWS rejected it, the operation fails with the earlier request's error, except for a throttle,
 // which counts as an attempt.
-func (c *AwaitController) resend(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, rec *datamodel.AWSResource, op string, attempt int, converge bool) (*datamodel.AWSResource, bool, *ctrl.Result) {
+func (c *AwaitController) resend(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, op string, attempt int, converge bool) (*datamodel.AWSResource, bool, *ctrl.Result) {
 	token := resendToken(request.OperationID, attempt)
 	// Read the record again, so a call is sent only while this operation still owns it, and from its latest values.
 	var saved *datamodel.AWSResource
@@ -187,7 +190,7 @@ func (c *AwaitController) resend(ctx context.Context, store *records.Store, id r
 	if result := savedResult(ctx, id, saved, err); result != nil {
 		return nil, false, result
 	}
-	rec = saved
+	rec := saved
 
 	requestToken, done, err := c.send(ctx, id, rec, op, token, converge)
 	if done {
@@ -332,6 +335,10 @@ func (c *AwaitController) updatePatch(ctx context.Context, id resources.ID, rec 
 	desired := rec.Properties.PendingLastApplied
 	if desired == nil {
 		return nil, notSent{errors.New("the record has no values to apply")}
+	}
+	if c.clients.Native.Lookup(typeName) != nil {
+		// A deploy computes the patch of a type with a native handler with the handler's schema and rules.
+		return nil, notSent{errors.New("a native handler defines how the type's patch is computed")}
 	}
 	current, err := c.clients.CloudControl.GetResource(ctx, &cloudcontrol.GetResourceInput{
 		TypeName: aws.String(typeName), Identifier: aws.String(rec.Properties.AWSIdentifier),

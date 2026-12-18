@@ -879,7 +879,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
-	rec.Properties.Resend = resendable(r, !patchTouchesSecret(patch, secrets))
+	rec.Properties.Resend = resendable(r, r.native == nil && !patchTouchesSecret(patch, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -977,8 +977,9 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 		records.MarkCreateSent(rec)
 	}
 	// A create whose identifier AWS assigns isn't sent again: a failed one may have made a resource without reporting
-	// it, and a second call would make another.
-	rec.Properties.Resend = resendable(r, known != "" && !setsSecret(properties, secrets))
+	// it, and a second call would make another. Nor is the create or update of a type with a native handler that Cloud
+	// Control serves: the deploy computes its patch with the handler's schema and rules, which the worker doesn't have.
+	rec.Properties.Resend = resendable(r, r.native == nil && known != "" && !setsSecret(properties, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
