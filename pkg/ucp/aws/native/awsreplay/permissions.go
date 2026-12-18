@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 
@@ -70,9 +71,9 @@ type caller struct{ arn, id string }
 //
 // The credentials come from sts:GetFederationToken with the policy as its session policy, so the recording identity
 // must be an IAM user with long-term credentials, as for UCP's registered access keys. AWS denies every IAM call and
-// every STS call but GetCallerIdentity to such credentials. To record as a role instead, such as for a handler that
-// calls IAM, set RADIUS_REC_ROLE_ARN to a role the identity can assume. When replaying, or when the test never called
-// Config, so no client calls AWS through the session, Scope does nothing.
+// most STS calls to such credentials (see refused). To record as a role instead, such as for a handler that
+// calls IAM, set RADIUS_REC_ROLE_ARN to a role in the same account that the identity can assume. When replaying, or
+// when the test never called Config, so no client calls AWS through the session, Scope does nothing.
 func (s *Session) Scope(typeName string, op string) (end func()) {
 	s.t.Helper()
 	s.mu.Lock()
@@ -116,7 +117,8 @@ func (s *Session) Scope(typeName string, op string) (end func()) {
 }
 
 // policyOf returns the IAM policy, as JSON, that allows only the permissions the schema of typeName lists for op. It
-// denies everything when the schema lists none, such as for a handler that doesn't list.
+// also denies every other action, because a resource policy that names the session as its principal grants more than
+// the session policy allows. It denies everything when the schema lists none, such as for a handler that doesn't list.
 func policyOf(typeName string, op string) (string, error) {
 	catalog, err := schemas.Load()
 	if err != nil {
@@ -144,33 +146,46 @@ func policyOf(typeName string, op string) (string, error) {
 	actions := slices.Clone(schema.Handlers[op].Permissions)
 	slices.Sort(actions)
 	actions = slices.Compact(actions)
-	statement := map[string]any{"Effect": "Allow", "Action": actions, "Resource": "*"}
-	if len(actions) == 0 {
-		statement = map[string]any{"Effect": "Deny", "Action": "*", "Resource": "*"}
+	statements := []any{
+		map[string]any{"Effect": "Allow", "Action": actions, "Resource": "*"},
+		map[string]any{"Effect": "Deny", "NotAction": actions, "Resource": "*"},
 	}
-	b, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{statement}})
+	if len(actions) == 0 {
+		statements = []any{map[string]any{"Effect": "Deny", "Action": "*", "Resource": "*"}}
+	}
+	b, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": statements})
 	return string(b), err
 }
 
 // scopedCredentials returns credentials that allow only what policy allows, and what the recording identity may do.
 // It adds their identity to the callers a cassette never holds.
 func (s *Session) scopedCredentials(ctx context.Context, policy string) (aws.Credentials, error) {
+	s.mu.Lock()
+	client, roleARN, account := s.sts, s.roleARN, ""
+	if s.identity != nil {
+		account = aws.ToString(s.identity.Account)
+	}
+	s.mu.Unlock()
 	var creds *ststypes.Credentials
 	var who caller
-	if s.roleARN != "" {
-		out, err := s.sts.AssumeRole(ctx, &sts.AssumeRoleInput{
-			RoleArn: aws.String(s.roleARN), RoleSessionName: aws.String(Principal), Policy: aws.String(policy),
+	if roleARN != "" {
+		// Setup, cleanup, and scrubbing all use the recording identity's account, so the role must be in it too.
+		if parsed, err := arn.Parse(roleARN); err != nil || parsed.AccountID != account {
+			return aws.Credentials{}, fmt.Errorf("%s must name a role in the recording identity's account %s, not %q", RoleEnv, account, roleARN)
+		}
+		out, err := client.AssumeRole(ctx, &sts.AssumeRoleInput{
+			RoleArn: aws.String(roleARN), RoleSessionName: aws.String(Principal), Policy: aws.String(policy),
 			DurationSeconds: aws.Int32(int32(scopedDuration / time.Second)),
 		})
 		if err != nil {
-			return aws.Credentials{}, fmt.Errorf("assume the role %s, which %s names: %w", s.roleARN, RoleEnv, err)
+			return aws.Credentials{}, fmt.Errorf("assume the role %s, which %s names: %w", roleARN, RoleEnv, err)
 		}
 		creds = out.Credentials
 		if out.AssumedRoleUser != nil {
 			who = caller{arn: aws.ToString(out.AssumedRoleUser.Arn), id: aws.ToString(out.AssumedRoleUser.AssumedRoleId)}
 		}
 	} else {
-		out, err := s.sts.GetFederationToken(ctx, &sts.GetFederationTokenInput{
+		out, err := client.GetFederationToken(ctx, &sts.GetFederationTokenInput{
 			Name: aws.String(Principal), Policy: aws.String(policy), DurationSeconds: aws.Int32(int32(scopedDuration / time.Second)),
 		})
 		if err != nil {
@@ -215,10 +230,11 @@ func (p phased) Retrieve(ctx context.Context) (aws.Credentials, error) {
 }
 
 // refused returns the error for a call made in sc that AWS denies to every federation token, whatever its policy: any
-// IAM call, and any STS call but GetCallerIdentity. It returns nil outside a scope, or when federated is false because
-// the scope assumes a role.
+// IAM call, and any STS call but GetCallerIdentity, GetScopedCredentials, and GetDelegatedAccessToken. It returns nil
+// outside a scope, or when federated is false because the scope assumes a role.
 func refused(sc *scope, federated bool, service string, operation string) error {
-	if sc == nil || !federated || service != "IAM" && (service != "STS" || operation == "GetCallerIdentity") {
+	allowedSTS := []string{"GetCallerIdentity", "GetScopedCredentials", "GetDelegatedAccessToken"}
+	if sc == nil || !federated || service != "IAM" && (service != "STS" || slices.Contains(allowedSTS, operation)) {
 		return nil
 	}
 	return fmt.Errorf("awsreplay: AWS denies %s %s to federation tokens, so the %s of %s can't be recorded as an IAM user. "+
@@ -232,8 +248,10 @@ func denied(sc *scope, service string, operation string, status int, header http
 		return nil
 	}
 	text := header.Get("X-Amzn-Errortype") + " " + header.Get("X-Amzn-Query-Error") + " " + body
-	if !strings.Contains(text, "AccessDenied") && !strings.Contains(text, "UnauthorizedOperation") &&
-		!strings.Contains(text, "AuthorizationError") && !strings.Contains(text, "not authorized to perform") {
+	// AWS's codes for a denied call, such as AccessDeniedException, EC2's UnauthorizedOperation, SNS's
+	// AuthorizationError, and Chime's ForbiddenException and UnauthorizedClientException.
+	if !slices.ContainsFunc([]string{"AccessDenied", "Unauthorized", "Forbidden", "AuthorizationError", "not authorized to perform"},
+		func(code string) bool { return strings.Contains(text, code) }) {
 		return nil
 	}
 	action := "the IAM action of " + service + " " + operation

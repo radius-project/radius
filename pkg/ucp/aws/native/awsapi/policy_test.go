@@ -75,6 +75,13 @@ func Test_SamePolicy(t *testing.T) {
 		require.False(t, SamePolicy(`{"Statement":[]}`, `{"Version":"2012-10-17","Statement":[]}`, ""), "with no default, a missing Version is not any Version")
 		require.True(t, SamePolicy(`{"Statement":[]}`, `{"Statement":[]}`, ""))
 	})
+	t.Run("lists in any order, and a statement that isn't a list", func(t *testing.T) {
+		require.True(t, SamePolicy(
+			`{"Statement":{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],"Resource":"arn:aws-cn:ses:cn-north-1:111122223333:identity/a","Principal":{"AWS":["111122223333","444455556666"]},"Condition":{"NumericLessThan":{"x":1}}}}`,
+			`{"Statement":[{"Effect":"Allow","Action":["ses:SendRawEmail","ses:SendEmail"],"Resource":"arn:aws-cn:ses:cn-north-1:111122223333:identity/a","Principal":{"AWS":["arn:aws-cn:iam::444455556666:root","arn:aws-cn:iam::111122223333:root"]},"Condition":{"NumericLessThan":{"x":1}}}]}`,
+			sesVersion))
+		require.False(t, SamePolicy(`{"Statement":[{"Condition":{"NumericLessThan":{"x":1}}}]}`, `{"Statement":[{"Condition":{"NumericLessThan":{"x":2}}}]}`, sesVersion))
+	})
 	t.Run("a policy whose only resource is * is in the aws partition", func(t *testing.T) {
 		require.True(t, SamePolicy(
 			`{"Statement":[{"Principal":{"AWS":"111122223333"},"Resource":"*"}]}`,

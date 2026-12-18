@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,11 +48,15 @@ const (
 </AssumeRoleResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></AssumeRoleResponse>`
 
 	// sesPolicyCreate is the policy of the create of AWS::SES::EmailIdentityPolicy, from its schema.
-	sesPolicyCreate = `{"Statement":[{"Action":["ses:CreateEmailIdentityPolicy","ses:GetEmailIdentityPolicies"],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}`
+	sesPolicyCreate = `{"Statement":[{"Action":["ses:CreateEmailIdentityPolicy","ses:GetEmailIdentityPolicies"],"Effect":"Allow","Resource":"*"},` +
+		`{"Effect":"Deny","NotAction":["ses:CreateEmailIdentityPolicy","ses:GetEmailIdentityPolicies"],"Resource":"*"}],"Version":"2012-10-17"}`
 )
 
 // fakeSTS is an STS that answers GetFederationToken and AssumeRole with fixed credentials, and GetCallerIdentity with
-// an identity that names the role the call was signed with. It keeps each call's action, access key, and policy.
+// the recording identity. It keeps each call's action, access key, and policy. It rejects what AWS's API reference
+// says STS rejects: a federation token asked for with temporary credentials, a name or session name that isn't 2 to
+// 32 (or 64) of the allowed characters, a policy over 2,048 characters, and a duration outside 900 seconds to 36 hours,
+// or to 1 hour for a role assumed with temporary credentials, which AWS caps as role chaining.
 type fakeSTS struct {
 	mu    sync.Mutex
 	calls []stsCall
@@ -66,6 +72,11 @@ func (f *fakeSTS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, stsCall{action: form.Get("Action"), key: key, policy: form.Get("Policy")})
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "text/xml")
+	if reason := invalidSTS(form, r.Header.Get("X-Amz-Security-Token") != ""); reason != "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>ValidationError</Code><Message>` + reason + `</Message></Error></ErrorResponse>`))
+		return
+	}
 	switch form.Get("Action") {
 	case "GetFederationToken":
 		_, _ = w.Write([]byte(federationResponse))
@@ -74,6 +85,35 @@ func (f *fakeSTS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		_, _ = w.Write([]byte(strings.ReplaceAll(identityResponse, "123456789012", "999988887777")))
 	}
+}
+
+// invalidSTS returns why STS rejects a GetFederationToken or AssumeRole request, or "" when it takes it. temporary
+// is whether the request was signed with temporary credentials.
+func invalidSTS(form url.Values, temporary bool) string {
+	name, maxName, maxDuration := form.Get("Name"), 32, 129600
+	switch form.Get("Action") {
+	case "GetFederationToken":
+		if temporary {
+			return "GetFederationToken takes an IAM user's long-term credentials"
+		}
+	case "AssumeRole":
+		name, maxName, maxDuration = form.Get("RoleSessionName"), 64, 43200
+		if temporary {
+			maxDuration = 3600
+		}
+	default:
+		return ""
+	}
+	duration, err := strconv.Atoi(form.Get("DurationSeconds"))
+	switch {
+	case !regexp.MustCompile(`^[\w+=,.@-]{2,` + strconv.Itoa(maxName) + `}$`).MatchString(name):
+		return "invalid name " + name
+	case len(form.Get("Policy")) > 2048:
+		return "the policy is over 2048 characters"
+	case err != nil || duration < 900 || duration > maxDuration:
+		return "invalid DurationSeconds " + form.Get("DurationSeconds")
+	}
+	return ""
 }
 
 // keys returns the access key of each call of action.
@@ -90,12 +130,12 @@ func (f *fakeSTS) keys(action string) []string {
 }
 
 // scopedSession returns a recording session whose STS calls, and the calls of the config it returns, go to fake.
-func scopedSession(t *testing.T, fake *fakeSTS, roleARN string) (*Session, aws.Config) {
+func scopedSession(t *testing.T, fake *fakeSTS, roleARN string, sessionToken string) (*Session, aws.Config) {
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	base := aws.Config{
 		Region:       Region,
-		Credentials:  credentials.NewStaticCredentialsProvider("AKIABASE", "secret", ""),
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIABASE", "secret", sessionToken),
 		BaseEndpoint: aws.String(server.URL),
 	}
 	s := &Session{
@@ -114,7 +154,7 @@ func scopedSession(t *testing.T, fake *fakeSTS, roleARN string) (*Session, aws.C
 // that each phase's credentials are got once, and that the cassette never holds the scoped identity.
 func Test_Scope(t *testing.T) {
 	fake := &fakeSTS{}
-	s, cfg := scopedSession(t, fake, "")
+	s, cfg := scopedSession(t, fake, "", "")
 	client := sts.NewFromConfig(cfg)
 	call := func() {
 		_, err := client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
@@ -144,11 +184,11 @@ func Test_Scope(t *testing.T) {
 	require.NotContains(t, string(b), "ASIA")
 }
 
-// Test_Scope_Role checks that a scope assumes the role RoleEnv names with the phase's policy, and that the cassette
-// never holds the role's name or ID.
+// Test_Scope_Role checks that a scope assumes the role RoleEnv names with the phase's policy, including from role
+// credentials, which AWS limits to a 1-hour chained session, and that the cassette never holds the role's name or ID.
 func Test_Scope_Role(t *testing.T) {
 	fake := &fakeSTS{}
-	s, cfg := scopedSession(t, fake, "arn:aws:iam::999988887777:role/recorder-role")
+	s, cfg := scopedSession(t, fake, "arn:aws:iam::999988887777:role/recorder-role", "temporary")
 	end := s.Scope("AWS::SES::EmailIdentityPolicy", "create")
 	_, err := sts.NewFromConfig(cfg).GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
 	require.NoError(t, err)
@@ -161,6 +201,38 @@ func Test_Scope_Role(t *testing.T) {
 
 	got := replaceNames("arn:aws:sts::123456789012:assumed-role/recorder-role/radius-recording AROAROLEID:radius-recording AROAROLEID", s.identityReplacements())
 	require.Equal(t, "arn:aws:sts::123456789012:assumed-role/radius-recording/radius-recording AIDAREPLAY AIDAREPLAY", got)
+}
+
+// Test_ScopedCredentials_OtherAccount checks that a role in another account than the recording identity's is refused
+// before it is assumed, because setup, cleanup, and scrubbing use the recording identity's account.
+func Test_ScopedCredentials_OtherAccount(t *testing.T) {
+	fake := &fakeSTS{}
+	for _, role := range []string{"arn:aws:iam::111122223333:role/recorder-role", "not-an-arn"} {
+		s, _ := scopedSession(t, fake, role, "")
+		_, err := s.scopedCredentials(t.Context(), sesPolicyCreate)
+		require.ErrorContains(t, err, "must name a role in the recording identity's account 999988887777")
+	}
+	require.Empty(t, fake.calls)
+}
+
+// Test_ScopedCredentials_Fails checks that a phase's credentials fail with STS's reason, and say how to record as a
+// role when a federation token is refused.
+func Test_ScopedCredentials_Fails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>no</Message></Error></ErrorResponse>`))
+	}))
+	defer server.Close()
+	client := sts.NewFromConfig(aws.Config{Region: Region, Credentials: credentials.NewStaticCredentialsProvider("AKIA", "s", ""), BaseEndpoint: aws.String(server.URL)})
+
+	identity := &sts.GetCallerIdentityOutput{Account: aws.String("999988887777")}
+	_, err := (&Session{t: t, sts: client, identity: identity}).scopedCredentials(t.Context(), sesPolicyCreate)
+	require.ErrorContains(t, err, "To record as a role, set RADIUS_REC_ROLE_ARN")
+	require.ErrorContains(t, err, "AccessDenied")
+
+	_, err = (&Session{t: t, sts: client, identity: identity, roleARN: "arn:aws:iam::999988887777:role/r"}).scopedCredentials(t.Context(), sesPolicyCreate)
+	require.ErrorContains(t, err, "assume the role arn:aws:iam::999988887777:role/r")
 }
 
 // Test_Scope_Unused checks that a scope changes nothing when replaying, or when recording a test that never called
@@ -193,7 +265,9 @@ func Test_Refused(t *testing.T) {
 	sc := &scope{typeName: "AWS::IAM::UserPolicy", op: "create"}
 	require.ErrorContains(t, refused(sc, true, "IAM", "PutUserPolicy"), "Set RADIUS_REC_ROLE_ARN")
 	require.Error(t, refused(sc, true, "STS", "AssumeRole"))
-	require.NoError(t, refused(sc, true, "STS", "GetCallerIdentity"))
+	for _, op := range []string{"GetCallerIdentity", "GetScopedCredentials", "GetDelegatedAccessToken"} {
+		require.NoError(t, refused(sc, true, "STS", op), "AWS lets a federation token call %s", op)
+	}
 	require.NoError(t, refused(sc, true, "SESv2", "CreateEmailIdentityPolicy"))
 	require.NoError(t, refused(sc, false, "IAM", "PutUserPolicy"), "a role can call IAM")
 	require.NoError(t, refused(nil, true, "IAM", "PutUserPolicy"), "setup outside a scope can call IAM")
@@ -217,6 +291,8 @@ func Test_Denied(t *testing.T) {
 			`<ErrorResponse><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error></ErrorResponse>`,
 			"Add the IAM action of SESv2 UpdateEmailIdentityPolicy to handlers.update.permissions"},
 		{"EC2's error", sc, 403, nil, `<Response><Errors><Error><Code>UnauthorizedOperation</Code></Error></Errors></Response>`, "in the update of AWS::SES::EmailIdentityPolicy"},
+		{"Chime's forbidden", sc, 403, http.Header{"X-Amzn-Errortype": {"ForbiddenException"}}, `{"Message":"denied"}`, "Add the IAM action of SESv2"},
+		{"Chime's unauthorized client", sc, 401, http.Header{"X-Amzn-Errortype": {"UnauthorizedClientException"}}, `{"Message":"denied"}`, "Add the IAM action of SESv2"},
 		{"another error", sc, 404, nil, `{"__type":"NotFoundException"}`, ""},
 		{"an expired token", sc, 403, nil, `<Error><Code>ExpiredToken</Code></Error>`, ""},
 		{"a success that mentions it", sc, 200, nil, `{"Name":"AccessDenied"}`, ""},

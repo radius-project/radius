@@ -2,13 +2,13 @@
   "source": "recorded",
   "inputs": {
     "RADIUS_REC_AWS_ACCOUNT": "123456789012",
-    "RADIUS_REC_SES_IDENTITY": "radius-rec-53000@example.com"
+    "RADIUS_REC_SES_IDENTITY": "radius-rec-53440@example.com"
   },
   "interactions": [
     {
       "service": "SESv2",
       "operation": "CreateEmailIdentityPolicy",
-      "request": "{\"Policy\":\"{\\n  \\\"Version\\\": \\\"2012-10-17\\\",\\n  \\\"Statement\\\": [{\\\"Effect\\\": \\\"Allow\\\", \\\"Principal\\\": {\\\"AWS\\\": \\\"123456789012\\\"}, \\\"Action\\\": [\\\"ses:SendEmail\\\"], \\\"Resource\\\": \\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]\\n}\"}",
+      "request": "{\"Policy\":\"{\\n  \\\"Version\\\": \\\"2012-10-17\\\",\\n  \\\"Statement\\\": [{\\\"Effect\\\": \\\"Allow\\\", \\\"Principal\\\": {\\\"AWS\\\": \\\"123456789012\\\"}, \\\"Action\\\": [\\\"ses:SendEmail\\\"], \\\"Resource\\\": \\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]\\n}\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/json"
@@ -22,7 +22,7 @@
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}}"
+      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}}"
     },
     {
       "service": "SESv2",
@@ -31,7 +31,7 @@
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}}"
+      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}}"
     },
     {
       "service": "SESv2",
@@ -40,12 +40,12 @@
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}}"
+      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":\\\"ses:SendEmail\\\",\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}}"
     },
     {
       "service": "SESv2",
       "operation": "UpdateEmailIdentityPolicy",
-      "request": "{\"Policy\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}",
+      "request": "{\"Policy\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/json"
@@ -59,7 +59,7 @@
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}}"
+      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}}"
     },
     {
       "service": "SESv2",
@@ -68,7 +68,7 @@
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53000@example.com\\\"}]}\"}}"
+      "body": "{\"Policies\":{\"radius-rec\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\",\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::123456789012:root\\\"},\\\"Action\\\":[\\\"ses:SendEmail\\\",\\\"ses:SendRawEmail\\\"],\\\"Resource\\\":\\\"arn:aws:ses:us-west-2:123456789012:identity/radius-rec-53440@example.com\\\"}]}\"}}"
     },
     {
       "service": "SESv2",
