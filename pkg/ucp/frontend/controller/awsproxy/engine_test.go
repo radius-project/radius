@@ -196,6 +196,7 @@ func newHarness(t *testing.T) *harness {
 	db := inmemory.NewClient()
 	q := queueinmemory.New(queueinmemory.NewInMemQueue(time.Minute))
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond
 	return &harness{t: t, cc: cc, db: db, queue: q, sm: statusmanager.New(db, q, "global"), key: testFingerprintKey}
 }
 
@@ -907,7 +908,7 @@ func Test_Create_FailurePaths(t *testing.T) {
 
 	t.Run("AWS reports the create failed", func(t *testing.T) {
 		h := newHarness(t)
-		h.cc.FailNext = cctypes.HandlerErrorCodeInternalFailure
+		h.cc.FailNext = cctypes.HandlerErrorCodeNotStabilized
 		require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 		results := h.finish()
 		require.Equal(t, v1.CodeInternal, results[0].Error.Code)

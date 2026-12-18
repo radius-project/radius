@@ -63,6 +63,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond
 	db := inmemory.NewClient()
 	id, err := resources.ParseResource(vpcID)
 	require.NoError(t, err)

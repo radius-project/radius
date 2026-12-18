@@ -25,12 +25,12 @@ import (
 func Test_BusyStates(t *testing.T) {
 	states := BusyStates{Available: []string{"available", "storage-optimization"}, Settled: []string{"stopped", "inaccessible-"}}
 	for status, busy := range map[string]bool{
-		"":                     false,
-		"available":            false,
-		"Available":            false,
-		"storage-optimization": false,
-		"stopped":              false,
-		"STOPPED":              false,
+		"":                                    false,
+		"available":                           false,
+		"Available":                           false,
+		"storage-optimization":                false,
+		"stopped":                             false,
+		"STOPPED":                             false,
 		"inaccessible-encryption-credentials": false,
 		"inaccessible":                        true,
 		"stopped-later":                       true,

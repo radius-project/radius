@@ -321,12 +321,13 @@ func StateOf(op string) v1.ProvisioningState {
 	}
 }
 
-// ClearPending drops the values of the operation in progress, so the previous last-applied properties and
-// fingerprints stay.
+// ClearPending drops the values of the operation in progress, and what the worker needs to send its call again, so the
+// previous last-applied properties and fingerprints stay.
 func ClearPending(rec *datamodel.AWSResource) {
 	rec.Properties.PendingLastApplied = nil
 	rec.Properties.PendingFingerprints = nil
 	rec.Properties.PendingOperation = ""
+	rec.Properties.Resend = nil
 }
 
 // KeepPending treats the values of an interrupted update as applied: the update may have reached AWS, so Radius owns

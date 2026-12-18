@@ -76,9 +76,9 @@ func Test_Replay_TenantDatabase(t *testing.T) {
 		"Tags":                 tags("radius-recording", run),
 	}
 	nativetest.Lifecycle{
-		Handler:     h,
-		Session:     s,
-		Properties:  properties,
+		Handler:    h,
+		Session:    s,
+		Properties: properties,
 		// Oracle reports the tenant database's name in uppercase, which the handler's Equivalent matches.
 		Want:        with(properties, map[string]any{"TenantDBName": "PDBREC", "MasterUserPassword": nil, "ManageMasterUserPassword": false, "CharacterSetName": "AL32UTF8"}),
 		Update:      with(properties, map[string]any{"MasterUserPassword": newPassword, "Tags": tags("radius-recording", run, "team", "a")}),

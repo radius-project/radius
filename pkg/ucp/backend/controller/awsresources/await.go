@@ -144,7 +144,6 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if c.method == v1.OperationDelete {
 		op = records.OperationDelete
 	}
-	requestToken := rec.Properties.RequestToken
 
 	starting := rec.Properties.Handler == records.HandlerNative && rec.Properties.StartState != ""
 	if !starting {
@@ -180,8 +179,11 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec) })
 	}
 	logger.Info("Waiting for AWS Cloud Control", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
-	status, err := ucp_aws.WaitForRequest(ctx, c.clients.CloudControl, id.FindScope(resources_aws.ScopeRegions), requestToken)
+	status, result, err := c.waitCloudControl(ctx, store, id, request, rec, op)
 	stop()
+	if result != nil {
+		return *result, nil
+	}
 
 	var notFound *cctypes.RequestTokenNotFoundException
 	if errors.As(err, &notFound) {
@@ -218,11 +220,19 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if failed != nil {
 		failure := failureOf(failed, request)
 		if saveErr := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
-			// A failed create removes the record, so the next deploy starts over. A failed update may have applied
-			// part of its values before it failed, as for a native operation whose outcome is unknown, so they are
-			// kept as possibly applied.
+			// A failed create removes the record, so the next deploy starts over, unless AWS reported the resource's
+			// identifier: then the create may have made it, so the record keeps it, and the next deploy reads it. A
+			// failed create or update may have applied part of its values before it failed, as for a native operation
+			// whose outcome is unknown, so they are kept as possibly applied.
 			if op == records.OperationCreate {
-				return true
+				if failed.Identifier == "" {
+					return true
+				}
+				rec.Properties.AWSIdentifier = failed.Identifier
+				records.Settle(rec, native.OutcomeUnknown)
+				records.FinishCreate(rec)
+				records.Fail(rec, &failure)
+				return false
 			}
 			records.Settle(rec, native.OutcomeUnknown)
 			records.Fail(rec, &failure)

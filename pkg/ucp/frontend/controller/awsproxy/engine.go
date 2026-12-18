@@ -898,6 +898,9 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
+	if rec.Properties.Resend = resendable(r, !patchTouchesSecret(patch, secrets)); rec.Properties.Resend != nil {
+		rec.Properties.Resend.Patch = patchMaps(patch)
+	}
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -994,6 +997,7 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if r.handler != nil {
 		records.MarkCreateSent(rec)
 	}
+	rec.Properties.Resend = resendable(r, !setsSecret(properties, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -1319,6 +1323,7 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if records.IsRunning(rec) {
 		prior = v1.ProvisioningStateFailed
 	}
+	rec.Properties.Resend = resendable(r, true)
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationDelete)
 	if resp != nil || err != nil {
 		return resp, err

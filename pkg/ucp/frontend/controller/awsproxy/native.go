@@ -260,6 +260,15 @@ func patchTouchesSecret(patch jsondiff.Patch, secrets []string) bool {
 	return false
 }
 
+// resendable returns what the worker needs to send a Cloud Control call of r again (see datamodel.AWSResend), when
+// Cloud Control serves r and the call carries nothing UCP doesn't store, which ok reports, and nil otherwise.
+func resendable(r *request, ok bool) *datamodel.AWSResend {
+	if r.handler != nil || !ok {
+		return nil
+	}
+	return &datamodel.AWSResend{}
+}
+
 // patchMaps returns patch as the record stores it. A patch of JSON values always converts.
 func patchMaps(patch jsondiff.Patch) []map[string]any {
 	out := []map[string]any{}

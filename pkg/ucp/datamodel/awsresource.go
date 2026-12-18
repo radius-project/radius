@@ -89,7 +89,9 @@ type AWSResourceProperties struct {
 
 	// ClientToken is a UUID that UCP generates before the first create and sends with every attempt to create the
 	// resource, so Cloud Control treats a retry as the same request. It is cleared when the create succeeds, so a
-	// record that has one has a first create that has not finished. A failed create removes the record.
+	// record that has one has a first create that has not finished. A failed create removes the record, unless AWS
+	// reported the resource's identifier. When UCP's worker sends a create again (see Resend), it saves the new call's
+	// token here first.
 	ClientToken string `json:"clientToken,omitempty"`
 
 	// RequestToken is the token Cloud Control returns when it accepts a create, update, or delete. UCP polls the
@@ -159,6 +161,11 @@ type AWSResourceProperties struct {
 	StartPatch   []map[string]any `json:"startPatch,omitempty"`
 	StartCurrent map[string]any   `json:"startCurrent,omitempty"`
 
+	// Resend is set while a Cloud Control operation runs whose call UCP's worker can send again from the record when
+	// AWS fails it for a temporary reason, such as NetworkFailure (see awsresources). It is nil for a native operation,
+	// and for a create or an update that carries a write-only or secret value, which UCP never stores.
+	Resend *AWSResend `json:"resend,omitempty"`
+
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
 	// or nil when it succeeded. A redelivered operation that already finished reports this result instead of polling
 	// AWS again.
@@ -169,6 +176,20 @@ type AWSResourceProperties struct {
 	// when that request was not bound to a record. The backend binds the operation to it only while its RequestToken
 	// is still the record's. It grants nothing: the backend checks the record again first.
 	Execution *AWSExecution `json:"execution,omitempty"`
+}
+
+// AWSResend is what UCP's worker needs to send a Cloud Control operation's call again.
+type AWSResend struct {
+	// Patch is an update's patch, without write-only or secret values. A create sends PendingLastApplied, and a
+	// delete the AWS identifier.
+	Patch []map[string]any `json:"patch,omitempty"`
+
+	// RequestToken is the Cloud Control request of the last call the worker sent again, which the worker polls
+	// instead of the operation's first request, RequestToken of the record. It stays the operation ID.
+	RequestToken string `json:"requestToken,omitempty"`
+
+	// Attempts is how many times the worker sent the call again.
+	Attempts int `json:"attempts,omitempty"`
 }
 
 // AWSExecution is the execution record work a queued AWS operation continues.

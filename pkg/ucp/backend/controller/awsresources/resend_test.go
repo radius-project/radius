@@ -1,0 +1,181 @@
+/*
+Copyright 2023 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package awsresources
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
+	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
+	"github.com/aws/smithy-go"
+	"github.com/stretchr/testify/require"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
+)
+
+// failedCreate accepts a create AWS fails with code, whose call the worker can send again.
+func (f *fixture) failedCreate(code cctypes.HandlerErrorCode) {
+	f.t.Helper()
+	f.cc.FailNext = code
+	f.accept(records.OperationCreate)
+	f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Resend = &datamodel.AWSResend{} })
+}
+
+// Test_Resend_UnknownOutcome checks a create the worker sends again whose answer it doesn't get, such as when the
+// connection drops or the SDK retried the call. The run requeues, and the next one sends the same attempt with the
+// same client token, so Cloud Control returns the request it has, and AWS makes one resource.
+func Test_Resend_UnknownOutcome(t *testing.T) {
+	for name, err := range map[string]error{
+		"a lost response": errors.New("connection reset by peer"),
+		"a retried call":  &retry.MaxAttemptsError{Attempt: 2, Err: &smithy.GenericAPIError{Code: "ValidationException", Fault: smithy.FaultClient}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.failedCreate(cctypes.HandlerErrorCodeNetworkFailure)
+			f.cc.LostResponses = map[string]error{"CreateResource": err}
+			f.cc.Calls()
+
+			result := f.run(v1.OperationPut)
+			require.True(t, result.Requeue)
+			rec := f.record()
+			require.Equal(t, resendToken(f.op, 1), rec.Properties.ClientToken, "a request that finds the create sends the token of the call sent again")
+			require.Equal(t, 0, rec.Properties.Resend.Attempts)
+
+			result = f.run(v1.OperationPut)
+			require.Nil(t, result.Error)
+			require.False(t, result.Requeue)
+			calls := f.cc.Calls()
+			tokens := []string{}
+			for _, c := range calls {
+				if c.Operation == "CreateResource" {
+					tokens = append(tokens, c.ClientToken)
+				}
+			}
+			require.Equal(t, []string{resendToken(f.op, 1), resendToken(f.op, 1)}, tokens)
+			require.Len(t, f.cc.List(vpcType), 1, "one VPC")
+			require.Equal(t, f.cc.List(vpcType)[0], f.record().Properties.AWSIdentifier)
+		})
+	}
+}
+
+// Test_Resend_Restart checks that a worker that restarts after it sent a call again polls that call's request, and
+// doesn't send it again.
+func Test_Resend_Restart(t *testing.T) {
+	f := newFixture(t)
+	f.failedCreate(cctypes.HandlerErrorCodeServiceInternalError)
+	out, err := f.cc.CreateResource(t.Context(), &cloudcontrol.CreateResourceInput{TypeName: aws.String(vpcType), DesiredState: aws.String(`{"CidrBlock":"10.0.0.0/16"}`), ClientToken: aws.String(resendToken(f.op, 1))})
+	require.NoError(t, err)
+	f.saveWith(func(rec *datamodel.AWSResource) {
+		rec.Properties.ClientToken = resendToken(f.op, 1)
+		rec.Properties.Resend = &datamodel.AWSResend{Attempts: 1, RequestToken: aws.ToString(out.ProgressEvent.RequestToken)}
+	})
+	f.cc.Calls()
+
+	result := f.run(v1.OperationPut)
+	require.Nil(t, result.Error)
+	for _, c := range f.cc.Calls() {
+		require.NotEqual(t, "CreateResource", c.Operation, "the restarted worker polls the request it sent")
+	}
+	rec := f.record()
+	require.NotEmpty(t, rec.Properties.AWSIdentifier)
+	require.Nil(t, rec.Properties.Resend)
+}
+
+func Test_CanResend(t *testing.T) {
+	temporary := &ucp_aws.RequestStatus{Code: string(cctypes.HandlerErrorCodeNetworkFailure)}
+	record := func(change func(p *datamodel.AWSResourceProperties)) *datamodel.AWSResource {
+		rec := &datamodel.AWSResource{}
+		rec.Properties.Resend = &datamodel.AWSResend{Patch: []map[string]any{{"op": "add", "path": "/A", "value": 1}}}
+		rec.Properties.ClientToken = "token"
+		rec.Properties.AWSIdentifier = "id-1"
+		change(&rec.Properties)
+		return rec
+	}
+	none := func(*datamodel.AWSResourceProperties) {}
+	for _, tt := range []struct {
+		name   string
+		rec    *datamodel.AWSResource
+		op     string
+		failed *ucp_aws.RequestStatus
+		want   bool
+	}{
+		{"create", record(none), records.OperationCreate, temporary, true},
+		{"update", record(none), records.OperationUpdate, temporary, true},
+		{"delete", record(none), records.OperationDelete, temporary, true},
+		{"a failure that isn't temporary", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: "NotStabilized"}, false},
+		{"a call that carries a write-only value", record(func(p *datamodel.AWSResourceProperties) { p.Resend = nil }), records.OperationUpdate, temporary, false},
+		{"sent too many times", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Attempts = maxResends }), records.OperationDelete, temporary, false},
+		{"a create that reported an identifier", record(none), records.OperationCreate, &ucp_aws.RequestStatus{Code: temporary.Code, Identifier: "id-1"}, false},
+		{"a create that finished", record(func(p *datamodel.AWSResourceProperties) { p.ClientToken = "" }), records.OperationCreate, temporary, false},
+		{"an update without a patch", record(func(p *datamodel.AWSResourceProperties) { p.Resend.Patch = nil }), records.OperationUpdate, temporary, false},
+		{"a delete without an identifier", record(func(p *datamodel.AWSResourceProperties) { p.AWSIdentifier = "" }), records.OperationDelete, temporary, false},
+	} {
+		require.Equal(t, tt.want, canResend(tt.rec, tt.op, tt.failed), tt.name)
+	}
+}
+
+func Test_ResendDelay(t *testing.T) {
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = 30*time.Second, 5*time.Minute
+	t.Cleanup(func() { ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond })
+	require.Equal(t, []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute},
+		[]time.Duration{resendDelay(1), resendDelay(2), resendDelay(3), resendDelay(4), resendDelay(5)})
+}
+
+// Test_Resend_TimeoutCutsShort checks that when the operation's timeout would pass before the worker sends a call
+// again, the operation fails now with AWS's error, instead of the worker waiting until it times out.
+func Test_Resend_TimeoutCutsShort(t *testing.T) {
+	f := newFixture(t)
+	f.failedCreate(cctypes.HandlerErrorCodeNetworkFailure)
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Hour, time.Hour
+	t.Cleanup(func() { ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond })
+	f.cc.Calls()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	result := f.runWith(ctx, v1.OperationPut, f.db)
+	require.Less(t, time.Since(start), 10*time.Second)
+	require.Equal(t, v1.CodeInternal, result.Error.Code)
+	require.Contains(t, result.Error.Message, "NetworkFailure")
+	for _, c := range f.cc.Calls() {
+		require.NotEqual(t, "CreateResource", c.Operation)
+	}
+	require.Nil(t, f.record(), "the create made nothing")
+}
+
+// Test_Resend_RecordFromOlderUCP checks an operation an older UCP's frontend queued, whose record doesn't say how to
+// send the call again: it fails on a temporary failure, as before.
+func Test_Resend_RecordFromOlderUCP(t *testing.T) {
+	f := newFixture(t)
+	f.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+	f.accept(records.OperationCreate)
+	f.cc.Calls()
+	result := f.run(v1.OperationPut)
+	require.Equal(t, v1.CodeInternal, result.Error.Code)
+	for _, c := range f.cc.Calls() {
+		require.NotEqual(t, "CreateResource", c.Operation)
+	}
+	require.Nil(t, f.record())
+}
