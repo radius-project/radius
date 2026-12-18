@@ -5,8 +5,9 @@ name: verify-commit-signatures
 on:
   # This workflow uses the trusted base commit and never executes PR-head code.
   pull_request_target:
-    # `edited` covers a PR retargeted to main. Don't skip title or body edits:
-    # a skipped run counts as passing and would hide an earlier failure.
+    # `edited` covers a PR whose base is changed to main. Don't skip title or
+    # body edits: a skipped run counts as passing and would hide an earlier
+    # failure.
     types: [opened, reopened, synchronize, edited]
     # Only main requires signed commits. Release backport commits are unsigned.
     branches:
