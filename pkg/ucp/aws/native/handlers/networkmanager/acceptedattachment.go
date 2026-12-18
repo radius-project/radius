@@ -68,6 +68,10 @@ const (
 	attachmentNotFound = "ResourceNotFoundException"
 	attachmentInvalid  = "ValidationException"
 
+	// coreNetworkStateInvalid is how AWS's message of attachmentInvalid starts for an accept the core network's state
+	// blocks.
+	coreNetworkStateInvalid = "Core network state is invalid"
+
 	// attachmentVisibility is how long after an accept AWS may still list the attachment as pending acceptance
 	// (native.Options.CreateVisibility). AWS doesn't document it, so this is a margin.
 	attachmentVisibility = 30 * time.Second
@@ -250,16 +254,21 @@ func (h *AcceptedAttachment) Read(ctx context.Context, region string, identifier
 }
 
 // coreNetworkBusy returns why the core network of a can't take an accept, such as while a change to its policy runs,
-// or "" when it can, and the read's error when it fails.
-func (h *AcceptedAttachment) coreNetworkBusy(ctx context.Context, region string, a *types.Attachment) (string, error) {
+// or "" when it can, and the read's error when it fails. acceptErr is AWS's answer to the accept. A run against real
+// AWS rejected an accept for the core network's state when the read right after it already showed the core network
+// AVAILABLE, at the end of a change, so AWS's message that names the core network's state also counts as busy.
+func (h *AcceptedAttachment) coreNetworkBusy(ctx context.Context, region string, a *types.Attachment, acceptErr error) (string, error) {
 	out, err := h.api.GetCoreNetwork(ctx, &networkmanagersdk.GetCoreNetworkInput{CoreNetworkId: a.CoreNetworkId}, inRegion(region))
 	if err != nil {
 		return "", err
 	}
-	if out.CoreNetwork == nil || out.CoreNetwork.State != types.CoreNetworkStateUpdating {
-		return "", nil
+	if out.CoreNetwork != nil && out.CoreNetwork.State == types.CoreNetworkStateUpdating {
+		return fmt.Sprintf("the Cloud WAN core network %q is %s, and AWS accepts its attachments only once that finishes", aws.ToString(a.CoreNetworkId), out.CoreNetwork.State), nil
 	}
-	return fmt.Sprintf("the Cloud WAN core network %q is %s, and AWS accepts its attachments only once that finishes", aws.ToString(a.CoreNetworkId), out.CoreNetwork.State), nil
+	if strings.Contains(acceptErr.Error(), coreNetworkStateInvalid) {
+		return fmt.Sprintf("the Cloud WAN core network %q was finishing a change when AWS got the accept", aws.ToString(a.CoreNetworkId)), nil
+	}
+	return "", nil
 }
 
 // unreadCoreNetwork returns the failure of an accept AWS rejected with acceptErr, when the read of the core network
@@ -299,7 +308,7 @@ func (h *AcceptedAttachment) Create(ctx context.Context, request native.CreateRe
 				return id, nil
 			}
 			if a.State == types.AttachmentStatePendingAttachmentAcceptance && !awsapi.Retried(err) {
-				reason, readErr := h.coreNetworkBusy(ctx, request.Region, a)
+				reason, readErr := h.coreNetworkBusy(ctx, request.Region, a, err)
 				if readErr != nil {
 					return "", unreadCoreNetwork(id, err, readErr)
 				}

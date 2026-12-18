@@ -204,6 +204,21 @@ func Test_AcceptedAttachment_Busy(t *testing.T) {
 	api.errs["GetCoreNetwork"] = nil
 	free()
 
+	// A run against real AWS rejected an accept for the core network's state once GetCoreNetwork already read it as
+	// AVAILABLE, at the end of a change. AWS's message names the core network's state, so the create still waits.
+	api.errs["AcceptAttachment"] = attachmentFault(http.StatusBadRequest, attachmentInvalid, "Core network state is invalid. core network id: "+attachmentTestCoreNetwork)
+	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
+	var finishing *native.NotReady
+	require.ErrorAs(t, err, &finishing)
+	require.Contains(t, finishing.Reason, "was finishing a change")
+
+	// Another ValidationException for an attachment still pending acceptance, with the core network AVAILABLE, stands.
+	api.errs["AcceptAttachment"] = attachmentFault(http.StatusBadRequest, attachmentInvalid, "Segment is not valid")
+	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
+	require.ErrorContains(t, err, "Segment is not valid")
+	requireOutcome(t, err, native.OutcomeRejected, true)
+	api.errs["AcceptAttachment"] = nil
+
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	free = api.hold(attachmentTestCoreNetwork)
