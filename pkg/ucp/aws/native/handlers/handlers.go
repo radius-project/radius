@@ -29,6 +29,7 @@ import (
 	codecommitsdk "github.com/aws/aws-sdk-go-v2/service/codecommit"
 	connectsdk "github.com/aws/aws-sdk-go-v2/service/connect"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
+	datazonesdk "github.com/aws/aws-sdk-go-v2/service/datazone"
 	daxsdk "github.com/aws/aws-sdk-go-v2/service/dax"
 	docdbsdk "github.com/aws/aws-sdk-go-v2/service/docdb"
 	ec2sdk "github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -75,6 +76,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codecommit"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/connect"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/datazone"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/docdb"
@@ -117,6 +119,7 @@ func All(cfg aws.Config) []native.Handler {
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
 	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
 	codecommitAPI := codecommitsdk.NewFromConfig(cfg)
+	datazoneAPI := datazonesdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
 	globalacceleratorAPI := globalacceleratorsdk.NewFromConfig(cfg)
@@ -211,6 +214,9 @@ func All(cfg aws.Config) []native.Handler {
 		redshift.NewRedshiftIdcApplication(redshiftAPI),
 		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
 		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
+		datazone.NewGlossary(datazoneAPI),
+		datazone.NewGlossaryTerm(datazoneAPI),
+		datazone.NewAssetType(datazoneAPI),
 	}
 }
 

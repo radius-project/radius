@@ -41,6 +41,7 @@ var iamPrefixes = map[string]string{
 	"codecommit":               "codecommit",
 	"connect":                  "connect",
 	"databasemigrationservice": "dms",
+	"datazone":                 "datazone",
 	"dax":                      "dax",
 	"docdb":                    "rds",
 	"ec2":                      "ec2",

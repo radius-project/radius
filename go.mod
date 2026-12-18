@@ -37,6 +37,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/codecommit v1.44.8
 	github.com/aws/aws-sdk-go-v2/service/connect v1.219.0
 	github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10
+	github.com/aws/aws-sdk-go-v2/service/datazone v1.85.1
 	github.com/aws/aws-sdk-go-v2/service/dax v1.38.16
 	github.com/aws/aws-sdk-go-v2/service/docdb v1.59.2
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.350.1

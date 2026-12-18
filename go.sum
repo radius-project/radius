@@ -134,6 +134,8 @@ github.com/aws/aws-sdk-go-v2/service/connect v1.219.0 h1:XjUjXnb3HxNxeK+VwjCxCK8
 github.com/aws/aws-sdk-go-v2/service/connect v1.219.0/go.mod h1:uSYeKm4F39dD3RUrhHT47zgCN84TH3/2Q6bacyIKMvg=
 github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10 h1:SqxnMDuqmmqBxMX96e6vBy4bi/5FWJnWBAKNrrQ7UQY=
 github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10/go.mod h1:sw4BDS0fdvZyda3h6N6Qb+/lzXiHmC9Tj1WhQwENiSY=
+github.com/aws/aws-sdk-go-v2/service/datazone v1.85.1 h1:GoDzRQyj9GQbiZfx07YGc/b/W4iCGiagNLWrjljcpl4=
+github.com/aws/aws-sdk-go-v2/service/datazone v1.85.1/go.mod h1:Gg1+yQmZ5YsOo7qDYgRPuNVKKVoeCgPHzSYzGuxTDlI=
 github.com/aws/aws-sdk-go-v2/service/dax v1.38.16 h1:YOYAb33QwgnRySoQlR1FqObZtm5t8xy97iPLg4FMCc0=
 github.com/aws/aws-sdk-go-v2/service/dax v1.38.16/go.mod h1:TN5vc9y7hzdxPSKQ39Uybst4UrFyxj/pDTVGDrZf8OY=
 github.com/aws/aws-sdk-go-v2/service/docdb v1.59.2 h1:nRnyzIKlM/esn0fW4h1Bh/d/nNs0/cvdxpmVBvTgXhs=

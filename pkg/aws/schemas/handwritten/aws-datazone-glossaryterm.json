@@ -1,0 +1,104 @@
+{
+  "typeName": "AWS::DataZone::GlossaryTerm",
+  "description": "A term of a business glossary in an Amazon DataZone domain, made with DataZone's CreateGlossaryTerm. A delete disables the term first, because AWS deletes only a disabled term, and fails while another term relates to it.",
+  "definitions": {
+    "TermIds": {
+      "type": "array",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 36,
+        "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+      }
+    }
+  },
+  "properties": {
+    "DomainIdentifier": {
+      "type": "string",
+      "description": "The ID of the DataZone domain, such as dzd-1a2b3c4d5e6f7g.",
+      "minLength": 5,
+      "maxLength": 40,
+      "pattern": "^dzd[-_][a-zA-Z0-9_-]{1,36}$"
+    },
+    "GlossaryIdentifier": {
+      "type": "string",
+      "description": "The ID of the glossary the term belongs to. A deploy that changes it moves the term to that glossary.",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+    },
+    "Name": {
+      "type": "string",
+      "description": "The name of the term. AWS keeps term names unique in a glossary.",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "ShortDescription": {
+      "type": "string",
+      "description": "The short description of the term. AWS has no call that removes it, so a deploy that removes it is rejected.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "LongDescription": {
+      "type": "string",
+      "description": "The long description of the term. AWS has no call that removes it, so a deploy that removes it is rejected.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "Status": {
+      "type": "string",
+      "description": "Whether the term is enabled. AWS enables a term whose template leaves it out.",
+      "enum": ["ENABLED", "DISABLED"]
+    },
+    "TermRelations": {
+      "type": "object",
+      "description": "The terms of the domain this term relates to, by their IDs.",
+      "additionalProperties": false,
+      "properties": {
+        "IsA": {
+          "$ref": "#/definitions/TermIds",
+          "description": "The terms this term is a kind of."
+        },
+        "Classifies": {
+          "$ref": "#/definitions/TermIds",
+          "description": "The terms this term classifies."
+        }
+      }
+    },
+    "Id": {
+      "type": "string",
+      "description": "The ID AWS gives the term."
+    }
+  },
+  "required": ["DomainIdentifier", "GlossaryIdentifier", "Name"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/DomainIdentifier", "/properties/Id"],
+  "createOnlyProperties": ["/properties/DomainIdentifier"],
+  "readOnlyProperties": ["/properties/Id"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "datazone:CreateGlossaryTerm",
+        "datazone:GetGlossaryTerm",
+        "datazone:Search"
+      ]
+    },
+    "read": {
+      "permissions": ["datazone:GetGlossaryTerm"]
+    },
+    "update": {
+      "permissions": ["datazone:UpdateGlossaryTerm", "datazone:GetGlossaryTerm"]
+    },
+    "delete": {
+      "permissions": [
+        "datazone:GetGlossaryTerm",
+        "datazone:UpdateGlossaryTerm",
+        "datazone:DeleteGlossaryTerm",
+        "datazone:Search"
+      ]
+    }
+  }
+}
