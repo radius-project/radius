@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,6 +175,7 @@ func Test_Termination_UpdateKeepsWhatAWSFilledIn(t *testing.T) {
 		var failure *native.Failure
 		require.ErrorAs(t, h.Update(ctx, request), &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome, "nothing reached AWS")
+		require.True(t, strings.HasPrefix(failure.Message, "UCP's update doesn't apply to the settings AWS has: "), failure.Message)
 		require.Contains(t, failure.Message, "Deploy again")
 	})
 }
