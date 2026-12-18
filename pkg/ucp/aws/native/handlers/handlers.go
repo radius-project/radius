@@ -157,6 +157,7 @@ func All(cfg aws.Config) []native.Handler {
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
+		servicecatalog.NewBudgetAssociation(servicecatalogsdk.NewFromConfig(cfg)),
 		globalaccelerator.NewCustomRoutingAccelerator(globalacceleratorAPI),
 		globalaccelerator.NewCustomRoutingListener(globalacceleratorAPI),
 		globalaccelerator.NewCustomRoutingEndpointGroup(globalacceleratorAPI),
