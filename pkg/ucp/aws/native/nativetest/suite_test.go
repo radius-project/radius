@@ -230,6 +230,38 @@ func Test_Suite_CreateFails(t *testing.T) {
 	Run(t, suite)
 }
 
+// acceptance is a fake handler whose create accepts a request from another account: once the resource it accepted
+// is gone, AWS has no request to accept, so a create of the same identifier fails.
+type acceptance struct {
+	*nativefake.Handler
+	accepted map[string]bool
+}
+
+func (h acceptance) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	id, _ := request.Properties["Id"].(string)
+	if h.accepted[id] {
+		return "", &native.Failure{Message: "AWS has no request to accept", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	h.accepted[id] = true
+	return h.Handler.Create(ctx, request)
+}
+
+// Test_Suite_CreateFails_Acceptance checks that a deploy after an acceptance AWS shows late is deleted outside Radius
+// gets 400 and removes the record, once the window in which AWS may not show the acceptance passes.
+func Test_Suite_CreateFails_Acceptance(t *testing.T) {
+	suite := settingSuite(schemas.OnDeleteDelete, schemas.IdentityScopeRegion, nil)
+	settings := suite.NewHandler
+	accepted := map[string]bool{}
+	suite.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		h := settings(store).(*nativefake.Handler)
+		h.Opts.Recovery = native.RecoverByIdentifier
+		h.Opts.CreateVisibility = time.Minute
+		return acceptance{Handler: h, accepted: accepted}
+	}
+	suite.CreateFails = true
+	suite.deletedOutsideRadius(t)
+}
+
 // assignedSchema is the schema of a type whose identifier, Id, AWS assigns.
 func assignedSchema(typeName string) string {
 	return `{

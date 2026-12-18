@@ -311,14 +311,23 @@ func (l Lifecycle) read(t testing.TB, ctx context.Context, identifier string) ma
 	return properties
 }
 
-// wait reads the operation's progress until it finishes, or for a delete, until AWS no longer has the resource.
+// wait reads the operation's progress until it finishes, or for a delete, until AWS no longer has the resource. A
+// create's progress that doesn't find the resource is read again until the handler's CreateVisibility passes, as UCP
+// does, because AWS may not show a new resource at once.
 func (l Lifecycle) wait(t testing.TB, ctx context.Context, identifier string, op native.Operation) {
 	t.Helper()
 	defer l.scope(strings.ToLower(string(op)))()
+	window := l.Handler.Options().CreateVisibility
+	var waited time.Duration
 	for range maxPolls {
 		progress, err := l.Handler.Progress(ctx, awsreplay.Region, identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
+		}
+		if op == native.OperationCreate && errors.Is(err, native.ErrNotFound) && waited < window {
+			l.Session.Wait(l.poll())
+			waited += l.poll()
+			continue
 		}
 		require.NoError(t, err)
 		if progress.Done {

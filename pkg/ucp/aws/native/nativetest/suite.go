@@ -244,7 +244,9 @@ type Suite struct {
 	// CreateFails is true, with AlwaysPresent, for a resource that is part of something AWS has before any deploy,
 	// such as the running state of an EC2 instance. NewHandler puts the resource Properties names in store. Removing it
 	// from store, as when the instance is terminated outside Radius, leaves nothing UCP can take over, and Create
-	// fails with 400, so a deploy then gets 400 and removes the record.
+	// fails with 400, so a deploy then gets 400 and removes the record. It is also true, without AlwaysPresent, for the
+	// acceptance of a request from another account, such as a VPC peering connection: AWS can't accept a request
+	// again once the connection is deleted, so a deploy after a delete outside Radius gets 400 the same way.
 	CreateFails bool
 
 	// API records each AWS call the handler makes, by the name of its AWS SDK client method, such as
@@ -646,6 +648,11 @@ func (s Suite) deletedOutsideRadius(t *testing.T) {
 	h.cc.Remove(s.TypeName, h.identifier())
 
 	if s.CreateFails {
+		// Right after the create, AWS may not show the resource yet, so UCP takes it as gone only once the window
+		// passes.
+		if window := s.visibility(); window > 0 {
+			h.clock.advance(window + records.ClockSkew)
+		}
 		resp := h.put(s.Properties)
 		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
 		require.Nil(t, h.record(), "the resource is gone, so the record is removed")

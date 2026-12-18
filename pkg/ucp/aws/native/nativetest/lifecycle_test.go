@@ -557,3 +557,53 @@ func Test_Lifecycle_Scopes(t *testing.T) {
 		"Delete ASIADELETE", "Progress DELETE ASIADELETE",
 	}, got, "the first call is Config's read of the recording identity")
 }
+
+// lateHandler is a fake handler whose create progress doesn't find the resource for its first misses reads, as AWS
+// may not show a new resource at once.
+type lateHandler struct {
+	*nativefake.Handler
+	misses int
+	reads  *int
+}
+
+func (h lateHandler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+	if op == native.OperationCreate {
+		*h.reads++
+		if *h.reads <= h.misses {
+			return native.Progress{}, native.ErrNotFound
+		}
+	}
+	return h.Handler.Progress(ctx, region, identifier, op)
+}
+
+// Test_Lifecycle_CreateVisibility checks that a lifecycle reads a create's progress again while the handler's
+// CreateVisibility says AWS may not show the resource yet, and fails once that window passes.
+func Test_Lifecycle_CreateVisibility(t *testing.T) {
+	const typeName = "AWS::Test::Late"
+	run := func(t *testing.T, misses int, window time.Duration) (*fakeTB, int) {
+		t.Setenv(awsreplay.RecordEnv, "")
+		file := filepath.Join(t.TempDir(), "cassette.json")
+		require.NoError(t, os.WriteFile(file, []byte(`{"source": "recorded", "interactions": []}`), 0o600))
+		store := awsfake.NewCloudControl()
+		store.Identifiers[typeName] = "Name"
+		fake := nativefake.New(typeName, store)
+		fake.Opts.CreateVisibility = window
+		reads := 0
+		l := Lifecycle{Handler: lateHandler{Handler: fake, misses: misses, reads: &reads}, Session: awsreplay.New(t, file), Properties: map[string]any{"Name": "app"}, Poll: time.Second}
+		f := newFakeTB(t)
+		f.run(func() { l.Run(f) })
+		return f, reads
+	}
+
+	f, reads := run(t, 3, 5*time.Second)
+	require.False(t, f.failed, f.errors)
+	require.Equal(t, 4, reads, "three reads miss the resource, and the fourth finds it")
+
+	f, reads = run(t, 10, 3*time.Second)
+	require.True(t, f.failed, "a create that AWS still doesn't show after the window fails")
+	require.Equal(t, 4, reads, "one read, then one for each second of the window")
+
+	f, reads = run(t, 1, 0)
+	require.True(t, f.failed, "a handler without CreateVisibility takes the first miss as the answer")
+	require.Equal(t, 1, reads)
+}
