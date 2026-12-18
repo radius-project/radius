@@ -140,21 +140,6 @@ func madeByEarlierCall(rec *datamodel.AWSResource, op string, failed *ucp_aws.Re
 		resend != nil && resend.Attempts > 0 && resend.Attempts < maxResends && rec.Properties.AWSIdentifier != "" && records.IsFirstCreate(rec)
 }
 
-// mayHaveMade reports whether a create AWS failed with failed may have made the resource: AWS assigns the resource's
-// identifier, and reported one. Cloud Control reports the identifier of a create whose properties give it even when the
-// create made nothing, and a create that found the identifier taken made nothing.
-func mayHaveMade(rec *datamodel.AWSResource, failed *ucp_aws.RequestStatus) bool {
-	return failed.Identifier != "" && rec.Properties.AWSIdentifier == "" && failed.Code != string(cctypes.HandlerErrorCodeAlreadyExists)
-}
-
-// unconfirmedCreate reports whether a first create AWS failed with failed may have made a resource UCP can't find: AWS
-// assigns its identifier, reported none, and failed the request for a reason on its side, or one UCP can't classify,
-// such as NetworkFailure or InternalFailure. A request AWS rejected, such as for an invalid property or a missing
-// permission (see ucp_aws.RequestStatus.IsClientError), made nothing.
-func unconfirmedCreate(rec *datamodel.AWSResource, failed *ucp_aws.RequestStatus) bool {
-	return rec.Properties.AWSIdentifier == "" && failed.Identifier == "" && !failed.IsClientError()
-}
-
 // resentCreate reports whether the worker sent the create of the operation operationID again, so AWS may have made
 // the resource under the template's identifier: the record holds the client token of a call the worker sent again.
 func resentCreate(rec *datamodel.AWSResource, operationID uuid.UUID) bool {

@@ -1127,16 +1127,30 @@ func failureResponse(id resources.ID, failure interface {
 	if errors.As(failure, &handlerFailure) && handlerFailure.Conflict {
 		return conflict("%s", failure.Error())
 	}
-	details := v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}}
-	if failure.IsThrottled() {
-		details.Error.Code = v1.CodeThrottled
+	details := v1.ErrorResponse{Error: failureDetails(id, failure)}
+	switch details.Error.Code {
+	case v1.CodeThrottled:
 		return armrpc_rest.NewTooManyRequestsARMResponse(details)
-	}
-	if failure.IsClientError() {
-		details.Error.Code = v1.CodeInvalid
+	case v1.CodeInvalid:
 		return armrpc_rest.NewBadRequestARMResponse(details)
 	}
 	return armrpc_rest.NewInternalServerErrorARMResponse(details)
+}
+
+// failureDetails returns the error details of failure, as failureResponse answers them.
+func failureDetails(id resources.ID, failure interface {
+	error
+	IsClientError() bool
+	IsThrottled() bool
+}) *v1.ErrorDetails {
+	details := &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}
+	switch {
+	case failure.IsThrottled():
+		details.Code = v1.CodeThrottled
+	case failure.IsClientError():
+		details.Code = v1.CodeInvalid
+	}
+	return details
 }
 
 // onDelete returns what deleting a resource of r's type does, from its metadata.

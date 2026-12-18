@@ -221,30 +221,11 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		failure := failureOf(failed, request)
 		if saveErr := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
 			// A failed create removes the record, so the next deploy starts over, unless it may have made the resource
-			// (see mayHaveMade, resentCreate, and unconfirmedCreate): then the record keeps its identifier, and the
-			// next deploy reads it, or, when UCP has none, the next deploy fails until the alias is deleted. A
-			// failed create or update may have applied part of its values before it failed, as for a native operation
-			// whose outcome is unknown, so they are kept as possibly applied.
+			// (see records.FailCreate), such as a call the worker sent again under the template's identifier
+			// (resentCreate). A failed create or update may have applied part of its values before it failed, as for
+			// a native operation whose outcome is unknown, so they are kept as possibly applied.
 			if op == records.OperationCreate {
-				switch {
-				case mayHaveMade(rec, failed):
-					rec.Properties.AWSIdentifier = failed.Identifier
-				case resentCreate(rec, request.OperationID):
-					// A call the worker sent again may have made the resource under the template's identifier.
-				case unconfirmedCreate(rec, failed):
-					// AWS may have made a resource it didn't report, which UCP can't find, so the record stays and the
-					// next deploy fails until the alias is deleted (see datamodel.AWSUnconfirmedCreate).
-					rec.Properties.UnconfirmedCreate = &datamodel.AWSUnconfirmedCreate{RequestToken: pollToken(rec), Code: failed.Code}
-					records.FinishCreate(rec)
-					records.Fail(rec, &failure)
-					return false
-				default:
-					return true
-				}
-				records.Settle(rec, native.OutcomeUnknown)
-				records.FinishCreate(rec)
-				records.Fail(rec, &failure)
-				return false
+				return records.FailCreate(rec, pollToken(rec), failed, &failure, resentCreate(rec, request.OperationID))
 			}
 			records.Settle(rec, native.OutcomeUnknown)
 			records.Fail(rec, &failure)

@@ -1101,10 +1101,19 @@ func (e *engine) recoverReplay(ctx context.Context, r *request, rec *datamodel.A
 		}
 		return conflict("A create of the AWS resource %q is still running in AWS. Deploy again when it finishes.", r.id.Name()), nil
 	case !status.Succeeded:
-		if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+		// The first create failed, so the record is settled as the worker settles it (see records.FailCreate): it is
+		// removed when the create made nothing, and kept when AWS may have made the resource.
+		failure := failureResponse(r.id, status)
+		if records.FailCreate(rec, requestToken, status, failureDetails(r.id, status), false) {
+			if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+				return saveError(r.id, err)
+			}
+			return failure, nil
+		}
+		if _, err := e.store.Save(ctx, rec, etag); err != nil {
 			return saveError(r.id, err)
 		}
-		return failureResponse(r.id, status), nil
+		return failure, nil
 	}
 
 	rec.Properties.AWSIdentifier = status.Identifier
