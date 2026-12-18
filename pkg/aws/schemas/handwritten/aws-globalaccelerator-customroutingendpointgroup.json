@@ -86,10 +86,18 @@
       "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/listener/[0-9a-f]{8}/endpoint-group/[0-9a-f]{12}$"
     }
   },
-  "required": ["ListenerArn", "EndpointGroupRegion", "DestinationConfigurations"],
+  "required": [
+    "ListenerArn",
+    "EndpointGroupRegion",
+    "DestinationConfigurations"
+  ],
   "additionalProperties": false,
   "primaryIdentifier": ["/properties/EndpointGroupArn"],
-  "createOnlyProperties": ["/properties/ListenerArn", "/properties/EndpointGroupRegion", "/properties/DestinationConfigurations"],
+  "createOnlyProperties": [
+    "/properties/ListenerArn",
+    "/properties/EndpointGroupRegion",
+    "/properties/DestinationConfigurations"
+  ],
   "readOnlyProperties": ["/properties/EndpointGroupArn"],
   "handlers": {
     "create": {

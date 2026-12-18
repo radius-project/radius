@@ -35,10 +35,14 @@
       ]
     },
     "read": {
-      "permissions": ["codecommit:ListAssociatedApprovalRuleTemplatesForRepository"]
+      "permissions": [
+        "codecommit:ListAssociatedApprovalRuleTemplatesForRepository"
+      ]
     },
     "update": {
-      "permissions": ["codecommit:ListAssociatedApprovalRuleTemplatesForRepository"]
+      "permissions": [
+        "codecommit:ListAssociatedApprovalRuleTemplatesForRepository"
+      ]
     },
     "delete": {
       "permissions": [

@@ -100,7 +100,11 @@
   "primaryIdentifier": ["/properties/AcceleratorArn"],
   "createOnlyProperties": ["/properties/IpAddresses"],
   "writeOnlyProperties": ["/properties/IpAddresses"],
-  "readOnlyProperties": ["/properties/AcceleratorArn", "/properties/DnsName", "/properties/Ipv4Addresses"],
+  "readOnlyProperties": [
+    "/properties/AcceleratorArn",
+    "/properties/DnsName",
+    "/properties/Ipv4Addresses"
+  ],
   "tagging": {
     "taggable": true,
     "tagOnCreate": true,
