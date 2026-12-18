@@ -133,6 +133,7 @@ func All(cfg aws.Config) []native.Handler {
 		ec2.NewNetworkInterfacePermission(ec2API),
 		ec2.NewVPNGatewayRoutePropagation(ec2API),
 		ec2.NewInstanceState(ec2API),
+		ec2.NewAcceptedVPCPeeringConnection(ec2API, stsAPI),
 		elbv2.NewListenerCertificate(elbv2sdk.NewFromConfig(cfg)),
 		lakeformation.NewDataLakeSettings(lakeformationAPI),
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
