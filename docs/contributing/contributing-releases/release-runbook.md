@@ -17,7 +17,7 @@ To pin a first RC to an earlier cutoff than the current `main`, also set the Rad
 PRODUCT_COMMIT=<full-40-char-SHA>
 ```
 
-After step 2, also set the version and source commit that the workflows report:
+After step 4, also set the version and source commit that the Release controller reports:
 
 ```bash
 VERSION=v<X.Y.Z[-rc.N]>    # with the leading v
@@ -30,7 +30,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 - [ ] One-time setup is done (first release only): [setup and readiness](./README.md#prerequisites).
 - [ ] Every `supported` version in [`versions.yaml`](../../../versions.yaml) already has a Radius Git tag.
 - [ ] AWS channel prerequisites are in place and no AWS backports merge between preparation and tagging: [AWS prerequisites](./README.md#verify-the-approved-aws-source).
-- [ ] **Existing channel only (a patch, or a later RC):** every fix you want in the release is backported. A *backport* is a copy of a fix already merged to `main` onto the release branch `release/X.Y`, so the release gets the fix without taking everything else on `main`. For each fix:
+- [ ] **Existing channel only (a later RC, the stable release, or a patch):** every fix you want in the release is backported. A *backport* is a copy of a fix already merged to `main` onto the release branch `release/X.Y`, so the release gets the fix without taking everything else on `main`. For each fix:
   1. Merge the fix to `main` first.
   2. Add the label `backport release/X.Y` to the merged PR. Automation opens a backport PR targeting `release/X.Y`.
   3. Review that backport PR, then **rebase-merge** it (not squash or merge commit, so the cherry-pick trailer is kept).
@@ -43,12 +43,12 @@ SOURCE_COMMIT=<full-40-char-SHA>
 
 ### 1. Release resource types and recipe packs (only if they changed)
 
-1. In `radius-project/resource-types-contrib`, run [Release Namespace](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-namespace.yaml) from `main` for each changed namespace in [`deploy/manifest/defaults.yaml`](../../../deploy/manifest/defaults.yaml). Set `bump` to `major`, `minor`, or `patch`; leave `prerelease_label` empty, `dry_run` and `force` off.
-2. Run [Release Recipe Pack](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-recipe-pack.yaml) from `main` for each changed pack, with the same settings.
+1. In `radius-project/resource-types-contrib`, run [Release Namespace](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-namespace.yaml) from `main` for each namespace under `resourceTypes` in [`deploy/manifest/defaults.yaml`](../../../deploy/manifest/defaults.yaml); unchanged namespaces are skipped. Set `bump` by the size of the change since that namespace's last release: `patch` for fixes, `minor` for backward-compatible additions (new resource types or properties), `major` for breaking changes; leave `prerelease_label` empty, `dry_run` and `force` off.
+2. Run [Release Recipe Pack](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-recipe-pack.yaml) from `main` for each pack under `recipePacks` in the same file, with the same settings. Unchanged packs are skipped.
 3. Wait for each workflow to succeed. For each published release, confirm [Notify Radius](https://github.com/radius-project/resource-types-contrib/actions/workflows/notify-radius.yaml) succeeds and triggers Radius's [Update Resource Types](https://github.com/radius-project/radius/actions/workflows/update-resource-types.yaml).
-4. Review the generated `chore(resource-types-contrib): updates` PR (branch `bot/update-resource-types`) in `radius`. Confirm `deploy/manifest/defaults.yaml` pins the intended stable releases and the copied manifests and generated artifacts are included. If it changes the `kubernetes` pack pin, it should also update `deploy/manifest/recipe-packs/kubernetes/default.json`.
+4. Review the generated `chore(resource-types-contrib): updates` PR (branch `bot/update-resource-types`) in `radius`. Confirm `deploy/manifest/defaults.yaml` pins the intended stable releases and the copied manifests and generated artifacts are included. If it changes the `kubernetes` pack pin, it should also update `deploy/manifest/recipe-packs/kubernetes/default.json`, unless the new release left the pack's Bicep unchanged.
 5. After checks and approval, merge it into `main` before preparing.
-6. For a later RC or patch, label that PR `backport release/X.Y` and rebase-merge its backport into `release/X.Y`.
+6. For a later RC, the stable release, or a patch, label that PR `backport release/X.Y` and rebase-merge its backport into `release/X.Y`.
 7. Post the namespace and pack releases and the merged PR in the Teams release thread.
 
 Stop if the update is missing or incomplete. If nothing changed and Radius already has the intended pins, no PR is needed. If a workflow or the generated PR fails, see [Troubleshooting](#troubleshooting).
