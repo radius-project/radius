@@ -1,0 +1,77 @@
+{
+  "typeName": "AWS::EC2::TransitGatewayPrefixListReference",
+  "description": "A route in a transit gateway route table to the CIDR blocks of a managed prefix list, made with EC2's CreateTransitGatewayPrefixListReference. The route sends traffic to an attachment, or drops it. A route table has at most one reference to a prefix list. A change waits while the route table is busy, such as a new one that is pending.",
+  "properties": {
+    "TransitGatewayRouteTableId": {
+      "type": "string",
+      "description": "The ID of the transit gateway route table, such as tgw-rtb-0123456789abcdef0.",
+      "pattern": "^tgw-rtb-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "PrefixListId": {
+      "type": "string",
+      "description": "The ID of the managed prefix list, such as pl-0123456789abcdef0. Each of its CIDR blocks is a destination of the route.",
+      "pattern": "^pl-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "TransitGatewayAttachmentId": {
+      "type": "string",
+      "description": "The ID of the attachment to send the traffic to, such as tgw-attach-0123456789abcdef0. Set this, or set Blackhole to true, not both.",
+      "pattern": "^tgw-attach-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "Blackhole": {
+      "type": "boolean",
+      "description": "Whether to drop the traffic. Set this to true, or set TransitGatewayAttachmentId, not both."
+    },
+    "PrefixListOwnerId": {
+      "type": "string",
+      "description": "The ID of the AWS account that owns the prefix list."
+    }
+  },
+  "required": ["TransitGatewayRouteTableId", "PrefixListId"],
+  "additionalProperties": false,
+  "tagging": {
+    "taggable": false
+  },
+  "primaryIdentifier": [
+    "/properties/TransitGatewayRouteTableId",
+    "/properties/PrefixListId"
+  ],
+  "createOnlyProperties": [
+    "/properties/TransitGatewayRouteTableId",
+    "/properties/PrefixListId"
+  ],
+  "readOnlyProperties": ["/properties/PrefixListOwnerId"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:CreateTransitGatewayPrefixListReference",
+        "ec2:GetTransitGatewayPrefixListReferences"
+      ]
+    },
+    "read": {
+      "permissions": ["ec2:GetTransitGatewayPrefixListReferences"]
+    },
+    "update": {
+      "permissions": [
+        "ec2:ModifyTransitGatewayPrefixListReference",
+        "ec2:GetTransitGatewayPrefixListReferences"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:DeleteTransitGatewayPrefixListReference",
+        "ec2:GetTransitGatewayPrefixListReferences"
+      ]
+    },
+    "list": {
+      "handlerSchema": {
+        "properties": {
+          "TransitGatewayRouteTableId": {
+            "$ref": "resource-schema.json#/properties/TransitGatewayRouteTableId"
+          }
+        },
+        "required": ["TransitGatewayRouteTableId"]
+      },
+      "permissions": ["ec2:GetTransitGatewayPrefixListReferences"]
+    }
+  }
+}

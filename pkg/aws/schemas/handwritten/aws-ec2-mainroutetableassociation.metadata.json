@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::EC2::MainRouteTableAssociation",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}
