@@ -1,0 +1,91 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_FIXED_SHARE_ARN": "arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "RAM",
+      "operation": "GetResourceShareInvitations",
+      "request": "{\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShareInvitations\":[{\"invitationTimestamp\":1.797556197837E9,\"receiverAccountId\":\"123456789012\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\",\"resourceShareInvitationArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share-invitation/c39fb823-39e7-403e-b451-31cf14fa7164\",\"resourceShareName\":\"radius-rec-13670-pgshare\",\"senderAccountId\":\"210987654321\",\"status\":\"PENDING\"}]}"
+    },
+    {
+      "service": "RAM",
+      "operation": "AcceptResourceShareInvitation",
+      "request": "{\"clientToken\":\"1d0bd6cd-9c8b-439a-b7a2-12f63f31251e\",\"resourceShareInvitationArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share-invitation/c39fb823-39e7-403e-b451-31cf14fa7164\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"clientToken\":\"1d0bd6cd-9c8b-439a-b7a2-12f63f31251e\",\"resourceShareInvitation\":{\"invitationTimestamp\":1.797556221853E9,\"receiverAccountId\":\"123456789012\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\",\"resourceShareInvitationArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share-invitation/c39fb823-39e7-403e-b451-31cf14fa7164\",\"resourceShareName\":\"radius-rec-13670-pgshare\",\"senderAccountId\":\"210987654321\",\"status\":\"ACCEPTED\"}}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "UnknownResourceException"
+      },
+      "body": "{\"__type\":\"UnknownResourceException\",\"message\":\"ResourceShare arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6 could not be found.\"}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShares\":[{\"allowExternalPrincipals\":true,\"creationTime\":1.797554770291E9,\"featureSet\":\"STANDARD\",\"lastUpdatedTime\":1.797554770291E9,\"name\":\"radius-rec-13670-pgshare\",\"owningAccountId\":\"210987654321\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\",\"status\":\"ACTIVE\"}]}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShares\":[{\"allowExternalPrincipals\":true,\"creationTime\":1.797554770291E9,\"featureSet\":\"STANDARD\",\"lastUpdatedTime\":1.797554770291E9,\"name\":\"radius-rec-13670-pgshare\",\"owningAccountId\":\"210987654321\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\",\"status\":\"ACTIVE\"}]}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e581c7f87-fcad-4cca-a1df-95755a077ac4\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "RAM",
+      "operation": "DisassociateResourceShare",
+      "request": "{\"principals\":[\"123456789012\"],\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "OperationNotPermittedException"
+      },
+      "body": "{\"__type\":\"OperationNotPermittedException\",\"message\":\"You cannot leave resource share arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6. The share contains resources of the following resource types, which don\\u0027t support this action: [ec2:PlacementGroup]. Contact the resource share owner to be removed from the share.\"}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShares\":[{\"allowExternalPrincipals\":true,\"creationTime\":1.797554770291E9,\"featureSet\":\"STANDARD\",\"lastUpdatedTime\":1.797554770291E9,\"name\":\"radius-rec-13670-pgshare\",\"owningAccountId\":\"210987654321\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/bfd564da-186c-4247-93ad-2eb9ccd34aa6\",\"status\":\"ACTIVE\"}]}"
+    }
+  ]
+}

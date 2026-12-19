@@ -1,0 +1,78 @@
+{
+  "typeName": "AWS::LicenseManager::AcceptedGrant",
+  "description": "A grant of a license another account gave this one, accepted with AcceptGrant and activated with CreateGrantVersion. The resource is the acceptance: a deploy accepts the grant the template names, and takes over a grant this account accepted already. A grant AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. Delete rejects the grant with RejectGrant. Only Status can change.",
+  "properties": {
+    "GrantArn": {
+      "type": "string",
+      "description": "The ARN of the grant to accept, such as arn:aws:license-manager::111122223333:grant:g-0123456789abcdef0123456789abcdef. This account is its grantee, and its home is the Region of the deployment.",
+      "pattern": "^arn:aws[a-z-]*:license-manager::[0-9]{12}:grant:g-[0-9a-f]{32}$"
+    },
+    "Status": {
+      "type": "string",
+      "description": "Whether the grant is active. A template that leaves it out sets it to ACTIVE. AWS accepts a grant as DISABLED, and the deploy activates it with a new version of the grant.",
+      "enum": ["ACTIVE", "DISABLED"]
+    },
+    "GrantName": {
+      "type": "string",
+      "description": "The name of the grant."
+    },
+    "LicenseArn": {
+      "type": "string",
+      "description": "The ARN of the license the grant is for."
+    },
+    "ParentArn": {
+      "type": "string",
+      "description": "The ARN of the license or grant the grant was made from."
+    },
+    "GrantedOperations": {
+      "type": "array",
+      "description": "The operations the grant allows.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["GrantArn"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/GrantArn"],
+  "createOnlyProperties": ["/properties/GrantArn"],
+  "readOnlyProperties": [
+    "/properties/GrantName",
+    "/properties/LicenseArn",
+    "/properties/ParentArn",
+    "/properties/GrantedOperations"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "license-manager:AcceptGrant",
+        "license-manager:CreateGrantVersion",
+        "license-manager:GetGrant",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "read": {
+      "permissions": ["license-manager:GetGrant", "sts:GetCallerIdentity"]
+    },
+    "update": {
+      "permissions": [
+        "license-manager:CreateGrantVersion",
+        "license-manager:GetGrant",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "license-manager:RejectGrant",
+        "license-manager:GetGrant",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "license-manager:ListReceivedGrants",
+        "sts:GetCallerIdentity"
+      ]
+    }
+  }
+}

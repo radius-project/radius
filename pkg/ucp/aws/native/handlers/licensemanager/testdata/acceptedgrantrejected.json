@@ -1,0 +1,89 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321",
+    "RADIUS_REC_REJECTED_GRANT_ARN": "arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73"
+  },
+  "interactions": [
+    {
+      "service": "License Manager",
+      "operation": "AcceptGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ValidationException\",\"Message\":\"The grant arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73 can only be accepted while it is in PENDING_ACCEPT status\"}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "GetGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Grant\":{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73\",\"GrantName\":\"radius-rec-13670-probe1\",\"GrantStatus\":\"REJECTED\",\"GrantType\":\"BuyerGrant\",\"GrantedOperations\":[\"CheckoutLicense\",\"ListPurchasedLicenses\"],\"GranteePrincipalArn\":\"arn:aws:iam::123456789012:root\",\"HomeRegion\":\"us-west-2\",\"LicenseArn\":\"arn:aws:license-manager::210987654321:license:l-1ac06d6c01c84e4ca2c7d562de1df714\",\"ParentArn\":\"arn:aws:license-manager::210987654321:license:l-1ac06d6c01c84e4ca2c7d562de1df714\",\"Version\":\"4\"}}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ebb3cdbc4-a832-4a01-9a91-69f5989cc055\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "License Manager",
+      "operation": "GetGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Grant\":{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-369a1af2150e475fb745fc1f5505ae73\",\"GrantName\":\"radius-rec-13670-probe1\",\"GrantStatus\":\"REJECTED\",\"GrantType\":\"BuyerGrant\",\"GrantedOperations\":[\"CheckoutLicense\",\"ListPurchasedLicenses\"],\"GranteePrincipalArn\":\"arn:aws:iam::123456789012:root\",\"HomeRegion\":\"us-west-2\",\"LicenseArn\":\"arn:aws:license-manager::210987654321:license:l-1ac06d6c01c84e4ca2c7d562de1df714\",\"ParentArn\":\"arn:aws:license-manager::210987654321:license:l-1ac06d6c01c84e4ca2c7d562de1df714\",\"Version\":\"4\"}}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e36618fe3-d660-4a62-8875-58a7150075d8\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "License Manager",
+      "operation": "AcceptGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ValidationException\",\"Message\":\"Invalid grant ARN arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef.\"}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "GetGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ValidationException\",\"Message\":\"Invalid grant ARN arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef.\"}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "GetGrant",
+      "request": "{\"GrantArn\":\"arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ValidationException\",\"Message\":\"Invalid grant ARN arn:aws:license-manager::210987654321:grant:g-0123456789abcdef0123456789abcdef.\"}"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_REJECTED_TGW_PEERING_ID": "tgw-attach-0e7925035e4249e02",
+    "RADIUS_REC_TGW_PEERING_REQUESTER_ID": "tgw-attach-04f1cd36927d3ee2d"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "AcceptTransitGatewayPeeringAttachment",
+      "request": "Action=AcceptTransitGatewayPeeringAttachment\u0026TransitGatewayAttachmentId=tgw-attach-0e7925035e4249e02\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eIncorrectState\u003c/Code\u003e\u003cMessage\u003etgw-attach-0e7925035e4249e02 is in invalid state\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e55d0dab8-6b36-4adb-9b0c-3bf47a531cc9\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayPeeringAttachments",
+      "request": "Action=DescribeTransitGatewayPeeringAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-0e7925035e4249e02\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayPeeringAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e4dad0e44-f09c-4699-b563-b26e01e2fbd8\u003c/requestId\u003e\u003ctransitGatewayPeeringAttachments\u003e\u003citem\u003e\u003caccepterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-0f2af98b34c80def3\u003c/transitGatewayId\u003e\u003c/accepterTgwInfo\u003e\u003ccreationTime\u003e2026-12-18T00:54:53.000Z\u003c/creationTime\u003e\u003crequesterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003c/requesterTgwInfo\u003e\u003cstate\u003erejected\u003c/state\u003e\u003cstatus\u003e\u003ccode\u003erejected\u003c/code\u003e\u003cmessage\u003eRejected\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-0e7925035e4249e02\u003c/transitGatewayAttachmentId\u003e\u003c/item\u003e\u003c/transitGatewayPeeringAttachments\u003e\u003c/DescribeTransitGatewayPeeringAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ed2ee305d-dd20-4303-b59c-87d46ee9c449\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayPeeringAttachments",
+      "request": "Action=DescribeTransitGatewayPeeringAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-0e7925035e4249e02\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayPeeringAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e5bf1e3c6-1e9e-4731-8bfe-3bfdb7e42451\u003c/requestId\u003e\u003ctransitGatewayPeeringAttachments\u003e\u003citem\u003e\u003caccepterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-0f2af98b34c80def3\u003c/transitGatewayId\u003e\u003c/accepterTgwInfo\u003e\u003ccreationTime\u003e2026-12-18T00:54:53.000Z\u003c/creationTime\u003e\u003crequesterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-08bc0182849fd471e\u003c/transitGatewayId\u003e\u003c/requesterTgwInfo\u003e\u003cstate\u003erejected\u003c/state\u003e\u003cstatus\u003e\u003ccode\u003erejected\u003c/code\u003e\u003cmessage\u003eRejected\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-0e7925035e4249e02\u003c/transitGatewayAttachmentId\u003e\u003c/item\u003e\u003c/transitGatewayPeeringAttachments\u003e\u003c/DescribeTransitGatewayPeeringAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e3017d77b-07ea-4562-ab50-5ca303457130\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "AcceptTransitGatewayPeeringAttachment",
+      "request": "Action=AcceptTransitGatewayPeeringAttachment\u0026TransitGatewayAttachmentId=tgw-attach-04f1cd36927d3ee2d\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidParameterValue\u003c/Code\u003e\u003cMessage\u003eCannot accept tgw-attach-04f1cd36927d3ee2d as the source of the peering request.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003eba15e166-6a3a-4771-8306-7389b5b3ba2d\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayPeeringAttachments",
+      "request": "Action=DescribeTransitGatewayPeeringAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-04f1cd36927d3ee2d\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayPeeringAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ecde02478-7275-4b0b-814d-4c53e6c90b9d\u003c/requestId\u003e\u003ctransitGatewayPeeringAttachments\u003e\u003citem\u003e\u003caccepterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-0f2af98b34c80def3\u003c/transitGatewayId\u003e\u003c/accepterTgwInfo\u003e\u003ccreationTime\u003e2026-12-18T00:46:24.000Z\u003c/creationTime\u003e\u003crequesterTgwInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003ctransitGatewayId\u003etgw-064fc12eb4ae8f8be\u003c/transitGatewayId\u003e\u003c/requesterTgwInfo\u003e\u003cstate\u003ependingAcceptance\u003c/state\u003e\u003cstatus\u003e\u003ccode\u003epending-acceptance\u003c/code\u003e\u003cmessage\u003ePending Acceptance by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eName\u003c/key\u003e\u003cvalue\u003eradius-rec-13670-tgw-peering-1\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-04f1cd36927d3ee2d\u003c/transitGatewayAttachmentId\u003e\u003c/item\u003e\u003c/transitGatewayPeeringAttachments\u003e\u003c/DescribeTransitGatewayPeeringAttachmentsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003efdc8bf84-ffe9-4044-bb3b-d7314053a6a9\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "AcceptTransitGatewayPeeringAttachment",
+      "request": "Action=AcceptTransitGatewayPeeringAttachment\u0026TransitGatewayAttachmentId=tgw-attach-0fedcba9876543210\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidTransitGatewayAttachmentID.NotFound\u003c/Code\u003e\u003cMessage\u003eTransit Gateway Attachment tgw-attach-0fedcba9876543210 was deleted or does not exist.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e475bbd59-b968-47ca-8f53-e9166c5ffe63\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayPeeringAttachments",
+      "request": "Action=DescribeTransitGatewayPeeringAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-0fedcba9876543210\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidTransitGatewayAttachmentID.NotFound\u003c/Code\u003e\u003cMessage\u003eTransit Gateway Attachment tgw-attach-0fedcba9876543210 was deleted or does not exist.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e14e114b4-2cf0-41a0-b08a-b4bc532e51c3\u003c/RequestID\u003e\u003c/Response\u003e"
+    }
+  ]
+}
