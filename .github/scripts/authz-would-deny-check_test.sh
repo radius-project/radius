@@ -716,11 +716,28 @@ assert_status 1
 assert_output_contains "denied: applications-rp-pod: "
 assert_output_contains "Found 1 authorization denied log line(s)"
 
-echo "Test: enforce allowlist entries apply to denied lines"
+echo "Test: allowlist entries without modes do not apply to denied lines"
 printf 'radius-project/radius#1 "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
+run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
+assert_status 1
+assert_output_contains "Found 1 authorization denied log line(s)"
+
+echo "Test: allowlist entries that list enforce apply to denied lines"
+printf 'radius-project/radius#1 modes=dryRun,enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
 run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
 assert_status 0
 assert_output_contains "No authorization denied log lines found (1 allowlisted)"
+
+echo "Test: allowlist entries that list only enforce do not apply to would-deny lines"
+printf 'radius-project/radius#1 modes=enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-only-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/would-deny" --allowlist "${TEST_ROOT}/enforce-only-allowlist.txt"
+assert_status 1
+
+echo "Test: allowlist modes must name dryRun or enforce"
+printf 'radius-project/radius#1 modes=off "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/bad-modes-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/clean" --allowlist "${TEST_ROOT}/bad-modes-allowlist.txt"
+assert_status 2
+assert_output_contains "bad-modes-allowlist.txt:1: modes must list dryRun, enforce, or both"
 
 echo "Test: the denied Make target requires live enforce evidence"
 STATUS=0
