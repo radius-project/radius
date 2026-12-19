@@ -133,6 +133,9 @@ func Test_Validate(t *testing.T) {
 		{Name: "target changed after publish", Input: []string{"--ca-rotation-phase=issue", "--ca-secret=next-ca"}, ExpectedValid: false},
 		{Name: "internal phase rejected", Input: []string{"--ca-rotation-phase=ready"}, ExpectedValid: false},
 		{Name: "empty rotation phase", Input: []string{"--ca-rotation-phase="}, ExpectedValid: false},
+		{Name: "provider transition consent", Input: []string{"--tls-provider=external", "--confirm-tls-provider-outage"}, ExpectedValid: true},
+		{Name: "recovery with provider", Input: []string{"--recover-tls-provider-transition", "--tls-provider=external"}, ExpectedValid: false},
+		{Name: "recovery with consent", Input: []string{"--recover-tls-provider-transition", "--confirm-tls-provider-outage"}, ExpectedValid: false},
 	}
 	radcli.SharedValidateValidation(t, NewCommand, testcases)
 }
@@ -219,6 +222,44 @@ func Test_Run_RotationDispatch(t *testing.T) {
 			} else {
 				mock.EXPECT().UpgradeRadius(gomock.Any(), gomock.Any(), "test-context").DoAndReturn(check)
 			}
+			require.NoError(t, runner.Run(t.Context()))
+		})
+	}
+}
+
+func Test_Run_ProviderTransitionRecoveryDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		flags    []string
+		rejected bool
+	}{
+		{name: "recover"},
+		{name: "skip preflight is harmless", flags: []string{"--skip-preflight"}},
+		{name: "no preflight only", flags: []string{"--preflight-only"}, rejected: true},
+		{name: "no software upgrade", flags: []string{"--version=0.47.0"}, rejected: true},
+		{name: "no values override", flags: []string{"--set=global.rbac.enabled=true"}, rejected: true},
+		{name: "no CA rotation", flags: []string{"--ca-rotation-phase=adopt"}, rejected: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cmd, r := NewCommand(&framework.Impl{Output: &output.MockOutput{}})
+			runner := r.(*Runner)
+			runner.KubeContext = "test-context"
+			require.NoError(t, cmd.ParseFlags(append([]string{"--recover-tls-provider-transition"}, tt.flags...)))
+			require.NoError(t, runner.Validate(cmd, nil))
+			mock := helm.NewMockInterface(gomock.NewController(t))
+			runner.Helm = mock
+			mock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
+			if tt.rejected {
+				require.ErrorContains(t, runner.Run(t.Context()), "cannot be combined")
+				return
+			}
+			mock.EXPECT().UpgradeRadius(gomock.Any(), gomock.Any(), "test-context").DoAndReturn(func(_ context.Context, options helm.ClusterOptions, _ string) error {
+				require.True(t, options.TLS.Recover)
+				require.Empty(t, options.Radius.ChartPath)
+				return nil
+			})
 			require.NoError(t, runner.Run(t.Context()))
 		})
 	}

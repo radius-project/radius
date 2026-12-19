@@ -61,6 +61,13 @@ func Test_CommandValidation(t *testing.T) {
 	radcli.SharedCommandValidation(t, NewCommand)
 }
 
+// Provider transitions change an installed release, so only rad upgrade kubernetes offers them.
+func TestNoProviderTransitionFlags(t *testing.T) {
+	cmd, _ := NewCommand(&framework.Impl{Output: &output.MockOutput{}})
+	require.Nil(t, cmd.Flags().Lookup("confirm-tls-provider-outage"))
+	require.Nil(t, cmd.Flags().Lookup("recover-tls-provider-transition"))
+}
+
 func Test_Validate(t *testing.T) {
 	t.Parallel()
 	testcases := []radcli.ValidateInput{

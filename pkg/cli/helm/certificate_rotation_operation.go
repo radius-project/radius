@@ -147,9 +147,10 @@ func checkProviderJournalState(ctx context.Context, kube kubernetes.Interface, n
 	// Plan semantics remain owned by A11. This envelope only prevents an
 	// accidentally permissive callback from authorizing an unfinished phase.
 	var envelope struct {
-		Version int             `json:"version"`
-		Plan    json.RawMessage `json:"plan"`
-		Phase   string          `json:"phase"`
+		Version         int             `json:"version"`
+		Plan            json.RawMessage `json:"plan"`
+		Phase           string          `json:"phase"`
+		AppliedRevision int             `json:"appliedRevision,omitempty"`
 	}
 	decoder = json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -159,7 +160,7 @@ func checkProviderJournalState(ctx context.Context, kube kubernetes.Interface, n
 	if envelope.Version != 2 {
 		return errors.New("legacy or unsupported provider journal; preserve v1 state and use the matching pre-token release for investigation")
 	}
-	if envelope.Phase != "complete" || len(envelope.Plan) == 0 {
+	if (envelope.Phase != "complete" && envelope.Phase != "reverted") || len(envelope.Plan) == 0 {
 		return errors.New("finish the provider transition before changing CA trust")
 	}
 	if validate == nil {

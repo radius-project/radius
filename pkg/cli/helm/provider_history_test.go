@@ -71,7 +71,8 @@ func TestProviderHistoryRollbackBeforeMutation(t *testing.T) {
 						err = impl.RollbackRadiusToRevision(t.Context(), "test-context", 1)
 					}
 					require.Empty(t, c.clusterWrites())
-					require.ErrorIs(t, err, errProviderObservationUnavailable)
+					require.ErrorContains(t, err, "rollback cannot change the TLS provider")
+					require.ErrorContains(t, err, `--confirm-tls-provider-outage --kubecontext "test-context"`)
 				})
 			}
 		}
@@ -83,7 +84,7 @@ func TestProviderHistoryRollbackPreservesExternal(t *testing.T) {
 	setValue(old.Config, "external", "global", "rbac", "tls", "provider")
 	target := providerHistoryRevision(t, 1, "0.45.0", releasecommon.StatusSuperseded, "external")
 	target.Config = nil
-	mode, err := rollbackProviderMode([]*releasev1.Release{target, old}, 1)
+	mode, err := rollbackProviderMode([]*releasev1.Release{target, old}, 1, "")
 	require.NoError(t, err)
 	require.Equal(t, authz.ModeOff, mode)
 }
@@ -130,12 +131,21 @@ func TestProviderHistoryRecheckRequiresDeployedRevision(t *testing.T) {
 
 func TestProviderHistoryPublicMaintenance(t *testing.T) {
 	for _, command := range []string{"reinstall", "upgrade", "preflight"} {
-		for _, deployed := range []bool{true, false} {
-			name := "no deployed revision"
-			if deployed {
-				name = "deployed external to radius"
+		for _, tt := range []struct {
+			name, mode string
+			deployed   bool
+			confirm    bool
+			want       error
+		}{
+			{name: "no deployed revision"},
+			{name: "deployed external to radius without consent", deployed: true, want: errProviderOutageConsent},
+			{name: "deployed external to radius with caSecret", deployed: true, confirm: true, mode: "caSecret", want: errExternalToRadiusMode},
+		} {
+			if command == "reinstall" && tt.confirm {
+				continue
 			}
-			t.Run(command+"/"+name, func(t *testing.T) {
+			deployed := tt.deployed
+			t.Run(command+"/"+tt.name, func(t *testing.T) {
 				c := newStageCluster(t, nil, false)
 				h := NewMockHelmClient(gomock.NewController(t))
 				i := c.impl(h)
@@ -147,6 +157,10 @@ func TestProviderHistoryPublicMaintenance(t *testing.T) {
 				}
 				opts := NewDefaultClusterOptions()
 				opts.Radius.ChartPath, opts.RadiusInstalled, opts.RadiusReleaseValues = "chart", true, old.Config
+				opts.TLS.ConfirmOutage = tt.confirm
+				if tt.mode != "" {
+					setValue(latest.Chart.Values, tt.mode, "global", "rbac", "certificates", "mode")
+				}
 				h.EXPECT().LoadChart("chart").Return(latest.Chart, nil)
 				h.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
 				run := i.UpgradeRadius
@@ -160,7 +174,7 @@ func TestProviderHistoryPublicMaintenance(t *testing.T) {
 				c.dynamic.ClearActions()
 				err := run(t.Context(), opts, "test-context")
 				if deployed {
-					require.ErrorIs(t, err, errProviderObservationUnavailable)
+					require.ErrorIs(t, err, tt.want)
 				} else {
 					require.ErrorContains(t, err, "no deployed Radius revision")
 				}

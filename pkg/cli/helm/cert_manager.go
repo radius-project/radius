@@ -193,10 +193,7 @@ func checkCertManagerReady(ctx context.Context, client kubernetes.Interface, nam
 			return fmt.Errorf("cert-manager %s in namespace %q is not ready: expected one Deployment, found %d. Repair cert-manager and retry", c.component, namespace, len(deployments.Items))
 		}
 		deployment := deployments.Items[0]
-		replicas := int32(1)
-		if deployment.Spec.Replicas != nil {
-			replicas = *deployment.Spec.Replicas
-		}
+		replicas := deploymentReplicas(&deployment)
 		if replicas == 0 || deployment.Status.ObservedGeneration < deployment.Generation ||
 			deployment.Status.UpdatedReplicas < replicas || deployment.Status.AvailableReplicas < replicas {
 			return fmt.Errorf("cert-manager %s Deployment %s/%s is not ready. Wait for its rollout or repair cert-manager and retry", c.component, namespace, deployment.Name)
@@ -486,8 +483,6 @@ func (i *Impl) prepareCertManager(ctx context.Context, options ClusterOptions, k
 	if err != nil {
 		return err
 	}
-
-	i.logInfo("Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed. Do not rely on it for production access control.")
 
 	helmAction := NewHelmAction(i.Helm)
 	chartOptions := options.CertManager.ChartOptions

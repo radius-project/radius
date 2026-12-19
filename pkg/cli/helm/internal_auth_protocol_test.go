@@ -161,7 +161,7 @@ func TestRollbackInternalAuthProtocol(t *testing.T) {
 			}
 			var err error
 			if tc.command == "" {
-				_, err = rollbackProviderMode(history, 1)
+				_, err = rollbackProviderMode(history, 1, "")
 			} else {
 				err = rollbackBeforeMutation(t, history, tc.command)
 			}

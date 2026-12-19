@@ -141,12 +141,15 @@ func TestTLSProviderSelection(t *testing.T) {
 		{name: "fresh external", options: ClusterOptions{TLS: TLSProviderOptions{Provider: "external"}}, current: map[string]any{}},
 		{name: "preserve external", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external")}, current: map[string]any{}},
 		{name: "explicit same provider", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external"), TLS: TLSProviderOptions{Provider: "external"}}, current: map[string]any{}},
-		{name: "switch radius external", options: ClusterOptions{RadiusReleaseValues: providerTestValues("radius"), TLS: TLSProviderOptions{Provider: "external"}}, current: map[string]any{}, fail: "blocked before mutation"},
-		{name: "switch external radius", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external")}, current: providerTestValues("radius"), fail: "blocked before mutation"},
+		{name: "switch radius external", options: ClusterOptions{RadiusReleaseValues: providerTestValues("radius"), TLS: TLSProviderOptions{Provider: "external"}}, current: map[string]any{}, fail: "--confirm-tls-provider-outage"},
+		{name: "switch radius external with consent", options: ClusterOptions{RadiusReleaseValues: providerTestValues("radius"), TLS: TLSProviderOptions{Provider: "external", ConfirmOutage: true}}, current: map[string]any{}},
+		{name: "switch external radius", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external")}, current: providerTestValues("radius"), fail: "--confirm-tls-provider-outage"},
+		{name: "switch external radius caSecret", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external"), TLS: TLSProviderOptions{ConfirmOutage: true}},
+			current: map[string]any{"global": map[string]any{"rbac": map[string]any{"tls": map[string]any{"provider": "radius"}, "certificates": map[string]any{"mode": "caSecret"}}}}, fail: "supports only the selfSigned"},
 		{name: "dual selector", options: ClusterOptions{TLS: TLSProviderOptions{Provider: "external"}}, current: providerTestValues("external"), fail: "cannot be combined"},
 		{name: "reset stored", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external"), ResetValues: true}, current: map[string]any{}, fail: "cannot discard"},
 		{name: "scalar off cannot discard external", options: ClusterOptions{RadiusReleaseValues: providerTestValues("external")},
-			current: map[string]any{"global": map[string]any{"rbac": false}}, fail: "blocked before mutation"},
+			current: map[string]any{"global": map[string]any{"rbac": false}}, fail: "Off is not a transition bridge"},
 		{name: "legacy value", current: map[string]any{"global": map[string]any{"rbac": map[string]any{"mtls": map[string]any{"provider": "external"}}}}, fail: "must not default"},
 		{name: "legacy stored", options: ClusterOptions{RadiusReleaseValues: map[string]any{"global": map[string]any{"rbac": map[string]any{"mtls": map[string]any{"provider": "external"}}}}}, current: map[string]any{}, fail: "must not default"},
 		{name: "typo", current: map[string]any{"global": map[string]any{"rbac": map[string]any{"tlsProvider": "external"}}}, fail: "not global.rbac.tlsProvider"},
@@ -187,6 +190,12 @@ func TestTLSProviderSelectedChartAndRotationReject(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedField(current, true, "global", "rbac", "enabled"))
 	err := testProviderSelection(&Impl{}, options, chart, current, false)
 	require.ErrorContains(t, err, "selected chart")
+	// A selection-only v2 chart keeps ordinary maintenance but cannot execute a transition.
+	chart.Metadata.Annotations["radius.io/provider-transition-protocol"] = "2"
+	require.NoError(t, testProviderSelection(&Impl{}, options, chart, current, false))
+	transition := ClusterOptions{RadiusReleaseValues: providerTestValues("radius"), RadiusReleaseChart: chart,
+		TLS: TLSProviderOptions{Provider: "external", ConfirmOutage: true}}
+	require.ErrorContains(t, testProviderSelection(&Impl{}, transition, chart, map[string]any{}, true), "protocol v3")
 	options.Certificates.RotateCA = true
 	_, _, err = (&Impl{}).prepareCertificateTarget(t.Context(), options, chart, current, "")
 	require.ErrorContains(t, err, "cannot be combined")
@@ -204,7 +213,7 @@ func TestTLSProviderDeferredValues(t *testing.T) {
 				options.RadiusReleaseChart = certificateTestChart(t)
 			}
 			err := testProviderSelection(&Impl{}, options, certificateTestChart(t), current, stored)
-			require.ErrorIs(t, err, errProviderObservationUnavailable)
+			require.ErrorIs(t, err, errLegacyProviderValues)
 			require.Equal(t, before, values)
 		}
 	}
@@ -212,15 +221,17 @@ func TestTLSProviderDeferredValues(t *testing.T) {
 
 func TestProviderHistoryMaintenance(t *testing.T) {
 	for _, tt := range []struct {
-		name, old, next, stored, current string
-		reset, blocked                   bool
+		name, old, next, stored, current, fail string
+		reset, confirm                         bool
+		blocked                                error
 	}{
 		{name: "external default unchanged", old: "external", next: "external"},
-		{name: "external default to radius", old: "external", next: "radius", blocked: true},
-		{name: "radius default to external", old: "radius", next: "external", blocked: true},
+		{name: "external default to radius", old: "external", next: "radius", confirm: true},
+		{name: "radius default to external", old: "radius", next: "external", blocked: errProviderOutageConsent},
+		{name: "radius default to external with consent", old: "radius", next: "external", confirm: true},
 		{name: "stored provider wins on both charts", old: "radius", next: "radius", stored: "external"},
 		{name: "current provider matches deployed default", old: "external", next: "radius", current: "external"},
-		{name: "reset compares installed default", old: "external", next: "radius", reset: true, blocked: true},
+		{name: "reset compares installed default", old: "external", next: "radius", reset: true, confirm: true, fail: "Off is not a transition bridge"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			installed := providerHistoryRevision(t, 1, "0.45.0", releasecommon.StatusDeployed, tt.old)
@@ -236,12 +247,16 @@ func TestProviderHistoryMaintenance(t *testing.T) {
 			options.RadiusReleaseChart = installed.Chart
 			options.RadiusReleaseValues = installed.Config
 			options.ResetValues = tt.reset
+			options.TLS.ConfirmOutage = tt.confirm
 			before := copyValues(installed.Config)
 			err := testProviderSelection(&Impl{}, options, selected, current, true)
 			require.Equal(t, before, installed.Config)
-			if tt.blocked {
-				require.ErrorIs(t, err, errProviderObservationUnavailable)
-			} else {
+			switch {
+			case tt.blocked != nil:
+				require.ErrorIs(t, err, tt.blocked)
+			case tt.fail != "":
+				require.ErrorContains(t, err, tt.fail)
+			default:
 				require.NoError(t, err)
 			}
 		})

@@ -28,6 +28,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/engine"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
@@ -402,6 +403,9 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	}
 	if clusterOptions.Certificates.RotationPhase != "" || clusterOptions.Certificates.RotateCA {
 		return fmt.Errorf("CA rotation requires an installed Radius; use rad upgrade kubernetes --ca-rotation-phase")
+	}
+	if clusterOptions.TLS.ConfirmOutage || clusterOptions.TLS.Recover {
+		return fmt.Errorf("--%s and --%s apply only to rad upgrade kubernetes", confirmProviderOutageFlag, recoverProviderTransitionFlag)
 	}
 	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "install", nil); err != nil {
 		return err
@@ -824,8 +828,17 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 	if err != nil {
 		return err
 	}
+	if clusterOptions.TLS.Recover {
+		return i.recoverProviderTransition(ctx, clusterOptions, kubeContext)
+	}
 	if clusterOptions.Certificates.RotationPhase != "" || clusterOptions.Certificates.RotateCA {
+		if clusterOptions.TLS.ConfirmOutage {
+			return errors.New("a TLS provider transition cannot be combined with CA rotation")
+		}
 		return i.runCertificateRotation(ctx, clusterOptions, kubeContext, false)
+	}
+	if clusterOptions.TLS.ConfirmOutage {
+		ctx = withProviderTransitionConsent(ctx)
 	}
 	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "upgrade", nil); err != nil {
 		return err
@@ -870,41 +883,50 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		}
 	}
 
-	return i.withCertificateOffOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, func(ctx context.Context) error {
+	// applyRadius upgrades the release. afterUpgrade runs after Helm and before the
+	// UCP wait; a provider transition uses it to restart the drained workloads.
+	applyRadius := func(ctx context.Context, afterUpgrade func(context.Context) error) (*releasev1.Release, error) {
 		render := i.renderRadiusUpgrade(kubeContext, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues)
 		if err := i.checkSteadyBYOTarget(ctx, target, clusterOptions, kubeContext, renderOnce(render)); err != nil {
-			return err
+			return nil, err
 		}
 		if err := i.ensureSelectedCertManager(ctx, target, clusterOptions, kubeContext, radiusHelmChart.Values, stored, radiusValues, true, render, false); err != nil {
-			return err
+			return nil, err
 		}
 
 		if certificates != nil && certificates.recheck != nil {
 			if err := certificates.recheck(); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if err := checkCertificateOffOperation(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		if err := i.Helm.MigrateControllerStrategy(ctx, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues); err != nil {
-			return fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
+			return nil, fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
 		}
 		if err := i.stageOrdinaryCertificates(ctx, clusterOptions, kubeContext, radiusHelmConf, target, certificates, true, render); err != nil {
-			return err
+			return nil, err
 		}
 		if err := checkCertificateOffOperation(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		rel, err := i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, reuseValues, clusterOptions.Radius.Timeout)
 		if err != nil {
-			return fmt.Errorf("failed to upgrade Radius, err: %w", err)
+			return nil, fmt.Errorf("failed to upgrade Radius, err: %w", err)
+		}
+		if afterUpgrade != nil {
+			if err := afterUpgrade(ctx); err != nil {
+				return nil, err
+			}
 		}
 		if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, rel, radiusHelmChart.Values, stored, radiusValues); err != nil {
-			return err
+			return nil, err
 		}
-		output.LogInfo("Radius upgrade complete")
+		return rel, nil
+	}
 
+	upgradeContour := func() error {
 		if contour == nil {
 			output.LogInfo("Contour is not installed or is disabled, skipping Contour upgrade")
 			return nil
@@ -923,7 +945,56 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		}
 
 		return nil
+	}
+
+	if transition := clusterOptions.TLS.transition; transition != nil {
+		executor, err := i.providerTransitionExecutor(kubeContext, clusterOptions)
+		if err != nil {
+			return err
+		}
+		executor.selected, executor.values = radiusHelmChart, target.Values
+		executor.apply = func(ctx context.Context, scaleUp func(context.Context) error) (int, error) {
+			rel, err := applyRadius(ctx, scaleUp)
+			if err != nil {
+				return 0, err
+			}
+			return rel.Version, nil
+		}
+		if err := executor.run(ctx, *transition); err != nil {
+			return err
+		}
+		output.LogInfo("Radius upgrade complete")
+		return upgradeContour()
+	}
+
+	return i.withCertificateOffOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, func(ctx context.Context) error {
+		if _, err := applyRadius(ctx, nil); err != nil {
+			return err
+		}
+		output.LogInfo("Radius upgrade complete")
+		return upgradeContour()
 	})
+}
+
+func (i *Impl) providerTransitionExecutor(kubeContext string, options ClusterOptions) (*providerTransitionExecutor, error) {
+	store, err := i.rotationStoreForContext(kubeContext, options.Radius.Namespace)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the TLS provider transition store: %w", err)
+	}
+	return &providerTransitionExecutor{impl: i, store: store, kubeContext: kubeContext, timeout: options.Radius.Timeout}, nil
+}
+
+// recoverProviderTransition restores the source provider of a transition that has
+// not reached its point of no return. It needs no chart and changes no release.
+func (i *Impl) recoverProviderTransition(ctx context.Context, options ClusterOptions, kubeContext string) error {
+	if options.TLS.ConfirmOutage || options.TLS.Provider != "" || options.Certificates.RotationPhase != "" || options.Certificates.RotateCA {
+		return fmt.Errorf("--%s cannot be combined with other TLS provider or CA rotation selections", recoverProviderTransitionFlag)
+	}
+	executor, err := i.providerTransitionExecutor(kubeContext, options)
+	if err != nil {
+		return err
+	}
+	return executor.recover(ctx)
 }
 
 // CheckContourUpgrade runs the Contour checks of UpgradeRadius without changing the cluster. It reports whether
@@ -1080,7 +1151,7 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 		}
 	}
 
-	if _, err := rollbackProviderMode(history, targetRevision); err != nil {
+	if _, err := rollbackProviderMode(history, targetRevision, kubeContext); err != nil {
 		return err
 	}
 	return i.withRollbackCertificateOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, releaseRevision(history, targetRevision), func(ctx context.Context) error {
@@ -1150,7 +1221,7 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 	if !targetFound {
 		return fmt.Errorf("revision %d not found in release history", revision)
 	}
-	if _, err := rollbackProviderMode(history, revision); err != nil {
+	if _, err := rollbackProviderMode(history, revision, kubeContext); err != nil {
 		return err
 	}
 	return i.withRollbackCertificateOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, releaseRevision(history, revision), func(ctx context.Context) error {

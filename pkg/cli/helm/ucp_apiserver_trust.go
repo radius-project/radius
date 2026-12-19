@@ -936,10 +936,7 @@ func volumeReferences(source corev1.VolumeSource, kind string) []string {
 }
 
 func ucpRolledOut(deployment *appsv1.Deployment) bool {
-	replicas := int32(1)
-	if deployment.Spec.Replicas != nil {
-		replicas = *deployment.Spec.Replicas
-	}
+	replicas := deploymentReplicas(deployment)
 	// Replicas counts old and new pods, so equal counts mean no pod with the earlier template is left.
 	return deployment.Status.ObservedGeneration >= deployment.Generation && deployment.Status.Replicas == replicas &&
 		deployment.Status.UpdatedReplicas == replicas && deployment.Status.AvailableReplicas == replicas
