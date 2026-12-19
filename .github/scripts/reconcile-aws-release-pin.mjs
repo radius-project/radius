@@ -19,6 +19,8 @@ const repository = `${owner}/${repo}`;
 const actionsApp = 15368;
 const buildCheck = "Build and test";
 const sha = /^[a-f0-9]{40}$/;
+// bicep-types-aws#407 (v0.63.0) was the last pin merged by the rebase-only controller.
+const lastRebaseMerge = Date.parse("2026-12-04T22:49:02Z");
 
 function assert(ok, message) {
   if (!ok) throw new Error(message);
@@ -101,8 +103,9 @@ async function signedProposal(
 ) {
   const existing = await getRef(github, branch);
   if (existing) {
-    verifyProposal(await commitAt(github, existing), parent, tree);
-    return existing;
+    const proposal = await commitAt(github, existing);
+    verifyProposal(proposal, parent, tree);
+    return proposal;
   }
   const { data: replacement } = await github.rest.git.createTree({
     owner,
@@ -118,9 +121,10 @@ async function signedProposal(
     tree,
     `chore(release): pin Radius for ${version}`
   );
-  verifyProposal(await commitAt(github, head), parent, tree);
+  const proposal = await commitAt(github, head);
+  verifyProposal(proposal, parent, tree);
   await createRef(github, branch, head, timing);
-  return head;
+  return proposal;
 }
 
 async function findPull(github, branch, target) {
@@ -192,8 +196,90 @@ async function buildPassed(github, head) {
   return runs.length > 0 && runs.every((run) => run.conclusion === "success");
 }
 
-async function land(github, pr, head, target, parent, tree, wait) {
+// The repository's squash default would use only the PR body, which has no
+// DCO sign-off, so the proposal's own sign-off is passed through explicitly.
+function squashMessage(proposal, pr) {
+  const [subject, ...rest] = proposal.commit.message.trim().split("\n\n");
+  const signoff = rest.join("\n\n");
+  assert(
+    /^Signed-off-by: radius-release\[bot\] <\d+\+radius-release\[bot\]@users\.noreply\.github\.com>$/.test(
+      signoff
+    ),
+    `AWS pin proposal ${proposal.sha} has no release App sign-off`
+  );
+  return { title: `${subject} (#${pr})`, signoff };
+}
+
+// A squash merge by GitHub keeps the App-authored PR's author and signs the
+// landed commit, so the tag target shows Verified. Rebase merges drop that
+// signature, so the landed commit must prove it, not just carry the tree.
+async function verifyLanded(github, pull, parent, tree, signoff) {
+  assert(
+    await buildPassed(github, pull.head.sha),
+    `Missing successful AWS build for merged pin PR #${pull.number}`
+  );
+  assert(
+    sha.test(pull.merge_commit_sha),
+    `Missing landed SHA on AWS pin PR #${pull.number}`
+  );
+  const commit = await commitAt(github, pull.merge_commit_sha);
+  verifyContent(commit, parent, tree);
+  assert(
+    signedByReleaseApp(commit),
+    `AWS pin ${commit.sha} did not land as a verified commit authored by the release App`
+  );
+  assert(
+    commit.commit.message.split("\n").includes(signoff),
+    `AWS pin ${commit.sha} lost the release App sign-off`
+  );
+  return commit.sha;
+}
+
+// The actual merge parent may have raced the tip check, and a maintainer
+// can edit the squash title. Neither identifies the original proposal.
+async function adoptPin(github, target, pins, prefix, tree) {
+  const pulls = await github.paginate(github.rest.pulls.list, {
+    owner,
+    repo,
+    base: target,
+    state: "closed",
+    per_page: 100
+  });
+  const proposals = new Map(
+    pulls
+      .filter(
+        (pr) =>
+          pr.merged_at &&
+          pr.user.login === releaseBot &&
+          pr.head.repo?.full_name === repository &&
+          pr.head.ref.startsWith(prefix)
+      )
+      .map((pr) => [pr.merge_commit_sha, pr])
+  );
+  // Prefer a replacement proposal, not an unrelated later same-tree commit.
+  const landed = pins.findLast((pin) => proposals.has(pin));
+  assert(
+    landed,
+    `AWS ${target} has the planned tree but no matching merged release App PR; verify the merge or restore the base tree through a reviewed PR, then resume the release`
+  );
+  const pull = proposals.get(landed);
+  if (Date.parse(pull.merged_at) <= lastRebaseMerge) return landed;
+
+  const proposal = await commitAt(github, pull.head.sha);
+  const parent = proposal.parents[0]?.sha;
+  assert(
+    sha.test(parent) && pull.head.ref === prefix + parent.slice(0, 12),
+    `Unexpected proposal branch for AWS pin PR #${pull.number}`
+  );
+  verifyProposal(proposal, parent, tree);
+  const { signoff } = squashMessage(proposal, pull.number);
+  return verifyLanded(github, pull, parent, tree, signoff);
+}
+
+async function land(github, pr, proposal, target, parent, tree, wait) {
   const args = { owner, repo, pull_number: pr };
+  const head = proposal.sha;
+  const { title, signoff } = squashMessage(proposal, pr);
   for (let attempt = 0; attempt < 75; attempt++) {
     const { data: pull } = await github.rest.pulls.get(args);
     assert(
@@ -201,22 +287,7 @@ async function land(github, pr, head, target, parent, tree, wait) {
       `AWS pin PR #${pr} changed`
     );
     if (pull.merged) {
-      assert(
-        await buildPassed(github, head),
-        `Missing successful AWS build for merged pin PR #${pr}`
-      );
-      assert(
-        sha.test(pull.merge_commit_sha),
-        `Missing landed SHA on AWS pin PR #${pr}`
-      );
-      // GitHub rebase-merges can rewrite the signature and SHA. Verify the
-      // actual landed parent and entire tree against the verified App proposal.
-      verifyContent(
-        await commitAt(github, pull.merge_commit_sha),
-        parent,
-        tree
-      );
-      return pull.merge_commit_sha;
+      return verifyLanded(github, pull, parent, tree, signoff);
     }
     assert(
       pull.state === "open",
@@ -232,11 +303,18 @@ async function land(github, pr, head, target, parent, tree, wait) {
         const { data } = await github.rest.pulls.merge({
           ...args,
           sha: head,
-          merge_method: "rebase"
+          merge_method: "squash",
+          commit_title: title,
+          commit_message: signoff
         });
         assert(data.merged, `AWS pin PR #${pr} did not merge`);
       } catch (error) {
-        if (!(await github.rest.pulls.get(args)).data.merged) throw error;
+        if ((await github.rest.pulls.get(args)).data.merged) continue;
+        if (error.status !== 405) throw error;
+        throw new Error(
+          `AWS pin PR #${pr} was not squash-merged: ${error.message}. If GitHub rejected the merge method, the AWS release ruleset must allow squash merges.`,
+          { cause: error }
+        );
       }
       continue;
     }
@@ -255,7 +333,7 @@ async function pinState(github, target, base, baseTree, tree, sourceRef) {
     tip || sourceRef === "main",
     `Captured AWS branch ${sourceRef} disappeared`
   );
-  if (baseTree === tree) return { tip, landed: base };
+  if (baseTree === tree) return { tip, pins: [base] };
   if (!tip) return { tip, parent: base };
   // Unpaged compare responses stop at 250 commits.
   let status;
@@ -268,8 +346,13 @@ async function pinState(github, target, base, baseTree, tree, sourceRef) {
     ["ahead", "identical"].includes(status),
     `AWS ${target} no longer descends from ${base}`
   );
-  const landed = commits.find((c) => c.commit.tree.sha === tree);
-  if (landed) return { tip, landed: landed.sha };
+  // Restoring the reviewed base retires any rejected pin before the revert.
+  const restored = commits.findLastIndex((c) => c.commit.tree.sha === baseTree);
+  const pins = commits
+    .slice(restored + 1)
+    .filter((c) => c.commit.tree.sha === tree)
+    .map((c) => c.sha);
+  if (pins.length) return { tip, pins };
   const tipTree =
     tip === base ? baseTree : (
       commits.find((c) => c.sha === tip)?.commit.tree.sha
@@ -295,7 +378,7 @@ export async function reconcile({
 }) {
   const target = `release/${channel}`;
   await requireCheck(github, repo, target, buildCheck);
-  const { tip, landed, parent } = await pinState(
+  const { tip, pins, parent } = await pinState(
     github,
     target,
     base,
@@ -304,10 +387,13 @@ export async function reconcile({
     sourceRef
   );
   if (!tip) await createRef(github, target, base, { log, wait });
-  if (landed) return landed;
-  // A new parent (after a reviewed revert) gets a new proposal branch.
-  const branch = `automation/radius-pin-${version}-${product.slice(0, 12)}-${parent.slice(0, 12)}`;
-  const head = await signedProposal(
+  const prefix = `automation/radius-pin-${version}-${product.slice(0, 12)}-`;
+  if (pins) {
+    if (pins[0] === base) return base;
+    return adoptPin(github, target, pins, prefix, tree);
+  }
+  const branch = prefix + parent.slice(0, 12);
+  const proposal = await signedProposal(
     github,
     branch,
     parent,
@@ -317,9 +403,16 @@ export async function reconcile({
     version,
     { log, wait }
   );
-  const pr = await ensurePull(github, branch, target, head, product, version);
+  const pr = await ensurePull(
+    github,
+    branch,
+    target,
+    proposal.sha,
+    product,
+    version
+  );
   log(`AWS pin proposal: https://github.com/${repository}/pull/${pr}`);
-  return land(github, pr, head, target, parent, tree, wait);
+  return land(github, pr, proposal, target, parent, tree, wait);
 }
 
 function parsePlan(raw) {
