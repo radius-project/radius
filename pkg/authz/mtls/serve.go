@@ -221,21 +221,34 @@ func newServerAuth(options authz.Options, receiver Receiver, config serveConfig)
 		source.now = config.certNow
 	}
 
+	verifier, err := newTokenVerifier(options, receiver, config.inClusterConfig, config.tokenNow)
+	if err != nil {
+		return nil, nil, err
+	}
+	return verifier, source, nil
+}
+
+// NewTokenVerifier constructs the receiver's token verifier without component
+// serving certificates. The caller owns Refresh and Run.
+func NewTokenVerifier(options authz.Options, receiver Receiver) (*token.Verifier, error) {
+	return newTokenVerifier(options, receiver, nil, nil)
+}
+
+func newTokenVerifier(options authz.Options, receiver Receiver, loadConfig func() (*rest.Config, error), now func() time.Time) (*token.Verifier, error) {
 	keys := receiver.KeySource
 	if keys == nil {
 		// Tokens are issued by the cluster hosting Radius, which may differ from the
 		// deployment target cluster.
-		loadConfig := config.inClusterConfig
 		if loadConfig == nil {
 			loadConfig = rest.InClusterConfig
 		}
 		restConfig, err := loadConfig()
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to load in-cluster config for token verification: %w", err)
+			return nil, fmt.Errorf("failed to load in-cluster config for token verification: %w", err)
 		}
 		oidc, err := token.NewOIDCKeySource(restConfig)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create token key source: %w", err)
+			return nil, fmt.Errorf("failed to create token key source: %w", err)
 		}
 		keys = oidc
 	}
@@ -244,12 +257,20 @@ func newServerAuth(options authz.Options, receiver Receiver, config serveConfig)
 		Namespace: options.Namespace,
 		Audience:  receiver.Name,
 		Keys:      keys,
-		Now:       config.tokenNow,
+		Now:       now,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create token verifier: %w", err)
+		return nil, fmt.Errorf("failed to create token verifier: %w", err)
 	}
-	return verifier, source, nil
+	return verifier, nil
+}
+
+// TokenMiddleware applies the shared receiver allowlist, modes and token
+// sanitization on a listener that owns its own serving TLS configuration.
+// Internal identity receipts retain strict authentication even in DryRun.
+func TokenMiddleware(verifier *token.Verifier, mode authz.Mode, allowedCallers []string) func(http.Handler) http.Handler {
+	s := &server{verifier: verifier, mode: mode, allowedCallers: slices.Clone(allowedCallers)}
+	return s.authorizeCaller
 }
 
 type server struct {

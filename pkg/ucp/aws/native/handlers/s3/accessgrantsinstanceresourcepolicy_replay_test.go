@@ -135,9 +135,6 @@ func Test_Replay_AccessGrantsInstanceResourcePolicyErrors(t *testing.T) {
 	})
 }
 
-// grantsCleanupTimeout bounds the cleanup delete of the policy the changes in flight leave.
-const grantsCleanupTimeout = time.Minute
-
 // changeInFlight, when recording, keeps changing the policy of the recording account's instance from the recording
 // identity's own client, which the cassette doesn't hold, until stop is called, and waits a moment so a change is in
 // flight. stop waits until the last change is done. A cleanup stops the changes and deletes the policy with the same
@@ -171,8 +168,7 @@ func changeInFlight(t *testing.T, s *awsreplay.Session, accountID string, other 
 	})
 	t.Cleanup(func() {
 		stopWriters()
-		// t.Context() is canceled before cleanups run, so the delete gets a context of its own.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), grantsCleanupTimeout)
+		ctx, cancel := awsreplay.CleanupContext(t)
 		defer cancel()
 		_, err := client.DeleteAccessGrantsInstanceResourcePolicy(ctx, &s3control.DeleteAccessGrantsInstanceResourcePolicyInput{AccountId: aws.String(accountID)})
 		if err != nil && !awsapi.HasCode(err, noGrantsPolicyCode) {

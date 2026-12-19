@@ -63,14 +63,13 @@ tests:
           pattern: credentialBroker
         template: ucp/configmaps.yaml
 
-  # An engine without the broker client would deploy to the control-plane cluster, so enforce
-  # with a target cluster fails rather than giving the engine a kubeconfig.
-  - it: fails in enforce with a target cluster when the engine lacks the broker client
+  - it: refuses a stored engine opt-out in enforce with a target cluster
     set:
       global.rbac.enabled: true
+      de.internalAuth.enabled: false
     asserts:
       - failedTemplate:
-          errorMessage: "global.targetCluster.enabled in enforce requires de.internalAuth.enabled: only an engine that deploys with broker-issued target tokens reaches the target cluster"
+          errorMessage: "de.internalAuth.enabled=false is incompatible with a non-Off global authorization mode; remove the stored value with rad upgrade kubernetes --set de.internalAuth.enabled=null"
         template: ucp/deployment.yaml
 
   - it: mounts the kubeconfig only into UCP and configures the remote target in enforce

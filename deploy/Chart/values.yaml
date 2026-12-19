@@ -278,9 +278,9 @@ global:
     # the receiver's SPIFFE ID before sending a token. ucp, applications-rp, dynamic-rp, and
     # controller project only ca.crt to /var/run/radius/ca with the radius TLS provider:
     # Secret "radius-ca" in selfSigned mode, ConfigMap "radius-mtls-ca" in either BYO mode.
-    # With de.internalAuth.enabled, bicep-de mounts its ucp-audience token and, for the radius
-    # TLS provider, its serving Secret and the public CA. With the engine gate off, bicep-de
-    # mounts none of these credentials. The external provider mounts neither TLS volume.
+    # In either non-Off mode, bicep-de mounts its ucp-audience token and, for the radius
+    # TLS provider, its serving Secret and the public CA. In Off, bicep-de mounts none
+    # of these credentials. The external provider mounts neither TLS volume.
     spiffe:
       # SPIFFE trust domain of the Radius server certificates: lowercase letters, digits, '.', '-'
       # and '_', at most 255 characters. Rendering fails for any other value when the mode is not off.
@@ -299,13 +299,17 @@ controller:
 de:
   image: deployment-engine
   # Default tag uses Chart AppVersion.
+  # Engine token protocol is present in v0.63.0 source; CI uses edge. See the chart README
+  # for the reviewed revision and the separate full-Enforce compatibility requirements.
+  # Custom or older image overrides must support the internal-auth protocol in non-Off modes.
   # tag: latest
-  # Requires an explicitly selected engine image supporting RADIUS_INTERNAL_AUTH_*.
-  # No compatible published default image is claimed. Requires a non-off global mode.
-  # Uses receiver tokens in both providers; radius also mounts server-only TLS
-  # and public trust. The legacy de.ucpMTLS.enabled=true setting fails migration.
+  # Internal auth follows the global mode automatically, including with the default image.
+  # Custom images must support RADIUS_INTERNAL_AUTH_*. Both non-Off modes use receiver
+  # tokens; radius also mounts server-only TLS and public trust. Off mounts no credentials.
+  # The deprecated de.internalAuth.enabled override must match the global mode. Remove
+  # stored false values with rad upgrade kubernetes --set de.internalAuth.enabled=null.
+  # Enabled legacy de.ucpMTLS/externalIdentity settings fail migration.
   internalAuth:
-    enabled: false
     # Kubernetes API endpoint the engine reads signing keys from, verified against the
     # in-cluster CA. Override when the API server certificate does not cover
     # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
@@ -382,7 +386,7 @@ dynamicrp:
     # Default install (this disabled) is PSA-baseline-compatible.
     enabled: false
     # Pinned rootless BuildKit image.
-    image: moby/buildkit:v0.35.1-rootless
+    image: moby/buildkit:v0.35.2-rootless
     # Limit concurrent OCI worker steps across all builds sharing the
     # BuildKit sidecar. Increase only after profiling representative cold
     # builds and sizing the resources below with sufficient headroom.

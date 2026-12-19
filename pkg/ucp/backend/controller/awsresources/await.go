@@ -144,7 +144,6 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if c.method == v1.OperationDelete {
 		op = records.OperationDelete
 	}
-	requestToken := rec.Properties.RequestToken
 
 	starting := rec.Properties.Handler == records.HandlerNative && rec.Properties.StartState != ""
 	if !starting {
@@ -180,8 +179,11 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec) })
 	}
 	logger.Info("Waiting for AWS Cloud Control", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
-	status, err := ucp_aws.WaitForRequest(ctx, c.clients.CloudControl, id.FindScope(resources_aws.ScopeRegions), requestToken)
+	status, result, err := c.waitCloudControl(ctx, store, id, request, rec, op)
 	stop()
+	if result != nil {
+		return *result, nil
+	}
 
 	var notFound *cctypes.RequestTokenNotFoundException
 	if errors.As(err, &notFound) {
@@ -218,11 +220,12 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if failed != nil {
 		failure := failureOf(failed, request)
 		if saveErr := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
-			// A failed create removes the record, so the next deploy starts over. A failed update may have applied
-			// part of its values before it failed, as for a native operation whose outcome is unknown, so they are
-			// kept as possibly applied.
+			// A failed create removes the record, so the next deploy starts over, unless it may have made the resource
+			// (see records.FailCreate), such as a call the worker sent again under the template's identifier
+			// (resentCreate). A failed create or update may have applied part of its values before it failed, as for
+			// a native operation whose outcome is unknown, so they are kept as possibly applied.
 			if op == records.OperationCreate {
-				return true
+				return records.FailCreate(rec, pollToken(rec), failed, &failure, resentCreate(rec, request.OperationID))
 			}
 			records.Settle(rec, native.OutcomeUnknown)
 			records.Fail(rec, &failure)
@@ -267,7 +270,8 @@ func (c *AwaitController) OwnsResource(resource *database.Object, request *ctrl.
 
 // noRecord finishes an operation whose record is gone. A finished delete and a failed create remove the record, so
 // UCP stopped, or failed to save the operation's result, after it removed the record. The operation ID is the Cloud
-// Control request token, so the result is read from Cloud Control again. Cloud Control has no request for a native
+// Control request token, so the result is read from Cloud Control again. A delete whose first request failed for a
+// temporary reason finished with a call the worker sent again (see waitCloudControl). Cloud Control has no request for a native
 // operation, so UCP never asks it about one: a native delete is done, and any other native operation was replaced by a
 // new request, so it ends canceled.
 func (c *AwaitController) noRecord(ctx context.Context, id resources.ID, request *ctrl.Request) (ctrl.Result, error) {
@@ -289,6 +293,10 @@ func (c *AwaitController) noRecord(ctx context.Context, id resources.ID, request
 
 	var failed *ucp_aws.RequestStatus
 	if errors.As(err, &failed) {
+		if c.method == v1.OperationDelete && failed.IsTemporary() {
+			// Only a delete that finished removes its record, so the worker sent the delete again and it succeeded.
+			return ctrl.Result{}, nil
+		}
 		return ctrl.NewFailedResult(failureOf(failed, request)), nil
 	} else if err != nil {
 		if ctx.Err() != nil {

@@ -287,11 +287,27 @@ Fails rendering when dry run is combined with enforcement.
 {{- if and $rbac.enabled $rbac.dryRun -}}
 {{- fail "global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. global.rbac.dryRun=true may be stored from an earlier install or upgrade. To enforce, also set global.rbac.dryRun=false; to keep the dry run, set global.rbac.enabled=false." -}}
 {{- else if $rbac.dryRun -}}
+{{- include "radius.internalAuth.protocolImages" . -}}
 dryRun
 {{- else if $rbac.enabled -}}
+{{- include "radius.internalAuth.protocolImages" . -}}
 enforce
 {{- else -}}
 off
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails in dryRun or enforce when an internal authentication participant overrides this chart's
+own images, the only images Chart.yaml radius.io/internal-auth-protocol vouches for.
+*/}}
+{{- define "radius.internalAuth.protocolImages" -}}
+{{- range $component := list (list "ucp" "ucpd") (list "rp" "applications-rp") (list "dynamicrp" "dynamic-rp") (list "controller" "controller") -}}
+{{- $key := index $component 0 -}}
+{{- $settings := index $.Values $key | default dict -}}
+{{- if or (ne (toString (get $settings "image")) (index $component 1)) (ne (toString (get $settings "tag" | default "")) "") -}}
+{{- fail (printf "%s.image/%s.tag override the chart's internal authentication protocol v1 images, which global.rbac.dryRun or global.rbac.enabled requires; remove them and use global.imageRegistry/global.imageTag to select this chart's images from another registry" $key $key) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -315,7 +331,14 @@ off
 {{- $provider -}}
 {{- end -}}
 
-{{/* Explicit compatible-engine gate; retired enabled settings must never become Off. */}}
+{{/* Precondition for user-facing RBAC; callers opt in without changing defaults. */}}
+{{- define "radius.authz.requireInternalAuth" -}}
+{{- if eq (include "radius.authz.mode" .) "off" -}}
+{{- fail "user RBAC requires internal authentication for Radius and the deployment engine; set global.rbac.dryRun=true or global.rbac.enabled=true" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* DE follows the global mode; validate saved opt-in values during migration. */}}
 {{- define "radius.de.internalAuth.enabled" -}}
 {{- range $gate := list "ucpMTLS" "externalIdentity" -}}
 {{- $legacy := index $.Values.de $gate | default dict -}}
@@ -324,18 +347,17 @@ off
 {{- end -}}
 {{- end -}}
 {{- $settings := .Values.de.internalAuth | default dict -}}
-{{- $enabled := false -}}
+{{- $enabled := ne (include "radius.authz.mode" .) "off" -}}
 {{- if hasKey $settings "enabled" -}}
-{{- $enabled = $settings.enabled -}}
-{{- end -}}
-{{- if not (kindIs "bool" $enabled) -}}
+{{- if not (kindIs "bool" $settings.enabled) -}}
 {{- fail "de.internalAuth.enabled must be a boolean" -}}
 {{- end -}}
-{{- if and $enabled (eq (include "radius.authz.mode" .) "off") -}}
+{{- if and $settings.enabled (not $enabled) -}}
 {{- fail "de.internalAuth.enabled requires global.rbac.dryRun=true or global.rbac.enabled=true" -}}
 {{- end -}}
-{{- if and $enabled (eq (.Values.de.image | default "deployment-engine") "deployment-engine") (empty .Values.de.tag) -}}
-{{- fail "de.internalAuth.enabled requires an explicitly selected compatible engine image via de.image or de.tag" -}}
+{{- if and (not $settings.enabled) $enabled -}}
+{{- fail "de.internalAuth.enabled=false is incompatible with a non-Off global authorization mode; remove the stored value with rad upgrade kubernetes --set de.internalAuth.enabled=null" -}}
+{{- end -}}
 {{- end -}}
 {{- $enabled -}}
 {{- end -}}

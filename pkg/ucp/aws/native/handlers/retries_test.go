@@ -127,7 +127,7 @@ func Test_Replay_BusyDocDBCluster(t *testing.T) {
 // the delete, so the outcome is unknown.
 func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 	if awsreplay.Recording() {
-		t.Skip("the cassette is written by hand from Neptune's error responses; recording it needs a backup to start between two calls")
+		t.Skip("the cassette is written by hand from Neptune's error responses; recording it needs maintenance to start between two calls")
 	}
 	s := awsreplay.New(t, "testdata/neptunebusy.json")
 	endpoints := retrying(t, s)["AWS::Neptune::DBClusterEndpoint"]
@@ -136,7 +136,7 @@ func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 
 	var notReady *native.NotReady
 	require.ErrorAs(t, endpoints.Delete(t.Context(), awsreplay.Region, endpoint), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
-	require.Equal(t, `the Neptune cluster "radius-rec-graph" is backing-up, and Neptune changes its custom endpoints only while it is available`, notReady.Reason)
+	require.Equal(t, `the Neptune cluster "radius-rec-graph" is maintenance, and Neptune changes its custom endpoints only while it is available`, notReady.Reason)
 
 	err := endpoints.Delete(t.Context(), awsreplay.Region, endpoint)
 	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
@@ -148,8 +148,8 @@ func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 		"EndpointType":                "READER",
 		"StaticMembers":               []any{cluster + "-1"},
 	}})
-	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the create wait")
-	require.Contains(t, notReady.Reason, "is backing-up")
+	require.ErrorAs(t, err, &notReady, "maintenance that started after the read makes the create wait")
+	require.Contains(t, notReady.Reason, "is maintenance")
 	require.Empty(t, id, "AWS made nothing")
 }
 

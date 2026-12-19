@@ -28,6 +28,9 @@ import (
 	"strings"
 	"time"
 
+	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
+	"github.com/wI2L/jsondiff"
+
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
@@ -321,12 +324,13 @@ func StateOf(op string) v1.ProvisioningState {
 	}
 }
 
-// ClearPending drops the values of the operation in progress, so the previous last-applied properties and
-// fingerprints stay.
+// ClearPending drops the values of the operation in progress, and what the worker needs to send its call again, so the
+// previous last-applied properties and fingerprints stay.
 func ClearPending(rec *datamodel.AWSResource) {
 	rec.Properties.PendingLastApplied = nil
 	rec.Properties.PendingFingerprints = nil
 	rec.Properties.PendingOperation = ""
+	rec.Properties.Resend = nil
 }
 
 // KeepPending treats the values of an interrupted update as applied: the update may have reached AWS, so Radius owns
@@ -688,4 +692,81 @@ func convert(in any, out any) error {
 		return err
 	}
 	return json.Unmarshal(b, out)
+}
+
+// UpdatePatch returns the JSON patch that updates the AWS resource of rec from current, its properties as AWS reports
+// them, to desired, and the create-only properties the patch would have to remove, which AWS can't clear. The frontend
+// calls it for a deploy, and the worker to send an update again after AWS failed it, so both compute the same patch
+// from the same record. It reads rec's last-applied properties and unresolved paths, which stay the same until the
+// operation settles. equivalent and failUncertain are as in awsoperations.PatchOptions.
+func UpdatePatch(rec *datamodel.AWSResource, current []byte, desired map[string]any, schema []byte, equivalent func(path string, template any, aws any) bool, failUncertain bool) (jsondiff.Patch, []string, error) {
+	currentProperties := map[string]any{}
+	if err := json.Unmarshal(current, &currentProperties); err != nil {
+		return nil, nil, err
+	}
+	removed := []string{}
+	if HasApplied(rec) {
+		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, desired)
+	}
+	createOnly, err := awsoperations.RemovedCreateOnly(currentProperties, schema, removed)
+	if err != nil || len(createOnly) > 0 {
+		return nil, createOnly, err
+	}
+	desiredState, err := json.Marshal(desired)
+	if err != nil {
+		return nil, nil, err
+	}
+	patch, err := awsoperations.GeneratePatchWithOptions(current, desiredState, schema, awsoperations.PatchOptions{
+		Removed:          removed,
+		Equivalent:       equivalent,
+		LastApplied:      rec.Properties.LastApplied,
+		Unresolved:       rec.Properties.UnresolvedPaths,
+		LegacyUnresolved: rec.Properties.LegacyUnresolvedPaths,
+		FailUncertain:    failUncertain,
+	})
+	return patch, nil, err
+}
+
+// FailCreate settles the record of a first Cloud Control create AWS failed with status, the request requestToken, and
+// returns true when the record is to be removed: the create made nothing, so the next deploy starts over. The worker
+// calls it when it reads the failure, and the frontend when a deploy finds it (see recoverReplay). keep is true when
+// the create may have made the resource under the identifier the record holds, such as a create the worker sent again.
+//
+// A create whose identifier AWS assigns, which reported one, may have made it (MayHaveMade): the record keeps that
+// identifier, and the next deploy reads it. One that reported none, and failed for a reason on AWS's side or one UCP
+// can't classify (UnconfirmedCreate), may have made a resource UCP can't find: the record stays, marked, and a deploy
+// fails until the alias is deleted (see datamodel.AWSUnconfirmedCreate). A create AWS rejected, such as for an invalid
+// property or a missing permission, made nothing.
+func FailCreate(rec *datamodel.AWSResource, requestToken string, status *ucp_aws.RequestStatus, failure *v1.ErrorDetails, keep bool) bool {
+	switch {
+	case MayHaveMade(rec, status):
+		rec.Properties.AWSIdentifier = status.Identifier
+	case keep:
+	case UnconfirmedCreate(rec, status):
+		rec.Properties.UnconfirmedCreate = &datamodel.AWSUnconfirmedCreate{RequestToken: requestToken, Code: status.Code}
+		FinishCreate(rec)
+		Fail(rec, failure)
+		return false
+	default:
+		return true
+	}
+	Settle(rec, native.OutcomeUnknown)
+	FinishCreate(rec)
+	Fail(rec, failure)
+	return false
+}
+
+// MayHaveMade reports whether a create AWS failed with status may have made the resource: AWS assigns the resource's
+// identifier, and reported one. Cloud Control reports the identifier of a create whose properties give it even when the
+// create made nothing, and a create that found the identifier taken made nothing.
+func MayHaveMade(rec *datamodel.AWSResource, status *ucp_aws.RequestStatus) bool {
+	return status.Identifier != "" && rec.Properties.AWSIdentifier == "" && status.Code != string(cctypes.HandlerErrorCodeAlreadyExists)
+}
+
+// UnconfirmedCreate reports whether a first create AWS failed with status may have made a resource UCP can't find: AWS
+// assigns its identifier, reported none, and failed the request for a reason on its side, or one UCP can't classify,
+// such as NetworkFailure or InternalFailure. A request AWS rejected, such as for an invalid property or a missing
+// permission (see ucp_aws.RequestStatus.IsClientError), made nothing.
+func UnconfirmedCreate(rec *datamodel.AWSResource, status *ucp_aws.RequestStatus) bool {
+	return rec.Properties.AWSIdentifier == "" && status.Identifier == "" && !status.IsClientError()
 }

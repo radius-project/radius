@@ -498,12 +498,10 @@ jobs:
       - name: Select the authorization mode
         # When authorization changes, every suite also runs on its own cluster in enforce, and the
         # authz, corerp and multicluster suites also run in dryRun; scheduled and full runs run every suite in
-        # dryRun too (see functional-test-matrix.mjs). Enforce needs deployment engine internal
-        # authentication, so the engine deploys with UCP-issued tokens and UCP approves its
-        # executions; the install step already selects the engine image explicitly, as the chart
-        # requires. Of the dryRun legs only the authz leg enables it, because the authz leg
-        # switches to enforce in place; the other dryRun legs leave it off until dryRun tolerates
-        # engine callbacks without an active execution record (#14047).
+        # dryRun too (see functional-test-matrix.mjs). Both modes enable deployment engine internal
+        # authentication: dryRun accepts unanchored callbacks because it creates no execution
+        # records; enforce requires UCP-approved executions. The install step selects the engine
+        # image explicitly.
         # Every enabled leg lists the user-defined resource types the ucp, dynamicrp and authz
         # suites register, which Dynamic RP must own in enforce. The authz legs map the namespace
         # Test_Boundary_ControllerNamespaceMapping uses. The kubernetes legs map the
@@ -518,9 +516,7 @@ jobs:
             enforce) args="--set global.rbac.enabled=true --set global.rbac.dryRun=false" ;;
             *) echo "::error::Unsupported authorization mode: ${AUTHZ_MODE}"; exit 1 ;;
           esac
-          if [[ "${AUTHZ_MODE}" == "enforce" || "${MATRIX_NAME}" == "authz-noncloud" ]]; then
-            args+=" --set de.internalAuth.enabled=true"
-          fi
+          args+=" --set de.internalAuth.enabled=true"
           if [[ "${TLS_PROVIDER}" == "external" ]]; then
             args+=" --set global.rbac.tls.provider=external"
           fi
@@ -616,17 +612,25 @@ jobs:
             echo "Radius release not found. Proceeding with installation."
           fi
 
+          if [ -n "${AUTHZ_INSTALL_ARGS:-}" ]; then
+            # DryRun and enforce refuse participant image overrides; DE and dashboard are not built here.
+            IMAGE_ARGS="--set global.imageRegistry=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT},global.imageTag=${REL_VERSION} \
+                 --set dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge"
+          else
+            IMAGE_ARGS="--set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
+                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
+                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
+                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
+                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
+                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION}"
+          fi
+
           RAD_COMMAND="rad install kubernetes \
                  --chart ${RADIUS_CHART_LOCATION} \
                  --set ucp.profilerEnabled=${PROFILING} \
                  --set rp.profilerEnabled=${PROFILING} \
                  --set dynamicrp.profilerEnabled=${PROFILING} \
-                 --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
-                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
-                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
-                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
-                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
-                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION} \
+                 ${IMAGE_ARGS} \
                  --set de.image=${DE_IMAGE},de.tag=${DE_TAG}"
 
           if [ "${USE_CERT_FILE}" = "true" ]; then

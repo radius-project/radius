@@ -160,9 +160,16 @@ func (e *engine) deleteCore(ctx context.Context, opts DeleteOptions) (*recipes.E
 		pendingDeployments = nil
 	}
 
-	secrets, err := e.getRecipeConfigSecrets(ctx, driver, configuration, definition)
-	if err != nil {
-		return nil, err
+	// The Bicep driver's Delete never reads the secrets handed to it: only Execute and
+	// GetRecipeMetadata consume them, to authenticate the registry pull. Resolving them here would
+	// fail the delete whenever the registry secret cannot be read, for a value nothing uses. The
+	// Terraform driver's Delete does read them, to configure git for the module source.
+	var secrets map[string]recipes.SecretData
+	if definition.Driver != recipes.TemplateKindBicep {
+		secrets, err = e.getRecipeConfigSecrets(ctx, driver, configuration, definition)
+		if err != nil {
+			return nil, err
+		}
 	}
 	err = driver.Delete(ctx, recipedriver.DeleteOptions{
 		Configuration:      *configuration,

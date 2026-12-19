@@ -17,7 +17,6 @@ limitations under the License.
 package ec2
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -85,8 +84,8 @@ func Test_Replay_TransitGatewayPrefixListReferenceRejected(t *testing.T) {
 	require.NoError(t, err)
 	pending := aws.ToString(created.TransitGatewayRouteTable.TransitGatewayRouteTableId)
 	t.Cleanup(func() {
-		// The test's context ends before its cleanup.
-		ctx := context.WithoutCancel(ctx)
+		ctx, cancel := awsreplay.CleanupContext(t)
+		defer cancel()
 		for range 60 {
 			out, err := client.DescribeTransitGatewayRouteTables(ctx, &awsec2.DescribeTransitGatewayRouteTablesInput{TransitGatewayRouteTableIds: []string{pending}})
 			require.NoError(t, err)

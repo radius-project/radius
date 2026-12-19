@@ -23,7 +23,6 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/spf13/pflag"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
-	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -171,18 +170,27 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if target.provider == authz.TLSProviderExternal && target.mode != authz.ModeOff {
 		i.logInfo("Warning: external TLS requires operator encryption and integrity for EVERY connection, including storage and queues. Radius cannot verify this protection.")
 	}
+	deployedMode := authz.ModeOff
+	if baseline != nil {
+		deployedMode = baseline.mode
+	}
+	unverifiedEngine, err := checkInternalAuthProtocol(deployedMode, target.mode, selected, merged)
+	if err != nil {
+		return nil, chartAuthSettings{}, err
+	}
+	if unverifiedEngine {
+		i.logInfo("Warning: de.image/de.tag select a deployment engine image this chart cannot verify for internal authentication protocol v%s. The engine must support it, or internal requests to and from it fail.", internalAuthProtocolVersion)
+	}
 	return merged, target, nil
 }
 
 // rollbackProviderMode compares the deployed and requested revisions before any operation lease.
 func rollbackProviderMode(history []*releasev1.Release, revision int) (authz.Mode, error) {
-	var deployed, target *releasev1.Release
+	deployed := lastDeployedRevision(history)
+	var target *releasev1.Release
 	for _, rel := range history {
 		if rel == nil {
 			continue
-		}
-		if revisionStatus(rel) == releasecommon.StatusDeployed && (deployed == nil || rel.Version > deployed.Version) {
-			deployed = rel
 		}
 		if rel.Version == revision {
 			target = rel
@@ -204,6 +212,20 @@ func rollbackProviderMode(history []*releasev1.Release, revision int) (authz.Mod
 	}
 	if old.provider != next.provider {
 		return "", errProviderObservationUnavailable
+	}
+	if latest := latestRevision(history); revisionStatus(latest).IsPending() {
+		pending, err := historicalProviderSettings(latest)
+		if err != nil {
+			return "", fmt.Errorf("cannot determine pending internal authentication mode while another operation is in progress on the Radius release: %w", err)
+		}
+		if old.mode != authz.ModeOff || next.mode != authz.ModeOff || pending.mode != authz.ModeOff {
+			return "", errors.New("cannot roll back while internal authentication is active: another operation is in progress on the Radius release")
+		}
+	}
+	if old.mode != authz.ModeOff || next.mode != authz.ModeOff {
+		if _, err := checkInternalAuthProtocol(old.mode, next.mode, target.Chart, resolveEffectiveChartValues(target.Chart.Values, nil, target.Config)); err != nil {
+			return "", err
+		}
 	}
 	return next.mode, nil
 }

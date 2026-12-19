@@ -1138,7 +1138,8 @@ func manifestTestChart(t *testing.T, manifest string) *chart.Chart {
 	t.Helper()
 	require.NotContains(t, manifest, "{{")
 	return &chart.Chart{
-		Metadata:  &chart.Metadata{APIVersion: chart.APIVersionV2, Name: "radius", Version: "0.45.0"},
+		Metadata: &chart.Metadata{APIVersion: chart.APIVersionV2, Name: "radius", Version: "0.45.0",
+			Annotations: map[string]string{internalAuthProtocolAnnotation: internalAuthProtocolVersion}},
 		Templates: []*common.File{{Name: "templates/manifest.yaml", Data: []byte(manifest)}},
 	}
 }

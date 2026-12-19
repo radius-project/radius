@@ -25,7 +25,7 @@ tests:
       global.rbac.dryRun: true
     asserts:
       - hasDocuments:
-          count: 8
+          count: 9
 
   - it: omits the component CA and issuer but retains aggregation issuers for external dryRun
     set:
@@ -74,7 +74,7 @@ tests:
       global.rbac.enabled: true
     asserts:
       - hasDocuments:
-          count: 8
+          count: 9
       - isKind:
           of: Issuer
         documentIndex: 0
@@ -140,59 +140,59 @@ tests:
     asserts:
       - isKind:
           of: Certificate
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: metadata.name
           value: radius-apiserver-ca
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: metadata.namespace
           value: radius-system
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.isCA
           value: true
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.secretName
           value: radius-apiserver-ca
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.privateKey
           value:
             algorithm: ECDSA
             size: 256
             rotationPolicy: Never
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.secretTemplate.annotations
           value:
             cert-manager.io/allow-direct-injection: "true"
             radapp.io/release-name: radius
             radapp.io/release-namespace: radius-system
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.issuerRef
           value:
             group: cert-manager.io
             kind: Issuer
             name: radius-selfsigned-bootstrap
-        documentIndex: 6
+        documentIndex: 7
       - isKind:
           of: Issuer
-        documentIndex: 7
+        documentIndex: 8
       - equal:
           path: metadata.name
           value: radius-apiserver-issuer
-        documentIndex: 7
+        documentIndex: 8
       - equal:
           path: metadata.namespace
           value: radius-system
-        documentIndex: 7
+        documentIndex: 8
       - equal:
           path: spec.ca.secretName
           value: radius-apiserver-ca
-        documentIndex: 7
+        documentIndex: 8
 
   - it: uses the release namespace for the API server CA and issuer
     release:
@@ -203,15 +203,15 @@ tests:
       - equal:
           path: metadata.namespace
           value: custom-ns
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: spec.secretTemplate.annotations["radapp.io/release-namespace"]
           value: custom-ns
-        documentIndex: 6
+        documentIndex: 7
       - equal:
           path: metadata.namespace
           value: custom-ns
-        documentIndex: 7
+        documentIndex: 8
 
   - it: renders no per-component client certificates
     set:
@@ -478,7 +478,7 @@ tests:
       - failedTemplate:
           errorMessage: "global.targetCluster.secretName must not be \"ucp-apiserver-tls\": cert-manager writes UCP's API server certificate and key to that Secret"
 
-  - it: reserves the engine serving key after the engine gate is disabled
+  - it: reserves the engine serving key without a separate opt-in
     set:
       global.rbac.enabled: true
       global.targetCluster.enabled: true
@@ -668,7 +668,7 @@ tests:
       global.targetCluster.secretName: ucp-apiserver-tls
     asserts:
       - hasDocuments:
-          count: 8
+          count: 9
 
   - it: does not expose a prior aggregation signer when authorization is off
     set:
@@ -687,7 +687,7 @@ tests:
       global.targetCluster.secretName: applications-rp-spiffe
     asserts:
       - hasDocuments:
-          count: 8
+          count: 9
 
   - it: does not expose the active legacy serving key when authorization is off
     set:

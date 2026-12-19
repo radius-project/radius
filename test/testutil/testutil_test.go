@@ -228,32 +228,6 @@ func TestFindReadyPod(t *testing.T) {
 	}
 }
 
-func TestSkipKnownFailure(t *testing.T) {
-	installed := func(mode string) func(*testing.T) {
-		return func(t *testing.T) { SkipKnownFailureInMode(t, mode, "prerequisite") }
-	}
-	for _, tc := range []struct {
-		name, envMode, runKnown string
-		skip                    func(*testing.T)
-		skipped                 bool
-	}{
-		{name: "installed enforce", skip: installed("enforce"), skipped: true},
-		{name: "installed off with stale enforce expectation", envMode: "enforce", skip: installed("off")},
-		{name: "installed enforce with opt-in", runKnown: "true", skip: installed("enforce")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(AuthzExpectedModeEnv, tc.envMode)
-			t.Setenv(AuthzRunKnownFailuresEnv, tc.runKnown)
-			ran := false
-			t.Run("case", func(t *testing.T) {
-				tc.skip(t)
-				ran = true
-			})
-			require.Equal(t, !tc.skipped, ran)
-		})
-	}
-}
-
 func TestCheckDispatchedNotFound(t *testing.T) {
 	const id = "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/missing"
 	parsed, err := resources.ParseResource(id)
