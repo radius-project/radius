@@ -237,6 +237,8 @@ Stage the replacement CA without changing active issuance. Supply new certificat
 
 Each step is idempotent, so rerunning `rad upgrade kubernetes` after an interruption resumes the rotation. For a compromised CA, step 4 runs immediately after step 1, as described under CA compromise.
 
+Step 2 relies on the reusable loaded-trust contract that CA rotation and TLS provider transitions share; see [loaded-trust reports and observation](../../../docs/architecture/ucp.md#loaded-trust-reports-and-observation).
+
 ##### Using the customer's own network encryption
 
 Some organizations already encrypt and authenticate all traffic between pods with their own network stack and do not want Radius to add a second layer. Examples include a service mesh such as Istio (sidecar or ambient) or Linkerd, Cilium's mutual authentication or WireGuard encryption, and Azure networking features that encrypt pod-to-pod traffic. These installations turn off Radius-managed TLS and server certificates with `rad install kubernetes --tls-provider external` (Helm: `global.rbac.tls.provider=external`). The default stays `radius`.

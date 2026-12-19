@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
@@ -153,6 +154,11 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	server, err := s.initialize(ctx)
+	if err != nil {
+		return err
+	}
+	err = s.options.Config.UCP.StartLoadedTrustReporting(ctx, s.options.Config.Authorization, "dynamic-rp",
+		os.Getenv(mtls.PodUIDEnv), s.options.UCP)
 	if err != nil {
 		return err
 	}

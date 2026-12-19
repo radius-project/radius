@@ -17,6 +17,7 @@ limitations under the License.
 package config
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -386,4 +387,27 @@ func Test_NewConnectionFromUCPConfig_Transport(t *testing.T) {
 			require.Equal(t, []string{tt.wantAuth}, gotAuth)
 		})
 	}
+}
+
+func TestStartLoadedTrustReporting(t *testing.T) {
+	const endpoint = "http://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3"
+	conn, err := sdk.NewDirectConnection(endpoint)
+	require.NoError(t, err)
+	external := authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-system", TLSProvider: authz.TLSProviderExternal}
+	direct := UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: endpoint}}
+	podUID := "0b6f4b3e-7c55-4a8e-9a43-2f1c3d4e5f60"
+
+	// Off reports nothing, and components without a direct connection read as missing.
+	require.NoError(t, direct.StartLoadedTrustReporting(t.Context(), authz.Options{Mode: authz.ModeOff}, "controller", "", nil))
+	require.NoError(t, UCPOptions{Kind: UCPConnectionKindKubernetes}.StartLoadedTrustReporting(t.Context(), external, "controller", "", conn))
+	require.NoError(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", "", nil))
+
+	require.ErrorContains(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", "not-a-uid", conn), "RADIUS_POD_UID")
+	other, err := sdk.NewDirectConnection("http://other.example:9444/apis/api.ucp.dev/v1alpha3")
+	require.NoError(t, err)
+	require.ErrorContains(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", podUID, other), "loaded-trust")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, direct.StartLoadedTrustReporting(ctx, external, "controller", podUID, conn))
 }

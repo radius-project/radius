@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/authz/token"
 	"github.com/radius-project/radius/pkg/components/hosting"
@@ -73,6 +76,10 @@ type Service struct {
 	componentStores *dataaccess.Backends
 	// kubernetesClients builds UCP's in-cluster clients for the broker's Kubernetes issuer.
 	kubernetesClients func() (kubernetesClients, error)
+	// loadedTrust and aggregationRecorder exist only when authorization is not off.
+	loadedTrust         *loadedtrust.Store
+	aggregationRecorder *loadedtrust.AggregationRecorder
+	observerAddress     string
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -92,6 +99,7 @@ func NewService(options *ucp.Options) *Service {
 		options:                    options,
 		loadRequestHeaderConfigMap: loadRequestHeaderConfigMap,
 		kubernetesClients:          inClusterKubernetesClients,
+		observerAddress:            net.JoinHostPort("127.0.0.1", strconv.Itoa(loadedtrust.ObserverPort)),
 	}
 }
 
@@ -162,6 +170,15 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = middleware.WithLogger(app)
 	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
+		s.loadedTrust = loadedtrust.NewStore(nil)
+		s.aggregationRecorder = loadedtrust.NewAggregationRecorder(nil)
+		// Only requests the Kubernetes authenticating proxy delivered can leave aggregation evidence.
+		app = s.aggregationRecorder.Middleware(func(r *http.Request) bool {
+			_, ok := authorization.IdentityFromContext(r.Context())
+			return ok
+		})(app)
+	}
 	app = authenticator.Middleware(app)
 	app = execution.StripInboundHeaders(app)
 	s.applicationHandler = app
@@ -320,6 +337,9 @@ func (s *Service) listenAndServe(ctx context.Context, service *http.Server) erro
 	if err := s.configureAggregationIdentity(service); err != nil {
 		return err
 	}
+	if err := s.startLoadedTrustObserver(ctx, source); err != nil {
+		return err
+	}
 	return service.ListenAndServeTLS("", "")
 }
 
@@ -393,6 +413,31 @@ func (s *Service) Run(ctx context.Context) error {
 	return nil
 }
 
+// startLoadedTrustObserver serves UCP's loaded-trust observations on a loopback-only
+// listener with the aggregation serving certificate. Only a port-forward reaches it.
+func (s *Service) startLoadedTrustObserver(ctx context.Context, source *mtls.Source) error {
+	if s.loadedTrust == nil {
+		return nil
+	}
+	self, err := loadedtrust.NewProducer(loadedtrust.ProducerOptions{Component: loadedtrust.ComponentUCP,
+		Authorization: s.options.Config.Authorization, PodUID: os.Getenv(mtls.PodUIDEnv)})
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust observation: %w", err)
+	}
+	observer, err := loadedtrust.NewObserver(s.loadedTrust, self, s.aggregationRecorder)
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust observation: %w", err)
+	}
+	s.aggregationRecorder.SetServingSource(source)
+	go func() {
+		// Observation is never on the business path, so a failure only leaves it unavailable.
+		if err := loadedtrust.ServeObserver(ctx, s.observerAddress, source, observer); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "Loaded-trust observer stopped")
+		}
+	}()
+	return nil
+}
+
 func withAggregationPodUID(next http.Handler, podUID string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set(mtls.AggregationPodUIDHeader, podUID)
@@ -439,6 +484,18 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 		}
 		sharedHandler.ServeHTTP(w, r)
 	})
+	if s.loadedTrust != nil {
+		// Loaded-trust reports are accepted only here, never on the aggregation listener.
+		reports := loadedtrust.NewReceiver(s.loadedTrust, s.options.Config.Authorization)
+		shared := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == mtls.LoadedTrustReportPath {
+				reports.ServeHTTP(w, r)
+				return
+			}
+			shared.ServeHTTP(w, r)
+		})
+	}
 	return &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
 		Handler:           commonHTTPMiddleware(componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp"))),

@@ -300,7 +300,18 @@ func (s *server) authorizeCaller(next http.Handler) http.Handler {
 
 		logger := ucplog.FromContextOrDiscard(ctx).WithValues(LogFieldPeerAddress, r.RemoteAddr)
 
-		id, err := s.verifier.VerifyRequest(r)
+		reportPath := r.URL.Path == LoadedTrustReportPath
+		var (
+			id  authz.Identity
+			pod token.PodBinding
+			err error
+		)
+		if reportPath {
+			// Reports bind to the caller's current pod, which only the token issuer asserts.
+			id, pod, err = s.verifier.VerifyRequestPodBound(r)
+		} else {
+			id, err = s.verifier.VerifyRequest(r)
+		}
 		switch {
 		case err != nil:
 			decision.Allowed = false
@@ -320,7 +331,7 @@ func (s *server) authorizeCaller(next http.Handler) http.Handler {
 
 		mode := s.mode
 		// A receipt is evidence of authentication, even on a dryRun listener.
-		if r.URL.Path == InternalIdentityPath {
+		if r.URL.Path == InternalIdentityPath || reportPath {
 			w.Header().Set("Cache-Control", "no-store")
 			mode = authz.ModeEnforce
 		}
@@ -349,9 +360,16 @@ func (s *server) authorizeCaller(next http.Handler) http.Handler {
 		r = r.WithContext(r.Context())
 		r.Header = r.Header.Clone()
 		r.Header.Del("Authorization")
-		r = r.WithContext(authz.WithoutIdentity(r.Context()))
+		r = r.WithContext(withoutLoadedTrustCaller(authz.WithoutIdentity(r.Context())))
 		if decision.Allowed && trusted {
 			r = r.WithContext(authz.WithIdentity(r.Context(), id))
+			if reportPath {
+				caller := LoadedTrustCaller{Pod: pod}
+				if s.source != nil {
+					caller.Served, _ = s.source.ServedConnection(r)
+				}
+				r = r.WithContext(WithLoadedTrustCaller(r.Context(), caller))
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
