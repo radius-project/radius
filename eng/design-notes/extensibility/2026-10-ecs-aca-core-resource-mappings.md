@@ -428,6 +428,7 @@ Where a platform honors part of a property and not the rest, that part gets its 
 Behavior notes:
 
 - **Additional HTTP ports on ACA** — a Container App has one HTTP ingress port. Other ports are reachable over TCP only, so a route cannot target a second HTTP port in the same container.
+- **Mixed ingress on ACA** — with private TCP delegation enabled, mark the HTTP port with `appProtocol: 'http'`. Other TCP ports require both an allowed target port and a matching route. The container recipe adds those mappings to the same app without taking ownership of independent HTTP routes.
 - **`resources.requests`** — on ACA this becomes the single allocation, and the legal values depend on the environment's workload profile. On ECS the recipe resolves the task size to the nearest legal Fargate CPU and memory combination, so the value you get may be larger than the value you wrote.
 - **`resources.limits`** — ACA has no separate limit; the request *is* the allocation. On ECS, container `memory` is a hard limit but there is no CPU ceiling, so a CPU limit is ignored.
 - **`livenessProbe`** — no probe kind works on all three platforms. ACA has no `exec`; ECS has no container-level HTTP probe.
@@ -455,6 +456,7 @@ Behavior notes:
 
 Behavior notes:
 
+- **ACA routing exception.** Reject unsupported routing rules instead of ignoring them. Skipping a match could expose traffic to an unintended destination. Validate every rule before changing ingress and report the route, rule index and reason on failure. Keep multi-target HTTP paths independent; only TCP routes contribute to the destination app's ingress.
 - **The L4 kinds on ECS** are unsupported because the pack consumes an ALB, which is HTTP-only. Supporting them would mean consuming an NLB as well.
 - **Path matching keeps Kubernetes path-segment semantics.** A route on `/api` matches `/api` and `/api/orders` but not `/apix`, on every platform, so redeploying the same route elsewhere selects the same requests.
 - **Request matching is the mirror image of each other.** ACA matches on path only; ECS matches on path, header, method, and query. An application that routes on a header is not portable to ACA.
