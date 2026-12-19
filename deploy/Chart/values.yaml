@@ -182,9 +182,10 @@ global:
     podSecurityLevel: baseline
     admission:
       # Additional usernames whose requests the admission policy checks. The broker-issued
-      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*)
-      # and applications-rp are always checked. Every Pod and Deployment these identities create
-      # or update is checked, whatever its labels.
+      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*),
+      # applications-rp and dynamic-rp are always checked. Every Pod, ReplicationController,
+      # Deployment, StatefulSet, ReplicaSet, DaemonSet, Job and CronJob these identities create or
+      # update is checked, whatever its labels.
       applicationIdentities: []
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
     # unlisted namespaces get none. Raise an entry's revision on every change, and withdraw by

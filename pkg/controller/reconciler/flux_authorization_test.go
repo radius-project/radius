@@ -211,6 +211,32 @@ func TestC9FluxPreflightRequiresSourceGrant(t *testing.T) {
 	}
 }
 
+func TestC9FluxPreflightReportsAdmissionRule(t *testing.T) {
+	tests := []struct {
+		namespace string
+		rule      string
+	}{
+		{namespace: "radius-system", rule: authz.RuleControlPlaneNamespace},
+		{namespace: "kube-system", rule: authz.RuleSystemNamespace},
+	}
+	for _, tt := range tests {
+		t.Run(tt.namespace, func(t *testing.T) {
+			authorization := c9Authorization(t, authz.ModeEnforce)
+			grant, decision := authorization.GitOpsSources.Source(fluxAction, c9SourceNamespace, "platform", c9SourceURL)
+			require.True(t, decision.Allowed)
+			recorder := record.NewFakeRecorder(10)
+			r := &FluxController{Authorization: authorization, EventRecorder: recorder}
+
+			err := r.preflightFluxConfig(t.Context(), c9Repo(), grant, c9NamespaceUID, "", []ConfigEntry{{Name: "main.bicep", Namespace: tt.namespace, ResourceGroup: "rg-a"}})
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			require.True(t, ok, "expected a denial, got %v", err)
+			require.Equal(t, v1.CodeAdmissionPolicyDenied, denied.Code)
+			require.Equal(t, tt.rule, denied.Rule)
+			require.Contains(t, <-recorder.Events, tt.namespace)
+		})
+	}
+}
+
 func TestC3FluxLiveSourceContinuity(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		for _, tc := range []string{"unchanged", "replaced", "ownership", "spec", "namespace missing", "unavailable"} {

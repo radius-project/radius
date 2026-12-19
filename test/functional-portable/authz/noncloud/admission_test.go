@@ -28,7 +28,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8s "k8s.io/client-go/kubernetes"
@@ -46,10 +48,11 @@ import (
 const (
 	admissionPolicyName = "radius-control-plane-isolation"
 	applicationsRPUser  = "system:serviceaccount:" + radiusNamespace + ":applications-rp"
+	dynamicRPUser       = "system:serviceaccount:" + radiusNamespace + ":dynamic-rp"
 )
 
-// Test_AdmissionPolicy_Rules sends server-side dry-run Pods and Deployments to the API server, mostly as
-// the applications-rp identity, and checks which admission rule each one triggers.
+// Test_AdmissionPolicy_Rules sends server-side dry-run workloads of every matched kind to the API
+// server, mostly as the applications-rp identity, and checks which admission rule each one triggers.
 func Test_AdmissionPolicy_Rules(t *testing.T) {
 	options := rp.NewRPTestOptions(t)
 	ctx := t.Context()
@@ -62,6 +65,7 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
+	grantAdmissionTestWorkloadCreate(t, options.K8sClient, radiusNamespace, "default", "kube-system")
 
 	tests := []struct {
 		name      string
@@ -78,25 +82,19 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		{name: "other workload in control-plane namespace", namespace: radiusNamespace, user: applicationsRPUser, rule: "control-plane-namespace"},
 		{name: "application namespace", namespace: "default", user: applicationsRPUser, spec: secretVolumeSpec("database-secret")},
 		{name: "unlabeled workload", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
+		{name: "dynamic-rp identity", namespace: radiusNamespace, user: dynamicRPUser, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
 		{name: "other identity", namespace: radiusNamespace, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
+		{name: "system namespace", namespace: "kube-system", user: applicationsRPUser, rule: "system-namespace"},
+		{name: "system namespace as dynamic-rp", namespace: "kube-system", user: dynamicRPUser, rule: "system-namespace"},
+		{name: "system namespace as other identity", namespace: "kube-system"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, kind := range []string{"Pod", "Deployment"} {
+			for _, kind := range []string{"Pod", "ReplicationController", "Deployment", "StatefulSet", "ReplicaSet", "DaemonSet", "Job", "CronJob"} {
 				t.Run(kind, func(t *testing.T) {
 					client, warnings := admissionTestClient(t, options.K8sConfig, tt.user)
-
-					deployment := admissionTestDeployment(tt.spec, !tt.unlabeled)
-					createOptions := metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}
-					var err error
-					switch kind {
-					case "Pod":
-						pod := &corev1.Pod{ObjectMeta: deployment.ObjectMeta, Spec: deployment.Spec.Template.Spec}
-						_, err = client.CoreV1().Pods(tt.namespace).Create(ctx, pod, createOptions)
-					case "Deployment":
-						_, err = client.AppsV1().Deployments(tt.namespace).Create(ctx, deployment, createOptions)
-					}
+					err := createAdmissionTestWorkload(ctx, client, kind, tt.namespace, admissionTestDeployment(tt.spec, !tt.unlabeled))
 					requireAdmissionRule(t, mode, tt.rule, err, warnings)
 				})
 			}
@@ -123,6 +121,95 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		_, err = client.AppsV1().Deployments(radiusNamespace).Update(ctx, existing, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 		requireAdmissionRule(t, mode, "control-plane-service-account", err, warnings)
 	})
+}
+
+const admissionTestRBACName = "radius-authz-admission-test-workloads"
+
+// grantAdmissionTestWorkloadCreate lets the applications-rp and dynamic-rp service accounts create
+// the workload kinds that the admission policy matches but the chart's roles do not grant, in
+// namespaces, for the duration of the test. Without it, Kubernetes RBAC rejects those requests
+// before admission evaluates them.
+func grantAdmissionTestWorkloadCreate(t *testing.T, client k8s.Interface, namespaces ...string) {
+	t.Helper()
+	ctx := t.Context()
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: admissionTestRBACName},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"replicationcontrollers"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"create"}},
+		},
+	}
+	_, err := client.RbacV1().ClusterRoles().Create(ctx, role, metav1.CreateOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		// t.Context() is cancelled before cleanup runs.
+		err := client.RbacV1().ClusterRoles().Delete(context.Background(), admissionTestRBACName, metav1.DeleteOptions{}) //nolint:usetesting
+		if !apierrors.IsNotFound(err) {
+			assert.NoError(t, err)
+		}
+	})
+
+	for _, namespace := range namespaces {
+		binding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: admissionTestRBACName, Namespace: namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: admissionTestRBACName},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.ServiceAccountKind, Name: "applications-rp", Namespace: radiusNamespace},
+				{Kind: rbacv1.ServiceAccountKind, Name: "dynamic-rp", Namespace: radiusNamespace},
+			},
+		}
+		_, err := client.RbacV1().RoleBindings(namespace).Create(ctx, binding, metav1.CreateOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			err := client.RbacV1().RoleBindings(namespace).Delete(context.Background(), admissionTestRBACName, metav1.DeleteOptions{}) //nolint:usetesting
+			if !apierrors.IsNotFound(err) {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+// createAdmissionTestWorkload sends a server-side dry-run CREATE of kind in namespace, with the
+// metadata and pod template of deployment.
+func createAdmissionTestWorkload(ctx context.Context, client k8s.Interface, kind, namespace string, deployment *appsv1.Deployment) error {
+	createOptions := metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}
+	meta, template := deployment.ObjectMeta, deployment.Spec.Template
+	jobTemplate := template.DeepCopy()
+	jobTemplate.Spec.RestartPolicy = corev1.RestartPolicyNever
+	jobSpec := batchv1.JobSpec{Template: *jobTemplate}
+	var err error
+	switch kind {
+	case "Pod":
+		_, err = client.CoreV1().Pods(namespace).Create(ctx, &corev1.Pod{ObjectMeta: meta, Spec: template.Spec}, createOptions)
+	case "ReplicationController":
+		_, err = client.CoreV1().ReplicationControllers(namespace).Create(ctx, &corev1.ReplicationController{ObjectMeta: meta, Spec: corev1.ReplicationControllerSpec{
+			Replicas: new(int32(0)), Selector: template.Labels, Template: &template,
+		}}, createOptions)
+	case "Deployment":
+		_, err = client.AppsV1().Deployments(namespace).Create(ctx, deployment, createOptions)
+	case "StatefulSet":
+		_, err = client.AppsV1().StatefulSets(namespace).Create(ctx, &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{
+			Replicas: new(int32(0)), ServiceName: meta.Name, Selector: deployment.Spec.Selector, Template: template,
+		}}, createOptions)
+	case "ReplicaSet":
+		_, err = client.AppsV1().ReplicaSets(namespace).Create(ctx, &appsv1.ReplicaSet{ObjectMeta: meta, Spec: appsv1.ReplicaSetSpec{
+			Replicas: new(int32(0)), Selector: deployment.Spec.Selector, Template: template,
+		}}, createOptions)
+	case "DaemonSet":
+		_, err = client.AppsV1().DaemonSets(namespace).Create(ctx, &appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{
+			Selector: deployment.Spec.Selector, Template: template,
+		}}, createOptions)
+	case "Job":
+		_, err = client.BatchV1().Jobs(namespace).Create(ctx, &batchv1.Job{ObjectMeta: meta, Spec: jobSpec}, createOptions)
+	case "CronJob":
+		_, err = client.BatchV1().CronJobs(namespace).Create(ctx, &batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{
+			Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{Spec: jobSpec},
+		}}, createOptions)
+	default:
+		return fmt.Errorf("unknown kind %q", kind)
+	}
+	return err
 }
 
 // admissionTestClient returns a client that impersonates user and records the API server's warnings.

@@ -157,6 +157,10 @@ func TestUpsertSecret_ControlPlaneSecretReference(t *testing.T) {
 		{name: "enforce application secret", mode: authz.ModeEnforce, ref: "default/app-secret"},
 		{name: "enforce configured control-plane namespace", mode: authz.ModeEnforce, ref: "radius/" + testControlPlaneSecret, cpNS: "radius", wantRule: authz.RuleControlPlaneSecret},
 		{name: "enforce default namespace not control plane when configured", mode: authz.ModeEnforce, ref: "radius-system/" + testControlPlaneSecret, cpNS: "radius"},
+		{name: "off system namespace secret", mode: authz.ModeOff, ref: "kube-system/app-secret"},
+		{name: "dryRun system namespace secret", mode: authz.ModeDryRun, ref: "kube-system/app-secret", wantRule: authz.RuleSystemNamespace},
+		{name: "enforce system namespace secret", mode: authz.ModeEnforce, ref: "kube-system/app-secret", wantRule: authz.RuleSystemNamespace},
+		{name: "enforce system namespace with configured control-plane namespace", mode: authz.ModeEnforce, ref: "kube-public/app-secret", cpNS: "radius", wantRule: authz.RuleSystemNamespace},
 	}
 
 	for _, tt := range tests {

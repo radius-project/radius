@@ -36,9 +36,17 @@ func Test_Options_AdmitNamespace(t *testing.T) {
 		opts          Options
 		namespace     string
 		wantCode      string
+		wantRule      string
 		wantWouldDeny bool
 	}{
 		{name: "off", opts: Options{}, namespace: "radius-system"},
+		{name: "off system namespace", opts: Options{}, namespace: "kube-system"},
+		{name: "dryRun system namespace", opts: Options{Mode: ModeDryRun}, namespace: "kube-system", wantRule: RuleSystemNamespace, wantWouldDeny: true},
+		{name: "enforce kube-system", opts: Options{Mode: ModeEnforce}, namespace: "kube-system", wantCode: v1.CodeAdmissionPolicyDenied, wantRule: RuleSystemNamespace},
+		{name: "enforce kube-public", opts: Options{Mode: ModeEnforce}, namespace: "kube-public", wantCode: v1.CodeAdmissionPolicyDenied, wantRule: RuleSystemNamespace},
+		{name: "enforce kube-node-lease case-insensitive", opts: Options{Mode: ModeEnforce}, namespace: "Kube-Node-Lease", wantCode: v1.CodeAdmissionPolicyDenied, wantRule: RuleSystemNamespace},
+		{name: "enforce system namespace on distinct cluster", opts: Options{Mode: ModeEnforce, TargetClusterIsDistinct: true}, namespace: "kube-system", wantCode: v1.CodeAdmissionPolicyDenied, wantRule: RuleSystemNamespace},
+		{name: "enforce kube-prefixed application namespace", opts: Options{Mode: ModeEnforce}, namespace: "kube-apps"},
 		{name: "dryRun default namespace", opts: Options{Mode: ModeDryRun}, namespace: "radius-system", wantWouldDeny: true},
 		{name: "dryRun other namespace", opts: Options{Mode: ModeDryRun}, namespace: "default"},
 		{name: "enforce default namespace", opts: Options{Mode: ModeEnforce}, namespace: "radius-system", wantCode: v1.CodeAdmissionPolicyDenied},
@@ -55,18 +63,22 @@ func Test_Options_AdmitNamespace(t *testing.T) {
 			core, logs := observer.New(zap.DebugLevel)
 			ctx := logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core)))
 
+			wantRule := tt.wantRule
+			if wantRule == "" {
+				wantRule = RuleControlPlaneNamespace
+			}
 			err := tt.opts.AdmitNamespace(ctx, "Applications.Core/environments/write", "/env", tt.namespace)
 			if tt.wantCode != "" {
 				denied, ok := errors.AsType[*DeniedError](err)
 				require.True(t, ok, "expected a denial, got %v", err)
 				require.Equal(t, tt.wantCode, denied.Code)
-				require.Equal(t, RuleControlPlaneNamespace, denied.Rule)
-				require.Equal(t, 1, logs.FilterField(zap.Bool(LogFieldDenied, true)).FilterField(zap.String(LogFieldRule, RuleControlPlaneNamespace)).Len())
+				require.Equal(t, wantRule, denied.Rule)
+				require.Equal(t, 1, logs.FilterField(zap.Bool(LogFieldDenied, true)).FilterField(zap.String(LogFieldRule, wantRule)).Len())
 				return
 			}
 
 			require.NoError(t, err)
-			wouldDeny := logs.FilterField(zap.Bool(LogFieldWouldDeny, true)).FilterField(zap.String(LogFieldRule, RuleControlPlaneNamespace))
+			wouldDeny := logs.FilterField(zap.Bool(LogFieldWouldDeny, true)).FilterField(zap.String(LogFieldRule, wantRule))
 			require.Equal(t, tt.wantWouldDeny, wouldDeny.Len() == 1)
 			if tt.opts.Mode == ModeOff {
 				require.Zero(t, logs.Len())
@@ -93,6 +105,10 @@ func Test_Options_AdmitSecretReference(t *testing.T) {
 		{name: "enforce new secret in control-plane namespace", opts: Options{Mode: ModeEnforce}, namespace: "Radius-System", secret: "app", wantRule: RuleControlPlaneNamespace, wantDenied: true},
 		{name: "enforce protected name outside control-plane namespace", opts: Options{Mode: ModeEnforce, ControlPlaneSecrets: secrets}, namespace: "default", secret: "ucp-cert"},
 		{name: "enforce distinct cluster", opts: Options{Mode: ModeEnforce, ControlPlaneSecrets: secrets, TargetClusterIsDistinct: true}, namespace: "radius-system", secret: "ucp-cert"},
+		{name: "off system namespace", opts: Options{ControlPlaneSecrets: secrets}, namespace: "kube-system", secret: "app"},
+		{name: "dryRun system namespace", opts: Options{Mode: ModeDryRun}, namespace: "kube-system", secret: "app", wantRule: RuleSystemNamespace, wantWouldDeny: true},
+		{name: "enforce system namespace", opts: Options{Mode: ModeEnforce, ControlPlaneSecrets: secrets}, namespace: "kube-system", secret: "ucp-cert", wantRule: RuleSystemNamespace, wantDenied: true},
+		{name: "enforce system namespace on distinct cluster", opts: Options{Mode: ModeEnforce, TargetClusterIsDistinct: true}, namespace: "kube-public", secret: "app", wantRule: RuleSystemNamespace, wantDenied: true},
 	}
 
 	for _, tt := range tests {

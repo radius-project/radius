@@ -53,7 +53,23 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:radius-deployers:radius-template-") ||
             request.userInfo.username in [] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
+        documentIndex: 0
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: [""]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["pods", "replicationcontrollers"]
+            - apiGroups: ["apps"]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+            - apiGroups: ["batch"]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["jobs", "cronjobs"]
         documentIndex: 0
       - isKind:
           of: ValidatingAdmissionPolicyBinding
@@ -83,6 +99,30 @@ tests:
       - matchRegex:
           path: spec.validations[2].message
           pattern: '^AdmissionPolicyDenied: control-plane-namespace: '
+        documentIndex: 0
+      - matchRegex:
+          path: spec.validations[3].messageExpression
+          pattern: "^'AdmissionPolicyDenied: system-namespace: "
+        documentIndex: 0
+
+  - it: rejects workloads in the Kubernetes system namespaces unless Radius runs there
+    capabilities: *vap
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - contains:
+          path: spec.variables
+          content:
+            name: inSystemNamespace
+            expression: "request.namespace in ['kube-system', 'kube-public', 'kube-node-lease']"
+        documentIndex: 0
+      - equal:
+          path: spec.validations[3].expression
+          value: "!variables.inSystemNamespace || variables.inControlPlaneNamespace"
+        documentIndex: 0
+      - equal:
+          path: spec.validations[3].reason
+          value: Forbidden
         documentIndex: 0
 
   - it: bakes the control-plane names from chart values
@@ -122,7 +162,7 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:radius-deployers:radius-template-") ||
             request.userInfo.username in ["o'brien \"co\"\\path"] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
         documentIndex: 0
 
   - it: uses custom application identities and template namespace
@@ -139,5 +179,5 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:team-deployers:radius-template-") ||
             request.userInfo.username in ["system:serviceaccount:apps:template","alice"] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
         documentIndex: 0
