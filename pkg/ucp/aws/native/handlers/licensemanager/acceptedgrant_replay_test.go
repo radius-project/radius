@@ -17,6 +17,7 @@ limitations under the License.
 package licensemanager
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -46,6 +47,20 @@ func Test_Replay_AcceptedGrant(t *testing.T) {
 	s.ScrubAccount(s.Input("RADIUS_REC_OTHER_ACCOUNT"))
 	arn := s.Input("RADIUS_REC_GRANT_ARN")
 	h := newGrantReplay(t, s)
+	// SkipDelete turns off Lifecycle's cleanup, so a recording that fails after the accept rejects the grant here.
+	rejected := false
+	if s.Recording() {
+		t.Cleanup(func() {
+			if rejected {
+				return
+			}
+			ctx, cancel := awsreplay.CleanupContext(t)
+			defer cancel()
+			if err := h.Delete(ctx, awsreplay.Region, arn); err != nil && !errors.Is(err, native.ErrNotFound) {
+				t.Errorf("failed to reject %s after the recording failed, so reject it in AWS: %v", arn, err)
+			}
+		})
+	}
 	nativetest.Lifecycle{
 		Handler:     h,
 		Session:     s,
@@ -84,6 +99,7 @@ func Test_Replay_AcceptedGrant(t *testing.T) {
 	_, err = h.Progress(t.Context(), awsreplay.Region, arn, native.OperationDelete)
 	end()
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS rejected the grant")
+	rejected = true
 }
 
 // Test_Replay_AcceptedGrantRejected accepts a grant the account rejected and one AWS doesn't have. AWS answers both,
