@@ -649,7 +649,7 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		recovery += " " + unnamedContextWarning
 	} else {
-		// rad init has no --kubecontext flag; it selects the context with a prompt.
+		// rad init has no --context flag; it selects the context with a prompt.
 		retry += fmt.Sprintf(" (for rad init, rerun rad init --full and select context %q)", kubeContext)
 	}
 
@@ -687,7 +687,7 @@ func retryRadCommand(kubeContext string) string {
 	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		return "retry the same rad command"
 	}
-	return "retry the same rad command with --kubecontext " + QuoteFlagValue(kubeContext)
+	return "retry the same rad command with --context " + QuoteFlagValue(kubeContext)
 }
 
 // secretDriverHelmCommand returns a helm command that reads the same release storage as rad, whatever HELM_DRIVER

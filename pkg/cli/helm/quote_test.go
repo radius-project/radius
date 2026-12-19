@@ -178,12 +178,12 @@ func Test_BootstrapPendingError(t *testing.T) {
 	require.ErrorIs(t, named, ErrBootstrapPending)
 	require.ErrorContains(t, named, `HELM_DRIVER=secret helm --kube-context 'prod$ctx' -n radius-system status radius`)
 	require.ErrorContains(t, named, `kubectl --context 'prod$ctx' -n radius-system get lease radius-identity-operation -o yaml`)
-	require.ErrorContains(t, named, `--reinstall and --kubecontext 'prod$ctx' after resolving`)
+	require.ErrorContains(t, named, `--reinstall and --context 'prod$ctx' after resolving`)
 
 	unnamed := BootstrapPendingError("", RadiusSystemNamespace)
 	require.ErrorIs(t, unnamed, ErrBootstrapPending)
 	require.ErrorContains(t, unnamed, unnamedContextWarning)
-	require.NotContains(t, unnamed.Error(), "--kubecontext")
+	require.NotContains(t, unnamed.Error(), "--context")
 }
 
 // rad install passes the placeholder that ResolveKubeContext returns for a kubeconfig without a current context.
@@ -197,6 +197,6 @@ func Test_BootstrapPendingError_ResolvedUnnamedContext(t *testing.T) {
 	err = BootstrapPendingError(resolved, RadiusSystemNamespace)
 	require.ErrorIs(t, err, ErrBootstrapPending)
 	require.ErrorContains(t, err, unnamedContextWarning)
-	require.NotContains(t, err.Error(), "--kubecontext")
+	require.NotContains(t, err.Error(), "--context")
 	require.NotContains(t, err.Error(), "\x00")
 }

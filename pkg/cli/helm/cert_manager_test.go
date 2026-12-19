@@ -777,7 +777,7 @@ func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
 						require.ErrorContains(t, err, `context "prod west"`)
 						require.ErrorContains(t, err, "HELM_DRIVER=secret "+helmPrefix+" -n security status shared-cert-manager")
 						require.ErrorContains(t, err, "run the helm commands with HELM_DRIVER=secret")
-						require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+						require.ErrorContains(t, err, `retry the same rad command with --context "prod west"`)
 						require.ErrorContains(t, err, helmPrefix+" -n security history shared-cert-manager")
 						require.ErrorContains(t, err, kubectlPrefix+" -n security get deployments,jobs,pods")
 						require.ErrorContains(t, err, kubectlPrefix+" get certificates,certificaterequests,issuers,clusterissuers,orders.acme.cert-manager.io,challenges.acme.cert-manager.io -A")
@@ -825,7 +825,7 @@ func Test_CertManagerPendingRelease_PinsImplicitContext(t *testing.T) {
 	options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
 	err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
 	require.ErrorContains(t, err, `HELM_KUBEAPISERVER= HELM_DRIVER=secret helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west" (for rad init, rerun rad init --full and select context "prod west")`)
+	require.ErrorContains(t, err, `retry the same rad command with --context "prod west" (for rad init, rerun rad init --full and select context "prod west")`)
 	require.ErrorContains(t, err, `In PowerShell, first run $env:HELM_DRIVER="secret" and Remove-Item Env:HELM_KUBEAPISERVER -ErrorAction SilentlyContinue; in cmd.exe, first run set HELM_DRIVER=secret and set HELM_KUBEAPISERVER=.`)
 	require.ErrorContains(t, err, `kubectl --context "prod west"`)
 	require.NotContains(t, err.Error(), "decoy")
@@ -861,7 +861,7 @@ func Test_CertManagerPendingRelease_HelmCommandIgnoresKubeAPIServer(t *testing.T
 }
 
 // The suggested commands use POSIX quoting, which other shells read differently, and rad init selects the context with
-// a prompt rather than --kubecontext.
+// a prompt rather than --context.
 func Test_CertManagerPendingRelease_ShellAndRetryGuidance(t *testing.T) {
 	t.Parallel()
 	rel := &releasev1.Release{Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}
@@ -902,7 +902,7 @@ func Test_CertManagerPendingRelease_ContextResolution(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "No named kubeconfig context was selected")
 				require.ErrorContains(t, err, "retry the same rad command.")
-				require.NotContains(t, err.Error(), "--kubecontext")
+				require.NotContains(t, err.Error(), "--context")
 				require.ErrorContains(t, err, "explicitly select and verify the cluster that rad inspected")
 			}
 		})
@@ -1717,7 +1717,7 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 			})
 		_, err := (&Impl{Helm: client}).CertManagerInstalledByRad("")
 		require.ErrorAs(t, err, new(*PendingCertManagerReleaseError))
-		require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+		require.ErrorContains(t, err, `retry the same rad command with --context "prod west"`)
 		require.NotContains(t, err.Error(), "decoy")
 	})
 	t.Run("UninstallCertManager", func(t *testing.T) {
@@ -1937,7 +1937,7 @@ func Test_UninstallRadius_CertManagerRevisionChanged(t *testing.T) {
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
 	require.ErrorContains(t, err, "changed from revision 1 to 2 while rad checked it")
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
+	require.ErrorContains(t, err, `retry the same rad command with --context "test-context"`)
 }
 
 // The user confirms the cert-manager revision that the uninstall plan reported. A revision that settles, or an owned
@@ -1957,7 +1957,7 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 		wantLog string
 	}{
 		{name: "revision settled during the prompt", planned: owned(1), current: owned(2), wantErr: "changed from revision 1 to 2 while rad checked it"},
-		{name: "owned release omitted from the plan", current: owned(1), wantLog: `Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, retry the same rad command with --kubecontext "test-context".`},
+		{name: "owned release omitted from the plan", current: owned(1), wantLog: `Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, retry the same rad command with --context "test-context".`},
 		{name: "owned release omitted from the plan, unnamed context", unnamed: true, current: owned(1),
 			wantLog: "to remove it, retry the same rad command. " + unnamedContextWarning},
 	}
