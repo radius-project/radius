@@ -532,7 +532,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return nil
 	}
 
-	return i.withCertificateOffOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, func(ctx context.Context) error {
+	return i.withCertificateTransition(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, history, func(ctx context.Context) error {
 		// Install Radius
 		if err := installDependencies(ctx); err != nil {
 			return err
@@ -967,7 +967,7 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return upgradeContour()
 	}
 
-	return i.withCertificateOffOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, func(ctx context.Context) error {
+	return i.withCertificateTransition(ctx, kubeContext, clusterOptions.Radius.Namespace, target.mode, history, func(ctx context.Context) error {
 		if _, err := applyRadius(ctx, nil); err != nil {
 			return err
 		}

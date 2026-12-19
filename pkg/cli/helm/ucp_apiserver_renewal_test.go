@@ -846,13 +846,10 @@ func TestMissingSignerAPIServicePin(t *testing.T) {
 		rendered := false
 		err := impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", authz.ModeOff, authz.ModeDryRun,
 			func(context.Context) (string, bool, error) { rendered = true; return "", false, nil })
-		if name == "ucp-ca" {
-			require.ErrorIs(t, err, errCertificateObserverUnavailable)
-			require.False(t, rendered)
-		} else {
-			require.ErrorContains(t, err, "restore the original signer")
-			require.False(t, rendered)
-		}
+		// Without a retained bootstrap journal, turning authorization on from Off refuses before it renders or writes.
+		require.ErrorIs(t, err, errAuthorizationOnFromOff)
+		require.ErrorContains(t, err, "rad uninstall kubernetes --purge")
+		require.False(t, rendered)
 		for _, a := range client.Actions() {
 			require.Equal(t, "get", a.GetVerb())
 		}

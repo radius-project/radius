@@ -464,7 +464,9 @@ func (i *Impl) ensureCertManagerForRender(ctx context.Context, options ClusterOp
 	}
 
 	operation := certManagerInstall
-	if upgrade {
+	// Turning authorization on again after Off reuses the healthy cert-manager that Off kept rather than downloading
+	// its chart again; a later upgrade with authorization on upgrades it as usual.
+	if _, reenabling := ctx.Value(reenableFromOffOperationKey{}).(*reenableFromOffOperation); upgrade && !reenabling {
 		operation = certManagerUpgrade
 	}
 	return i.prepareCertManager(ctx, options, kubeContext, operation, checkProvider)

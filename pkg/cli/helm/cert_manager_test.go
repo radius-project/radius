@@ -1061,6 +1061,26 @@ func Test_ensureCertManager_NewerOwnedRelease(t *testing.T) {
 	}
 }
 
+// Turning authorization on again after Off reuses the cert-manager that Off kept: the strict mock fails on any chart
+// pull or Helm upgrade.
+func Test_ensureCertManager_ReenableFromOffReusesRetainedRelease(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+		Name: certManagerReleaseName, Labels: radManagedByLabels(),
+		Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "v1.20.0"}},
+		Info:  &releasev1.Info{Status: releasecommon.StatusDeployed},
+	}, nil)
+	impl := &Impl{Helm: client, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
+		k, a := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, "v1.20.0", "")}).clients()
+		return k, a, nil
+	}}
+	options := NewDefaultClusterOptions()
+	options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+	ctx := context.WithValue(t.Context(), reenableFromOffOperationKey{}, &reenableFromOffOperation{})
+	require.NoError(t, impl.ensureCertManager(ctx, options, "test-context", nil, nil, cliUserValues(t, options), true))
+}
+
 func Test_ensureCertManager_DetectionFailureDoesNotRepair(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []error{

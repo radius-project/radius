@@ -34,6 +34,7 @@ import (
 	helm "helm.sh/helm/v4/pkg/action"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	typedappsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 
 	"github.com/radius-project/radius/pkg/cli/output"
 )
@@ -222,12 +224,9 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 	// cainjector may replace the caBundle with ca.crt of the Secret the APIService names rather than merge into it, so
 	// both CAs go into the owned trust Secret and the APIService names it, before UCP moves. A trust Secret that rad
 	// does not own is refused here, before anything changes.
-	_, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+	trustName, err := ucpOverlapTrustSecret(ctx, kubeClient, kubeContext, radiusNamespace, ucpOffCertificateSecretName)
 	if err != nil {
 		return err
-	}
-	if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) {
-		return overlapTrustError(trust, kubeContext, radiusNamespace, ucpOffCertificateSecretName)
 	}
 	overlap := unionCertificates(live, target)
 	injected := false
@@ -241,11 +240,11 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 	// Without an inject annotation cainjector leaves the caBundle alone, so one that already trusts the CA of ucp-cert
 	// needs no change; this is the state once authorization is off.
 	if injected || !containsCertificates(live, target) {
-		if _, err := writeUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, overlap); err != nil {
+		if _, err := writeUCPAPIServerTrustNamed(ctx, kubeClient, radiusNamespace, trustName, overlap); err != nil {
 			return err
 		}
-		if err := trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, overlap,
-			"both the current CA of UCP and the CA in Secret "+ucpOffCertificateSecretName); err != nil {
+		if err := settleStagedUCPTrustFrom(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, radiusNamespace+"/"+trustName, overlap,
+			"both the current CA of UCP and the CA in Secret "+ucpOffCertificateSecretName, true); err != nil {
 			return err
 		}
 	} else if err := settleStagedUCPTrust(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, overlap, "the Off CA", false); err != nil {
@@ -258,35 +257,8 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 	// mounts ucp-cert say nothing about which ucp-cert its pods read. A pod-template annotation with the hash of the
 	// certificate rad applied makes the Deployment roll out again whenever that certificate changes, so the wait below
 	// passes only once every pod started with it.
-	certificateHash := ucpCertificateHash(rendered)
-	if mounted != ucpOffCertificateSecretName || deployment.Spec.Template.Annotations[ucpCertificateHashAnnotation] != certificateHash {
-		// The waits above let the Deployment's status change, so rad reads it again and patches only the Deployment it
-		// inspected, at the resourceVersion it checked.
-		current, err := deployments.Get(ctx, "ucp", metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to read Deployment %s/ucp: %w", radiusNamespace, err)
-		}
-		if current.UID != deployment.UID || !helmOwned(current, radiusNamespace, releaseName) {
-			return foreignUCPDeploymentError(radiusNamespace, releaseName)
-		}
-		patch, err := json.Marshal(map[string]any{
-			"metadata": map[string]any{"uid": current.UID, "resourceVersion": current.ResourceVersion},
-			"spec": map[string]any{"template": map[string]any{
-				"metadata": map[string]any{"annotations": map[string]any{ucpCertificateHashAnnotation: certificateHash}},
-				"spec": map[string]any{
-					"volumes": []any{map[string]any{"name": ucpCertificateVolumeName, "secret": map[string]any{"secretName": ucpOffCertificateSecretName}}},
-				},
-			}},
-		})
-		if err != nil {
-			return err
-		}
-		if _, err := checkUCPMutation(ctx, "patch", "Deployment", current); err != nil {
-			return err
-		}
-		if _, err := deployments.Patch(ctx, "ucp", types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: FieldManager}); err != nil {
-			return fmt.Errorf("failed to mount Secret %s in Deployment %s/ucp: %w", ucpOffCertificateSecretName, radiusNamespace, err)
-		}
+	if err := mountUCPCertificate(ctx, deployments, deployment, radiusNamespace, releaseName, ucpOffCertificateSecretName, ucpCertificateHash(rendered)); err != nil {
+		return err
 	}
 
 	problem, err := pollUCPAPIServer(ctx, func(ctx context.Context) (string, error) {
@@ -302,6 +274,67 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 		return err
 	}
 	return nil
+}
+
+// mountUCPCertificate makes the ucp Deployment that rad inspected as deployment mount Secret secretName as UCP's API
+// server certificate, with certificateHash as the pod-template annotation ucpCertificateHashAnnotation. It changes
+// nothing when both already hold.
+func mountUCPCertificate(ctx context.Context, deployments typedappsv1.DeploymentInterface, deployment *appsv1.Deployment, radiusNamespace, releaseName, secretName, certificateHash string) error {
+	if ucpCertificateSecret(deployment) == secretName && deployment.Spec.Template.Annotations[ucpCertificateHashAnnotation] == certificateHash {
+		return nil
+	}
+	// The waits before this let the Deployment's status change, so rad reads it again and patches only the Deployment
+	// it inspected, at the resourceVersion it checked.
+	current, err := deployments.Get(ctx, "ucp", metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to read Deployment %s/ucp: %w", radiusNamespace, err)
+	}
+	if current.UID != deployment.UID || !helmOwned(current, radiusNamespace, releaseName) {
+		return foreignUCPDeploymentError(radiusNamespace, releaseName)
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"uid": current.UID, "resourceVersion": current.ResourceVersion},
+		"spec": map[string]any{"template": map[string]any{
+			"metadata": map[string]any{"annotations": map[string]any{ucpCertificateHashAnnotation: certificateHash}},
+			"spec": map[string]any{
+				"volumes": []any{map[string]any{"name": ucpCertificateVolumeName, "secret": map[string]any{"secretName": secretName}}},
+			},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := checkUCPMutation(ctx, "patch", "Deployment", current); err != nil {
+		return err
+	}
+	if _, err := deployments.Patch(ctx, "ucp", types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: FieldManager}); err != nil {
+		return fmt.Errorf("failed to mount Secret %s in Deployment %s/ucp: %w", secretName, radiusNamespace, err)
+	}
+	return nil
+}
+
+// ucpOverlapTrustSecret returns the Secret that holds both CAs while UCP moves to target. That is radius-apiserver-trust
+// unless it is a retained bootstrap source, which rad must not rewrite; then it is the rad-owned transition Secret,
+// which rad deletes once the move completes. It refuses a Secret that rad does not own before anything changes.
+func ucpOverlapTrustSecret(ctx context.Context, kubeClient kubernetes.Interface, kubeContext, radiusNamespace, target string) (string, error) {
+	_, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+	if err != nil {
+		return "", err
+	}
+	if trust == nil || ownsUCPAPIServerTrust(trust, radiusNamespace) {
+		return ucpAPIServerTrustSecretName, nil
+	}
+	if !isRetainedAggregationTrust(trust) {
+		return "", overlapTrustError(trust, kubeContext, radiusNamespace, target)
+	}
+	_, transition, err := readUCPAPIServerTrustNamed(ctx, kubeClient, radiusNamespace, ucpAPIServerTransitionSecretName)
+	if err != nil {
+		return "", err
+	}
+	if transition != nil && !ownsUCPAPIServerTrust(transition, radiusNamespace) {
+		return "", overlapTrustError(transition, kubeContext, radiusNamespace, target)
+	}
+	return ucpAPIServerTransitionSecretName, nil
 }
 
 // ucpCertificateHash returns the SHA-256 of the certificate chain in secret, which rad sets as annotation
@@ -436,7 +469,11 @@ func trustUCPAPIServerCAs(ctx context.Context, kubeContext string, dynamicClient
 }
 
 func settleStagedUCPTrust(ctx context.Context, kubeContext string, dynamicClient dynamic.Interface, uid types.UID, radiusNamespace, releaseName string, cas []*x509.Certificate, trusts string, inject bool) error {
-	source := ucpAPIServerTrustSource(radiusNamespace)
+	return settleStagedUCPTrustFrom(ctx, kubeContext, dynamicClient, uid, radiusNamespace, releaseName, ucpAPIServerTrustSource(radiusNamespace), cas, trusts, inject)
+}
+
+// settleStagedUCPTrustFrom is settleStagedUCPTrust with source, a namespace/name Secret reference, as the injection source.
+func settleStagedUCPTrustFrom(ctx context.Context, kubeContext string, dynamicClient dynamic.Interface, uid types.UID, radiusNamespace, releaseName, source string, cas []*x509.Certificate, trusts string, inject bool) error {
 	caBundle := base64.StdEncoding.EncodeToString(encodeCertificates(cas))
 	check := kubectlCommand(kubeContext, "", "get apiservice "+ucpAPIServiceName+" -o yaml")
 	held := 0

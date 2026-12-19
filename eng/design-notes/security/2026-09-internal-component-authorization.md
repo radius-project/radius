@@ -789,6 +789,7 @@ Rules that prevent a downgrade:
 - **No per-connection fallback.** A component never retries without a token, without TLS, or without a record ID, when a check fails. There is no negotiation that lets a peer choose the older behavior.
 - **Enabling enforcement is gated.** UCP enables it only when every registered component reports protocol support.
 - **Moving back is an audited administrator action.** Changing from Enforce to Off requires an administrator to change installation configuration, is logged, and raises an alert. Components cannot request it.
+- **Moving back keeps the certificates.** Switching an installation with authorization enabled, in DryRun or Enforce, to Off leaves the Radius CAs, their trust Secrets, the completed certificate bootstrap journal and cert-manager in place, so switching back reuses them without generating new CAs or downloading cert-manager again. Switching back requires that journal and every resource it pins to be unchanged and no certificate operation to be in progress; otherwise the operator purges and reinstalls. `rad uninstall kubernetes --purge` removes the retained material.
 - **Version downgrades keep enforcement.** Once enforcement is on, installing a Radius version that does not support it is blocked by a pre-upgrade check in the Helm chart rather than silently turning checks off.
 
 ## Monitoring and Logging
