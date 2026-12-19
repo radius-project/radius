@@ -95,6 +95,7 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 		}
 		message += fmt.Sprintf(" by admission rule %q", e.Rule)
 	}
+	message += e.publicDetail()
 	if e.code() == v1.CodeTargetClusterNotReady && e.Detail != "" {
 		message += " " + e.Detail
 	}
@@ -106,6 +107,40 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 			Target:  e.Target,
 		},
 	}, nil
+}
+
+// inputFieldPattern limits public input field names to short identifiers.
+var inputFieldPattern = regexp.MustCompile(`^[a-z][A-Za-z]{0,31}$`)
+
+// maxPublicFields bounds the input field names a response lists.
+const maxPublicFields = 16
+
+// publicDetail returns the reason and mismatched field names for the response
+// message. Only GrantScopeExceeded and OperationInputMismatch, which reach only
+// authenticated callers, carry it. An invalid reason or field name omits that
+// part.
+func (e *DeniedError) publicDetail() string {
+	code := e.code()
+	if code != v1.CodeGrantScopeExceeded && code != v1.CodeOperationInputMismatch {
+		return ""
+	}
+	var parts []string
+	if ruleIdentifierPattern.MatchString(e.Reason) {
+		parts = append(parts, "reason "+e.Reason)
+	}
+	if code == v1.CodeOperationInputMismatch && len(e.Fields) > 0 && len(e.Fields) <= maxPublicFields {
+		valid := true
+		for _, field := range e.Fields {
+			valid = valid && inputFieldPattern.MatchString(field)
+		}
+		if valid {
+			parts = append(parts, fmt.Sprintf("mismatched input fields: %s", strings.Join(e.Fields, ", ")))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
 }
 
 func messageForCode(code, action, target string) string {

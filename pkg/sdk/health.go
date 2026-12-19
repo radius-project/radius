@@ -17,13 +17,16 @@ limitations under the License.
 package sdk
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 )
 
 // ErrRadiusNotInstalled is the error reported when Radius is not installed for a connection.
@@ -77,6 +80,43 @@ func createHealthCheckRequest(url string) (*http.Request, error) {
 	return req, nil
 }
 
+// healthCheckError reports a failed health check. Its message describes the
+// response, and it unwraps to the response's *azcore.ResponseError so callers
+// can match its status and ARM error code.
+type healthCheckError struct {
+	message string
+	cause   error
+}
+
+func (e *healthCheckError) Error() string { return e.message }
+
+func (e *healthCheckError) Unwrap() error { return e.cause }
+
+// newHealthCheckError returns a healthCheckError for resp, whose body is body.
+func newHealthCheckError(message string, resp *http.Response, body []byte) error {
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return &healthCheckError{message: message, cause: runtime.NewResponseError(resp)}
+}
+
+// armErrorMessage describes an ARM error response body, or returns "" when body
+// carries no ARM error code.
+func armErrorMessage(statusCode int, body []byte) string {
+	var armErr struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &armErr) != nil || armErr.Error.Code == "" {
+		return ""
+	}
+	message := fmt.Sprintf("The Radius API status check failed with status code %d and error code %s", statusCode, armErr.Error.Code)
+	if armErr.Error.Message != "" {
+		message += ": " + armErr.Error.Message
+	}
+	return message
+}
+
 func reportErrorFromResponse(resp *http.Response) error {
 	message := &strings.Builder{}
 	_, _ = message.WriteString("An unknown error was returned while testing Radius API status:\n")
@@ -104,12 +144,17 @@ func reportErrorFromResponse(resp *http.Response) error {
 		b, err := io.ReadAll(resp.Body)
 		if err != nil {
 			_, _ = message.WriteString(fmt.Sprintf("  Error reading response body: %s\n", err))
-			return errors.New(message.String())
+			return newHealthCheckError(message.String(), resp, nil)
+		}
+
+		if armMessage := armErrorMessage(resp.StatusCode, b); armMessage != "" {
+			return newHealthCheckError(armMessage, resp, b)
 		}
 
 		_, _ = message.Write(b)
 		_, _ = message.WriteString("\n")
+		return newHealthCheckError(message.String(), resp, b)
 	}
 
-	return errors.New(message.String())
+	return newHealthCheckError(message.String(), resp, nil)
 }

@@ -150,7 +150,7 @@ func (r *Runtime) bindDirect(req *http.Request, route deploymentRoute) (*model.O
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, input)
+	binding, fields, err := bindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -165,7 +165,7 @@ func (r *Runtime) bindDirect(req *http.Request, route deploymentRoute) (*model.O
 	if err != nil {
 		return nil, err
 	}
-	op, _, err := r.options.Store.CreateOperation(ctx, record.ID, etag, binding)
+	op, _, err := r.options.Store.CreateBoundOperation(ctx, record.ID, etag, binding, fields)
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
 		defer cancel()

@@ -830,3 +830,94 @@ func TestContextIdentity(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, ucpComponent, name)
 }
+
+func TestVerifyDenialNamesReasonAndFields(t *testing.T) {
+	t.Parallel()
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	f := newFixture(t)
+	approved := testInput(approvedBody)
+	approval, err := BindInput(testPath, writeAction, rpComponent, approved)
+	require.NoError(t, err)
+	fields, err := approved.FieldDigests()
+	require.NoError(t, err)
+	f.save(t, Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Approval: approval, InputFields: fields, CreatedAt: f.now, Status: OperationQueued})
+	f.saveInput(t, recordA, operation2, approved, OperationQueued)
+	verify := f.fromUCP(t, identity{ucpComponent, true}, rpComponent)
+
+	cases := map[string]struct {
+		envelope   Envelope
+		mutate     func(*RoutedWork)
+		wantReason string
+		wantFields []string
+	}{
+		// The body stores only its presence, so a changed precondition
+		// explains the mismatch and the body is not named.
+		"body and precondition": {envelope, func(w *RoutedWork) {
+			w.Input.Body = []byte(`{"properties":{"image":"evil"}}`)
+			w.Input.IfMatch = `"e2"`
+		}, ReasonInputDiffers, []string{"ifMatch", SensitiveInputField}},
+		"operation without digests": {Envelope{RecordID: recordA, OperationID: operation2}, func(w *RoutedWork) {
+			w.Input.Body = []byte(`{"properties":{"image":"evil"}}`)
+		}, ReasonInputDiffers, nil},
+		"different action": {envelope, func(w *RoutedWork) {
+			w.Action = "Applications.Core/containers/delete"
+		}, ReasonWorkDiffers, nil},
+		"invalid input": {envelope, func(w *RoutedWork) {
+			w.Input.Method = "get"
+		}, ReasonInputInvalid, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := work(approvedBody)
+			tc.mutate(&w)
+			_, err := verify(t.Context(), tc.envelope, w)
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			require.True(t, ok, "expected denial, got %v", err)
+			require.Equal(t, tc.wantReason, denied.Reason)
+			require.Equal(t, tc.wantFields, denied.Fields)
+		})
+	}
+}
+
+// Force is bound into the input hash, so an unforced delete's approval never
+// authorizes a forced delete, nor a forced approval an unforced one.
+func TestVerifyDeniesForceChange(t *testing.T) {
+	t.Parallel()
+	plain := Input{Method: http.MethodDelete, Path: testPath, APIVersion: "2023-10-01-preview"}
+	forced := plain
+	forced.Force = true
+	// The fixture record bounds only writeAction; the input alone differs.
+	f := newFixture(t)
+	for id, in := range map[string]Input{operation1: plain, operation2: forced} {
+		approval, err := BindInput(testPath, writeAction, rpComponent, in)
+		require.NoError(t, err)
+		fields, err := in.FieldDigests()
+		require.NoError(t, err)
+		f.save(t, Operation{ID: id, RecordID: recordA, AsyncOperationID: asyncID(id), Approval: approval, InputFields: fields, CreatedAt: f.now, Status: OperationQueued})
+	}
+	verify := f.fromUCP(t, identity{ucpComponent, true}, rpComponent)
+
+	for name, tc := range map[string]struct {
+		operationID string
+		delivered   Input
+	}{
+		"forced delete under an unforced approval": {operation1, forced},
+		"unforced delete under a forced approval":  {operation2, plain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := verify(t.Context(), Envelope{RecordID: recordA, OperationID: tc.operationID},
+				RoutedWork{ResourceID: testPath, Action: writeAction, Input: tc.delivered})
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			require.True(t, ok, "expected denial, got %v", err)
+			require.Equal(t, v1.CodeOperationInputMismatch, denied.Code)
+			require.Equal(t, ReasonInputDiffers, denied.Reason)
+			require.Equal(t, []string{"force"}, denied.Fields)
+		})
+	}
+	for id, in := range map[string]Input{operation1: plain, operation2: forced} {
+		_, err := verify(t.Context(), Envelope{RecordID: recordA, OperationID: id}, RoutedWork{ResourceID: testPath, Action: writeAction, Input: in})
+		require.NoError(t, err, "the approved input itself is admitted")
+	}
+}

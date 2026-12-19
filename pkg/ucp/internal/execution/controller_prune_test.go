@@ -96,7 +96,7 @@ func c10Root(t *testing.T, s *Store, now *time.Time, base model.Approval, bind b
 	input := writeInput(targets[0])
 	binding, err := model.BindInput(targets[0], ownedWrite, worker, input)
 	require.NoError(t, err)
-	op, err := s.createSourceRoot(t.Context(), r.ID, etag, binding)
+	op, err := s.createSourceRoot(t.Context(), r.ID, etag, binding, nil)
 	require.NoError(t, err)
 	c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker,
 		model.RoutedWork{ResourceID: targets[0], Action: ownedWrite, Input: input}, DefaultLeaseDuration)

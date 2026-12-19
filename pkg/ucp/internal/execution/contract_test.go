@@ -1518,7 +1518,7 @@ func TestCallbackStatusLookup(t *testing.T) {
 	binding, err := model.BindInput(bound.Target, bound.Action, r.Approval.Submitter, writeInput(bound.Target))
 	require.NoError(t, err)
 	for i := range 101 {
-		_, _, err := s.insertOperation(t.Context(), record.ID, etag, fmt.Sprintf("00000000-0000-4000-8000-%012d", i), binding, "", "", "")
+		_, _, err := s.insertOperation(t.Context(), record.ID, etag, fmt.Sprintf("00000000-0000-4000-8000-%012d", i), binding, nil, "", "", "")
 		require.NoError(t, err)
 	}
 	inner := s.db
