@@ -19,8 +19,8 @@ You might hear these components referred to as:
 
 - [Architecture docs](../../../architecture/README.md)
 - [Configuration](./configSettings.md)
+- [Enable component DryRun or Enforce](./configSettings.md#3-enable-component-dryrun-or-enforce)
 - [Logging](logging.md)
 - [Running and debugging the control-plane locally](../contributing-code-debugging/radius-os-processes-debugging.md)
 - [Generating and installing a custom build](./generating-and-installing-custom-build.md)
 - [Troubleshooting the installation](./troubleshooting-installation.md)
-
