@@ -411,3 +411,19 @@ func Test_ScrubKeepsJSONValid(t *testing.T) {
 		require.NotContains(t, parsed["Password"], "pa")
 	}
 }
+
+// Test_CleanupContext checks that a cleanup gets a context that is still live, though Go canceled t.Context() before
+// cleanups ran, and that it ends.
+func Test_CleanupContext(t *testing.T) {
+	t.Run("in a cleanup", func(t *testing.T) {
+		t.Cleanup(func() {
+			require.Error(t, t.Context().Err())
+			ctx, cancel := CleanupContext(t)
+			defer cancel()
+			require.NoError(t, ctx.Err())
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.WithinDuration(t, time.Now().Add(cleanupTimeout), deadline, time.Minute)
+		})
+	})
+}

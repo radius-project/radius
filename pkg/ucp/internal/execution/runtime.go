@@ -308,7 +308,8 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // previewed and forwarded unbound; any other request, and
 // every request outside enforce and dryRun, is returned unbound.
 // Verified submitter mutations without any callback header are denied before
-// root or callback dispatch in enforce, and reported in dryRun.
+// root or callback dispatch in enforce. DryRun creates no records, so its
+// authenticated engine callbacks are expected to arrive without an anchor.
 //
 // req must be the outgoing request, with UCP's path base already removed.
 // escapedPath is the caller's escaped path with the same base removed. A named
@@ -329,10 +330,11 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 	recipeValues := headerValues(req.Header, model.RecipeHeader)
 	removeHeader(req.Header, model.RecipeHeader)
 	model.RemoveEnvelopeHeader(req.Header)
-	if !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
+	mode := r.Mode()
+	if mode == authz.ModeEnforce && !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		caller, verified := (model.ContextIdentity{}).VerifiedComponent(req.Context())
 		if verified && caller == r.options.Submitter {
-			err := authz.Apply(req.Context(), r.Mode(), authz.Decision{
+			err := authz.Apply(req.Context(), mode, authz.Decision{
 				Code: v1.CodeExecutionRecordNotActive, Action: req.Method, Target: req.URL.Path,
 			})
 			if err != nil {
@@ -340,7 +342,6 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 			}
 		}
 	}
-	mode := r.Mode()
 	if mode == authz.ModeDryRun && !named && deploymentCandidate(req, escapedPath) {
 		r.previewDeployment(req, escapedPath)
 		return req, nil

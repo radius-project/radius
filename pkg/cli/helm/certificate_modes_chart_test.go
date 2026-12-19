@@ -25,9 +25,107 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 )
+
+func TestUCPCallerChartContracts(t *testing.T) {
+	for _, provider := range []string{"radius", "external"} {
+		for _, mode := range []string{"dryRun", "enforce"} {
+			t.Run(provider+"/"+mode, func(t *testing.T) {
+				f := newCertificateChartFixture(t)
+				rbac := f.values["global"].(map[string]any)["rbac"].(map[string]any)
+				rbac["enabled"], rbac["dryRun"] = mode == "enforce", mode == "dryRun"
+				rbac["tls"] = map[string]any{"provider": provider}
+				f.values["dashboard"] = map[string]any{"enabled": true}
+				rendered, err := f.renderChart(t)
+				require.NoError(t, err)
+				objects := map[string]*unstructured.Unstructured{}
+				for _, object := range chartObjects(t, rendered) {
+					objects[object.GetKind()+"/"+object.GetName()] = object
+				}
+				field := func(object map[string]any, path ...string) string {
+					t.Helper()
+					value, found, err := unstructured.NestedString(object, path...)
+					require.NoError(t, err)
+					require.True(t, found, path)
+					return value
+				}
+				config := func(name, key string) map[string]any {
+					t.Helper()
+					object := objects["ConfigMap/"+name]
+					require.NotNil(t, object, name)
+					var value map[string]any
+					text := field(object.Object, "data", key)
+					require.NoError(t, yamlutil.NewYAMLOrJSONDecoder(strings.NewReader(text), 4096).Decode(&value))
+					return value
+				}
+				scheme := "https"
+				if provider == "external" {
+					scheme = "http"
+				}
+				endpoint := scheme + "://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3"
+				for _, caller := range []struct{ name, config, key string }{
+					{"applications-rp", "applications-rp-config", "radius-self-host.yaml"},
+					{"dynamic-rp", "dynamic-rp-config", "radius-self-host.yaml"},
+					{"controller", "controller-config", "controller-config.yaml"},
+				} {
+					value := config(caller.config, caller.key)
+					require.Equal(t, "direct", field(value, "ucp", "kind"), caller.name)
+					require.Equal(t, endpoint, field(value, "ucp", "direct", "endpoint"), caller.name)
+					require.Equal(t, mode, field(value, "authorization", "mode"), caller.name)
+					if provider == "external" {
+						require.Equal(t, provider, field(value, "authorization", "tlsProvider"), caller.name)
+					} else {
+						_, found, err := unstructured.NestedString(value, "authorization", "tlsProvider")
+						require.NoError(t, err)
+						require.False(t, found, "the default radius provider stays omitted for compatibility")
+					}
+					require.Equal(t, "/var/run/radius/tokens", field(value, "authorization", "tokenDirectory"), caller.name)
+				}
+				for _, caller := range []string{"applications-rp", "dynamic-rp", "controller", "bicep-de"} {
+					object := objects["Deployment/"+caller]
+					require.NotNil(t, object, caller)
+					var deployment appsv1.Deployment
+					require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &deployment))
+					pod := deployment.Spec.Template.Spec
+					require.Equal(t, caller, pod.ServiceAccountName)
+					if caller == "bicep-de" {
+						require.Contains(t, pod.Containers[0].Env, corev1.EnvVar{Name: "RADIUS_INTERNAL_AUTH_MODE", Value: mode})
+						require.Contains(t, pod.Containers[0].Env, corev1.EnvVar{Name: "RADIUS_INTERNAL_TLS_PROVIDER", Value: provider})
+						continue
+					}
+					require.Contains(t, pod.Volumes, corev1.Volume{
+						Name: "token-ucp",
+						VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+							Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+								Audience: "ucp", ExpirationSeconds: new(int64(600)), Path: "token",
+							}}},
+						}},
+					}, caller)
+					require.Contains(t, pod.Containers[0].VolumeMounts, corev1.VolumeMount{
+						Name: "token-ucp", MountPath: "/var/run/radius/tokens/ucp", ReadOnly: true,
+					}, caller)
+				}
+				require.Equal(t, "kubernetes", field(config("ucp-config", "ucp-config.yaml"), "ucp", "kind"))
+				for _, caller := range []struct{ kind, name string }{
+					{"Deployment", "ucp"}, {"Deployment", "dashboard"}, {"Job", "radius-api-readiness"},
+				} {
+					object := objects[caller.kind+"/"+caller.name]
+					require.NotNil(t, object, caller.name)
+					account := field(object.Object, "spec", "template", "spec", "serviceAccountName")
+					require.Equal(t, caller.name, account)
+					automount, found, err := unstructured.NestedBool(object.Object, "spec", "template", "spec", "automountServiceAccountToken")
+					require.NoError(t, err)
+					require.True(t, !found || automount, caller.name+" requires Kubernetes API credentials")
+				}
+			})
+		}
+	}
+}
 
 func TestTokenCertificateModesChart(t *testing.T) {
 	for _, mode := range []string{"selfSigned", "caSecret", "issuerRef"} {
@@ -251,19 +349,16 @@ func chartObjects(t *testing.T, rendered map[string]string) []*unstructured.Unst
 func TestCertificateReceiverInventory(t *testing.T) {
 	for _, tt := range []struct {
 		name, provider string
-		de             bool
 		expected       []string
 	}{
-		{name: "managed default", provider: "radius", expected: []string{"ucp", "applications-rp", "dynamic-rp"}},
-		{name: "managed engine gate", provider: "radius", de: true, expected: []string{"ucp", "applications-rp", "dynamic-rp", "bicep-de"}},
-		{name: "external engine gate", provider: "external", de: true},
+		{name: "managed default includes engine", provider: "radius", expected: []string{"ucp", "applications-rp", "dynamic-rp", "bicep-de"}},
+		{name: "external has no TLS receivers", provider: "external"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCertificateChartFixture(t)
 			rbac := f.values["global"].(map[string]any)["rbac"].(map[string]any)
 			rbac["certificates"] = map[string]any{"mode": "selfSigned"}
 			rbac["tls"] = map[string]any{"provider": tt.provider}
-			f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": tt.de}}
 			rendered, err := f.renderChart(t)
 			require.NoError(t, err)
 			var actual []string
