@@ -1,0 +1,75 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_CONNECT_PEER_ARN": "arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2",
+    "RADIUS_REC_DEVICE_ID": "device-0f33ebd34466b4907",
+    "RADIUS_REC_GLOBAL_NETWORK_ID": "global-network-0741f0f8d604ddb4e",
+    "RADIUS_REC_LINK_ID": "link-0ead9198184f9f6ed"
+  },
+  "interactions": [
+    {
+      "service": "NetworkManager",
+      "operation": "AssociateTransitGatewayConnectPeer",
+      "request": "{\"DeviceId\":\"device-0f33ebd34466b4907\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociation\":{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"PENDING\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociations\":[{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"AVAILABLE\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}]}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociations\":[{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"AVAILABLE\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}]}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociations\":[{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"AVAILABLE\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}]}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociations\":[{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"AVAILABLE\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}]}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "DisassociateTransitGatewayConnectPeer",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociation\":{\"DeviceId\":\"device-0f33ebd34466b4907\",\"GlobalNetworkId\":\"global-network-0741f0f8d604ddb4e\",\"LinkId\":\"link-0ead9198184f9f6ed\",\"State\":\"DELETING\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-04760001f58e7a1c2\"}}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayConnectPeerAssociations\":[]}"
+    }
+  ]
+}

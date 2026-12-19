@@ -1,0 +1,68 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCOUNT_ID": "123456789012",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003e{\u0026#xA;  \u0026#34;Version\u0026#34;: \u0026#34;2012-10-17\u0026#34;,\u0026#xA;  \u0026#34;Statement\u0026#34;: [{\u0026#34;Effect\u0026#34;: \u0026#34;Allow\u0026#34;, \u0026#34;Principal\u0026#34;: {\u0026#34;AWS\u0026#34;: [\u0026#34;210987654321\u0026#34;]}, \u0026#34;Action\u0026#34;: [\u0026#34;s3:ListAccessGrants\u0026#34;, \u0026#34;s3:GetDataAccess\u0026#34;], \u0026#34;Resource\u0026#34;: \u0026#34;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026#34;}]\u0026#xA;}\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 200,
+      "body": "\u003cPutAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:51.828Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\n  \u0026quot;Version\u0026quot;: \u0026quot;2012-10-17\u0026quot;,\n  \u0026quot;Statement\u0026quot;: [{\u0026quot;Effect\u0026quot;: \u0026quot;Allow\u0026quot;, \u0026quot;Principal\u0026quot;: {\u0026quot;AWS\u0026quot;: [\u0026quot;210987654321\u0026quot;]}, \u0026quot;Action\u0026quot;: [\u0026quot;s3:ListAccessGrants\u0026quot;, \u0026quot;s3:GetDataAccess\u0026quot;], \u0026quot;Resource\u0026quot;: \u0026quot;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026quot;}]\n}\u003c/Policy\u003e\n\u003c/PutAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 200,
+      "body": "\u003cGetAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:51.828Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;],\u0026quot;Resource\u0026quot;:\u0026quot;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026quot;}]}\u003c/Policy\u003e\n\u003c/GetAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 200,
+      "body": "\u003cGetAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:51.828Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;],\u0026quot;Resource\u0026quot;:\u0026quot;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026quot;}]}\u003c/Policy\u003e\n\u003c/GetAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 200,
+      "body": "\u003cGetAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:51.828Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;],\u0026quot;Resource\u0026quot;:\u0026quot;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026quot;}]}\u003c/Policy\u003e\n\u003c/GetAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003e{\u0026#34;Version\u0026#34;:\u0026#34;2012-10-17\u0026#34;,\u0026#34;Statement\u0026#34;:[{\u0026#34;Effect\u0026#34;:\u0026#34;Allow\u0026#34;,\u0026#34;Principal\u0026#34;:{\u0026#34;AWS\u0026#34;:\u0026#34;arn:aws:iam::210987654321:root\u0026#34;},\u0026#34;Action\u0026#34;:[\u0026#34;s3:ListAccessGrants\u0026#34;,\u0026#34;s3:GetDataAccess\u0026#34;,\u0026#34;s3:ListCallerAccessGrants\u0026#34;]}]}\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 200,
+      "body": "\u003cPutAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:52.586Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;,\u0026quot;s3:ListCallerAccessGrants\u0026quot;]}]}\u003c/Policy\u003e\n\u003c/PutAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 200,
+      "body": "\u003cGetAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:52.586Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;,\u0026quot;s3:ListCallerAccessGrants\u0026quot;]}]}\u003c/Policy\u003e\n\u003c/GetAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 200,
+      "body": "\u003cGetAccessGrantsInstanceResourcePolicyResult\u003e\n  \u003cCreatedAt\u003e2026-12-18T01:39:52.586Z\u003c/CreatedAt\u003e\n  \u003cPolicy\u003e{\u0026quot;Version\u0026quot;:\u0026quot;2012-10-17\u0026quot;,\u0026quot;Statement\u0026quot;:[{\u0026quot;Effect\u0026quot;:\u0026quot;Allow\u0026quot;,\u0026quot;Principal\u0026quot;:{\u0026quot;AWS\u0026quot;:\u0026quot;arn:aws:iam::210987654321:root\u0026quot;},\u0026quot;Action\u0026quot;:[\u0026quot;s3:ListAccessGrants\u0026quot;,\u0026quot;s3:GetDataAccess\u0026quot;,\u0026quot;s3:ListCallerAccessGrants\u0026quot;]}]}\u003c/Policy\u003e\n\u003c/GetAccessGrantsInstanceResourcePolicyResult\u003e\n"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "DeleteAccessGrantsInstanceResourcePolicy",
+      "status": 204,
+      "body": ""
+    },
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceResourcePolicyNotExists\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance Resource Policy does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003e5EPDGB68W4SDHAHS\u003c/RequestId\u003e\u003cHostId\u003eR+sCYTq0RO/TxZNwKN5S+oZg5GBp9Gr2/4gkq51llZO6CHtOol5Mv7eXz48s0iOdufRpZO5JMA0=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    }
+  ]
+}

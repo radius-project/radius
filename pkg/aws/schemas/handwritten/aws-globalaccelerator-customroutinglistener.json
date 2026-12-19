@@ -1,0 +1,86 @@
+{
+  "typeName": "AWS::GlobalAccelerator::CustomRoutingListener",
+  "description": "A listener of a Global Accelerator custom routing accelerator: the port ranges the accelerator takes connections on, made with CreateCustomRoutingListener. Its endpoint groups are AWS::GlobalAccelerator::CustomRoutingEndpointGroup resources. Global Accelerator serves its API only in us-west-2, so UCP calls it there whatever the region of the request. AWS only widens a listener's port ranges, so a deploy that leaves out a port the listener has fails with 400. AWS deletes a listener only once its endpoint groups are deleted, so a delete waits for them. A deploy is done once AWS reports the accelerator DEPLOYED.",
+  "definitions": {
+    "PortRange": {
+      "type": "object",
+      "properties": {
+        "FromPort": {
+          "type": "integer",
+          "description": "The first port of the range.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "ToPort": {
+          "type": "integer",
+          "description": "The last port of the range. It must be at least FromPort.",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "required": ["FromPort", "ToPort"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "AcceleratorArn": {
+      "type": "string",
+      "description": "The ARN of the custom routing accelerator.",
+      "maxLength": 255,
+      "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "PortRanges": {
+      "type": "array",
+      "description": "The port ranges the accelerator takes connections on. They can't overlap the ranges of the accelerator's other listeners, and an update can only widen them.",
+      "insertionOrder": false,
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "$ref": "#/definitions/PortRange"
+      }
+    },
+    "ListenerArn": {
+      "type": "string",
+      "description": "The ARN of the listener, which AWS assigns.",
+      "maxLength": 255,
+      "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/listener/[0-9a-f]{8}$"
+    }
+  },
+  "required": ["AcceleratorArn", "PortRanges"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/ListenerArn"],
+  "createOnlyProperties": ["/properties/AcceleratorArn"],
+  "readOnlyProperties": ["/properties/ListenerArn"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "globalaccelerator:CreateCustomRoutingListener",
+        "globalaccelerator:DescribeCustomRoutingListener",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:ListCustomRoutingListeners"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "read": {
+      "permissions": ["globalaccelerator:DescribeCustomRoutingListener"]
+    },
+    "update": {
+      "permissions": [
+        "globalaccelerator:UpdateCustomRoutingListener",
+        "globalaccelerator:DescribeCustomRoutingListener",
+        "globalaccelerator:DescribeCustomRoutingAccelerator"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "delete": {
+      "permissions": [
+        "globalaccelerator:DeleteCustomRoutingListener",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingListener",
+        "globalaccelerator:ListCustomRoutingEndpointGroups",
+        "globalaccelerator:ListCustomRoutingListeners"
+      ],
+      "timeoutInMinutes": 30
+    }
+  }
+}

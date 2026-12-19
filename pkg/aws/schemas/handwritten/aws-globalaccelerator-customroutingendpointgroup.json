@@ -1,0 +1,136 @@
+{
+  "typeName": "AWS::GlobalAccelerator::CustomRoutingEndpointGroup",
+  "description": "An endpoint group of a Global Accelerator custom routing listener: its endpoints in one Region, which are VPC subnets, and the destination ports of their EC2 instances, made with CreateCustomRoutingEndpointGroup. AWS has no call that changes the destination ports, so they are create-only, and the endpoints change with AddCustomRoutingEndpoints and RemoveCustomRoutingEndpoints. Which destinations take traffic, set with AllowCustomRoutingTraffic and DenyCustomRoutingTraffic, isn't part of this type, and AWS starts every new endpoint with all traffic denied. Global Accelerator serves its API only in us-west-2, so UCP calls it there whatever the region of the request. A deploy is done once AWS reports the accelerator DEPLOYED.",
+  "definitions": {
+    "DestinationConfiguration": {
+      "type": "object",
+      "properties": {
+        "FromPort": {
+          "type": "integer",
+          "description": "The first destination port of the range.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "ToPort": {
+          "type": "integer",
+          "description": "The last destination port of the range. It must be at least FromPort.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "Protocols": {
+          "type": "array",
+          "description": "The protocols of the range: TCP, UDP, or both.",
+          "insertionOrder": false,
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "string",
+            "enum": ["TCP", "UDP"]
+          }
+        }
+      },
+      "required": ["FromPort", "ToPort", "Protocols"],
+      "additionalProperties": false
+    },
+    "EndpointConfiguration": {
+      "type": "object",
+      "properties": {
+        "EndpointId": {
+          "type": "string",
+          "description": "The ID of a VPC subnet in EndpointGroupRegion. Its VPC needs an internet gateway, and the listener's port ranges must have enough ports for every address of the subnet times the destination ports.",
+          "maxLength": 255,
+          "pattern": "^subnet-[0-9a-f]+$"
+        }
+      },
+      "required": ["EndpointId"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "ListenerArn": {
+      "type": "string",
+      "description": "The ARN of the custom routing listener.",
+      "maxLength": 255,
+      "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/listener/[0-9a-f]{8}$"
+    },
+    "EndpointGroupRegion": {
+      "type": "string",
+      "description": "The Region of the endpoint group's subnets. A listener has at most one endpoint group in a Region.",
+      "maxLength": 255,
+      "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$"
+    },
+    "DestinationConfigurations": {
+      "type": "array",
+      "description": "The destination port ranges and protocols of the EC2 instances in the group's subnets. The ranges can't overlap.",
+      "insertionOrder": false,
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/definitions/DestinationConfiguration"
+      }
+    },
+    "EndpointConfigurations": {
+      "type": "array",
+      "description": "The group's endpoints, which are VPC subnets.",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/EndpointConfiguration"
+      }
+    },
+    "EndpointGroupArn": {
+      "type": "string",
+      "description": "The ARN of the endpoint group, which AWS assigns.",
+      "maxLength": 255,
+      "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/listener/[0-9a-f]{8}/endpoint-group/[0-9a-f]{12}$"
+    }
+  },
+  "required": [
+    "ListenerArn",
+    "EndpointGroupRegion",
+    "DestinationConfigurations"
+  ],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/EndpointGroupArn"],
+  "createOnlyProperties": [
+    "/properties/ListenerArn",
+    "/properties/EndpointGroupRegion",
+    "/properties/DestinationConfigurations"
+  ],
+  "readOnlyProperties": ["/properties/EndpointGroupArn"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "globalaccelerator:CreateCustomRoutingEndpointGroup",
+        "globalaccelerator:AddCustomRoutingEndpoints",
+        "globalaccelerator:RemoveCustomRoutingEndpoints",
+        "globalaccelerator:DescribeCustomRoutingEndpointGroup",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:ListCustomRoutingEndpointGroups"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "read": {
+      "permissions": ["globalaccelerator:DescribeCustomRoutingEndpointGroup"]
+    },
+    "update": {
+      "permissions": [
+        "globalaccelerator:AddCustomRoutingEndpoints",
+        "globalaccelerator:RemoveCustomRoutingEndpoints",
+        "globalaccelerator:DescribeCustomRoutingEndpointGroup",
+        "globalaccelerator:DescribeCustomRoutingAccelerator"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "delete": {
+      "permissions": [
+        "globalaccelerator:DeleteCustomRoutingEndpointGroup",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingEndpointGroup",
+        "globalaccelerator:ListCustomRoutingEndpointGroups"
+      ],
+      "timeoutInMinutes": 30
+    }
+  }
+}

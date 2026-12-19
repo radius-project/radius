@@ -1,0 +1,176 @@
+{
+  "typeName": "AWS::GlobalAccelerator::CustomRoutingAccelerator",
+  "description": "A Global Accelerator custom routing accelerator, made with CreateCustomRoutingAccelerator, with its flow logs settings and tags. Its listeners are AWS::GlobalAccelerator::CustomRoutingListener resources. Global Accelerator serves its API only in us-west-2, so UCP calls it there whatever the region of the request. AWS deletes only a disabled accelerator with no listeners whose last change is deployed, so a delete tags the accelerator with radius-disabled-for-delete, disables it, and waits, for minutes, until AWS can delete it. A deploy that replaces that delete before it finishes enables the accelerator again, unless its template sets Enabled to false. An accelerator that already has 50 tags, such as one tagged outside Radius, has no room for that tag, so its delete disables it without the tag, and a deploy that replaces such a delete doesn't enable it on its own: set Enabled to true in the template to enable it again. A deploy changes only the properties its template changes, so flow logs or tags set outside Radius stay until the template changes them. A deploy is done once AWS reports the accelerator DEPLOYED.",
+  "definitions": {
+    "Tag": {
+      "type": "object",
+      "properties": {
+        "Key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "Value": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256
+        }
+      },
+      "required": ["Key", "Value"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "Name": {
+      "type": "string",
+      "description": "The name of the accelerator, of up to 64 letters, digits, periods, underscores, and hyphens.",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "IpAddressType": {
+      "type": "string",
+      "description": "The IP address type of the accelerator. A custom routing accelerator supports only IPV4, the default.",
+      "enum": ["IPV4"]
+    },
+    "IpAddresses": {
+      "type": "array",
+      "description": "Up to two IPv4 addresses from address pools you brought to AWS (BYOIP) for the accelerator's static addresses. AWS assigns the others. AWS doesn't report which addresses came from this list, so it is write-only.",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "maxItems": 2,
+      "items": {
+        "type": "string",
+        "maxLength": 45,
+        "pattern": "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$"
+      }
+    },
+    "Enabled": {
+      "type": "boolean",
+      "description": "Whether the accelerator takes traffic. The default is true."
+    },
+    "FlowLogsEnabled": {
+      "type": "boolean",
+      "description": "Whether AWS writes flow logs to FlowLogsS3Bucket. The default is false. When true, FlowLogsS3Bucket and FlowLogsS3Prefix must be set."
+    },
+    "FlowLogsS3Bucket": {
+      "type": "string",
+      "description": "The name of the S3 bucket for the flow logs. Set it only when FlowLogsEnabled is true. AWS adds a statement to the bucket's policy that lets it write the logs, so the caller needs s3:GetBucketPolicy and s3:PutBucketPolicy on the bucket. AWS changes the bucket or prefix of flow logs that are on only by turning them off and on again, so when AWS refuses the new destination, Radius turns flow logs on again with the old one, which needs the same access to the old bucket.",
+      "minLength": 3,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9.-]*[a-z0-9]$"
+    },
+    "FlowLogsS3Prefix": {
+      "type": "string",
+      "description": "The prefix of the flow log objects in FlowLogsS3Bucket. Set it only when FlowLogsEnabled is true.",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "Tags": {
+      "type": "array",
+      "description": "The accelerator's tags. AWS allows 50 tags on an accelerator, and Radius uses up to two of them, one while it creates the accelerator and one while it deletes it, so Tags can have at most 48. A deploy that changes Tags removes tags set outside Radius, and one that leaves Tags unchanged keeps them.",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "maxItems": 48,
+      "items": {
+        "$ref": "#/definitions/Tag"
+      }
+    },
+    "AcceleratorArn": {
+      "type": "string",
+      "description": "The ARN of the accelerator, which AWS assigns.",
+      "maxLength": 255,
+      "pattern": "^arn:aws:globalaccelerator::[0-9]{12}:accelerator/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "DnsName": {
+      "type": "string",
+      "description": "The DNS name that points to the accelerator's static IPv4 addresses."
+    },
+    "Ipv4Addresses": {
+      "type": "array",
+      "description": "The accelerator's static IPv4 addresses.",
+      "insertionOrder": false,
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["Name"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/AcceleratorArn"],
+  "createOnlyProperties": ["/properties/IpAddresses"],
+  "writeOnlyProperties": ["/properties/IpAddresses"],
+  "readOnlyProperties": [
+    "/properties/AcceleratorArn",
+    "/properties/DnsName",
+    "/properties/Ipv4Addresses"
+  ],
+  "tagging": {
+    "taggable": true,
+    "tagOnCreate": true,
+    "tagUpdatable": true,
+    "cloudFormationSystemTags": false,
+    "tagProperty": "/properties/Tags"
+  },
+  "handlers": {
+    "create": {
+      "permissions": [
+        "globalaccelerator:CreateCustomRoutingAccelerator",
+        "globalaccelerator:TagResource",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:UpdateCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:ListCustomRoutingAccelerators",
+        "globalaccelerator:ListTagsForResource",
+        "logs:CreateLogDelivery",
+        "logs:DeleteLogDelivery",
+        "s3:GetBucketPolicy",
+        "s3:PutBucketPolicy"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "read": {
+      "permissions": [
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:ListTagsForResource"
+      ]
+    },
+    "update": {
+      "permissions": [
+        "globalaccelerator:UpdateCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:DescribeCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:UpdateCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:ListTagsForResource",
+        "globalaccelerator:TagResource",
+        "globalaccelerator:UntagResource",
+        "logs:CreateLogDelivery",
+        "logs:DeleteLogDelivery",
+        "s3:GetBucketPolicy",
+        "s3:PutBucketPolicy"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "delete": {
+      "permissions": [
+        "globalaccelerator:DeleteCustomRoutingAccelerator",
+        "globalaccelerator:UpdateCustomRoutingAccelerator",
+        "globalaccelerator:TagResource",
+        "globalaccelerator:DescribeCustomRoutingAccelerator",
+        "globalaccelerator:ListCustomRoutingListeners",
+        "globalaccelerator:ListCustomRoutingAccelerators",
+        "globalaccelerator:ListTagsForResource",
+        "logs:DeleteLogDelivery"
+      ],
+      "timeoutInMinutes": 30
+    },
+    "list": {
+      "permissions": [
+        "globalaccelerator:ListCustomRoutingAccelerators",
+        "globalaccelerator:DescribeCustomRoutingAcceleratorAttributes",
+        "globalaccelerator:ListTagsForResource"
+      ]
+    }
+  }
+}

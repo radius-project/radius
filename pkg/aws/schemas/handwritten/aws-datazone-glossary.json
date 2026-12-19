@@ -1,0 +1,84 @@
+{
+  "typeName": "AWS::DataZone::Glossary",
+  "description": "A business glossary in an Amazon DataZone domain, made with DataZone's CreateGlossary. A delete disables the glossary first, because AWS deletes only a disabled glossary, and fails while the glossary has terms.",
+  "properties": {
+    "DomainIdentifier": {
+      "type": "string",
+      "description": "The ID of the DataZone domain, such as dzd-1a2b3c4d5e6f7g.",
+      "minLength": 5,
+      "maxLength": 40,
+      "pattern": "^dzd[-_][a-zA-Z0-9_-]{1,36}$"
+    },
+    "OwningProjectIdentifier": {
+      "type": "string",
+      "description": "The ID of the project in the domain that owns the glossary.",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+    },
+    "Name": {
+      "type": "string",
+      "description": "The name of the glossary. AWS keeps glossary names unique in a domain.",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "Description": {
+      "type": "string",
+      "description": "The description of the glossary. AWS has no call that removes it, so a deploy that removes it is rejected.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "Status": {
+      "type": "string",
+      "description": "Whether the glossary is enabled. AWS enables a glossary whose template leaves it out.",
+      "enum": ["ENABLED", "DISABLED"]
+    },
+    "UsageRestrictions": {
+      "type": "array",
+      "description": "How the glossary's terms may be used. ASSET_GOVERNED_TERMS makes a restricted glossary, which only a V2 domain takes. An empty list restricts nothing.",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "maxItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["ASSET_GOVERNED_TERMS"]
+      }
+    },
+    "Id": {
+      "type": "string",
+      "description": "The ID AWS gives the glossary."
+    }
+  },
+  "required": ["DomainIdentifier", "OwningProjectIdentifier", "Name"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/DomainIdentifier", "/properties/Id"],
+  "createOnlyProperties": [
+    "/properties/DomainIdentifier",
+    "/properties/OwningProjectIdentifier",
+    "/properties/UsageRestrictions"
+  ],
+  "readOnlyProperties": ["/properties/Id"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "datazone:CreateGlossary",
+        "datazone:GetGlossary",
+        "datazone:Search"
+      ]
+    },
+    "read": {
+      "permissions": ["datazone:GetGlossary"]
+    },
+    "update": {
+      "permissions": ["datazone:UpdateGlossary", "datazone:GetGlossary"]
+    },
+    "delete": {
+      "permissions": [
+        "datazone:GetGlossary",
+        "datazone:UpdateGlossary",
+        "datazone:DeleteGlossary",
+        "datazone:Search"
+      ]
+    }
+  }
+}

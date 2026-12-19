@@ -1,0 +1,56 @@
+{
+  "typeName": "AWS::ServiceCatalog::BudgetAssociation",
+  "description": "An AWS Budgets budget associated with an AWS Service Catalog portfolio or product, with Service Catalog's AssociateBudgetWithResource. A portfolio or product has at most one budget, and one budget can be associated with many. AWS has no call that changes an association, so every property is create-only. Deleting it removes the budget from the portfolio or product.",
+  "properties": {
+    "BudgetName": {
+      "type": "string",
+      "description": "The name of the budget, which must exist in AWS Budgets. It can't hold :, \\, /action/, or a script tag. The pattern checks only : and \\; Radius rejects the others before it calls AWS.",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[^:\\\\]+$"
+    },
+    "ResourceId": {
+      "type": "string",
+      "description": "The ID of the portfolio or product, such as port-abcdefghijklm or prod-abcdefghijklm.",
+      "minLength": 6,
+      "maxLength": 100,
+      "pattern": "^(port|prod)-[a-zA-Z0-9_-]+$"
+    }
+  },
+  "required": ["BudgetName", "ResourceId"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/BudgetName", "/properties/ResourceId"],
+  "createOnlyProperties": ["/properties/BudgetName", "/properties/ResourceId"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "servicecatalog:AssociateBudgetWithResource",
+        "servicecatalog:ListBudgetsForResource",
+        "budgets:ViewBudget"
+      ]
+    },
+    "read": {
+      "permissions": ["servicecatalog:ListBudgetsForResource"]
+    },
+    "update": {
+      "permissions": ["servicecatalog:ListBudgetsForResource"]
+    },
+    "delete": {
+      "permissions": [
+        "servicecatalog:DisassociateBudgetFromResource",
+        "servicecatalog:ListBudgetsForResource"
+      ]
+    },
+    "list": {
+      "handlerSchema": {
+        "properties": {
+          "ResourceId": {
+            "$ref": "resource-schema.json#/properties/ResourceId"
+          }
+        },
+        "required": ["ResourceId"]
+      },
+      "permissions": ["servicecatalog:ListBudgetsForResource"]
+    }
+  }
+}

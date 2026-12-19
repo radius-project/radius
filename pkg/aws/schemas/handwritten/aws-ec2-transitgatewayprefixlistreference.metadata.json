@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::EC2::TransitGatewayPrefixListReference",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

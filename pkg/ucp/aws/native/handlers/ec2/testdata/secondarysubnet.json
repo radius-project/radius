@@ -1,0 +1,148 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_SECONDARY_NETWORK": "sn-0bb1a4a8a3dcfd348"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "CreateSecondarySubnet",
+      "request": "Action=CreateSecondarySubnet\u0026AvailabilityZoneId=usw2-az1\u0026ClientToken=f37e9252-4220-4e33-a90a-ae79ec01efc6\u0026Ipv4CidrBlock=172.31.10.0%2F24\u0026SecondaryNetworkId=sn-0bb1a4a8a3dcfd348\u0026TagSpecification.1.ResourceType=secondary-subnet\u0026TagSpecification.1.Tag.1.Key=radius-rec\u0026TagSpecification.1.Tag.1.Value=13670c\u0026TagSpecification.1.Tag.2.Key=radius-rec-type\u0026TagSpecification.1.Tag.2.Value=SecondarySubnet\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cCreateSecondarySubnetResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e37f1f77a-b6ab-45f4-99a2-bea69bee000e\u003c/requestId\u003e\u003cclientToken\u003ef37e9252-4220-4e33-a90a-ae79ec01efc6\u003c/clientToken\u003e\u003csecondarySubnet\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-in-progress\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eSecondarySubnet\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/secondarySubnet\u003e\u003c/CreateSecondarySubnetResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ec6500c7b-f8dc-483e-a9f8-f0b716bd6b94\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-complete\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eSecondarySubnet\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e5a1061a7-05a6-45eb-889c-f200c126e794\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-complete\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eSecondarySubnet\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTags",
+      "request": "Action=DeleteTags\u0026ResourceId.1=ss-0312fab7fbbcbacaf\u0026Tag.1.Key=radius-rec\u0026Tag.2.Key=radius-rec-type\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteTagsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ecc6399d5-25b4-4b1d-9a04-99024d4c4b82\u003c/requestId\u003e\u003creturn\u003etrue\u003c/return\u003e\u003c/DeleteTagsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e52e4c15c-10fa-4c6e-b932-8366d51e608e\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-complete\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e6257b2a8-6ddd-415e-bb11-dc88cccda042\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-complete\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e74bef68b-d11b-4f91-a5d7-3c5076838d8f\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003ecreate-complete\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteSecondarySubnet",
+      "request": "Action=DeleteSecondarySubnet\u0026ClientToken=47ff0ae3-f175-48ea-9fb4-1139f68584f0\u0026SecondarySubnetId=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteSecondarySubnetResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0d0e7fc5-7f57-4771-9b38-06456b8383ec\u003c/requestId\u003e\u003cclientToken\u003e47ff0ae3-f175-48ea-9fb4-1139f68584f0\u003c/clientToken\u003e\u003csecondarySubnet\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003c/secondarySubnet\u003e\u003c/DeleteSecondarySubnetResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e361fc84a-4db7-4d66-bbe4-675c7d9da406\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0c713efb-9496-4821-8383-50a3fcd0e83a\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2c5d5f17-9d19-4968-965f-363a699e558d\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e24eb925f-5069-427e-9b81-483560253088\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eff00afaa-3009-4879-a510-00cd187cd714\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociating\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-in-progress\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0312fab7fbbcbacaf\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeSecondarySubnetsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e865b5cd2-7b08-4e28-9a0a-efd021a140f7\u003c/requestId\u003e\u003csecondarySubnetSet\u003e\u003citem\u003e\u003cavailabilityZone\u003eus-west-2b\u003c/availabilityZone\u003e\u003cavailabilityZoneId\u003eusw2-az1\u003c/availabilityZoneId\u003e\u003cipv4CidrBlockAssociationSet\u003e\u003citem\u003e\u003cassociationId\u003ess-cidr-assoc-0b9114653d8fb82cb\u003c/associationId\u003e\u003ccidrBlock\u003e172.31.10.0/24\u003c/cidrBlock\u003e\u003cstate\u003edisassociated\u003c/state\u003e\u003c/item\u003e\u003c/ipv4CidrBlockAssociationSet\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003csecondaryNetworkId\u003esn-0bb1a4a8a3dcfd348\u003c/secondaryNetworkId\u003e\u003csecondaryNetworkType\u003erdma\u003c/secondaryNetworkType\u003e\u003csecondarySubnetArn\u003earn:aws:ec2:us-west-2:123456789012:secondary-subnet/ss-0312fab7fbbcbacaf\u003c/secondarySubnetArn\u003e\u003csecondarySubnetId\u003ess-0312fab7fbbcbacaf\u003c/secondarySubnetId\u003e\u003cstate\u003edelete-complete\u003c/state\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003c/secondarySubnetSet\u003e\u003c/DescribeSecondarySubnetsResponse\u003e"
+    }
+  ]
+}

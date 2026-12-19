@@ -1,0 +1,126 @@
+{
+  "typeName": "AWS::Route53::VPCAssociationAuthorization",
+  "description": "An authorization that lets the AWS account that owns a VPC associate it with an Amazon Route 53 private hosted zone that the deploying account owns, given with Route 53's CreateVPCAssociationAuthorization. AWS has no call that changes an authorization, so every property is create-only. Deleting it deletes the authorization, which doesn't disassociate a VPC already associated with the zone.",
+  "definitions": {
+    "VPC": {
+      "type": "object",
+      "properties": {
+        "VPCId": {
+          "type": "string",
+          "description": "The ID of the VPC, such as vpc-0123456789abcdef0. Route 53 doesn't check that the VPC exists.",
+          "maxLength": 1024,
+          "pattern": "^vpc-[0-9a-f]{8,}$"
+        },
+        "VPCRegion": {
+          "type": "string",
+          "description": "The Region of the VPC. Route 53 takes every value its API lists, including Regions of other partitions, such as cn-north-1.",
+          "enum": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "eu-central-1",
+            "eu-central-2",
+            "ap-east-1",
+            "me-south-1",
+            "us-gov-west-1",
+            "us-gov-east-1",
+            "us-iso-east-1",
+            "us-iso-west-1",
+            "us-isob-east-1",
+            "me-central-1",
+            "ap-southeast-1",
+            "ap-southeast-2",
+            "ap-southeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "eu-north-1",
+            "sa-east-1",
+            "ca-central-1",
+            "cn-north-1",
+            "cn-northwest-1",
+            "af-south-1",
+            "eu-south-1",
+            "eu-south-2",
+            "ap-southeast-4",
+            "il-central-1",
+            "ca-west-1",
+            "ap-southeast-5",
+            "mx-central-1",
+            "us-isof-south-1",
+            "us-isof-east-1",
+            "ap-southeast-7",
+            "ap-east-2",
+            "eu-isoe-west-1",
+            "ap-southeast-6",
+            "us-isob-west-1",
+            "eusc-de-east-1"
+          ]
+        }
+      },
+      "required": ["VPCId", "VPCRegion"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "HostedZoneId": {
+      "type": "string",
+      "description": "The ID of the hosted zone, such as Z1PA6795UKMFR9, without the /hostedzone/ prefix, as the Id of an AWS::Route53::HostedZone.",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Z0-9]+$"
+    },
+    "VPC": {
+      "description": "The VPC to authorize, which another AWS account owns.",
+      "$ref": "#/definitions/VPC"
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["HostedZoneId", "VPC"],
+  "additionalProperties": false,
+  "primaryIdentifier": [
+    "/properties/HostedZoneId",
+    "/properties/VPC/VPCRegion",
+    "/properties/VPC/VPCId"
+  ],
+  "createOnlyProperties": ["/properties/HostedZoneId", "/properties/VPC"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "route53:CreateVPCAssociationAuthorization",
+        "route53:ListVPCAssociationAuthorizations"
+      ]
+    },
+    "read": {
+      "permissions": ["route53:ListVPCAssociationAuthorizations"]
+    },
+    "update": {
+      "permissions": ["route53:ListVPCAssociationAuthorizations"]
+    },
+    "delete": {
+      "permissions": [
+        "route53:DeleteVPCAssociationAuthorization",
+        "route53:ListVPCAssociationAuthorizations"
+      ]
+    },
+    "list": {
+      "handlerSchema": {
+        "properties": {
+          "HostedZoneId": {
+            "$ref": "resource-schema.json#/properties/HostedZoneId"
+          }
+        },
+        "required": ["HostedZoneId"]
+      },
+      "permissions": ["route53:ListVPCAssociationAuthorizations"]
+    }
+  }
+}

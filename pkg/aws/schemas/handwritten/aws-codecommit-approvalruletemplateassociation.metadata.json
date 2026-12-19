@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::CodeCommit::ApprovalRuleTemplateAssociation",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

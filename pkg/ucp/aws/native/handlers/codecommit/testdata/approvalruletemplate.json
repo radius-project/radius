@@ -1,0 +1,129 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_REPOSITORY": "radius-rec-13670c-assoc",
+    "RADIUS_REC_RUN": "a1"
+  },
+  "interactions": [
+    {
+      "service": "CodeCommit",
+      "operation": "CreateApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateContent\":\"{\\\"Version\\\": \\\"2018-11-08\\\", \\\"DestinationReferences\\\": [\\\"refs/heads/main\\\"], \\\"Statements\\\": [{\\\"Type\\\": \\\"Approvers\\\", \\\"NumberOfApprovalsNeeded\\\": 1}]}\",\"approvalRuleTemplateDescription\":\"One approver for main\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"DestinationReferences\\\":[\\\"refs/heads/main\\\"],\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":1}]}\",\"approvalRuleTemplateDescription\":\"One approver for main\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703116E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"6eeb2c27c08d552d7b1388b2e601689eda1d1d978424f3cf3dc7442cf5d802f1\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "GetApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"DestinationReferences\\\":[\\\"refs/heads/main\\\"],\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":1}]}\",\"approvalRuleTemplateDescription\":\"One approver for main\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703116E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"6eeb2c27c08d552d7b1388b2e601689eda1d1d978424f3cf3dc7442cf5d802f1\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "GetApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"DestinationReferences\\\":[\\\"refs/heads/main\\\"],\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":1}]}\",\"approvalRuleTemplateDescription\":\"One approver for main\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703116E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"6eeb2c27c08d552d7b1388b2e601689eda1d1d978424f3cf3dc7442cf5d802f1\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "AssociateApprovalRuleTemplateWithRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DeleteApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ApprovalRuleTemplateInUseException\",\"message\":\"The approval rule template cannot be deleted because it is associated with one or more repositories. You cannot delete a template if it is associated with a repository. Disassociate the template from all repositories in your AWS account, and then try again.\"}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DisassociateApprovalRuleTemplateFromRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "UpdateApprovalRuleTemplateContent",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"newRuleContent\":\"{\\\"Version\\\": \\\"2018-11-08\\\", \\\"Statements\\\": [{\\\"Type\\\": \\\"Approvers\\\", \\\"NumberOfApprovalsNeeded\\\": 2}]}\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":2}]}\",\"approvalRuleTemplateDescription\":\"One approver for main\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703676E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"c4052852100baed57aed711dcf820450c6a15c8aa1daebcf651efa9a2839a8a6\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "UpdateApprovalRuleTemplateDescription",
+      "request": "{\"approvalRuleTemplateDescription\":\"\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":2}]}\",\"approvalRuleTemplateDescription\":\"\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703725E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"c4052852100baed57aed711dcf820450c6a15c8aa1daebcf651efa9a2839a8a6\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "GetApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":2}]}\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703725E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"c4052852100baed57aed711dcf820450c6a15c8aa1daebcf651efa9a2839a8a6\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "GetApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplate\":{\"approvalRuleTemplateContent\":\"{\\\"Version\\\":\\\"2018-11-08\\\",\\\"Statements\\\":[{\\\"Type\\\":\\\"Approvers\\\",\\\"NumberOfApprovalsNeeded\\\":2}]}\",\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\",\"creationDate\":1.797554703116E9,\"lastModifiedDate\":1.797554703725E9,\"lastModifiedUser\":\"arn:aws:sts::123456789012:federated-user/radius-recording\",\"ruleContentSha256\":\"c4052852100baed57aed711dcf820450c6a15c8aa1daebcf651efa9a2839a8a6\"}}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DeleteApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplateId\":\"abe7a459-cc64-41b0-a86d-1401a2c690fb\"}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "GetApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ApprovalRuleTemplateDoesNotExistException\",\"message\":\"No approval rule template exists in this AWS Region with the following name: radius-rec-13670c-a1. Make sure that you are signed in to the AWS Region where you created the rule, and then try again.\"}"
+    }
+  ]
+}

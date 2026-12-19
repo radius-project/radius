@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::DataZone::GlossaryTerm",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

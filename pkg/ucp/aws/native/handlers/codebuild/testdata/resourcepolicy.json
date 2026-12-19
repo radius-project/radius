@@ -1,0 +1,108 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_CODEBUILD_PROJECT": "arn:aws:codebuild:us-west-2:123456789012:project/radius-rec-cbpolicy",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "CodeBuild",
+      "operation": "PutResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2tyZXNvdXJjZUFybnhEYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3n/",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2Zwb2xpY3l5AQN7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImNvZGVidWlsZDpCYXRjaEdldFByb2plY3RzIiwiY29kZWJ1aWxkOkJhdGNoR2V0QnVpbGRzIl0sIlJlc291cmNlIjoiYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3kifV19/w==",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2Zwb2xpY3l5AQN7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImNvZGVidWlsZDpCYXRjaEdldFByb2plY3RzIiwiY29kZWJ1aWxkOkJhdGNoR2V0QnVpbGRzIl0sIlJlc291cmNlIjoiYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3kifV19/w==",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2Zwb2xpY3l5AQN7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImNvZGVidWlsZDpCYXRjaEdldFByb2plY3RzIiwiY29kZWJ1aWxkOkJhdGNoR2V0QnVpbGRzIl0sIlJlc291cmNlIjoiYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3kifV19/w==",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "PutResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2tyZXNvdXJjZUFybnhEYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3n/",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2Zwb2xpY3l5ASR7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImNvZGVidWlsZDpCYXRjaEdldFByb2plY3RzIiwiY29kZWJ1aWxkOkJhdGNoR2V0QnVpbGRzIiwiY29kZWJ1aWxkOkxpc3RCdWlsZHNGb3JQcm9qZWN0Il0sIlJlc291cmNlIjoiYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3kifV19/w==",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2Zwb2xpY3l5ASR7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImNvZGVidWlsZDpCYXRjaEdldFByb2plY3RzIiwiY29kZWJ1aWxkOkJhdGNoR2V0QnVpbGRzIiwiY29kZWJ1aWxkOkxpc3RCdWlsZHNGb3JQcm9qZWN0Il0sIlJlc291cmNlIjoiYXJuOmF3czpjb2RlYnVpbGQ6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpwcm9qZWN0L3JhZGl1cy1yZWMtY2Jwb2xpY3kifV19/w==",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "DeleteResourcePolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v/8=",
+      "binary": true
+    },
+    {
+      "service": "CodeBuild",
+      "operation": "GetResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4MWNvbS5hbWF6b25hd3MuY29kZWJ1aWxkI1Jlc291cmNlTm90Rm91bmRFeGNlcHRpb25nbWVzc2FnZXgrUmVzb3VyY2UgQVJOIHJlc291cmNlIHBvbGljeSBkb2VzIG5vdCBleGlzdP8=",
+      "binary": true
+    }
+  ]
+}

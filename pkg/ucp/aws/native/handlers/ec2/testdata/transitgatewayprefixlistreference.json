@@ -1,0 +1,90 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_PREFIX_LIST": "pl-0d440d08b3c712e8a",
+    "RADIUS_REC_TGW_ATTACHMENT": "tgw-attach-0e71c38aeb860c755",
+    "RADIUS_REC_TGW_ROUTE_TABLE": "tgw-rtb-029fab6032b0d1922"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "CreateTransitGatewayPrefixListReference",
+      "request": "Action=CreateTransitGatewayPrefixListReference\u0026PrefixListId=pl-0d440d08b3c712e8a\u0026TransitGatewayAttachmentId=tgw-attach-0e71c38aeb860c755\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cCreateTransitGatewayPrefixListReferenceResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e249f41cd-65c3-4676-b0aa-b16636399953\u003c/requestId\u003e\u003ctransitGatewayPrefixListReference\u003e\u003cblackhole\u003efalse\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctransitGatewayAttachment\u003e\u003cresourceId\u003evpc-0eef6e392746deeba\u003c/resourceId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-0e71c38aeb860c755\u003c/transitGatewayAttachmentId\u003e\u003c/transitGatewayAttachment\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/transitGatewayPrefixListReference\u003e\u003c/CreateTransitGatewayPrefixListReferenceResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "GetTransitGatewayPrefixListReferences",
+      "request": "Action=GetTransitGatewayPrefixListReferences\u0026Filter.1.Name=prefix-list-id\u0026Filter.1.Value.1=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cGetTransitGatewayPrefixListReferencesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003efc9c1e84-6539-4919-a6e9-4ccfe766dda1\u003c/requestId\u003e\u003ctransitGatewayPrefixListReferenceSet\u003e\u003citem\u003e\u003cblackhole\u003efalse\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctransitGatewayAttachment\u003e\u003cresourceId\u003evpc-0eef6e392746deeba\u003c/resourceId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-0e71c38aeb860c755\u003c/transitGatewayAttachmentId\u003e\u003c/transitGatewayAttachment\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayPrefixListReferenceSet\u003e\u003c/GetTransitGatewayPrefixListReferencesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "GetTransitGatewayPrefixListReferences",
+      "request": "Action=GetTransitGatewayPrefixListReferences\u0026Filter.1.Name=prefix-list-id\u0026Filter.1.Value.1=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cGetTransitGatewayPrefixListReferencesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e1abe23e2-5d1b-436a-97cc-716dcd19a2e7\u003c/requestId\u003e\u003ctransitGatewayPrefixListReferenceSet\u003e\u003citem\u003e\u003cblackhole\u003efalse\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctransitGatewayAttachment\u003e\u003cresourceId\u003evpc-0eef6e392746deeba\u003c/resourceId\u003e\u003cresourceType\u003evpc\u003c/resourceType\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-0e71c38aeb860c755\u003c/transitGatewayAttachmentId\u003e\u003c/transitGatewayAttachment\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayPrefixListReferenceSet\u003e\u003c/GetTransitGatewayPrefixListReferencesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "ModifyTransitGatewayPrefixListReference",
+      "request": "Action=ModifyTransitGatewayPrefixListReference\u0026Blackhole=true\u0026PrefixListId=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cModifyTransitGatewayPrefixListReferenceResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ed6727a03-cac9-403d-a098-332d3938e141\u003c/requestId\u003e\u003ctransitGatewayPrefixListReference\u003e\u003cblackhole\u003etrue\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003emodifying\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/transitGatewayPrefixListReference\u003e\u003c/ModifyTransitGatewayPrefixListReferenceResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "GetTransitGatewayPrefixListReferences",
+      "request": "Action=GetTransitGatewayPrefixListReferences\u0026Filter.1.Name=prefix-list-id\u0026Filter.1.Value.1=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cGetTransitGatewayPrefixListReferencesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e97cde758-9f48-46ba-a8e1-110ef25e20b9\u003c/requestId\u003e\u003ctransitGatewayPrefixListReferenceSet\u003e\u003citem\u003e\u003cblackhole\u003etrue\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayPrefixListReferenceSet\u003e\u003c/GetTransitGatewayPrefixListReferencesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "GetTransitGatewayPrefixListReferences",
+      "request": "Action=GetTransitGatewayPrefixListReferences\u0026Filter.1.Name=prefix-list-id\u0026Filter.1.Value.1=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cGetTransitGatewayPrefixListReferencesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e042da4e6-e44c-481e-b848-473757f7d885\u003c/requestId\u003e\u003ctransitGatewayPrefixListReferenceSet\u003e\u003citem\u003e\u003cblackhole\u003etrue\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayPrefixListReferenceSet\u003e\u003c/GetTransitGatewayPrefixListReferencesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTransitGatewayPrefixListReference",
+      "request": "Action=DeleteTransitGatewayPrefixListReference\u0026PrefixListId=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteTransitGatewayPrefixListReferenceResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0eee2393-78f6-48eb-a71b-ba45a9fd9f70\u003c/requestId\u003e\u003ctransitGatewayPrefixListReference\u003e\u003cblackhole\u003etrue\u003c/blackhole\u003e\u003cprefixListId\u003epl-0d440d08b3c712e8a\u003c/prefixListId\u003e\u003cprefixListOwnerId\u003e123456789012\u003c/prefixListOwnerId\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-029fab6032b0d1922\u003c/transitGatewayRouteTableId\u003e\u003c/transitGatewayPrefixListReference\u003e\u003c/DeleteTransitGatewayPrefixListReferenceResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "GetTransitGatewayPrefixListReferences",
+      "request": "Action=GetTransitGatewayPrefixListReferences\u0026Filter.1.Name=prefix-list-id\u0026Filter.1.Value.1=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cGetTransitGatewayPrefixListReferencesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e798e52cc-2f72-40bd-9e0b-a2bb84171c07\u003c/requestId\u003e\u003ctransitGatewayPrefixListReferenceSet/\u003e\u003c/GetTransitGatewayPrefixListReferencesResponse\u003e"
+    }
+  ]
+}
