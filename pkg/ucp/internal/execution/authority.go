@@ -299,6 +299,15 @@ func (a *Authority) Preview(ctx context.Context, req *http.Request) (UserCheck, 
 	return user, code
 }
 
+// previewInvalid returns the message enforce would return for an invalid
+// request, which names only a validated cause, and "" for any other err.
+func previewInvalid(err error) string {
+	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
+		return invalid.Error()
+	}
+	return ""
+}
+
 // previewCode returns the response code enforce would return for err.
 func previewCode(err error) string {
 	var denied *authz.DeniedError

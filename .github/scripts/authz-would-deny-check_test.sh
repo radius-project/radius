@@ -326,7 +326,9 @@ for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe \
     done
 done
 
-echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"
+echo "Test: controller fixture mutations are not exempt from the dry-run check"
+# Successful dry-run previews cover these mutations, so they are no longer
+# allowlisted and a would-deny for any of them is a regression.
 G=/planes/radius/local/resourcegroups
 D=providers/Microsoft.Resources/deployments/deploymenttemplate-55abf84bee2f4d53a874d3e34a7bd1b0-252492cf
 for case in \
@@ -340,34 +342,8 @@ for case in \
         "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
     run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
         --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
-    assert_status 0
-    assert_output_contains "allowed (radius-project/radius#14047)"
-done
-
-echo "Test: C6 UCP rollout exceptions do not hide nearby regressions"
-for case in \
-    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
-    "PUT|${G}/dt-env|componentStandingPermission/controller" \
-    "DELETE|${G}/dt-env/providers/Applications.Core/environments/dt-env-env|controllerSourceRecord"; do
-    for change in service code action rule group name; do
-        service=ucplogger
-        code=AuthorizationFailed
-        IFS='|' read -r action target rule <<<"${case}"
-        case "${change}" in
-            service) service=controller ;;
-            code) code=AuthorizationUnavailable ;;
-            action) [[ "${action}" == PUT ]] && action=DELETE || action=PUT ;;
-            rule) rule=componentStandingPermission/applications-rp ;;
-            group) target="${target/\/dt-/\/other-}" ;;
-            name) target="${target}x" ;;
-        esac
-        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
-            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
-        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
-            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
-        assert_status 1
-        assert_output_contains "Found 1 authorization would-deny log line(s)"
-    done
+    assert_status 1
+    assert_output_contains "Found 1 authorization would-deny log line(s)"
 done
 
 echo "Test: allowlist entries must reference an issue"
@@ -740,11 +716,28 @@ assert_status 1
 assert_output_contains "denied: applications-rp-pod: "
 assert_output_contains "Found 1 authorization denied log line(s)"
 
-echo "Test: enforce allowlist entries apply to denied lines"
+echo "Test: allowlist entries without modes do not apply to denied lines"
 printf 'radius-project/radius#1 "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
+run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
+assert_status 1
+assert_output_contains "Found 1 authorization denied log line(s)"
+
+echo "Test: allowlist entries that list enforce apply to denied lines"
+printf 'radius-project/radius#1 modes=dryRun,enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
 run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
 assert_status 0
 assert_output_contains "No authorization denied log lines found (1 allowlisted)"
+
+echo "Test: allowlist entries that list only enforce do not apply to would-deny lines"
+printf 'radius-project/radius#1 modes=enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-only-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/would-deny" --allowlist "${TEST_ROOT}/enforce-only-allowlist.txt"
+assert_status 1
+
+echo "Test: allowlist modes must name dryRun or enforce"
+printf 'radius-project/radius#1 modes=off "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/bad-modes-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/clean" --allowlist "${TEST_ROOT}/bad-modes-allowlist.txt"
+assert_status 2
+assert_output_contains "bad-modes-allowlist.txt:1: modes must list dryRun, enforce, or both"
 
 echo "Test: the denied Make target requires live enforce evidence"
 STATUS=0

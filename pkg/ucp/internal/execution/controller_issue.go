@@ -137,6 +137,8 @@ func controllerIssueHandler(runtime *Runtime, issuer controllerIssuer) http.Hand
 		}
 		if in.Preview || mode != authz.ModeEnforce {
 			if err := issuer.Preview(ctx, deployment, source); err != nil {
+				ucplog.FromContextOrDiscard(ctx).Info("Execution source record preview", "target", deployment.URL.Path,
+					"wouldIssue", false, "code", previewCode(err), "invalid", previewInvalid(err))
 				return ControllerIssueResponse{}, err
 			}
 			return ControllerIssueResponse{InputHash: hash, DryRun: true}, nil
@@ -323,7 +325,8 @@ func (a *ControllerAuthority) VerifySourceDeployment(ctx context.Context, req *h
 // read-only planning as issuance (deployment preflight, cloud scope and user
 // policy) and admission of the expanded targets. It does not create the
 // source's group, check the published mapping or mint a record. It is DryRun's
-// would-deny signal and grants nothing.
+// would-deny signal and grants nothing; a successful preview is recorded in
+// the host's PreviewCoverage, which dryRun alone consults.
 func (a *ControllerAuthority) PreviewSource(ctx context.Context, req *http.Request, source model.ObjectKey, policy *authz.NamespacePolicy) error {
 	a.mappingFence.RLock()
 	defer a.mappingFence.RUnlock()
@@ -349,14 +352,18 @@ func (a *ControllerAuthority) PreviewSource(ctx context.Context, req *http.Reque
 		return badRequest(err)
 	}
 	ctx = context.WithValue(ctx, controllerSourceKey{}, prov)
-	approval, _, _, err := a.authority.plan(ctx, req, a.component, &prov)
+	approval, expires, _, err := a.authority.plan(ctx, req, a.component, &prov)
 	if err != nil {
 		return err
 	}
 	if err := a.checkApprovalSource(approval); err != nil {
 		return err
 	}
-	return checkApprovalTargets(policy, approval)
+	if err := checkApprovalTargets(policy, approval); err != nil {
+		return err
+	}
+	a.coverage.add(previewEntry{approval: approval, expires: expires, deployment: req.URL.Path, group: inputs.Scope})
+	return nil
 }
 
 // controlPlaneSourceDenied refuses a reserved controller source namespace,

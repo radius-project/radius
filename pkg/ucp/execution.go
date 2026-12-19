@@ -116,6 +116,7 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 		return nil, fmt.Errorf("configure controller sources: %w", err)
 	}
 	options.Controller = sources
+	options.Coverage = controller.Coverage
 	// An invalid ownership table leaves the router missing, so the APIs that route fail closed
 	// without changing whether UCP starts.
 	if router, err := NewComponentRouter(config); err == nil {
@@ -210,6 +211,9 @@ func LoadExecutionSlotKey(path string) ([]byte, error) {
 type ControllerSource struct {
 	ClusterID string
 	Verifier  model.SourceVerifier
+	// Coverage is the controller host's dryRun preview coverage, which the
+	// runtime shares so source previews cover the controller's requests.
+	Coverage *execution.PreviewCoverage
 }
 
 // controllerSources returns the controller allowed to submit source records,

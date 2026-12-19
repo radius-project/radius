@@ -122,9 +122,9 @@ func defaultKubernetesNamespace(config *Config) string {
 // same source. A nil host returns the zero value, which leaves controller
 // source records disabled rather than half configured.
 func controllerSource(host *execution.ControllerHost) ControllerSource {
-	sources := host.Sources()
-	if sources == nil || sources.ClusterID == "" || sources.Verifier == nil {
-		return ControllerSource{}
+	source := ControllerSource{Coverage: host.Coverage()}
+	if sources := host.Sources(); sources != nil && sources.ClusterID != "" && sources.Verifier != nil {
+		source.ClusterID, source.Verifier = sources.ClusterID, sources.Verifier
 	}
-	return ControllerSource{ClusterID: sources.ClusterID, Verifier: sources.Verifier}
+	return source
 }
