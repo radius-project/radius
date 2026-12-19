@@ -113,7 +113,10 @@ func (i *Impl) waitForUCPAPIService(ctx context.Context, kubeContext, radiusName
 	if err := i.reconcileUCPAPIServerTrust(ctx, kubeContext, radiusNamespace); err != nil {
 		return err
 	}
-	return i.waitForAvailableUCPAPIService(ctx, kubeContext, radiusNamespace, nil)
+	if err := i.waitForAvailableUCPAPIService(ctx, kubeContext, radiusNamespace, nil); err != nil {
+		return err
+	}
+	return i.deleteUCPAPIServerTransition(ctx, kubeContext, radiusNamespace)
 }
 
 func (i *Impl) waitForAppliedBYOTrust(ctx context.Context, kubeContext, namespace string, applied *releasev1.Release) error {
@@ -229,6 +232,12 @@ func (i *Impl) stageCertificateTarget(ctx context.Context, options ClusterOption
 		history, err := i.radiusReleaseHistory(helmConf, options.Radius.ReleaseName)
 		if err != nil {
 			return "", err
+		}
+		if mode != authz.ModeOff {
+			// withCertificateTransition holds the re-enable Lease for exactly these histories.
+			if off, err := reenablesFromOff(history); err != nil || off {
+				return authz.ModeOff, err
+			}
 		}
 		return deployedAuthzMode(history)
 	}
@@ -1251,12 +1260,14 @@ func (i *Impl) checkCertificateTransition(ctx context.Context, options ClusterOp
 		target.steady = steady
 		return nil
 	}
-	deployed, err := deployedAuthzMode(history)
+	off, err := reenablesFromOff(history)
 	if err != nil {
 		return err
 	}
-	if deployed == authz.ModeOff {
-		return errAuthorizationOnFromOff
+	if off {
+		// The APIService may still trust the Off CA, so the steady aggregation source check does not apply. Staging
+		// moves UCP to the retained CA before Helm applies.
+		return i.checkReenableFromOff(ctx, kubeContext, options.Radius.Namespace)
 	}
 	kube, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {

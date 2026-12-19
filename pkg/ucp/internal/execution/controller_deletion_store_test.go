@@ -18,6 +18,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"testing"
@@ -78,9 +79,11 @@ func c8Owned(t *testing.T, s *Store, a model.Approval) *model.OwnedOutput {
 	return out
 }
 
+// c8Complete completes w with a result, as a real deployment does: stored
+// operations that carry one must stay readable to every inventory scan.
 func c8Complete(t *testing.T, s *Store, w sourceWrite) {
 	t.Helper()
-	_, err := s.CompleteOperation(t.Context(), w.envelope, worker, w.attempt, model.OperationSucceeded, nil)
+	_, err := s.CompleteOperation(t.Context(), w.envelope, worker, w.attempt, model.OperationSucceeded, json.RawMessage(`{"outputs":{"n":1}}`))
 	require.NoError(t, err)
 }
 

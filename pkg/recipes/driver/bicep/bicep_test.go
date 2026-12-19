@@ -44,6 +44,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/execution"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	corerp_datamodel "github.com/radius-project/radius/pkg/corerp/datamodel"
@@ -1002,7 +1003,10 @@ func Test_Bicep_Delete_Success(t *testing.T) {
 		},
 	}
 	client.EXPECT().Delete(gomock.Any(), "/planes/kubernetes/local/namespaces/recipe-app/providers/apps/Deployment/redis").Times(1).Return(nil)
-	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).Return(nil)
+	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).DoAndReturn(func(ctx context.Context, _ string) error {
+		require.True(t, processors.RecipeOutputDeleteFromContext(ctx), "an output's delete is marked as a recipe output delete")
+		return nil
+	})
 	configuration := recipes.Configuration{
 		Runtime: recipes.RuntimeConfiguration{
 			Kubernetes: &recipes.KubernetesRuntime{Namespace: "recipe-app"},
@@ -2593,6 +2597,9 @@ func runRegistryAuthCase(t *testing.T, f *fakeRegistries, tc registryAuthCase, c
 	})
 }
 
+// offDriver is a bicep driver in authorization mode off.
+var offDriver = &bicepDriver{options: BicepOptions{AuthorizationMode: authz.ModeOff}}
+
 // Test_Bicep_GetRecipeMetadata_RegistryAuthentication replaces http.DefaultTransport,
 // so it must not run in parallel.
 func Test_Bicep_GetRecipeMetadata_RegistryAuthentication(t *testing.T) {
@@ -2657,7 +2664,7 @@ func Test_Bicep_GetRecipeMetadata_RegistryAuthentication(t *testing.T) {
 	}
 	for _, tc := range testset {
 		runRegistryAuthCase(t, f, tc, func(opts driver.BaseOptions) (map[string]any, error) {
-			return (&bicepDriver{}).GetRecipeMetadata(t.Context(), opts)
+			return (offDriver).GetRecipeMetadata(t.Context(), opts)
 		})
 	}
 }
@@ -2677,8 +2684,55 @@ func Test_Bicep_Execute_RegistryAuthenticationErrors(t *testing.T) {
 	}
 	for _, tc := range testset {
 		runRegistryAuthCase(t, f, tc, func(opts driver.BaseOptions) (map[string]any, error) {
-			_, err := (&bicepDriver{}).Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
+			_, err := (offDriver).Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
 			return nil, err
+		})
+	}
+}
+
+// Test_Bicep_RegistryAuthentication_Enforce checks that authorization mode enforce rejects
+// pod-identity registry authentication before any registry request, and still accepts basic
+// authentication. It replaces http.DefaultTransport, so it must not run in parallel.
+func Test_Bicep_RegistryAuthentication_Enforce(t *testing.T) {
+	f := newFakeRegistries(t)
+	private := "registry.example.com:5000"
+	enforce := &bicepDriver{options: BicepOptions{AuthorizationMode: authz.ModeEnforce}}
+	calls := map[string]func(driver.BaseOptions) (map[string]any, error){
+		"GetRecipeMetadata": func(opts driver.BaseOptions) (map[string]any, error) {
+			return enforce.GetRecipeMetadata(t.Context(), opts)
+		},
+		"Execute": func(opts driver.BaseOptions) (map[string]any, error) {
+			_, err := enforce.Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
+			return nil, err
+		},
+	}
+	for name, call := range calls {
+		for _, secretType := range []string{"azureWorkloadIdentity", "awsIRSA"} {
+			runRegistryAuthCase(t, f, registryAuthCase{
+				name: name + " " + secretType, path: private + "/recipes/redis:1.0", keys: []string{private},
+				secret:   &registrySecret{secretType, fakeRegistryUser, fakeRegistryPassword},
+				wantCode: v1.CodeInvalid, wantErr: `registry authentication type "` + secretType + `" is not available in authorization mode "enforce"`, noRequests: true,
+			}, call)
+		}
+	}
+	runRegistryAuthCase(t, f, registryAuthCase{
+		name: "GetRecipeMetadata basicAuthentication", path: private + "/recipes/redis:1.0", keys: []string{private}, wantCreds: []string{private},
+	}, calls["GetRecipeMetadata"])
+}
+
+// Test_Bicep_RegistryAuthentication_ZeroMode checks that a driver without an authorization mode
+// fails registry authentication closed, before any registry request. It replaces
+// http.DefaultTransport, so it must not run in parallel.
+func Test_Bicep_RegistryAuthentication_ZeroMode(t *testing.T) {
+	f := newFakeRegistries(t)
+	private := "registry.example.com:5000"
+	for _, secretType := range []string{"azureWorkloadIdentity", "awsIRSA", "basicAuthentication"} {
+		runRegistryAuthCase(t, f, registryAuthCase{
+			name: secretType, path: private + "/recipes/redis:1.0", keys: []string{private},
+			secret:  &registrySecret{secretType, fakeRegistryUser, fakeRegistryPassword},
+			wantErr: `registry authentication requires an effective authorization mode, got ""`, noRequests: true,
+		}, func(opts driver.BaseOptions) (map[string]any, error) {
+			return (&bicepDriver{}).GetRecipeMetadata(t.Context(), opts)
 		})
 	}
 }

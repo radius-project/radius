@@ -48,17 +48,17 @@ const (
 	// Known limitation: secrets within this tier are deleted concurrently, and a type cannot be
 	// ordered against itself. This only matters when a secret holds credentials that Radius has to
 	// resolve in order to run another secret's delete recipe: deleting a resource runs its recipe,
-	// and engine deleteCore resolves the credentials named by the environment's Bicep
-	// authentication or Terraform settings before invoking the driver. If that credential secret is
-	// deleted first, the recipe can no longer run and the remaining secret cannot be deleted.
+	// and engine deleteCore resolves the credentials named by the environment's Terraform settings
+	// before invoking the driver. If that credential secret is deleted first, the recipe can no
+	// longer run and the remaining secret cannot be deleted.
 	//
 	// The secret's own data is never read for this, so ordering is irrelevant whenever the
-	// environment configures no credentials at all. The Bicep driver only resolves the secret for
-	// the registry its recipe pulls from, so a delete recipe on a registry with no
-	// RecipeConfig.Bicep.Authentication entry is unaffected. The Terraform driver still resolves
-	// the secrets backing its provider configuration and environment variables regardless of the
-	// module source. Closing the gap entirely needs ordering derived from the references between
-	// individual resources rather than their types.
+	// environment configures no credentials at all, and it is irrelevant for a Bicep recipe either
+	// way: deleteCore resolves no secret for the Bicep driver, whose Delete does not read them. The
+	// Terraform driver's Delete does read them, to configure git for the module source, so for a
+	// Terraform recipe deleteCore still resolves the secrets backing its provider configuration and
+	// environment variables regardless of the module source. Closing the gap entirely needs ordering
+	// derived from the references between individual resources rather than their types.
 	DeleteTierSecuritySecret
 
 	// DeleteTierSecretStore covers the legacy Applications.Core/secretStores, which plays the same

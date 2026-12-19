@@ -87,6 +87,9 @@ func Test_TerraformSettings_Redis(t *testing.T) {
 			},
 		},
 	})
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("tfconfig-redis-env", appNamespace)
 	test.Test(t)
 }
 
@@ -141,6 +144,9 @@ func Test_BicepSettings_CRUD(t *testing.T) {
 			},
 		},
 	})
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("bicepsettings-test-env", appNamespace)
 	test.Test(t)
 }
 
@@ -217,7 +223,9 @@ func Test_TerraformSettings_SecuritySecret_Credentials(t *testing.T) {
 	// The Radius.Security/secrets recipe is registered in the preview environment's default recipe
 	// pack, so provision the secret there. Its backing Kubernetes Secret lands in the preview namespace.
 	preSetup, secretsEnvID := rp.NewPreviewEnvPreSetup("tfsec-secrets", test.Options.Workspace.Scope, secretsNamespace)
-	test.PreSetup = preSetup
+	// The consumer Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.CombinePreSetups(rp.NewEnvironmentNamespacePreSetup("tfsec-redis-env", appNamespace), preSetup)
 	test.Steps[1].Executor = step.NewDeployExecutor(template, testutil.GetTerraformRecipeModuleServerURL(), "appName="+appName, "secretsEnvironment="+secretsEnvID)
 
 	test.Test(t)
@@ -297,5 +305,8 @@ func Test_TerraformSettings_BicepSettings_Combined(t *testing.T) {
 			},
 		},
 	})
+	// Radius.Core environments in namespaces the test pre-creates need the documented template
+	// identity RoleBinding, which enforce requires.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("tfbicep-combined-env", appNamespace)
 	test.Test(t)
 }

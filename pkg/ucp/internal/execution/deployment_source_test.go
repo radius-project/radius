@@ -27,12 +27,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/zapr"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
@@ -643,7 +639,7 @@ func TestSourceRecordNestedDeployment(t *testing.T) {
 	require.Equal(t, nested.ID, routedOp(out).RecordID)
 
 	// The nested source root binds once.
-	_, err = r.options.Store.createSourceRoot(t.Context(), nested.ID, "", op.Approval)
+	_, err = r.options.Store.createSourceRoot(t.Context(), nested.ID, "", op.Approval, nil)
 	require.ErrorIs(t, err, ErrNotActive)
 }
 
@@ -738,21 +734,31 @@ func TestControllerMutationRequiresSourceRecord(t *testing.T) {
 	for name, build := range requests {
 		t.Run("enforce "+name, func(t *testing.T) {
 			_, r, _ := sourceRuntime(t)
-			requireDenied(t, r, build(controllerContext(t)), http.StatusForbidden, v1.CodeAuthorizationFailed)
+			ctx, logs := observedContext(controllerContext(t))
+			requireDenied(t, r, build(ctx), http.StatusForbidden, v1.CodeAuthorizationFailed)
+			denials := logs.FilterMessage("Execution API denied request").All()
+			require.Len(t, denials, 1)
+			require.Equal(t, ReasonSourceRecordMissing, denials[0].ContextMap()[authz.LogFieldReason])
 		})
 		for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun} {
 			t.Run(string(mode)+" "+name, func(t *testing.T) {
 				_, r, _ := sourceRuntime(t)
 				r.options.ComponentMode = mode
-				core, logs := observer.New(zap.InfoLevel)
-				ctx := logr.NewContext(controllerContext(t), zapr.NewLogger(zap.New(core)))
+				ctx, logs := observedContext(controllerContext(t))
 				out, response := bindProxy(r, build(ctx))
 				require.Nil(t, response)
 				require.NotNil(t, out)
 				require.Nil(t, routedOp(out))
 				wouldDeny := false
 				for _, entry := range logs.All() {
-					wouldDeny = wouldDeny || entry.ContextMap()[authz.LogFieldWouldDeny] == true
+					fields := entry.ContextMap()
+					if fields[authz.LogFieldWouldDeny] != true {
+						continue
+					}
+					wouldDeny = true
+					require.Equal(t, controllerComponent, fields[authz.LogFieldCaller])
+					require.Equal(t, "controllerSourceRecord", fields[authz.LogFieldRule])
+					require.Equal(t, ReasonSourceRecordMissing, fields[authz.LogFieldReason])
 				}
 				require.Equal(t, mode == authz.ModeDryRun, wouldDeny)
 			})

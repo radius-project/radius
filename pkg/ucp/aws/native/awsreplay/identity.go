@@ -36,9 +36,10 @@ import (
 // replacement replaces old with new.
 type replacement struct{ old, new string }
 
-// identityReplacements returns the replacements of the recording identity's user ID and principal names, as is and
-// percent-encoded, longest first, so a value that contains another is replaced whole. Each value is also matched as
-// scrub leaves it, because scrub runs first. The root user's user ID is its account ID, which scrub replaces.
+// identityReplacements returns the replacements of the user ID and principal names of the recording identity, and of
+// each identity a scope called AWS as (see Scope), as is and percent-encoded, longest first, so a value that contains
+// another is replaced whole. Each value is also matched as scrub leaves it, because scrub runs first. The root user's
+// user ID is its account ID, which scrub replaces.
 func (s *Session) identityReplacements() []replacement {
 	if s.identity == nil {
 		return nil
@@ -54,9 +55,15 @@ func (s *Session) identityReplacements() []replacement {
 			}
 		}
 	}
-	add(aws.ToString(s.identity.UserId), UserID)
-	for _, name := range principalNames(aws.ToString(s.identity.Arn)) {
-		add(name, Principal)
+	for _, c := range append([]caller{{arn: aws.ToString(s.identity.Arn), id: aws.ToString(s.identity.UserId)}}, s.callers...) {
+		add(c.id, UserID)
+		// An assumed role's ID is its role ID and session name joined with ":".
+		if role, _, ok := strings.Cut(c.id, ":"); ok {
+			add(role, UserID)
+		}
+		for _, name := range principalNames(c.arn) {
+			add(name, Principal)
+		}
 	}
 	slices.SortStableFunc(rs, func(a, b replacement) int { return len(b.old) - len(a.old) })
 	return rs

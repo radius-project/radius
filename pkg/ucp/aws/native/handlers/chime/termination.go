@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice/types"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const (
@@ -43,12 +44,12 @@ var _ native.Handler = (*Termination)(nil)
 // separate resource, which a delete leaves as they are.
 type Termination struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewTermination returns the handler for a Voice Connector's termination settings.
 func NewTermination(api API) *Termination {
-	return &Termination{api: api, wait: sleep}
+	return &Termination{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Chime::VoiceConnectorTermination.
@@ -66,7 +67,7 @@ func (h *Termination) Options() native.Options {
 func (h *Termination) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	out, err := h.api.GetVoiceConnectorTermination(ctx, &chimesdkvoice.GetVoiceConnectorTerminationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, notFound(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	return terminationProperties(identifier, out.Termination), nil
 }
@@ -110,7 +111,7 @@ func (h *Termination) Update(ctx context.Context, request native.UpdateRequest) 
 	if err := settingsOf(request.Desired, terminationProperty, &types.Termination{}); err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the settings")
 	if err != nil {
 		return err
 	}
@@ -131,7 +132,7 @@ func (h *Termination) Update(ctx context.Context, request native.UpdateRequest) 
 // an error, and the delete's progress reports them gone. It returns ErrNotFound when AWS has no such Voice Connector.
 func (h *Termination) Delete(ctx context.Context, region string, identifier string) error {
 	_, err := h.api.DeleteVoiceConnectorTermination(ctx, &chimesdkvoice.DeleteVoiceConnectorTerminationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
-	return notFoundOrRejected(err)
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because the settings can't be listed.

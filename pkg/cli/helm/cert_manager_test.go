@@ -635,7 +635,7 @@ func (o helmUpgradeObserver) RunHelmUpgrade(helmConf *helm.Configuration, helmCh
 	return o.HelmClient.RunHelmUpgrade(helmConf, helmChart, vals, releaseName, namespace, wait, reuseValues, timeout)
 }
 
-func Test_ensureCertManager_RBACWarning(t *testing.T) {
+func Test_ensureCertManager_RBACGating_NoWarning(t *testing.T) {
 	t.Parallel()
 
 	storedDryRun := map[string]any{"global": map[string]any{"rbac": map[string]any{"dryRun": true}}}
@@ -648,16 +648,16 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 		setFileArgs []string
 		stored      map[string]any
 		upgrade     bool
-		wantWarning bool
+		wantManage  bool
 	}{
 		{name: "off by default"},
 		{name: "explicitly off", setArgs: []string{"global.rbac.enabled=false,global.rbac.dryRun=false"}},
 		{name: "unrelated setting", setArgs: []string{"global.imageTag=edge"}},
-		{name: "dry run", setArgs: []string{"global.rbac.dryRun=true"}, wantWarning: true},
-		{name: "enforce", setArgs: []string{"global.rbac.enabled=true"}, wantWarning: true},
-		{name: "file override", setFileArgs: []string{"global.rbac.enabled=" + enabledFile}, wantWarning: true},
-		{name: "stored on reinstall", stored: storedDryRun, wantWarning: true},
-		{name: "stored on upgrade", stored: storedDryRun, upgrade: true, wantWarning: true},
+		{name: "dry run", setArgs: []string{"global.rbac.dryRun=true"}, wantManage: true},
+		{name: "enforce", setArgs: []string{"global.rbac.enabled=true"}, wantManage: true},
+		{name: "file override", setFileArgs: []string{"global.rbac.enabled=" + enabledFile}, wantManage: true},
+		{name: "stored on reinstall", stored: storedDryRun, wantManage: true},
+		{name: "stored on upgrade", stored: storedDryRun, upgrade: true, wantManage: true},
 		{name: "disable stored dry run", stored: storedDryRun, setArgs: []string{"global.rbac.dryRun=false"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -666,10 +666,10 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 			client := NewMockHelmClient(gomock.NewController(t))
 			stop := errors.New("stop before managing cert-manager")
 			var logs []string
-			if tt.wantWarning {
+			if tt.wantManage {
 				client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
 					DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
-						require.Len(t, logs, 1, "warn before contacting cert-manager")
+						require.Empty(t, logs, "no RBAC warning before contacting cert-manager")
 						return nil, stop
 					})
 			}
@@ -683,15 +683,12 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 			options.Radius.SetArgs = tt.setArgs
 			options.Radius.SetFileArgs = tt.setFileArgs
 			err := impl.ensureCertManager(t.Context(), options, "test-context", nil, tt.stored, cliUserValues(t, options), tt.upgrade)
-			if !tt.wantWarning {
+			if tt.wantManage {
+				require.ErrorIs(t, err, stop)
+			} else {
 				require.NoError(t, err)
-				require.Empty(t, logs)
-				return
 			}
-			require.ErrorIs(t, err, stop)
-			require.Equal(t, []string{
-				"Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed. Do not rely on it for production access control.",
-			}, logs)
+			require.Empty(t, logs)
 		})
 	}
 }
@@ -1062,6 +1059,26 @@ func Test_ensureCertManager_NewerOwnedRelease(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Turning authorization on again after Off reuses the cert-manager that Off kept: the strict mock fails on any chart
+// pull or Helm upgrade.
+func Test_ensureCertManager_ReenableFromOffReusesRetainedRelease(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+		Name: certManagerReleaseName, Labels: radManagedByLabels(),
+		Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "v1.20.0"}},
+		Info:  &releasev1.Info{Status: releasecommon.StatusDeployed},
+	}, nil)
+	impl := &Impl{Helm: client, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
+		k, a := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, "v1.20.0", "")}).clients()
+		return k, a, nil
+	}}
+	options := NewDefaultClusterOptions()
+	options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+	ctx := context.WithValue(t.Context(), reenableFromOffOperationKey{}, &reenableFromOffOperation{})
+	require.NoError(t, impl.ensureCertManager(ctx, options, "test-context", nil, nil, cliUserValues(t, options), true))
 }
 
 func Test_ensureCertManager_DetectionFailureDoesNotRepair(t *testing.T) {

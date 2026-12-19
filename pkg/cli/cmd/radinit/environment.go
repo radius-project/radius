@@ -124,6 +124,17 @@ func (r *Runner) CreateEnvironment(ctx context.Context) error {
 	// Link the default recipe pack to the environment.
 	envProperties.RecipePacks = []*string{to.Ptr(recipepack.DefaultRecipePackID())}
 
+	if r.KubernetesClientset != nil {
+		kubeClient, err := r.KubernetesClientset(r.Options.Cluster.Context)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to create a Kubernetes client.")
+		}
+		environmentID := r.Workspace.Scope + "/providers/Radius.Core/environments/" + r.Options.Environment.Name
+		if err := ensureTemplateBinding(ctx, kubeClient, r.Output, r.Options.Environment.Namespace, environmentID); err != nil {
+			return err
+		}
+	}
+
 	// Create the Radius.Core/environments resource
 	_, err = r.RadiusCoreClientFactory.NewEnvironmentsClient().CreateOrUpdate(ctx, r.Workspace.Scope, r.Options.Environment.Name, corerpv20250801.EnvironmentResource{
 		Location:   to.Ptr(v1.LocationGlobal),

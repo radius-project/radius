@@ -58,16 +58,6 @@ const (
 	createVisibility = 30 * time.Second
 )
 
-// pause waits for d, or until ctx ends.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 var inRegion = awsapi.InRegion[quicksight.Options]
 
 var (

@@ -265,7 +265,7 @@ jobs:
           overwrite: true
 
   tests:
-    name: Run ${{ matrix.name }}${{ matrix.authzDryRun && ' (authz dry run)' || '' }} functional tests
+    name: Run ${{ matrix.name }}${{ matrix.authzMode == 'dryRun' && ' (authz dry run)' || matrix.authzMode == 'enforce' && matrix.tlsProvider == 'external' && ' (authz enforce, external TLS)' || matrix.authzMode == 'enforce' && ' (authz enforce)' || '' }} functional tests
     needs: [changes, build]
     if: needs.changes.outputs.only_changed != 'true'
     permissions:
@@ -289,9 +289,9 @@ jobs:
       BICEP_TRUSTED_REGISTRIES: localhost,radius-registry
       DE_IMAGE: ${{ needs.build.outputs.DE_IMAGE }}
       DE_TAG: ${{ needs.build.outputs.DE_TAG }}
-      # Unique per leg, so the authz dry-run variant of a leg does not collide with the leg itself
-      # in artifact and check names.
-      LEG_NAME: ${{ matrix.authzDryRun && format('{0}-authz-dryrun', matrix.name) || matrix.name }}
+      # Unique per leg, so the authorization-mode variants of a suite do not collide in artifact
+      # and check names.
+      LEG_NAME: ${{ matrix.authzMode == 'off' && matrix.name || format('{0}-authz-{1}{2}', matrix.name, matrix.authzMode == 'dryRun' && 'dryrun' || 'enforce', matrix.tlsProvider == 'external' && '-external' || '') }}
     steps:
       - name: Determine PR number
         if: github.event_name == 'pull_request'
@@ -495,28 +495,51 @@ jobs:
         if: matrix.name == 'database-noncloud'
         run: echo "DATABASE_INSTALL_ARGS=--set database.enabled=true" >> "${GITHUB_ENV}"
 
-      - name: Enable the authorization dry run
-        # Installs the authz leg with a non-default authorization mode so its smoke test verifies
-        # that every component reads the mode from the Helm values. The authz dry-run legs use it
-        # so the "Check for authorization would-deny logs" step can find false positives. The authz
-        # leg also maps the namespace that Test_Boundary_ControllerNamespaceMapping uses; the
-        # enforce-mode reinstall keeps that stored value. The kubernetes dry-run leg maps the
-        # DeploymentTemplate and Flux fixture namespaces to their resource groups and registers
-        # the Flux fixture GitRepositories, as an administrator would before moving to enforce.
+      - name: Select the authorization mode
+        # When authorization changes, every suite also runs on its own cluster in enforce, and the
+        # authz, corerp and multicluster suites also run in dryRun; scheduled and full runs run every suite in
+        # dryRun too (see functional-test-matrix.mjs). Both modes enable deployment engine internal
+        # authentication: dryRun accepts unanchored callbacks because it creates no execution
+        # records; enforce requires UCP-approved executions. The install step selects the engine
+        # image explicitly.
+        # Every enabled leg lists the user-defined resource types the ucp, dynamicrp and authz
+        # suites register, which Dynamic RP must own in enforce. The authz legs map the namespace
+        # Test_Boundary_ControllerNamespaceMapping uses. The kubernetes legs map the
+        # DeploymentTemplate and Flux fixture namespaces to their resource groups and register the
+        # Flux fixture GitRepositories, as an administrator would before moving to enforce.
         # The URLs must match test/functional-portable/kubernetes/noncloud/flux_test.go exactly.
-        if: matrix.name == 'authz-noncloud' || matrix.authzDryRun
+        # The external TLS leg runs Test_Boundary_ExternalModeTokenReplay.
+        if: matrix.authzMode != 'off'
         run: |
-          args="--set global.rbac.dryRun=true"
+          case "${AUTHZ_MODE}" in
+            dryRun) args="--set global.rbac.dryRun=true" ;;
+            enforce) args="--set global.rbac.enabled=true --set global.rbac.dryRun=false" ;;
+            *) echo "::error::Unsupported authorization mode: ${AUTHZ_MODE}"; exit 1 ;;
+          esac
+          args+=" --set de.internalAuth.enabled=true"
+          if [[ "${TLS_PROVIDER}" == "external" ]]; then
+            args+=" --set global.rbac.tls.provider=external"
+          fi
+          types="MyCompany.Resources/testResources"
+          for type in externalResource postgres renamableConfigMaps sensitiveResource sharedAPITestTypeA \
+            sharedAPITestTypeB testResourceSchema testValidPlatformOptionsSchema userTypeAlpha; do
+            types+=",Test.Resources/${type}"
+          done
           # Bracketed keys are quoted because the install step runs the command through eval.
+          args+=" --set 'dynamicrp.ownedResourceTypes={${types}}'"
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
           fi
-          if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" && "${AUTHZ_DRY_RUN}" == "true" ]]; then
+          if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" ]]; then
+            # Each template namespace maps its resource group and the environment its template
+            # creates, <group>-env. A resource-group grant never covers an environment reference.
             for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
+              group="${mapping#*:}"
               args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"
-              args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${mapping#*:}'"
+              args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${group}'"
+              args+=" --set 'global.rbac.namespaceMappings.${namespace}.environments[0]=/planes/radius/local/resourceGroups/${group}/providers/Applications.Core/environments/${group}-env'"
             done
             index=0
             for source in flux-basic flux-complex; do
@@ -530,7 +553,8 @@ jobs:
           echo "AUTHZ_INSTALL_ARGS=${args}" >> "${GITHUB_ENV}"
         env:
           MATRIX_NAME: ${{ matrix.name }}
-          AUTHZ_DRY_RUN: ${{ matrix.authzDryRun }}
+          AUTHZ_MODE: ${{ matrix.authzMode }}
+          TLS_PROVIDER: ${{ matrix.tlsProvider }}
 
       - name: Wait for Deployment Engine image to be available
         # When this run was triggered by deployment-engine's publish dispatch, DE_TAG
@@ -588,17 +612,25 @@ jobs:
             echo "Radius release not found. Proceeding with installation."
           fi
 
+          if [ -n "${AUTHZ_INSTALL_ARGS:-}" ]; then
+            # DryRun and enforce refuse participant image overrides; DE and dashboard are not built here.
+            IMAGE_ARGS="--set global.imageRegistry=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT},global.imageTag=${REL_VERSION} \
+                 --set dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge"
+          else
+            IMAGE_ARGS="--set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
+                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
+                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
+                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
+                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
+                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION}"
+          fi
+
           RAD_COMMAND="rad install kubernetes \
                  --chart ${RADIUS_CHART_LOCATION} \
                  --set ucp.profilerEnabled=${PROFILING} \
                  --set rp.profilerEnabled=${PROFILING} \
                  --set dynamicrp.profilerEnabled=${PROFILING} \
-                 --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
-                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
-                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
-                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
-                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
-                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION} \
+                 ${IMAGE_ARGS} \
                  --set de.image=${DE_IMAGE},de.tag=${DE_TAG}"
 
           if [ "${USE_CERT_FILE}" = "true" ]; then
@@ -614,7 +646,7 @@ jobs:
           # default Kubernetes API server store. Empty for all other legs.
           RAD_COMMAND="$RAD_COMMAND ${DATABASE_INSTALL_ARGS:-}"
 
-          # For the authz leg, install with the authorization dry run enabled. Empty for all other legs.
+          # For the dryRun and enforce legs, select the authorization mode. Empty for Off legs.
           RAD_COMMAND="$RAD_COMMAND ${AUTHZ_INSTALL_ARGS:-}"
 
           echo "*** Installing Radius to Kubernetes ***"
@@ -767,10 +799,12 @@ jobs:
       - name: Verify authorization is off by default
         # Authorization will default to on once all authorization changes land; retain explicit off-mode coverage then.
         # Every default-mode leg installs the same chart defaults, so one leg proves they still select authz mode=off.
-        if: matrix.name == 'corerp-noncloud' && !matrix.authzDryRun
+        # It also runs the internal caller cases, which must pass with authorization off.
+        if: matrix.name == 'corerp-noncloud' && matrix.authzMode == 'off'
         env:
           AUTHZ_EXPECTED_MODE: "off"
-        run: CGO_ENABLED=1 go test ./test/functional-portable/authz/noncloud -count=1 -v -run '^Test_AuthzMode_LoggedByEveryComponent$'
+          DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
+        run: CGO_ENABLED=1 go test ./test/functional-portable/authz/noncloud -count=1 -v -run '^(Test_AuthzMode_LoggedByEveryComponent|Test_Boundary_InternalCallers)$'
 
       - name: Run functional tests
         id: functional-tests
@@ -783,21 +817,27 @@ jobs:
 
           which rad || { echo "cannot find rad"; exit 1; }
 
-          if [[ "${AUTHZ_DRY_RUN}" == "true" ]]; then
+          if [[ "${AUTHZ_EXPECTED_MODE}" == "dryRun" || ("${AUTHZ_EXPECTED_MODE}" == "enforce" && "${MATRIX_NAME}" != "authz-noncloud") ]]; then
+            # Collect every Radius container incarnation for the would-deny and denial checks below.
             bash .github/scripts/run-with-authz-logs.sh make "test-functional-${MATRIX_NAME}"
           else
             make "test-functional-${MATRIX_NAME}"
           fi
         env:
-          AUTHZ_DRY_RUN: ${{ matrix.authzDryRun }}
           AUTHZ_LOG_DIR: ${{ github.workspace }}/dist/authz-logs
+          # The statestore leg has no shared install, so the log collector starts before any
+          # Radius pod exists and collects each one the test's own installs start. It fails if
+          # the test started no Radius pod.
+          AUTHZ_ALLOW_EMPTY_NAMESPACE: ${{ matrix.name == 'statestore-noncloud' }}
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           # The statestore leg installs/uninstalls/reinstalls Radius, so it needs
           # far longer than the standard per-leg timeout. The upgrade leg installs
           # Radius twice and runs several upgrades, so it also needs more time.
           TEST_TIMEOUT: ${{ matrix.name == 'statestore-noncloud' && '40m' || matrix.name == 'upgrade-noncloud' && '30m' || env.FUNCTIONALTEST_TIMEOUT }}
           RADIUS_CONTAINER_LOG_PATH: ${{ github.workspace }}/${{ env.RADIUS_CONTAINER_LOG_BASE }}
-          AUTHZ_EXPECTED_MODE: ${{ matrix.name == 'authz-noncloud' && 'dryRun' || '' }}
+          # Also selects the mode for the statestore and upgrade suites' own installs.
+          AUTHZ_EXPECTED_MODE: ${{ matrix.authzMode }}
+          AUTHZ_TLS_PROVIDER: ${{ matrix.tlsProvider }}
           RADIUS_SAMPLES_REPO_ROOT: ${{ github.workspace }}/samples
           BICEP_RECIPE_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           BICEP_RECIPE_TAG_VERSION: ${{ env.BICEP_RECIPE_TAG_VERSION }}
@@ -811,32 +851,62 @@ jobs:
           RADIUS_REGISTRY_CERT_FILE: ${{ steps.create-local-registry.outputs.temp-cert-dir }}/certs/${{ env.LOCAL_REGISTRY_SERVER }}/client.crt
 
       - name: Check for authorization would-deny logs
-        # Fails the authz dry-run legs if any component logged that an authorization check would
-        # deny a request. Under enforcement those requests would be rejected, so this catches
-        # false positives before enforcement is turned on. Scans current and previous container
-        # logs in radius-system plus workflow-owned streams covering the entire test command,
-        # including replaced pods. Test-owned logs stop when their first test finishes and are
-        # not used as gate evidence. The Make target also requires current startup evidence of dryRun
-        # from all four Radius components and fails if any log collection or scan fails.
-        # Tracked exceptions go in
-        # .github/scripts/authz-would-deny-allowlist.txt. The authz-noncloud leg is not checked
-        # because its tests make requests that are meant to be denied.
+        # Fails a dryRun leg if any component logged that an authorization check would deny a
+        # request. Under enforcement those requests would be rejected, so this catches false
+        # positives before enforcement is turned on. Scans current and previous container logs in
+        # radius-system plus workflow-owned streams covering the entire test command, including
+        # replaced pods. Test-owned logs stop when their first test finishes and are not used as
+        # gate evidence. The Make target also requires current startup evidence of dryRun from all
+        # four Radius components and fails if any log collection or scan fails. The statestore and
+        # upgrade suites install and uninstall Radius themselves and leave no installation behind,
+        # so their legs scan only the collected logs and require dryRun startup lines in them.
+        # Tracked exceptions go in .github/scripts/authz-would-deny-allowlist.txt; a new would-deny
+        # line is a bug to fix. The authz-noncloud leg is not checked because its tests make
+        # requests that are meant to be denied.
         id: would-deny-check
-        if: ${{ !cancelled() && matrix.authzDryRun && steps.functional-tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.authzMode == 'dryRun' && matrix.name != 'authz-noncloud' && steps.functional-tests.outcome != 'skipped' }}
         env:
           AUTHZ_LOG_DIR: ${{ github.workspace }}/dist/authz-logs
+          MATRIX_NAME: ${{ matrix.name }}
         run: |
           test -f "${AUTHZ_LOG_DIR}/complete" || { echo "Authorization log collection did not complete"; exit 1; }
-          make authz-would-deny-check AUTHZ_WOULD_DENY_ARGS="--cluster --collector-dir ${AUTHZ_LOG_DIR}"
+          if [[ "${MATRIX_NAME}" == "statestore-noncloud" || "${MATRIX_NAME}" == "upgrade-noncloud" ]]; then
+            grep -rEl 'authz mode=dryRun([^[:alnum:]_]|$)' "${AUTHZ_LOG_DIR}" > /dev/null \
+              || { echo "::error::No Radius component logged a dryRun startup"; exit 1; }
+            bash ./.github/scripts/authz-would-deny-check.sh --collector-dir "${AUTHZ_LOG_DIR}"
+          else
+            make authz-would-deny-check AUTHZ_WOULD_DENY_ARGS="--cluster --collector-dir ${AUTHZ_LOG_DIR}"
+          fi
+
+      - name: Check for authorization denials in enforce
+        # Fails an enforce leg if any component logged that enforce rejected a request, which
+        # catches background denials that no test observes. Uses the would-deny scanner in enforce
+        # mode with the same allowlist and collector evidence, and requires every component to have
+        # started in enforce. A new denial is a bug to fix, not an allowlist entry. The
+        # authz-noncloud enforce legs are not checked because their tests make requests that are
+        # meant to be denied.
+        if: ${{ !cancelled() && matrix.authzMode == 'enforce' && matrix.name != 'authz-noncloud' && steps.functional-tests.outcome != 'skipped' }}
+        env:
+          AUTHZ_LOG_DIR: ${{ github.workspace }}/dist/authz-logs
+          MATRIX_NAME: ${{ matrix.name }}
+        run: |
+          test -f "${AUTHZ_LOG_DIR}/complete" || { echo "Authorization log collection did not complete"; exit 1; }
+          if [[ "${MATRIX_NAME}" == "statestore-noncloud" || "${MATRIX_NAME}" == "upgrade-noncloud" ]]; then
+            grep -rEl 'authz mode=enforce([^[:alnum:]_]|$)' "${AUTHZ_LOG_DIR}" > /dev/null \
+              || { echo "::error::No Radius component logged an enforce startup"; exit 1; }
+            bash ./.github/scripts/authz-would-deny-check.sh --mode enforce --collector-dir "${AUTHZ_LOG_DIR}"
+          else
+            make authz-denied-check AUTHZ_WOULD_DENY_ARGS="--cluster --collector-dir ${AUTHZ_LOG_DIR}"
+          fi
 
       - name: Run enforce-mode tests
-        # Legs with matrix.enforceTests installed with authorization in dryRun above. After the
-        # would-deny check, which reads the dryRun pods, switch the same installation to enforce,
-        # as an administrator migrating an existing install would, and rerun those tests. The authz
-        # leg reruns its boundary, admission and Applications.Core tests. The multicluster leg
-        # checks that UCP provisioned the target-cluster identities (issue #14118); its Bicep
-        # recipe test waits for azure-octo/deployment-engine#764. A would-deny finding blocks the
-        # switch, since enforce would reject those requests.
+        # Fresh enforce installs run every suite in their own legs. Legs with matrix.enforceTests
+        # installed with authorization in dryRun above. After the would-deny check, which reads
+        # the dryRun pods, switch the same installation to enforce, as an administrator migrating
+        # an existing install would, and rerun those tests. The authz leg checks that every
+        # component restarted in enforce and the deployment engine still deploys. The multicluster
+        # leg checks that UCP provisioned the target-cluster identities (issue #14118). A would-deny
+        # finding blocks the switch, since enforce would reject those requests.
         id: enforce-tests
         if: ${{ !cancelled() && matrix.enforceTests != '' && steps.functional-tests.outcome == 'success' && steps.would-deny-check.outcome != 'failure' }}
         run: |
@@ -852,19 +922,13 @@ jobs:
             echo "::error::UCP did not log a non-enforce execution mode latch token"
             exit 1
           fi
-          # Keep the stored image, registry and leg values from the initial install. A target
-          # cluster in enforce requires the engine's internal authentication, so the multicluster
-          # leg turns it on in this switch. Turning it on in dryRun would make UCP report each
-          # engine write as missing its execution record, because dryRun forwards the deployment
-          # PUT without binding one.
-          args=()
-          if [[ "${MATRIX_NAME}" == "multicluster-noncloud" ]]; then
-            args+=(--set de.internalAuth.enabled=true)
-          fi
+          # Keep the stored image, registry and leg values from the initial install. Enforce
+          # requires the engine's internal authentication, so the switch turns it on.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true \
-            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}" "${args[@]}"
-          for deployment in ucp applications-rp dynamic-rp bicep-de; do
+            --set de.internalAuth.enabled=true \
+            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
+          for deployment in ucp applications-rp dynamic-rp controller bicep-de; do
             kubectl rollout status "deployment/${deployment}" -n radius-system --timeout=5m
           done
           make "test-functional-${MATRIX_NAME}" GOTEST_OPTS="-run '^(${ENFORCE_TESTS})\$\$'"
@@ -881,7 +945,7 @@ jobs:
           GOTESTSUM_OPTS: --junitfile ./dist/functional_test/results-enforce.xml
 
       - name: Upload authorization gate logs
-        if: always() && matrix.authzDryRun
+        if: always() && (matrix.authzMode == 'dryRun' || (matrix.authzMode == 'enforce' && matrix.name != 'authz-noncloud'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.LEG_NAME }}-authz-logs

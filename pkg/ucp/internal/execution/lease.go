@@ -145,7 +145,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	received, err := work.Input.Hash()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInputMismatch, err)
+		return nil, &inputMismatchError{reason: ReasonInputInvalid, cause: err}
 	}
 	read, err := s.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
 	if err != nil {
@@ -158,11 +158,11 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	if !model.ContainsPair(record.Approval.Bounds, op.Approval.Action, op.Approval.ResourceID) ||
 		!model.ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
-		return nil, ErrInputMismatch
+		return nil, &inputMismatchError{reason: ReasonRouteNotInRecord}
 	}
 	if !model.SameID(op.Approval.ResourceID, work.ResourceID) || !model.SameID(op.Approval.Action, work.Action) ||
 		op.Approval.InputHash != received {
-		return nil, ErrInputMismatch
+		return nil, &inputMismatchError{reason: ReasonInputDiffers, fields: mismatchedWork(op, work)}
 	}
 	switch op.Status {
 	case model.OperationCancelled:
@@ -237,6 +237,10 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 // read. An extension admitted before expiry may commit after it, restoring the
 // same attempt's validity. Its conditional write cannot displace a new claim.
 func (s *Store) ExtendLease(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, lease time.Duration) (*model.Lease, error) {
+	return retryChanged(func() (*model.Lease, error) { return s.extendLease(ctx, envelope, component, attempt, lease) })
+}
+
+func (s *Store) extendLease(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, lease time.Duration) (*model.Lease, error) {
 	if err := validateHolderRequest(component, &lease); err != nil {
 		return nil, err
 	}
@@ -274,6 +278,11 @@ func (s *Store) ExtendLease(ctx context.Context, envelope model.Envelope, compon
 // changing the new holder. Releasing an expired lease is also a no-op: the
 // operation stays running and is reclaimed after LeaseReclaimMargin.
 func (s *Store) ReleaseLease(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt) error {
+	_, err := retryChanged(func() (struct{}, error) { return struct{}{}, s.releaseLease(ctx, envelope, component, attempt) })
+	return err
+}
+
+func (s *Store) releaseLease(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt) error {
 	if err := validateHolderRequest(component, nil); err != nil {
 		return err
 	}
@@ -310,6 +319,12 @@ func (s *Store) ReleaseLease(ctx context.Context, envelope model.Envelope, compo
 // EndRecord cascade cancels the operation instead. Final states are irreversible.
 // Completing the operation of a direct record also closes the record.
 func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, status model.OperationStatus, result json.RawMessage) (*model.Operation, error) {
+	return retryChanged(func() (*model.Operation, error) {
+		return s.completeOperation(ctx, envelope, component, attempt, status, result)
+	})
+}
+
+func (s *Store) completeOperation(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, status model.OperationStatus, result json.RawMessage) (*model.Operation, error) {
 	if err := validateHolderRequest(component, nil); err != nil {
 		return nil, err
 	}
@@ -654,6 +669,27 @@ func (s *Store) saveHeld(ctx context.Context, read *model.OperationRead) (string
 		return "", fmt.Errorf("%w: %w", ErrOperationChanged, err)
 	}
 	return newETag, err
+}
+
+// retryChanged runs a holder's write again, from a fresh read, while it loses
+// its conditional save. UCP writes a held operation too, for example to record
+// the status paths or output evidence of the provider's response, and the
+// holder does not retry a completion that loses to one of those writes. Each
+// run repeats every check, so after a competing claim or a cancellation the
+// retry fails as a first read of that state would; only repeated losses
+// return ErrOperationChanged. A claim is not retried: losing one is how
+// concurrent claims race, and the queue redelivers it.
+func retryChanged[T any](run func() (T, error)) (T, error) {
+	var (
+		v   T
+		err error
+	)
+	for range cancelAttempts {
+		if v, err = run(); !errors.Is(err, ErrOperationChanged) {
+			return v, err
+		}
+	}
+	return v, err
 }
 
 // saveOperation conditionally writes read.Operation back over the version read.

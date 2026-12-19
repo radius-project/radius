@@ -192,3 +192,65 @@ func TestReadSecretOutputsPinsFirstResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok, "without the key no secret output has evidence")
 }
+
+// claimingProvider answers like a provider frontend that claims the routed
+// operation and answers synchronously. With complete set it completes the
+// operation as succeeded before answering, as the frontend does for a
+// synchronous success; otherwise it leaves its claim running.
+type claimingProvider struct {
+	t        *testing.T
+	store    *Store
+	complete bool
+	body     string
+}
+
+func (p *claimingProvider) RoundTrip(req *http.Request) (*http.Response, error) {
+	envelope, err := model.EnvelopeFromHeader(req.Header)
+	require.NoError(p.t, err)
+	read, err := p.store.GetOperation(req.Context(), envelope.RecordID, envelope.OperationID)
+	require.NoError(p.t, err)
+	input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
+	require.NoError(p.t, err)
+	claim, err := p.store.ClaimOperation(req.Context(), envelope, testOwner,
+		model.RoutedWork{ResourceID: read.Operation.Approval.ResourceID, Action: read.Operation.Approval.Action, Input: input}, DefaultLeaseDuration)
+	require.NoError(p.t, err)
+	require.Equal(p.t, model.OperationRunning, claim.Operation.Status)
+	if p.complete {
+		_, err = p.store.CompleteOperation(req.Context(), envelope, testOwner, claim.Attempt(), model.OperationSucceeded, json.RawMessage(`{"state":"Succeeded"}`))
+		require.NoError(p.t, err)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(p.body)), Request: req}, nil
+}
+
+// A provider that claims a synchronous listSecrets action owns its
+// operation, so UCP's finalizer cannot end it. The secret evidence counts
+// only once the provider completes the operation as succeeded, and a value
+// other than the pinned one is still denied.
+func TestCallbackSecretSlotsClaimedSynchronousAction(t *testing.T) {
+	const secret = "s3cret-pw"
+	for _, complete := range []bool{false, true} {
+		t.Run(map[bool]string{false: "left running", true: "completed"}[complete], func(t *testing.T) {
+			h, anchor := secretSlotHarness(t, testSlotKey)
+			require.Empty(t, h.call(t, anchor, http.MethodPut, slotSource, `{"properties":{}}`, recordingTransport{body: `{"properties":{"host":"h1"}}`}))
+
+			out, denied := bindProxy(h.r, stamped(t, h.submitter, anchor, http.MethodPost,
+				"http://applications-rp"+secretStore+"/listSecrets?api-version="+testAPIVersion, ""))
+			require.Nil(t, denied)
+			provider := &claimingProvider{t: t, store: h.r.options.Store, complete: complete, body: `{"password":"` + secret + `"}`}
+			transport, err := NewEnvelopeTransport(provider, "radius-system", []string{"applications-rp", "dynamic-rp", "bicep-de"})
+			require.NoError(t, err)
+			resp, err := transport.RoundTrip(out)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+
+			require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget,
+				secretWebBody("other", "Server=h1;Password=other"), recordingTransport{}), "a mismatched value is denied")
+			code := h.call(t, anchor, http.MethodPut, authorityTarget, secretWebBody(secret, "Server=h1;Password="+secret), recordingTransport{})
+			if complete {
+				require.Empty(t, code, "the completed action's evidence admits the dependent write")
+			} else {
+				require.Equal(t, v1.CodeGrantScopeExceeded, code, "a running action has no evidence")
+			}
+		})
+	}
+}

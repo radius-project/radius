@@ -37,13 +37,14 @@ import (
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/test"
+	"github.com/radius-project/radius/test/testutil"
 )
 
 const (
 	radiusNamespace   = "radius-system"
 	radiusReleaseName = "radius"
 	readyTimeout      = 2 * time.Minute
-	expectedModeEnv   = "AUTHZ_EXPECTED_MODE"
+	expectedModeEnv   = testutil.AuthzExpectedModeEnv
 )
 
 // component is a Radius service that reads the authorization mode at startup.

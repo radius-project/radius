@@ -636,13 +636,6 @@ func Test_Settle(t *testing.T) {
 		require.Contains(t, message, context.Canceled.Error())
 		require.Len(t, h.api.calls, 1)
 	})
-
-	t.Run("sleep waits, or returns when the context ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		sleep(ctx, time.Hour)
-		sleep(t.Context(), time.Millisecond)
-	})
 }
 
 // Test_Deploy_PasswordsSent deploys through UCP, with its real patch and fingerprints. UCP fingerprints the whole

@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -39,7 +40,7 @@ const (
 
 // replay returns the session for the cassette file, its AWS config's SES v2 and v1 clients, and a pause that waits
 // only when recording.
-func replay(t *testing.T, file string) (*awsreplay.Session, *sesv2.Client, *ses.Client, pause) {
+func replay(t *testing.T, file string) (*awsreplay.Session, *sesv2.Client, *ses.Client, awsapi.Pause) {
 	s := awsreplay.New(t, file)
 	cfg := s.Config(t.Context())
 	return s, sesv2.NewFromConfig(cfg), ses.NewFromConfig(cfg), func(_ context.Context, d time.Duration) { s.Wait(d) }

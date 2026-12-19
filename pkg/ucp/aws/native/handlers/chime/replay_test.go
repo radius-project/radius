@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -35,7 +36,7 @@ const voiceConnectorInput = "RADIUS_REC_CHIME_VOICE_CONNECTOR_ID"
 
 // replay returns the session for the cassette file, an Amazon Chime SDK Voice client that uses it, and a pause that
 // waits only when recording.
-func replay(t *testing.T, file string) (*awsreplay.Session, API, pause) {
+func replay(t *testing.T, file string) (*awsreplay.Session, API, awsapi.Pause) {
 	s := awsreplay.New(t, file)
 	return s, chimesdkvoice.NewFromConfig(s.Config(t.Context())), func(_ context.Context, d time.Duration) { s.Wait(d) }
 }
@@ -131,7 +132,7 @@ func Test_Replay_Errors(t *testing.T) {
 	missing := s.Input("RADIUS_REC_CHIME_MISSING_VOICE_CONNECTOR_ID")
 	ctx := t.Context()
 	logs, streams, routes, terms := NewLoggingConfiguration(api), NewStreamingConfiguration(api), NewOrigination(api), NewTermination(api)
-	for _, h := range []interface{ setWait(pause) }{logs, streams, routes, terms} {
+	for _, h := range []interface{ setWait(awsapi.Pause) }{logs, streams, routes, terms} {
 		h.setWait(wait)
 	}
 

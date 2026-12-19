@@ -36,6 +36,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 // queueAs creates an unclaimed root operation of recordID on its first bound,
@@ -47,7 +48,7 @@ func queueAs(t *testing.T, s *Store, recordID, component string) model.Envelope 
 	bound := r.Approval.Bounds[0]
 	binding, err := model.BindInput(bound.Target, bound.Action, component, writeInput(bound.Target))
 	require.NoError(t, err)
-	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, "")
+	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, nil, "")
 	require.NoError(t, err)
 	return op.Envelope()
 }
@@ -62,7 +63,7 @@ func claimAs(t *testing.T, s *Store, recordID, component, parentID string) Callb
 	input := writeInput(bound.Target)
 	binding, err := model.BindInput(bound.Target, bound.Action, component, input)
 	require.NoError(t, err)
-	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, parentID)
+	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, nil, parentID)
 	require.NoError(t, err)
 	c, err := s.ClaimOperation(t.Context(), op.Envelope(), component,
 		model.RoutedWork{ResourceID: bound.Target, Action: bound.Action, Input: input}, DefaultLeaseDuration)
@@ -760,6 +761,71 @@ func TestPropertyChecksKeepCatalogSemantics(t *testing.T) {
 	require.Error(t, err, "an environment reference to a container is not an environment")
 }
 
+// A route's destination container is a property reference that requires read
+// on the container, at issuance and at the callback that sends the route.
+func TestPropertyChecksRouteDestinations(t *testing.T) {
+	t.Parallel()
+	catalog, err := authorization.NewCatalog(nil)
+	require.NoError(t, err)
+	route := pfScope + "/providers/Radius.Compute/routes/ingress"
+	frontend := pfScope + "/providers/Radius.Compute/containers/frontend"
+	backend := pfScope + "/providers/Radius.Compute/containers/backend"
+	refs := []model.PropertyReference{
+		{Source: route, Path: "properties.rules[0].destinationContainer.resourceId", Target: frontend},
+		{Source: route, Path: "properties.rules[1].destinationContainer.resourceId", Target: backend},
+	}
+	read := []authorization.Check{
+		{Permission: "Radius.Compute/containers/read", Target: strings.ToLower(backend)},
+		{Permission: "Radius.Compute/containers/read", Target: strings.ToLower(frontend)},
+	}
+
+	checks, _, err := propertyChecks(catalog, refs)
+	require.NoError(t, err)
+	require.Equal(t, read, checks, "issuance")
+
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	body := fmt.Sprintf(`{"properties":{"kind":"HTTP","rules":[`+
+		`{"matches":[{"httpPath":"/"}],"destinationContainer":{"resourceId":%q,"containerName":"f","containerPort":3000}},`+
+		`{"matches":[{"httpPath":"/b"}],"destinationContainer":{"resourceId":%q,"containerName":"b","containerPort":3000}}]}}`, frontend, backend)
+	_, extra, err := r.Callback(t.Context(), callbackWork(http.MethodPut, route, body, refs))
+	require.NoError(t, err)
+	require.ElementsMatch(t, read, extra, "callback")
+
+	_, _, err = propertyChecks(catalog, []model.PropertyReference{{Source: route, Path: "properties.rules[0].destinationContainer.containerName", Target: frontend}})
+	require.ErrorIs(t, err, ErrUnboundPropertyWrite, "a route property the catalog does not check")
+}
+
+// A callback body with a malformed resource reference is answered as an
+// invalid request, naming the value, and is never forwarded. Wherever
+// unplanned bodies are denied it is still one.
+func TestCallbackInvalidReference(t *testing.T) {
+	t.Parallel()
+	body := `{"properties":{"application":"not_an_id","image":"radius.azurecr.io/app:1"}}`
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	_, extra, err := r.Callback(t.Context(), callbackWork(http.MethodPut, pfContainer, body, nil))
+	require.Empty(t, extra)
+	var invalid *invalidRequestError
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorIs(t, err, authorization.ErrInvalidReference)
+	require.ErrorIs(t, err, ErrUnplannedBody, "a child callback still denies it")
+
+	f, a := newAuthorityFixture(t)
+	f.plan.Requests = []Route{{Method: http.MethodPut, Path: pfContainer}}
+	f.plan.Bodies = pinnedRecord(http.MethodPut, pfContainer, body).Approval.Bodies
+	record, err := a.Issue(t.Context(), authorityRequest())
+	require.NoError(t, err)
+	anchor := anchorFor(t, a, record.ID)
+	a.options.Work = r
+	err = a.CheckCallback(t.Context(), anchor, httptest.NewRequest(http.MethodPut, pfContainer, strings.NewReader(body)))
+	require.ErrorAs(t, err, &invalid)
+	response := bindErrorResponse(httptest.NewRequest(http.MethodPut, pfContainer, nil), err)
+	w := httptest.NewRecorder()
+	require.NoError(t, response.Apply(t.Context(), w, httptest.NewRequest(http.MethodPut, pfContainer, nil)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), `"code": "BadRequest"`)
+	require.Contains(t, w.Body.String(), "properties.application: 'not_an_id' is not a valid resource id")
+}
+
 func TestCredentialPropertyChecks(t *testing.T) {
 	t.Parallel()
 	catalog := testCatalog(t)
@@ -773,6 +839,8 @@ func TestCredentialPropertyChecks(t *testing.T) {
 		{"bicep escaped host", "Radius.Core/bicepSettings/b", `properties.RegistryAuthentications['a.b\\c\'d'].BasicAuthSecretId`, secret, "Radius.Security/secrets/connect/action"},
 		{"terraform", "Radius.Core/terraformSettings/t", "properties.terraformrc.credentials.host.secret", secret, "Radius.Security/secrets/connect/action"},
 		{"terraform dotted host", "radius.core/TERRAFORMSETTINGS/t", "properties.TerraformRC.Credentials['a.b'].Secret", secret, "Radius.Security/secrets/connect/action"},
+		{"bicep secret store", "Radius.Core/bicepSettings/b", "properties.registryAuthentications.host.basicAuthSecretId", pfSecret, "Applications.Core/secretStores/connect/action"},
+		{"terraform secret store", "Radius.Core/terraformSettings/t", "properties.terraformrc.credentials.host.secret", pfSecret, "Applications.Core/secretStores/connect/action"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := pfScope + "/providers/" + tc.source
@@ -820,8 +888,10 @@ func TestCredentialPropertyChecks(t *testing.T) {
 				require.Equal(t, before, f.evaluations)
 			}
 
+			accepted := credentialFields[strings.ToLower(resources.MustParse(source).Type())].targetTypes
 			for _, wrong := range []string{pfContainer, pfApplication, secret, pfSecret} {
-				if model.SameID(wrong, tc.target) {
+				typ := resources.MustParse(wrong).Type()
+				if slices.ContainsFunc(accepted, func(t string) bool { return model.SameID(t, typ) }) {
 					continue
 				}
 				ref.Target = wrong

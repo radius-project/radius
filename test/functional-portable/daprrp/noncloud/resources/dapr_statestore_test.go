@@ -146,6 +146,8 @@ func Test_DaprStateStore_Manual_Secret(t *testing.T) {
 
 	test.RequiredFeatures = []rp.RequiredFeature{rp.FeatureDapr}
 
+	// RPTest creates the application namespace, so Radius does not bind the template identity there.
+	test.PreSetup = rp.NewWorkspaceEnvironmentNamespacePreSetup(appNamespace)
 	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, test rp.RPTest) {
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/stateStores", fmt.Sprintf("%s-sts", name), appNamespace)
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/secretStores", fmt.Sprintf("%s-scs", name), appNamespace)
@@ -201,6 +203,8 @@ func Test_DaprStateStore_Recipe(t *testing.T) {
 
 	test.RequiredFeatures = []rp.RequiredFeature{rp.FeatureDapr}
 
+	// RPTest creates the application namespace, so Radius does not bind the template identity there.
+	test.PreSetup = rp.NewApplicationsCoreEnvironmentNamespacePreSetup("daprrp-env-recipes-env", name)
 	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, test rp.RPTest) {
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/stateStores", "dapr-sts-recipe", appNamespace)
 	}

@@ -42,10 +42,16 @@ import (
 )
 
 type identityTestModule struct {
-	handler http.Handler
+	handler   http.Handler
+	planeType string
 }
 
-func (m identityTestModule) PlaneType() string { return "identity" }
+func (m identityTestModule) PlaneType() string {
+	if m.planeType != "" {
+		return m.planeType
+	}
+	return "identity"
+}
 
 func (m identityTestModule) Initialize(context.Context) (http.Handler, error) {
 	return m.handler, nil
@@ -92,7 +98,7 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				}
 			}))
-			server, err := NewService(options).Initialize(t.Context())
+			server, err := newIngressTestService(t, options).Initialize(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, tls.RequestClientCert, server.TLSConfig.ClientAuth)
 			listener := httptest.NewUnstartedServer(server.Handler)
@@ -112,6 +118,13 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 				{name: "certificate alone is not caller identity", cert: &clientCertificate, status: http.StatusNoContent},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
+					status := tt.status
+					if mode == authz.ModeEnforce && tt.name == "headerless compatibility" {
+						status = http.StatusUnauthorized
+					}
+					if mode == authz.ModeEnforce && tt.name == "certificate alone is not caller identity" {
+						status = http.StatusUnauthorized
+					}
 					transport := listener.Client().Transport.(*http.Transport).Clone()
 					defer transport.CloseIdleConnections()
 					transport.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -133,8 +146,8 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 					defer response.Body.Close()
 					body, err := io.ReadAll(response.Body)
 					require.NoError(t, err)
-					require.Equal(t, tt.status, response.StatusCode, string(body))
-					if tt.status == http.StatusUnauthorized {
+					require.Equal(t, status, response.StatusCode, string(body))
+					if status == http.StatusUnauthorized {
 						require.Contains(t, string(body), "InvalidAuthenticationInfo")
 					}
 				})
@@ -163,7 +176,7 @@ func TestServiceRequestHeaderConfiguration(t *testing.T) {
 	}
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		t.Run("unconfigured "+string(mode), func(t *testing.T) {
-			server, err := NewService(identityTestOptions(t, &ucp.Config{Authorization: authz.Options{Mode: mode}}, nil)).Initialize(t.Context())
+			server, err := newIngressTestService(t, identityTestOptions(t, &ucp.Config{Authorization: authz.Options{Mode: mode}}, nil)).Initialize(t.Context())
 			require.NoError(t, err)
 			require.Nil(t, server.TLSConfig)
 			for _, headers := range []bool{false, true} {
@@ -173,7 +186,7 @@ func TestServiceRequestHeaderConfiguration(t *testing.T) {
 				}
 				response := httptest.NewRecorder()
 				server.Handler.ServeHTTP(response, request)
-				if headers {
+				if headers || mode == authz.ModeEnforce {
 					require.Equal(t, http.StatusUnauthorized, response.Code)
 				} else {
 					require.Equal(t, http.StatusOK, response.Code)
@@ -237,7 +250,7 @@ func TestServiceRequestHeaderTrailers(t *testing.T) {
 								r.Body = io.NopCloser(strings.NewReader(string(body)))
 								proxy.ServeHTTP(w, r)
 							})
-							server, err := NewService(identityTestOptions(t, config, handler)).Initialize(t.Context())
+							server, err := newIngressTestService(t, identityTestOptions(t, config, handler)).Initialize(t.Context())
 							require.NoError(t, err)
 							type receivedRequest struct {
 								protocol int
@@ -298,7 +311,9 @@ func TestServiceRequestHeaderTrailers(t *testing.T) {
 											if peer.cert != nil {
 												require.Positive(t, observed.peers)
 											}
-											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate")
+											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate") ||
+												(mode == authz.ModeEnforce && peer.name != "verified certificate") ||
+												(mode == authz.ModeEnforce && peer.name == "verified certificate" && !headers)
 											if forbidden {
 												require.Equal(t, http.StatusUnauthorized, response.StatusCode, string(body))
 												require.Contains(t, string(body), "InvalidAuthenticationInfo")

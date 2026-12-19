@@ -128,6 +128,12 @@ type DeploymentPlan struct {
 	// environment writes name, keyed by lowercased environment ID, when the
 	// plan has Kubernetes operations.
 	EnvironmentNamespaces map[string]EnvironmentNamespace
+	// ApplicationNamespaces are the kubernetesNamespace extension namespaces
+	// the expansion's own Applications.Core application writes name, keyed by
+	// lowercased application ID, when the plan has Kubernetes operations. An
+	// empty one is the namespace Applications RP derives from the
+	// environment's.
+	ApplicationNamespaces map[string]string
 }
 
 // EnvironmentNamespace is the Kubernetes namespace an environment write names
@@ -184,6 +190,7 @@ type recordStore interface {
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
 	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
+	readEvidence(context.Context, string, string) ([]model.OutputDigest, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -282,9 +289,13 @@ func (a *Authority) Preview(ctx context.Context, req *http.Request) (UserCheck, 
 	if err != nil {
 		code = previewCode(err)
 	}
-	ucplog.FromContextOrDiscard(ctx).Info("Execution approval preview",
-		"method", req.Method, "target", req.URL.Path, "wouldIssue", err == nil,
-		"code", code, "userOutcome", string(user.Outcome), "userCode", user.Code, "reason", user.Reason)
+	values := []any{"method", req.Method, "target", req.URL.Path, "wouldIssue", err == nil,
+		"code", code, "userOutcome", string(user.Outcome), "userCode", user.Code, "reason", user.Reason,
+		authz.LogFieldCaller, callerForLog(ctx)}
+	if reason := reasonOf(err); reason != "" {
+		values = append(values, authz.LogFieldReason, reason)
+	}
+	ucplog.FromContextOrDiscard(ctx).Info("Execution approval preview", values...)
 	return user, code
 }
 
@@ -296,6 +307,9 @@ func previewCode(err error) string {
 	case errors.As(err, &denied):
 		return denied.Code
 	case errors.As(err, &invalid):
+		if invalid.code != "" {
+			return invalid.code
+		}
 		return v1.CodeInvalid
 	case errors.Is(err, ErrAdapterUnavailable):
 		return CodeExecutionAdapterUnavailable
@@ -399,8 +413,11 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if err := a.bindApplicationEnvironments(ctx, req, &plan); err != nil {
 		return model.Approval{}, time.Time{}, user, err
 	}
-	if !validBounds(plan.Bounds) || len(plan.Requests)+len(plan.Reads) == 0 {
-		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, nil)
+	if !validBounds(plan.Bounds) {
+		return model.Approval{}, time.Time{}, user, denialReason(v1.CodeGrantScopeExceeded, ReasonBoundsInvalid, req, nil)
+	}
+	if len(plan.Requests)+len(plan.Reads) == 0 {
+		return model.Approval{}, time.Time{}, user, denialReason(v1.CodeGrantScopeExceeded, ReasonPlanEmpty, req, nil)
 	}
 	now := a.options.Now()
 	if !plan.ExpiresAt.After(now) || plan.ExpiresAt.After(now.Add(DefaultLifetime)) {
@@ -530,14 +547,14 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
 	}
 	if len(p.Bounds) == 0 {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		return nil, denialReason(v1.CodeGrantScopeExceeded, ReasonRecordHasNoBounds, req, nil)
 	}
 	depth, err := model.CheckAncestors(ctx, a.options.Store, parent, now)
 	if err != nil {
 		return nil, denial(model.AncestorDenialCode(err), req, err)
 	}
 	if depth+1 > model.MaxNestingDepth {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		return nil, denialReason(v1.CodeGrantScopeExceeded, ReasonNestingTooDeep, req, nil)
 	}
 	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
 		return nil, err
@@ -563,9 +580,8 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	// may name only those. An application the parent names may not exist yet
 	// while the parent deploys it, so a child's existing applications are
 	// never read.
-	if !validBounds(plan.Bounds) || !nestedBounds(p, plan.Bounds, nestedDeployment != "") || len(plan.Requests)+len(plan.Reads) == 0 ||
-		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	if reason := nestedPlanReason(p, plan, nestedDeployment); reason != "" {
+		return nil, denialReason(v1.CodeGrantScopeExceeded, reason, req, nil)
 	}
 	// The parent's expansion includes its nested deployments', so each
 	// Kubernetes operation is in a namespace UCP approved for the parent,
@@ -602,7 +618,11 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 			bound, ok = matchPair(a.options.Catalog, p, p.Bounds, check)
 		}
 		if !ok {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+			reason := ReasonCheckNotApproved
+			if slices.Contains(routes, check) || slices.Contains(reads, check) {
+				reason = ReasonRouteNotPlanned
+			}
+			return nil, denialReason(v1.CodeGrantScopeExceeded, reason, req, nil)
 		}
 		addBound(&approval, bound)
 	}
@@ -611,7 +631,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	for _, route := range slices.Concat(routes, reads) {
 		bound, ok := plannedRoute(a.options.Catalog, p, route)
 		if !ok {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+			return nil, denialReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, req, nil)
 		}
 		addRoute(&approval, bound)
 	}
@@ -657,6 +677,22 @@ func createNestedCode(err error) string {
 	default:
 		return v1.CodeAuthorizationUnavailable
 	}
+}
+
+// nestedPlanReason names the rule a nested plan fails against parent p, or
+// returns "" when the plan is within it.
+func nestedPlanReason(p model.Approval, plan DeploymentPlan, nestedDeployment string) string {
+	switch {
+	case !validBounds(plan.Bounds):
+		return ReasonBoundsInvalid
+	case !nestedBounds(p, plan.Bounds, nestedDeployment != ""):
+		return ReasonBoundsMismatch
+	case len(plan.Requests)+len(plan.Reads) == 0:
+		return ReasonPlanEmpty
+	case nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies):
+		return ReasonBodyNotApproved
+	}
+	return ""
 }
 
 // nestedExpiry is a nested record's expiry: its parent's, or its plan's when
@@ -739,7 +775,7 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	}
 	bound, ok := plannedRoute(a.options.Catalog, held.Record.Approval, check)
 	if !ok || !model.SameID(check.Permission, model.NestedDeploymentAction) {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		return nil, denialReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, req, nil)
 	}
 	// The PUT must send the body the parent's approval pins for it, before
 	// UCP preflights that body as the nested deployment.
@@ -1023,7 +1059,7 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	record := held.Record
 	approval := record.Approval
 	if len(approval.Bounds) == 0 {
-		return denial(v1.CodeGrantScopeExceeded, req, nil)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonRecordHasNoBounds, req, nil)
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
@@ -1040,8 +1076,13 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	}
 	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req,
 		Outputs: evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, record.ID)})
+	// A malformed resource reference is the caller's error, answered with
+	// 400 like the provider's own validation; the request is not forwarded.
+	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
+		return invalid
+	}
 	if errors.Is(err, ErrUnplannedBody) {
-		return denial(v1.CodeGrantScopeExceeded, req, err)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonBodyNotApproved, req, err)
 	}
 	if err != nil {
 		return denial(v1.CodeAuthorizationUnavailable, req, err)
@@ -1053,23 +1094,23 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	bounds.Application, bounds.Environment = expected.Application, expected.Environment
 	bounds.Applications, bounds.Environments = expected.Applications, expected.Environments
 	if !same || !reflect.DeepEqual(bounds, expected) {
-		return denial(v1.CodeGrantScopeExceeded, req, nil)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonBoundsMismatch, req, nil)
 	}
 	checks, err := mapCallback(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
 	if err != nil {
-		return denial(v1.CodeGrantScopeExceeded, req, err)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonRouteNotMapped, req, err)
 	}
 	for _, check := range checks {
 		if _, ok := plannedRoute(a.options.Catalog, approval, check); ok {
 			continue
 		}
 		if req.Method != http.MethodGet || len(checks) != 1 || !impliedByWrite(a.options.Catalog, approval, check) {
-			return denial(v1.CodeGrantScopeExceeded, req, nil)
+			return denialReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, req, nil)
 		}
 	}
 	for _, check := range extra {
 		if !contains(a.options.Catalog, approval, check) {
-			return denial(v1.CodeGrantScopeExceeded, req, nil)
+			return denialReason(v1.CodeGrantScopeExceeded, ReasonCheckNotApproved, req, nil)
 		}
 	}
 	checks = append(checks, extra...)
@@ -1090,7 +1131,7 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 		return err
 	}
 	if !reflect.DeepEqual(latest.Record.Approval, approval) {
-		return denial(v1.CodeGrantScopeExceeded, req, nil)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonApprovalChanged, req, nil)
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
@@ -1133,7 +1174,7 @@ func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *h
 		return err
 	}
 	if op == nil || op.RecordID != held.Record.ID || op.ParentOperationID == "" || req.URL.EscapedPath() != req.URL.Path {
-		return denial(v1.CodeGrantScopeExceeded, req, nil)
+		return denialReason(v1.CodeGrantScopeExceeded, ReasonOperationNotInRecord, req, nil)
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, held.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
@@ -1524,10 +1565,18 @@ func decodeSubject(subject string) (api.Principal, error) {
 	return principal, nil
 }
 
+// codeInvalidTemplate is the engine's code for a template or parameters that
+// fail its validation. UCP returns it with errInvalidTemplate, a fixed
+// message, because the engine's own message can quote parameter values.
+const codeInvalidTemplate = "InvalidTemplate"
+
+var errInvalidTemplate = errors.New("Deployment template validation failed: the deployment engine rejected the template or its parameters before execution") //nolint:staticcheck // Matches the engine's message prefix.
+
 // expandError maps an Expand failure. A deployment rejected locally as
 // malformed is a caller error; its cause is dropped because it can quote
 // request values, including secure ones. Incomplete expansion and deterministic
-// engine rejections expose only validated reason codes. A plane whose engine
+// engine rejections expose only validated reason codes; an InvalidTemplate
+// rejection keeps the engine's code with a fixed message. A plane whose engine
 // endpoint UCP cannot use is an unavailable adapter that names only the plane.
 // Other failures are generic denials that never return engine or transport text.
 func expandError(req *http.Request, err error) error {
@@ -1553,12 +1602,16 @@ func expandError(req *http.Request, err error) error {
 		return badRequest(ErrKubernetesNamespaceUnbound)
 	}
 	if incomplete, ok := errors.AsType[*PreflightIncompleteError](err); ok {
-		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason})
+		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason, Kubernetes: incomplete.Kubernetes})
 	}
 	if rejected, ok := errors.AsType[*preflight.RejectedError](err); ok &&
 		rejected.StatusCode == http.StatusBadRequest &&
 		(rejected.Code == "Invalid" || rejected.Code == "PreflightSideEffectBlocked") {
 		return badRequest(fmt.Errorf("the deployment engine rejected the deployment: %s", rejected.Code))
+	}
+	if rejected, ok := errors.AsType[*preflight.RejectedError](err); ok &&
+		rejected.StatusCode == http.StatusBadRequest && rejected.Code == codeInvalidTemplate {
+		return &invalidRequestError{code: codeInvalidTemplate, err: errInvalidTemplate}
 	}
 	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
 		return &UnusablePlaneError{Plane: unusable.Plane}
@@ -1591,7 +1644,19 @@ func denial(code string, req *http.Request, cause error) error {
 }
 
 func deny(code, method, target string, cause error) error {
-	err := &authz.DeniedError{Code: code, Action: method, Target: target}
+	return denyReason(code, "", method, target, cause)
+}
+
+// denialReason is denial with a closed-set reason (see reasons.go) that names
+// the rule that denied the request.
+func denialReason(code, reason string, req *http.Request, cause error) error {
+	return denyReason(code, reason, req.Method, req.URL.Path, cause)
+}
+
+// denyReason is deny with a closed-set reason (see reasons.go) that names the
+// rule that denied the request.
+func denyReason(code, reason, method, target string, cause error) error {
+	err := &authz.DeniedError{Code: code, Action: method, Target: target, Reason: reason}
 	if cause != nil {
 		return fmt.Errorf("%w: %w", err, cause)
 	}

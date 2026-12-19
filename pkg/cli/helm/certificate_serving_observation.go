@@ -96,14 +96,7 @@ func ObserveServingCertificate(ctx context.Context, config *rest.Config, target 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	config = rest.CopyConfig(config)
-	config.Timeout = 10 * time.Second
-	client, err := rest.HTTPClientFor(config)
-	if err != nil {
-		return result, err
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	kube, err := kubernetes.NewForConfigAndClient(config, client)
+	config, kube, err := noRedirectKubeClient(config)
 	if err != nil {
 		return result, err
 	}
@@ -269,4 +262,18 @@ func observedServingPod(ctx context.Context, kube kubernetes.Interface, target S
 		}
 	}
 	return pod, nil
+}
+
+// noRedirectKubeClient copies config with a bounded timeout and returns it with a
+// client that never follows redirects, so credentials reach only the API server.
+func noRedirectKubeClient(config *rest.Config) (*rest.Config, kubernetes.Interface, error) {
+	config = rest.CopyConfig(config)
+	config.Timeout = 10 * time.Second
+	client, err := rest.HTTPClientFor(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	kube, err := kubernetes.NewForConfigAndClient(config, client)
+	return config, kube, err
 }

@@ -21,8 +21,10 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	azcred "github.com/radius-project/radius/pkg/azure/credential"
+	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
 )
 
@@ -62,6 +64,31 @@ func NewArmConfig(opt *Options) (*ArmConfig, error) {
 	return &ArmConfig{
 		ClientOptions: clientv2.Options{Cred: cred},
 	}, nil
+}
+
+// NewArmConfigForAuthorization returns the ArmConfig for a resource provider in the given
+// authorization mode. Off and dryRun call newOptions and use NewArmConfig unchanged. Enforce never
+// reads the registered credential or the pod's workload identity: every token comes from the
+// credential broker UCP serves at ucp.dataAccessEndpoint, for the operation held in the context.
+func NewArmConfigForAuthorization(ucp *ucpconfig.UCPOptions, authorization authz.Options, newOptions func() (*Options, error)) (*ArmConfig, error) {
+	mode := authorization.EffectiveMode()
+	if mode != authz.ModeEnforce {
+		opt, err := newOptions()
+		if err != nil {
+			return nil, err
+		}
+		return NewArmConfig(opt)
+	}
+
+	broker, err := ucpconfig.NewCredentialBrokerClientFromUCPConfig(ucp, authorization)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := azcred.NewBrokeredCredential(mode, broker)
+	if err != nil {
+		return nil, err
+	}
+	return &ArmConfig{ClientOptions: clientv2.Options{Cred: cred}}, nil
 }
 
 // NewARMCredential evaluates the authentication method and returns the appropriate credential.

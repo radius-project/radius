@@ -39,6 +39,12 @@ const (
 	LabelCreatedBy       = "radapp.io/created-by"
 	LabelCreatedByRadius = "radius"
 
+	// AnnotationCreatedFor records, on a namespace Radius created, the lowercased ID of the environment or
+	// application it was created for. Every mode sets it, so after a switch to enforce UCP still recognizes a
+	// namespace Radius created in off or dryRun as owned by that environment or application and binds its
+	// template identity there.
+	AnnotationCreatedFor = "radius.dev/created-for"
+
 	FieldManager = "radius-rp"
 
 	// ControlPlanePartOfLabelValue is the value we use for 'app.kubernetes.io/part-of' in Radius's control-plane components.

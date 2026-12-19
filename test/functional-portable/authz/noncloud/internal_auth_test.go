@@ -22,7 +22,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,90 +46,153 @@ import (
 	"github.com/radius-project/radius/test"
 	"github.com/radius-project/radius/test/rogue"
 	"github.com/radius-project/radius/test/rogue/rogueclient"
+	"github.com/radius-project/radius/test/testutil"
 )
 
 const (
+	// applicationsRPOperationsPath stays on Applications.Core: Radius.Core registers no
+	// available-operations route on applications-rp, so it has no equivalent authenticated GET.
 	applicationsRPOperationsPath = "/planes/radius/local/providers/Applications.Core/operations"
 	applicationsRPOperationsURL  = "https://applications-rp.radius-system.svc:5443" + applicationsRPOperationsPath + "?api-version=2023-10-01-preview"
 	// applicationsRPExternalURL is the operations route when the external TLS provider serves
 	// components over HTTP under operator-provided encryption.
 	applicationsRPExternalURL = "http://applications-rp.radius-system.svc:5443" + applicationsRPOperationsPath + "?api-version=2023-10-01-preview"
 	// ucpPlanesURL is UCP's aggregated API endpoint, which accepts Kubernetes request-header identity.
-	ucpPlanesURL = "https://ucp.radius-system.svc/apis/api.ucp.dev/v1alpha3/planes?api-version=2023-10-01-preview"
-	dynamicRPURL = "https://dynamic-rp.radius-system.svc:8082/"
-	logTimeout   = time.Minute
+	ucpPlanesURL          = "https://ucp.radius-system.svc/apis/api.ucp.dev/v1alpha3/planes?api-version=2023-10-01-preview"
+	dynamicRPURL          = "https://dynamic-rp.radius-system.svc:8082/"
+	ucpAPIVersion         = "2023-10-01-preview"
+	ucpAggregatedPrefix   = "/apis/api.ucp.dev/v1alpha3"
+	ucpResourceGroupsPath = ucpAggregatedPrefix + "/planes/radius/local/resourceGroups"
+	// ucpAggregatedURL is UCP's aggregated API listener (service port 443, container port 9443),
+	// which the Kubernetes aggregation proxy calls for rad.
+	ucpAggregatedURL = "https://ucp.radius-system.svc"
+	logTimeout       = time.Minute
+	// healthzPath is served by the applications-rp API listener and by the controller's health
+	// probe listener.
+	healthzPath        = "/healthz"
+	applicationsRPPort = "5443"
+	dynamicRPPort      = "8082"
+	// controllerHealthPort is the controller's health probe port (containerPort healthz in
+	// deploy/Chart/templates/controller/deployment.yaml).
+	controllerHealthPort = "3000"
 )
 
-func testUnauthenticatedCallToApplicationsRP(t *testing.T) {
-	mode := requireInternalAuthMode(t)
-	options := test.NewTestOptions(t)
-	ctx := t.Context()
-
-	client := newVerifiedClient(t, options, map[string]string{
-		allowedTokenDir: serviceAccountToken(t, options.K8sClient, "ucp", "applications-rp"),
-	})
-
-	// Positive control: the same pod succeeds with UCP's token, so the failure below is
-	// caused by the missing token.
-	client.requireAllowed(t)
-
-	// No token is sent, so -k is safe here; only the receiver is tested.
-	resp, err := client.Do(ctx, rogue.Request{URL: applicationsRPOperationsURL, Insecure: true})
-	require.NoError(t, err)
-	requireRejected(t, mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
-	requireAuthFailureLogged(t, options.K8sClient, mode, client.Pod().Status.PodIP, "missing bearer token")
+// applicationsRPCaller is a negative case for applications-rp's receiver. The cases share one
+// rogue pod that holds every token below and calls applications-rp like UCP does.
+type applicationsRPCaller struct {
+	name string
+	run  func(t *testing.T, mode authz.Mode, options test.TestOptions, client *verifiedClient)
 }
 
-func testDisallowedCaller(t *testing.T) {
-	mode := requireInternalAuthMode(t)
-	options := test.NewTestOptions(t)
-	ctx := t.Context()
+const (
+	// wrongCallerTokenDir holds dynamic-rp's token for applications-rp: the audience is right,
+	// but applications-rp only accepts calls from UCP.
+	wrongCallerTokenDir = "wrong-caller"
+	// replayedTokenDir holds UCP's token for dynamic-rp: the caller is allowed, but the
+	// audience is wrong.
+	replayedTokenDir = "replayed"
+)
 
-	// dynamic-rp's token has applications-rp's audience, but applications-rp only accepts
-	// calls from UCP, so the caller check is the only reason for rejection.
-	const wrongCaller = "wrong-caller"
-	client := newVerifiedClient(t, options, map[string]string{
-		allowedTokenDir: serviceAccountToken(t, options.K8sClient, "ucp", "applications-rp"),
-		wrongCaller:     serviceAccountToken(t, options.K8sClient, "dynamic-rp", "applications-rp"),
-	})
-	client.requireAllowed(t)
-
-	caller := "dynamic-rp." + radiusNamespace + ".svc"
-	logs := newDenialLogs(t, options.K8sClient, mode, caller)
-
-	resp, err := client.Do(ctx, client.request(applicationsRPOperationsURL, wrongCaller))
-	require.NoError(t, err)
-	requireRejected(t, mode, resp, http.StatusForbidden, authz.CodeAuthorizationFailed)
-	logs.requireNew(t)
+var applicationsRPCallers = []applicationsRPCaller{
+	{
+		// No token: InvalidAuthenticationInfo (401). No token is sent, so -k is safe; only the
+		// receiver is tested.
+		name: "UnauthenticatedCall",
+		run: rejectedAsUnauthenticated(func(client *verifiedClient) rogue.Request {
+			return rogue.Request{URL: client.applicationsRPURL(), Insecure: client.tlsProvider != authz.TLSProviderExternal}
+		}, "missing bearer token"),
+	},
+	{
+		// A valid token from a caller that applications-rp does not allow: AuthorizationFailed (403).
+		name: "DisallowedCaller",
+		run: func(t *testing.T, mode authz.Mode, options test.TestOptions, client *verifiedClient) {
+			logs := newDenialLogs(t, options.K8sClient, mode, "dynamic-rp."+radiusNamespace+".svc")
+			resp, err := client.Do(t.Context(), client.request(client.applicationsRPURL(), wrongCallerTokenDir))
+			require.NoError(t, err)
+			requireRejected(t, mode, resp, http.StatusForbidden, authz.CodeAuthorizationFailed)
+			logs.requireNew(t)
+		},
+	},
+	{
+		// A token issued for another receiver: InvalidAuthenticationInfo (401).
+		name: "TokenReplay",
+		run: rejectedAsUnauthenticated(func(client *verifiedClient) rogue.Request {
+			return client.request(client.applicationsRPURL(), replayedTokenDir)
+		}, "token is not valid"),
+	},
+	{
+		// dynamic-rp has a valid server certificate from the Radius CA, but its SPIFFE ID is not
+		// applications-rp's, so the client fails the handshake with PeerCertificateInvalid before
+		// sending the token. The external provider has no Radius server identity; its client
+		// sends a receiver's token only to that receiver's configured address, so it refuses
+		// dynamic-rp before sending applications-rp's token.
+		name: "WrongServerSPIFFEID",
+		run: func(t *testing.T, _ authz.Mode, _ test.TestOptions, client *verifiedClient) {
+			if client.tlsProvider == authz.TLSProviderExternal {
+				req := client.request(componentURL("http", "dynamic-rp", dynamicRPPort, "/"), allowedTokenDir)
+				req.Authority = net.JoinHostPort("applications-rp."+radiusNamespace+".svc", applicationsRPPort)
+				resp, err := client.Do(t.Context(), req)
+				require.NoError(t, err)
+				require.Equalf(t, rogueclient.ExitTransport, resp.ExitCode, "expected the client to refuse dynamic-rp: %+v", resp)
+				require.Equal(t, 0, resp.StatusCode)
+				require.Contains(t, resp.Stderr, "external token transport refuses unconfigured destination")
+				return
+			}
+			resp, err := client.Do(t.Context(), client.request(dynamicRPURL, allowedTokenDir))
+			require.NoError(t, err)
+			require.Equalf(t, rogueclient.ExitTransport, resp.ExitCode, "expected the client to refuse dynamic-rp: %+v", resp)
+			require.Equal(t, 0, resp.StatusCode)
+			require.Contains(t, resp.Stderr, authz.CodePeerCertificateInvalid)
+			require.Contains(t, resp.Stderr, mtls.SPIFFEID(client.trustDomain, radiusNamespace, "dynamic-rp"))
+		},
+	},
 }
 
-func testTokenReplay(t *testing.T) {
-	mode := requireInternalAuthMode(t)
-	options := test.NewTestOptions(t)
-	ctx := t.Context()
-
-	// UCP's token for dynamic-rp, replayed to applications-rp. The caller is allowed, so the
-	// audience is the only reason for rejection.
-	const replayed = "replayed"
-	client := newVerifiedClient(t, options, map[string]string{
-		allowedTokenDir: serviceAccountToken(t, options.K8sClient, "ucp", "applications-rp"),
-		replayed:        serviceAccountToken(t, options.K8sClient, "ucp", "dynamic-rp"),
-	})
-	client.requireAllowed(t)
-
-	resp, err := client.Do(ctx, client.request(client.applicationsRPURL(), replayed))
-	require.NoError(t, err)
-	requireRejected(t, mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
-	requireAuthFailureLogged(t, options.K8sClient, mode, client.Pod().Status.PodIP, "token is not valid")
+// rejectedAsUnauthenticated returns a case that sends request and expects enforce to reject it
+// with InvalidAuthenticationInfo (401), and applications-rp to log a denial or would-deny for the
+// rogue pod whose reason contains reason.
+func rejectedAsUnauthenticated(request func(*verifiedClient) rogue.Request, reason string) func(*testing.T, authz.Mode, test.TestOptions, *verifiedClient) {
+	return func(t *testing.T, mode authz.Mode, options test.TestOptions, client *verifiedClient) {
+		resp, err := client.Do(t.Context(), request(client))
+		require.NoError(t, err)
+		requireRejected(t, mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
+		requireAuthFailureLogged(t, options.K8sClient, mode, client.Pod().Status.PodIP, reason)
+	}
 }
 
-// testExternalModeTokenReplay runs the token replay check over the external TLS provider's
+// testApplicationsRPCallers runs the applicationsRPCallers cases named in only, or every case
+// when only is empty, against one verified client.
+func testApplicationsRPCallers(t *testing.T, only ...string) {
+	mode := requireInternalAuthMode(t)
+	options := test.NewTestOptions(t)
+
+	client := newVerifiedClient(t, options, map[string]string{
+		allowedTokenDir:     serviceAccountToken(t, options.K8sClient, "ucp", "applications-rp"),
+		wrongCallerTokenDir: serviceAccountToken(t, options.K8sClient, "dynamic-rp", "applications-rp"),
+		replayedTokenDir:    serviceAccountToken(t, options.K8sClient, "ucp", "dynamic-rp"),
+	})
+
+	// Positive control: the same pod is served with UCP's token, and applications-rp presents
+	// the expected SPIFFE ID, so each failure below has the single cause its case names.
+	client.requireAllowed(t)
+
+	for _, tc := range applicationsRPCallers {
+		if len(only) > 0 && !slices.Contains(only, tc.name) {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run(t, mode, options, client)
+		})
+	}
+}
+
+// testExternalModeTokenReplay runs the token replay case over the external TLS provider's
 // HTTP transport. It runs only where the installed release selects that provider.
 func testExternalModeTokenReplay(t *testing.T) {
 	if provider := installedTLSProvider(installedValues(t)); provider != authz.TLSProviderExternal {
 		t.Skipf("requires an install with global.rbac.tls.provider=external (rad install --tls-provider external); the installed provider is %q", provider)
 	}
-	testTokenReplay(t)
+	testApplicationsRPCallers(t, "TokenReplay")
 }
 
 func testForgedRemoteUserHeader(t *testing.T) {
@@ -177,9 +242,9 @@ func testUnassignedDataAccessWrite(t *testing.T) {
 			Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 1},
 			Work: execution.RoutedWork{
 				ResourceID: unassignedResourceID,
-				Action:     "Applications.Core/containers/write",
+				Action:     "Radius.Core/applications/write",
 				Input: execution.Input{
-					Method: http.MethodPut, Path: unassignedResourceID, APIVersion: "2023-10-01-preview",
+					Method: http.MethodPut, Path: unassignedResourceID, APIVersion: "2025-08-01-preview",
 					ContentType: "application/json", Body: []byte(`{"properties":{}}`),
 				},
 			},
@@ -193,45 +258,282 @@ func testUnassignedDataAccessWrite(t *testing.T) {
 }
 
 // unassignedResourceID is the target of a data-access write no operation was assigned.
-const unassignedResourceID = "/planes/radius/local/resourceGroups/authz-boundary/providers/Applications.Core/containers/unassigned"
+const unassignedResourceID = "/planes/radius/local/resourceGroups/authz-boundary/providers/Radius.Core/applications/unassigned"
 
 // dataAccessRequest returns a POST of body to UCP's data-access operation.
 func (c *verifiedClient) dataAccessRequest(t *testing.T, operation string, body any) rogue.Request {
 	t.Helper()
 	data, err := json.Marshal(body)
 	require.NoError(t, err)
-	req := c.request("https://ucp.radius-system.svc:9444"+wire.Path+"/"+operation, allowedTokenDir)
+	scheme := "https"
+	if c.tlsProvider == authz.TLSProviderExternal {
+		scheme = "http"
+	}
+	req := c.request(scheme+"://ucp.radius-system.svc:9444"+wire.Path+"/"+operation, allowedTokenDir)
 	req.Method = http.MethodPost
 	req.Headers = map[string]string{"Content-Type": "application/json"}
 	req.Body = string(data)
 	return req
 }
 
-func testWrongServerSPIFFEID(t *testing.T) {
-	requireInternalAuthMode(t)
-	options := test.NewTestOptions(t)
-	ctx := t.Context()
-
-	// The rogue pod uses the Radius client transport with the Radius CA bundle and UCP's
-	// token for applications-rp, like UCP itself.
-	client := newVerifiedClient(t, options, map[string]string{
-		allowedTokenDir: serviceAccountToken(t, options.K8sClient, "ucp", "applications-rp"),
-	})
-
-	// Positive control: applications-rp presents the expected SPIFFE ID.
-	client.requireAllowed(t)
-
-	// dynamic-rp has a valid server certificate from the Radius CA, but its SPIFFE ID is not
-	// applications-rp's, so the client must fail the handshake before sending the token.
-	resp, err := client.Do(ctx, client.request(dynamicRPURL, allowedTokenDir))
-	require.NoError(t, err)
-	require.Equalf(t, rogueclient.ExitTransport, resp.ExitCode, "expected the client to refuse dynamic-rp: %+v", resp)
-	require.Equal(t, 0, resp.StatusCode)
-	require.Contains(t, resp.Stderr, authz.CodePeerCertificateInvalid)
-	require.Contains(t, resp.Stderr, mtls.SPIFFEID(client.trustDomain, radiusNamespace, "dynamic-rp"))
+// internalCaller is a legitimate internal caller with a positive case that shows its path is
+// served and a negative case that shows the same path cannot be used without its credentials.
+type internalCaller struct {
+	name               string
+	positive, negative func(t *testing.T, c *internalCallerEnv)
 }
 
-// allowedTokenDir holds UCP's token for applications-rp in a verifiedClient pod.
+// internalCallerEnv is shared by the internalCaller cases of one test.
+type internalCallerEnv struct {
+	mode        authz.Mode
+	tlsProvider authz.TLSProvider
+	options     test.TestOptions
+	// rogue is a pod with no Radius credentials.
+	rogue *rogue.Client
+}
+
+// internalCallers are rad through the Kubernetes aggregation proxy, async operation polling,
+// and health and metrics scrapes. The positive cases run in every mode; the negative cases
+// expect enforce to reject and off and dryRun to serve, as before internal authentication.
+var internalCallers = []internalCaller{
+	{
+		name: "AggregatedAPI",
+		positive: func(t *testing.T, c *internalCallerEnv) {
+			requireAggregatedStatus(t, c.options, ucpResourceGroupsPath, http.StatusOK)
+		},
+		negative: func(t *testing.T, c *internalCallerEnv) {
+			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpResourceGroupsPath))
+			require.NoError(t, err)
+			requireRejected(t, c.mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
+		},
+	},
+	{
+		// rad polls the operationStatuses URL that UCP proxies to the resource provider. An
+		// unknown operation is NotFound naming it, which only applications-rp's operation status
+		// handler returns, so the poll passed UCP's ingress and UCP's call to applications-rp.
+		name: "AsyncOperationPolling",
+		positive: func(t *testing.T, c *internalCallerEnv) {
+			id := unknownOperationStatusID()
+			body := requireAggregatedStatus(t, c.options, ucpAggregatedPrefix+id, http.StatusNotFound)
+			testutil.RequireDispatchedNotFound(t, body, id)
+		},
+		negative: func(t *testing.T, c *internalCallerEnv) {
+			id := unknownOperationStatusID()
+			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpAggregatedPrefix+id))
+			require.NoError(t, err)
+			requireRejectedOrServed(t, c.mode, resp, http.StatusNotFound, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
+			if c.mode != authz.ModeEnforce {
+				testutil.RequireDispatchedNotFound(t, []byte(resp.Body), id)
+			}
+		},
+	},
+	{
+		// Each component serves metrics on a plain HTTP listener that Prometheus scrapes
+		// without credentials in every mode, so that listener must not serve the API.
+		name: "MetricsScrape",
+		positive: func(t *testing.T, c *internalCallerEnv) {
+			for _, comp := range components {
+				resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: metricsURL(t, c.options.K8sClient, comp.deployment)})
+				require.NoError(t, err)
+				require.Equalf(t, http.StatusOK, resp.StatusCode, "%s metrics scrape failed: %+v", comp.deployment, resp)
+				require.Containsf(t, resp.Body, "# TYPE", "%s did not serve Prometheus metrics", comp.deployment)
+				route, ok := componentAPIRoutes[comp.deployment]
+				require.Truef(t, ok, "no API route for %s", comp.deployment)
+				route.served(t, c)
+			}
+		},
+		negative: func(t *testing.T, c *internalCallerEnv) {
+			for _, comp := range components {
+				route, ok := componentAPIRoutes[comp.deployment]
+				require.Truef(t, ok, "no API route for %s", comp.deployment)
+				metrics, err := url.Parse(metricsURL(t, c.options.K8sClient, comp.deployment))
+				require.NoError(t, err)
+				metrics.Path, metrics.RawQuery = route.path, route.query
+				resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: metrics.String()})
+				require.NoError(t, err)
+				require.Equalf(t, http.StatusNotFound, resp.StatusCode, "%s metrics listener served its API route %s: %+v", comp.deployment, route.path, resp)
+				require.Errorf(t, testutil.CheckDispatchedNotFound([]byte(resp.Body), route.path), "%s metrics listener dispatched its API route %s: %+v", comp.deployment, route.path, resp)
+			}
+		},
+	},
+	{
+		// The kubelet's probes keep every component Ready, and UCP's authenticated call to
+		// applications-rp's health endpoint is served. Without a token, enforce rejects it.
+		name: "HealthCheck",
+		positive: func(t *testing.T, c *internalCallerEnv) {
+			for _, comp := range components {
+				requireDeploymentReady(t.Context(), t, c.options.K8sClient, comp.deployment)
+			}
+			if c.mode == authz.ModeOff {
+				resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: applicationsRPHealthURL(c.mode, c.tlsProvider)})
+				require.NoError(t, err)
+				require.Equalf(t, http.StatusOK, resp.StatusCode, "applications-rp health check failed: %+v", resp)
+				return
+			}
+			client := newVerifiedClient(t, c.options, map[string]string{
+				allowedTokenDir: serviceAccountToken(t, c.options.K8sClient, "ucp", "applications-rp"),
+			})
+			resp, err := client.Do(t.Context(), client.request(applicationsRPHealthURL(c.mode, c.tlsProvider), allowedTokenDir))
+			require.NoError(t, err)
+			require.Equalf(t, http.StatusOK, resp.StatusCode, "UCP's token was not accepted for the health check: %+v", resp)
+		},
+		negative: func(t *testing.T, c *internalCallerEnv) {
+			resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: applicationsRPHealthURL(c.mode, c.tlsProvider), Insecure: componentScheme(c.mode, c.tlsProvider) == "https"})
+			require.NoError(t, err)
+			requireRejected(t, c.mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
+		},
+	},
+}
+
+// apiRoute is a route that a component serves on its API listener and that its metrics listener
+// must not serve.
+type apiRoute struct {
+	path, query string
+	// served checks that the component's API listener serves the route to a legitimate caller,
+	// so a 404 from the metrics listener shows that listener does not route to the API.
+	served func(t *testing.T, c *internalCallerEnv)
+}
+
+// componentAPIRoutes has an apiRoute for each of components.
+var componentAPIRoutes = map[string]apiRoute{
+	"ucp": {
+		path:  ucpResourceGroupsPath,
+		query: "api-version=" + ucpAPIVersion,
+		served: func(t *testing.T, c *internalCallerEnv) {
+			requireAggregatedStatus(t, c.options, ucpResourceGroupsPath, http.StatusOK)
+		},
+	},
+	"applications-rp": {
+		path: healthzPath,
+		served: func(t *testing.T, c *internalCallerEnv) {
+			resp := requireServedToUCP(t, c, "applications-rp", applicationsRPPort, healthzPath)
+			require.Equalf(t, http.StatusOK, resp.StatusCode, "applications-rp did not serve %s: %+v", healthzPath, resp)
+		},
+	},
+	// Dynamic RP's router serves only ARM routes, so its route is an unknown operation status,
+	// which its operation status handler answers with NotFound naming the operation.
+	"dynamic-rp": {
+		path:  dynamicRPOperationStatusID,
+		query: "api-version=" + ucpAPIVersion,
+		served: func(t *testing.T, c *internalCallerEnv) {
+			resp := requireServedToUCP(t, c, "dynamic-rp", dynamicRPPort, dynamicRPOperationStatusID+"?api-version="+ucpAPIVersion)
+			require.Equalf(t, http.StatusNotFound, resp.StatusCode, "dynamic-rp did not dispatch its operation status route: %+v", resp)
+			testutil.RequireDispatchedNotFound(t, []byte(resp.Body), dynamicRPOperationStatusID)
+		},
+	},
+	// The controller serves no Radius API; its other listener is controller-runtime's health
+	// probe server, which the kubelet calls without credentials.
+	"controller": {
+		path: healthzPath,
+		served: func(t *testing.T, c *internalCallerEnv) {
+			health, err := url.Parse(metricsURL(t, c.options.K8sClient, "controller"))
+			require.NoError(t, err)
+			health.Host, health.Path = net.JoinHostPort(health.Hostname(), controllerHealthPort), healthzPath
+			resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: health.String()})
+			require.NoError(t, err)
+			require.Equalf(t, http.StatusOK, resp.StatusCode, "controller health probe listener did not serve %s: %+v", healthzPath, resp)
+		},
+	},
+}
+
+// dynamicRPOperationStatusID is an unknown operation status that dynamic-rp dispatches.
+var dynamicRPOperationStatusID = "/planes/radius/local/providers/Test.Resources/locations/global/operationStatuses/" + uuid.NewString()
+
+// requireServedToUCP calls pathAndQuery on receiver's API listener with UCP's token, or without
+// credentials when the authorization mode is off, and returns the response.
+func requireServedToUCP(t *testing.T, c *internalCallerEnv, receiver, port, pathAndQuery string) rogue.Response {
+	t.Helper()
+	if c.mode == authz.ModeOff {
+		resp, err := c.rogue.Do(t.Context(), rogue.Request{URL: componentURL("http", receiver, port, pathAndQuery)})
+		require.NoError(t, err)
+		return resp
+	}
+	client := newReceiverClient(t, c.options, receiver, map[string]string{
+		allowedTokenDir: serviceAccountToken(t, c.options.K8sClient, "ucp", receiver),
+	})
+	scheme := "https"
+	if client.tlsProvider == authz.TLSProviderExternal {
+		scheme = "http"
+	}
+	resp, err := client.Do(t.Context(), client.request(componentURL(scheme, receiver, port, pathAndQuery), allowedTokenDir))
+	require.NoError(t, err)
+	return resp
+}
+
+// componentURL returns the URL of path on a Radius component's in-cluster service.
+func componentURL(scheme, component, port, path string) string {
+	return scheme + "://" + net.JoinHostPort(component+"."+radiusNamespace+".svc", port) + path
+}
+
+func testInternalCallers(t *testing.T) {
+	options := test.NewTestOptions(t)
+	c := &internalCallerEnv{mode: expectedInstalledMode(t), tlsProvider: installedTLSProvider(installedValues(t)), options: options}
+	c.rogue = rogue.New(t, options.K8sClient, options.K8sConfig, rogue.Options{Namespace: createNamespace(t, options.K8sClient)})
+	for _, caller := range internalCallers {
+		t.Run(caller.name, func(t *testing.T) {
+			t.Run("Positive", func(t *testing.T) { caller.positive(t, c) })
+			t.Run("Negative", func(t *testing.T) { caller.negative(t, c) })
+		})
+	}
+}
+
+// requireAggregatedStatus calls UCP through the Kubernetes aggregation proxy, as rad does, checks
+// the HTTP status, and returns the body.
+func requireAggregatedStatus(t *testing.T, options test.TestOptions, absPath string, status int) []byte {
+	t.Helper()
+	var got int
+	result := options.K8sClient.CoreV1().RESTClient().Get().AbsPath(absPath).Param("api-version", ucpAPIVersion).Do(t.Context())
+	result.StatusCode(&got)
+	body, _ := result.Raw()
+	require.Equalf(t, status, got, "unexpected status through the aggregation proxy for %s: %s", absPath, body)
+	return body
+}
+
+// credentialFreeAggregatedRequest calls absPath on UCP's aggregated listener directly, without
+// the aggregation proxy's client certificate or a component token, so -k is safe.
+func credentialFreeAggregatedRequest(absPath string) rogue.Request {
+	return rogue.Request{URL: ucpAggregatedURL + absPath + "?api-version=" + ucpAPIVersion, Insecure: true}
+}
+
+// unknownOperationStatusID returns the ID of an unknown applications-rp operation.
+func unknownOperationStatusID() string {
+	return "/planes/radius/local/providers/Radius.Core/locations/global/operationStatuses/" + uuid.NewString()
+}
+
+// applicationsRPHealthURL returns applications-rp's health endpoint for the installed mode and
+// TLS provider.
+func applicationsRPHealthURL(mode authz.Mode, provider authz.TLSProvider) string {
+	return componentURL(componentScheme(mode, provider), "applications-rp", applicationsRPPort, healthzPath)
+}
+
+// componentScheme is the scheme of the components' API listeners: plain HTTP when the
+// authorization mode is off or the external TLS provider supplies encryption, and Radius mTLS
+// otherwise.
+func componentScheme(mode authz.Mode, provider authz.TLSProvider) string {
+	if mode == authz.ModeOff || provider == authz.TLSProviderExternal {
+		return "http"
+	}
+	return "https"
+}
+
+// metricsURL returns the URL Prometheus scrapes for a running pod of deployment, from the pod's
+// prometheus.io annotations.
+func metricsURL(t *testing.T, client k8s.Interface, deployment string) string {
+	t.Helper()
+	pods, err := client.CoreV1().Pods(radiusNamespace).List(t.Context(), metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + deployment})
+	require.NoError(t, err)
+	for _, pod := range pods.Items {
+		if pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" {
+			continue
+		}
+		require.Equalf(t, "true", pod.Annotations["prometheus.io/scrape"], "pod %s is not annotated for scraping", pod.Name)
+		return "http://" + net.JoinHostPort(pod.Status.PodIP, pod.Annotations["prometheus.io/port"]) + pod.Annotations["prometheus.io/path"]
+	}
+	require.Failf(t, "no running pod", "no running pod for %s", deployment)
+	return ""
+}
+
+// allowedTokenDir holds the caller's token for the receiver in a verifiedClient pod.
 const allowedTokenDir = "allowed"
 
 // verifiedClient is a rogue pod that calls a Radius component like another component does:
@@ -345,11 +647,25 @@ func serviceAccountToken(t *testing.T, client k8s.Interface, account, audience s
 // code, and that dryRun served it.
 func requireRejected(t *testing.T, mode authz.Mode, resp rogue.Response, status int, code string) {
 	t.Helper()
-	require.Equalf(t, rogueclient.ExitOK, resp.ExitCode, "expected an HTTP response: %+v", resp)
+	requireRejectedOrServed(t, mode, resp, http.StatusOK, status, code)
+}
+
+// requireRejectedOrServed checks that enforce rejected the request with status and an ARM error
+// code, and that other modes served it with served.
+func requireRejectedOrServed(t *testing.T, mode authz.Mode, resp rogue.Response, served, status int, code string) {
+	t.Helper()
 	if mode != authz.ModeEnforce {
-		require.Equalf(t, http.StatusOK, resp.StatusCode, "dryRun must not reject the request: %+v", resp)
+		require.Equalf(t, rogueclient.ExitOK, resp.ExitCode, "expected an HTTP response: %+v", resp)
+		require.Equalf(t, served, resp.StatusCode, "%s must not reject the request: %+v", mode, resp)
 		return
 	}
+	requireARMError(t, resp, status, code)
+}
+
+// requireARMError checks that the request was rejected with status and an ARM error code.
+func requireARMError(t *testing.T, resp rogue.Response, status int, code string) {
+	t.Helper()
+	require.Equalf(t, rogueclient.ExitOK, resp.ExitCode, "expected an HTTP response: %+v", resp)
 	require.Equalf(t, status, resp.StatusCode, "expected the request to be rejected: %+v", resp)
 	var body v1.ErrorResponse
 	require.NoErrorf(t, json.Unmarshal([]byte(resp.Body), &body), "expected an ARM error body: %+v", resp)

@@ -126,6 +126,7 @@ func ComponentAllowList(mode authz.Mode, pathBase string) func(http.Handler) htt
 				Action:  r.Method,
 				Target:  path,
 				Rule:    "componentStandingPermission/" + identity.Component,
+				Caller:  identity.String(),
 			})
 			if err == nil {
 				next.ServeHTTP(w, r)

@@ -5,6 +5,7 @@ package authorization
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,6 +53,69 @@ func TestBuiltInReferences(t *testing.T) {
 	}
 }
 
+// A route's destination containers are references: each requires read on the
+// container, and a malformed or mistyped one fails closed.
+func TestRouteDestinationReferences(t *testing.T) {
+	catalog, err := NewCatalog(nil)
+	require.NoError(t, err)
+	route := teamA + "/providers/Radius.Compute/routes/ingress"
+	frontend := teamA + "/providers/Radius.Compute/containers/frontend"
+	backend := teamB + "/providers/Radius.Compute/containers/backend"
+	rules := func(destinations ...any) map[string]any {
+		var list []any
+		for _, destination := range destinations {
+			list = append(list, map[string]any{"destinationContainer": map[string]any{"resourceId": destination, "containerName": "c", "containerPort": 80}})
+		}
+		return map[string]any{"properties": map[string]any{"environment": envA, "application": appA, "rules": list}}
+	}
+	checks, err := catalog.ReferenceChecks("PUT", route, rules(frontend, backend), ReferenceOptions{})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []Check{
+		{"Radius.Core/environments/use/action", lowerTarget(envA)},
+		{"Radius.Core/applications/write", lowerTarget(appA)},
+		{"Radius.Compute/containers/read", lowerTarget(frontend)},
+		{"Radius.Compute/containers/read", lowerTarget(backend)},
+	}, checks)
+	for _, value := range []any{"", 42, "not an id", teamA + "/providers/Radius.Compute/routes/other"} {
+		_, err := catalog.ReferenceChecks("PUT", route, rules(value), ReferenceOptions{})
+		require.Error(t, err, "%v", value)
+	}
+	// Other types' rules are not route destinations.
+	checks, err = catalog.ReferenceChecks("PUT", teamA+"/providers/Radius.Compute/containers/x", map[string]any{"properties": map[string]any{
+		"rules": []any{map[string]any{"destinationContainer": map[string]any{"resourceId": "not an id"}}},
+	}}, ReferenceOptions{})
+	require.NoError(t, err)
+	require.Empty(t, checks)
+}
+
+// A malformed reference is an invalid request, never an unchecked reference,
+// and its error names the value the caller sent.
+func TestInvalidReferences(t *testing.T) {
+	catalog, err := NewCatalog(nil)
+	require.NoError(t, err)
+	container := teamA + "/providers/Radius.Compute/containers/c"
+	long := strings.Repeat("x", 300)
+	for _, tc := range []struct {
+		name    string
+		value   any
+		message string
+	}{
+		{"not an ID", "not_an_id", "properties.application: 'not_an_id' is not a valid resource id"},
+		{"words", "not an id, just deal with it", "'not an id, just deal with it' is not a valid resource id"},
+		{"scope", teamA, "is not a valid resource id"},
+		{"long", long, "'" + strings.Repeat("x", 256) + "...' is not a valid resource id"},
+		{"empty", "", "nonempty concrete resource ID"},
+		{"number", 42, "nonempty concrete resource ID"},
+		{"wrong type", envA, `unexpected type "radius.core/environments"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := catalog.ReferenceChecks("PUT", container, map[string]any{"properties": map[string]any{"application": tc.value}}, ReferenceOptions{})
+			require.ErrorIs(t, err, ErrInvalidReference)
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+}
+
 func TestRegisteredResourceReferences(t *testing.T) {
 	for _, registration := range []Registration{
 		{Type: "Team.Data/widgets", PermissionSets: []string{ApplicationResources}},
@@ -68,19 +132,29 @@ func TestRegisteredResourceReferences(t *testing.T) {
 				"application": appA,
 				"connections": []any{"custom-schema-value"},
 			}}
+			standard := []Check{
+				{"Radius.Core/environments/use/action", lowerTarget(envA)},
+				{"Radius.Core/applications/write", lowerTarget(appA)},
+			}
 			for _, method := range []string{"PUT", "PATCH"} {
 				for _, connections := range []any{
 					[]any{"custom-schema-value"},
-					map[string]any{"custom": map[string]any{"source": appA}},
+					map[string]any{"custom": "custom-schema-value"},
+					map[string]any{"custom": map[string]any{"source": "https://example.com"}},
+					map[string]any{"custom": map[string]any{"source": "custom-schema-value"}},
+					map[string]any{"custom": map[string]any{"target": appA}},
 				} {
 					body["properties"].(map[string]any)["connections"] = connections
 					checks, err := catalog.ReferenceChecks(method, target, body, ReferenceOptions{})
 					require.NoError(t, err)
-					require.ElementsMatch(t, []Check{
-						{"Radius.Core/environments/use/action", lowerTarget(envA)},
-						{"Radius.Core/applications/write", lowerTarget(appA)},
-					}, checks)
+					require.ElementsMatch(t, standard, checks)
 				}
+				// Dynamic RP reads a connection source resource for every type it owns.
+				body["properties"].(map[string]any)["connections"] = map[string]any{"custom": map[string]any{"source": appA}}
+				checks, err := catalog.ReferenceChecks(method, target, body, ReferenceOptions{})
+				require.NoError(t, err)
+				require.ElementsMatch(t, append(slices.Clone(standard),
+					Check{"Radius.Core/applications/connect/action", lowerTarget(appA)}), checks)
 			}
 			checks, err := catalog.ReferenceChecks("PUT", target, body, ReferenceOptions{
 				References: []ReferenceDescriptor{{
@@ -91,6 +165,7 @@ func TestRegisteredResourceReferences(t *testing.T) {
 			require.ElementsMatch(t, []Check{
 				{"Radius.Core/environments/use/action", lowerTarget(envA)},
 				{"Radius.Core/applications/write", lowerTarget(appA)},
+				{"Radius.Core/applications/connect/action", lowerTarget(appA)},
 				{"Radius.Core/applications/read", lowerTarget(appA)},
 			}, checks)
 			for _, property := range []string{"environment", "application"} {
@@ -303,6 +378,47 @@ func TestEnvironmentReferences(t *testing.T) {
 	require.ErrorContains(t, err, "resolve azure credential plane")
 	_, err = catalog.ReferenceChecks("PUT", envA, body, ReferenceOptions{CloudPlanes: map[string]string{"azure": plane}})
 	require.ErrorContains(t, err, "invalid azure credential plane")
+}
+
+func TestEnvironmentRecipePackNames(t *testing.T) {
+	catalog, err := NewCatalog(nil)
+	require.NoError(t, err)
+	named := teamA + "/providers/Radius.Core/recipePacks/named"
+	full := plane + "/providers/Radius.Core/recipePacks/pack"
+	body := map[string]any{"properties": map[string]any{
+		"recipePacks": []any{"named", full, map[string]any{"$runtime": true}},
+	}}
+	checks, err := catalog.RecipePackNameChecks(envA, body)
+	require.NoError(t, err)
+	require.Equal(t, []Check{{"Radius.Core/recipePacks/use/action", lowerTarget(named)}}, checks)
+
+	body = map[string]any{"properties": map[string]any{"recipePacks": []any{"named", full}}}
+	checks, err = catalog.ReferenceChecks("PUT", envA, body, ReferenceOptions{})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []Check{
+		{"Radius.Core/recipePacks/use/action", lowerTarget(named)},
+		{"Radius.Core/recipePacks/use/action", lowerTarget(full)},
+	}, checks)
+
+	for _, pack := range []string{"team/pack", "pack?x", "pa ck", ""} {
+		bad := map[string]any{"properties": map[string]any{"recipePacks": []any{pack}}}
+		_, err := catalog.ReferenceChecks("PUT", envA, bad, ReferenceOptions{})
+		require.Error(t, err, pack)
+		_, err = catalog.RecipePackNameChecks(envA, bad)
+		if pack == "pack?x" || pack == "pa ck" {
+			require.Error(t, err, pack)
+		} else {
+			require.NoError(t, err, pack)
+		}
+	}
+
+	// Only Radius.Core environments resolve bare names.
+	legacy := teamA + "/providers/Applications.Core/environments/legacy"
+	_, err = catalog.ReferenceChecks("PUT", legacy, map[string]any{"properties": map[string]any{"recipePacks": []any{"named"}}}, ReferenceOptions{})
+	require.Error(t, err)
+	checks, err = catalog.RecipePackNameChecks(legacy, map[string]any{"properties": map[string]any{"recipePacks": []any{"named"}}})
+	require.NoError(t, err)
+	require.Empty(t, checks)
 }
 
 func TestEnvironmentSettingsReferences(t *testing.T) {

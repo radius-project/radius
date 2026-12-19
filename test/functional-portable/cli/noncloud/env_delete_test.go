@@ -53,7 +53,7 @@ func Test_EnvDelete(t *testing.T) {
 	})
 
 	// Radius.Core requires the environment's namespace to exist.
-	createKubernetesNamespace(ctx, t, options, envNamespace)
+	createEnvironmentNamespace(ctx, t, options, envNamespace, radiusCoreEnvironmentID(uniqueGroupName, envName))
 
 	t.Logf("Creating resource group: %s", uniqueGroupName)
 	err := cli.GroupCreate(ctx, uniqueGroupName)

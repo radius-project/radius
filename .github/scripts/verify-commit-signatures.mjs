@@ -158,9 +158,6 @@ export default async ({ github, context, core }) => {
       return;
     }
 
-    core.warning(
-      `${unverified.length} commit(s) do not have Verified signatures.`
-    );
     for (const oid of unverified) {
       core.info(`- ${oid.slice(0, 7)}`);
     }
@@ -195,6 +192,11 @@ export default async ({ github, context, core }) => {
     } else {
       core.info("The signature guidance comment is already current.");
     }
+
+    core.setFailed(
+      `${unverified.length} commit(s) do not have Verified signatures. ` +
+        "Re-sign them and force-push the branch."
+    );
   } catch (error) {
     core.setFailed(
       error instanceof Error ?

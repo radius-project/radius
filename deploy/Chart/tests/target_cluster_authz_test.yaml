@@ -63,14 +63,13 @@ tests:
           pattern: credentialBroker
         template: ucp/configmaps.yaml
 
-  # An engine without the broker client would deploy to the control-plane cluster, so enforce
-  # with a target cluster fails rather than giving the engine a kubeconfig.
-  - it: fails in enforce with a target cluster when the engine lacks the broker client
+  - it: refuses a stored engine opt-out in enforce with a target cluster
     set:
       global.rbac.enabled: true
+      de.internalAuth.enabled: false
     asserts:
       - failedTemplate:
-          errorMessage: "global.targetCluster.enabled in enforce requires de.internalAuth.enabled: only an engine that deploys with broker-issued target tokens reaches the target cluster"
+          errorMessage: "de.internalAuth.enabled=false is incompatible with a non-Off global authorization mode; remove the stored value with rad upgrade kubernetes --set de.internalAuth.enabled=null"
         template: ucp/deployment.yaml
 
   - it: mounts the kubeconfig only into UCP and configures the remote target in enforce
@@ -97,7 +96,7 @@ tests:
         template: ucp/deployment.yaml
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: true\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
         template: ucp/configmaps.yaml
 
   - it: lets UCP provision the recipe binding and template ClusterRole on the target in enforce
@@ -131,7 +130,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/target-provisioning"]
-          value: 6a16c443428dc58bafcba151664e712b56041f8516e98d2001bdd6e16651b297
+          value: 9de505ef9c541b89913de2dea1d91a743d08faea69f0068b3ae41837bf0cd8ea
 
   - it: changes the UCP target-provisioning checksum with the recipe ClusterRole
     set:
@@ -143,7 +142,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/target-provisioning"]
-          value: 66aa9b1f39108dfa2b5053ecfe539748fce86ea4adb2d7a8064280ab6f3b19c0
+          value: 77675a889abb153dce722932b765166e7a82f97ae34cec7454ceb8e9951d5838
 
   - it: records the remote-target settings in a UCP pod-template checksum in enforce
     set:
@@ -221,5 +220,5 @@ tests:
         template: ucp/deployment.yaml
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n\S'
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: true\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n\S'
         template: ucp/configmaps.yaml

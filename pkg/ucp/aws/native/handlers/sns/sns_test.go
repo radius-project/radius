@@ -515,12 +515,6 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 		err = h.Update(ctx, update(t, current, application(func(p map[string]any) { p["EventEndpointCreated"] = otherTopic }), false))
 		requireUnknown(t, err, false, "no read showed it")
 	})
-
-	t.Run("sleep returns when the context ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(ctx)
-		cancel()
-		sleep(ctx, time.Hour)
-	})
 }
 
 func Test_PlatformApplication_CreateProgress(t *testing.T) {

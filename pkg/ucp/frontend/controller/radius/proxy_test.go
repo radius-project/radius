@@ -719,6 +719,47 @@ func Test_ProxyController_PrepareProxyRequest(t *testing.T) {
 	})
 }
 
+func TestProxyController_InternalAsyncOperationOrigin(t *testing.T) {
+	const pathBase = "/apis/api.ucp.dev/v1alpha3"
+	const namespace = "Microsoft.Resources"
+	for _, scheme := range []string{"https", "http"} {
+		t.Run(scheme, func(t *testing.T) {
+			id := resources.MustParse("/planes/radius/local/resourceGroups/app/providers/" + namespace + "/deployments/nested")
+			original := httptest.NewRequest(http.MethodPut, pathBase+id.String()+"?api-version="+apiVersion, nil)
+			original.Host = "ucp.radius-system.svc:9444"
+			if scheme == "https" {
+				original.TLS = &tls.ConnectionState{}
+			}
+			p, _, _, _, _ := createController(t)
+			downstream, err := p.PrepareProxyRequest(t.Context(), original, "http://downstream:6443", id.String())
+			require.NoError(t, err)
+			require.Equal(t, scheme+"://"+original.Host+original.URL.String(), downstream.Header.Get("Referer"))
+
+			for _, request := range []*http.Request{original, downstream} {
+				response := rest.NewAsyncOperationResponse(nil, location, http.StatusAccepted, id, uuid.Nil(), apiVersion, "", "")
+				recorder := httptest.NewRecorder()
+				require.NoError(t, response.Apply(t.Context(), recorder, request))
+				for _, header := range []struct{ name, segment string }{
+					{"Location", "operationResults"}, {"Azure-AsyncOperation", "operationStatuses"},
+				} {
+					expected := fmt.Sprintf("%s://%s%s/planes/radius/local/providers/%s/locations/%s/%s/%s?api-version=%s",
+						scheme, original.Host, pathBase, namespace, location, header.segment, uuid.Nil(), apiVersion)
+					require.Equal(t, expected, recorder.Header().Get(header.name))
+				}
+			}
+
+			// External RPs and DE can return their own origin; the proxy must restore the incoming internal origin.
+			response := &http.Response{StatusCode: http.StatusAccepted, Request: downstream, Header: http.Header{
+				"Location":             {"https://ucp.radius-system.svc:443" + id.String() + "/result?api-version=" + apiVersion},
+				"Azure-Asyncoperation": {"http://bicep-de:6443" + id.String() + "/status?api-version=" + apiVersion},
+			}}
+			require.NoError(t, proxy.ProcessAsyncOperationHeaders(response))
+			require.Equal(t, scheme+"://"+original.Host+pathBase+id.String()+"/result?api-version="+apiVersion, response.Header.Get("Location"))
+			require.Equal(t, scheme+"://"+original.Host+pathBase+id.String()+"/status?api-version="+apiVersion, response.Header.Get("Azure-AsyncOperation"))
+		})
+	}
+}
+
 type mockUpdater struct {
 	Result error
 }

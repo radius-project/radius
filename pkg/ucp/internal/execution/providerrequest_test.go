@@ -162,6 +162,7 @@ func TestProviderRequestRecipe(t *testing.T) {
 	op := routedOp(out)
 	require.NotNil(t, op)
 	require.Empty(t, op.ParentOperationID, "the engine runs the recipe as a root deployment")
+	requireInputFields(t, h.r.options.Store, op, h.next.req)
 	require.Equal(t, h.f.component, op.Approval.AssignedComponent)
 	nested := h.nestedRecord(t, op)
 	require.Equal(t, h.record.ID, nested.Approval.ParentRecordID)
@@ -194,6 +195,18 @@ func TestProviderRequestRecipe(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 	require.NotNil(t, out)
+
+	// UCP records the recipe's write for the recipe's owner, and not the
+	// deployment's own write of the owner.
+	store := unwrapStore(h.r.options.Store)
+	entry, err := store.readRecipeOutput(t.Context(), recipeResource)
+	require.NoError(t, err)
+	require.NotNil(t, entry)
+	require.Equal(t, strings.ToLower(authorityTarget), entry.Owner)
+	require.Equal(t, nested.ID, entry.RecordID)
+	entry, err = store.readRecipeOutput(t.Context(), authorityTarget)
+	require.NoError(t, err)
+	require.Nil(t, entry)
 }
 
 // A recipe deployment the engine rejected revokes its nested record; one
@@ -588,6 +601,7 @@ func TestProviderRequestDirectManagedSecretDelete(t *testing.T) {
 	require.NotEqual(t, parent.RecordID, op.RecordID)
 	require.Equal(t, testOwner, op.Approval.AssignedComponent)
 	require.Equal(t, model.ManagedSecretDeleteAction, op.Approval.Action)
+	requireInputFields(t, f.store, op, out)
 	record, _, err := f.store.GetRecord(t.Context(), op.RecordID)
 	require.NoError(t, err)
 	bound := []model.ActionTarget{{Action: model.ManagedSecretDeleteAction, Target: strings.ToLower(managedSecretPath(t))}}
@@ -641,6 +655,166 @@ func TestProviderRequestDirectManagedSecretDeleteDenials(t *testing.T) {
 			require.GreaterOrEqual(t, status, http.StatusBadRequest, code)
 			if name == "under a direct write" {
 				require.Equal(t, http.StatusForbidden, status, code)
+			}
+		})
+	}
+}
+
+// recordRecipeWrite records that the recipe of owner wrote resource.
+func recordRecipeWrite(t *testing.T, r *Runtime, resource, owner string) {
+	t.Helper()
+	require.NoError(t, unwrapStore(r.options.Store).recordRecipeOutput(t.Context(),
+		recipeOutput{ResourceID: resource, Owner: owner, RecordID: "recipe-record", RecordedAt: time.Now()}))
+}
+
+// A provider that holds a user's direct delete of a resource may delete what
+// that resource's recipe wrote, as UCP recorded it. UCP issues the delete its
+// own direct record for the user, run by the output's provider, and removes
+// the entry once the delete has finished, so the delete is not admitted twice.
+func TestProviderRequestRecipeOutputDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		next    recordingTransport
+		removed bool
+	}{
+		{name: "deleted", next: recordingTransport{status: http.StatusNoContent}, removed: true},
+		{name: "already gone", next: recordingTransport{status: http.StatusNotFound}, removed: true},
+		{name: "accepted", next: recordingTransport{status: http.StatusAccepted}},
+		{name: "rejected", next: recordingTransport{status: http.StatusConflict}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r, parent, held := directDeleteHeld(t)
+			recordRecipeWrite(t, r, recipeResource, authorityTarget)
+			rp := componentContext(t.Context(), "applications-rp")
+			out, response := bindProxy(r, providerPut(t, rp, held, http.MethodDelete, recipeResource, "", nil))
+			if response != nil {
+				status, code := denialOf(t, rp, response)
+				t.Fatalf("%d %s", status, code)
+			}
+			op := routedOp(out)
+			require.NotNil(t, op)
+			require.NotEqual(t, parent.RecordID, op.RecordID)
+			require.Equal(t, testOwner, op.Approval.AssignedComponent)
+			record, _, err := f.store.GetRecord(t.Context(), op.RecordID)
+			require.NoError(t, err)
+			bound := []model.ActionTarget{{Action: op.Approval.Action, Target: strings.ToLower(recipeResource)}}
+			require.True(t, model.IsDeleteAction(op.Approval.Action))
+			require.True(t, record.Approval.Direct)
+			require.Equal(t, testOwner, record.Approval.Submitter)
+			require.Equal(t, bound, record.Approval.Bounds)
+			require.Equal(t, bound, record.Approval.Routes)
+			parentRecord, _, err := f.store.GetRecord(t.Context(), parent.RecordID)
+			require.NoError(t, err)
+			require.Equal(t, parentRecord.Approval.Subject, record.Approval.Subject)
+			require.Equal(t, parentRecord.ExpiresAt, record.ExpiresAt)
+
+			next := tc.next
+			transport, err := NewEnvelopeTransport(&next, "radius-system", []string{"applications-rp"})
+			require.NoError(t, err)
+			_, _ = transport.RoundTrip(out)
+			entry, err := unwrapStore(r.options.Store).readRecipeOutput(t.Context(), recipeResource)
+			require.NoError(t, err)
+			if !tc.removed {
+				require.NotNil(t, entry)
+				return
+			}
+			require.Nil(t, entry)
+
+			// A replay of the delete finds no entry.
+			out, response = bindProxy(r, providerPut(t, rp, held, http.MethodDelete, recipeResource, "", nil))
+			require.Nil(t, out)
+			status, code := denialOf(t, rp, response)
+			require.Equal(t, http.StatusNotFound, status, code)
+		})
+	}
+}
+
+func TestProviderRequestRecipeOutputDeleteDenials(t *testing.T) {
+	rp := func(t *testing.T) context.Context { return componentContext(t.Context(), "applications-rp") }
+	for _, tc := range []struct {
+		name   string
+		setup  func(*testing.T) (*Runtime, *http.Request)
+		status int
+		code   string
+	}{
+		{
+			name: "an unrecorded target is not found",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				return r, providerPut(t, rp(t), held, http.MethodDelete, recipeResource, "", nil)
+			},
+			status: http.StatusNotFound, code: v1.CodeNotFound,
+		},
+		{
+			name: "another resource's output",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				recordRecipeWrite(t, r, recipeResource, authorityScope+"/providers/Applications.Core/containers/other")
+				return r, providerPut(t, rp(t), held, http.MethodDelete, recipeResource, "", nil)
+			},
+			status: http.StatusForbidden, code: v1.CodeGrantScopeExceeded,
+		},
+		{
+			name: "the deleted resource itself",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				recordRecipeWrite(t, r, authorityTarget, authorityTarget)
+				return r, providerPut(t, rp(t), held, http.MethodDelete, authorityTarget, "", nil)
+			},
+			status: http.StatusForbidden, code: v1.CodeGrantScopeExceeded,
+		},
+		{
+			name: "a write of a recorded output",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				recordRecipeWrite(t, r, recipeResource, authorityTarget)
+				return r, providerPut(t, rp(t), held, http.MethodPut, recipeResource, `{"properties":{}}`, nil)
+			},
+			status: http.StatusForbidden,
+		},
+		{
+			name: "a stale attempt",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				recordRecipeWrite(t, r, recipeResource, authorityTarget)
+				held.Attempt.Proof = strings.Repeat("A", len(held.Attempt.Proof))
+				return r, providerPut(t, rp(t), held, http.MethodDelete, recipeResource, "", nil)
+			},
+		},
+		{
+			name: "another component",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				_, r, _, held := directDeleteHeld(t)
+				recordRecipeWrite(t, r, recipeResource, authorityTarget)
+				return r, providerPut(t, componentContext(t.Context(), "dynamic-rp"), held, http.MethodDelete, recipeResource, "", nil)
+			},
+		},
+		{
+			name: "under a direct write",
+			setup: func(t *testing.T) (*Runtime, *http.Request) {
+				f, r := directRuntime(t)
+				recordRecipeWrite(t, r, recipeResource, authorityTarget)
+				out, response := bindProxy(r, directRequest(aliceContext(t), http.MethodPut, authorityTarget, `{"properties":{"environment":"`+directEnvironment+`"}}`))
+				require.Nil(t, response)
+				op, work := directWork(t, out)
+				held := CallbackAnchor{Envelope: op.Envelope(), Attempt: claimWork(t, f, op, work)}
+				return r, providerPut(t, rp(t), held, http.MethodDelete, recipeResource, "", nil)
+			},
+			status: http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, req := tc.setup(t)
+			out, response := bindProxy(r, req)
+			require.Nil(t, out)
+			require.NotNil(t, response)
+			status, code := denialOf(t, rp(t), response)
+			require.GreaterOrEqual(t, status, http.StatusBadRequest, code)
+			if tc.status != 0 {
+				require.Equal(t, tc.status, status, code)
+			}
+			if tc.code != "" {
+				require.Equal(t, tc.code, code)
 			}
 		})
 	}

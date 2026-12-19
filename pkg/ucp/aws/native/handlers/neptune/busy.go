@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 // readyTimeout is how long UCP's worker waits for a busy endpoint or cluster before it sends a create, update, or
@@ -34,24 +35,18 @@ const readyTimeout = 30 * time.Minute
 // DeleteDBClusterEndpoint without naming the states.
 var invalidState = []string{"InvalidDBClusterEndpointStateFault", "InvalidDBClusterStateFault"}
 
-// availableClusterStates are the statuses of a cluster that aren't waited for. The RDS family documents a cluster that
-// is storage-optimization as fully operational, and that state can last more than a day, so AWS decides.
-var availableClusterStates = []string{"available", "storage-optimization"}
-
-// settledClusterStates are the statuses of a cluster that won't become available without someone acting, such as a
-// stopped cluster, or that end with it gone, so waiting for them can't help.
-var settledClusterStates = []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "storage-full", "upgrade-failed"}
-
-// clusterBusy reports whether a cluster with status is changing and will be available again on its own, such as one
-// that is backing-up or upgrading. Any status but the available and settled ones counts, so a status Neptune adds later
-// is waited for rather than failed. An empty status isn't busy, so AWS decides.
-func clusterBusy(status string) bool {
-	status = strings.ToLower(status)
-	if status == "" || slices.Contains(availableClusterStates, status) || slices.Contains(settledClusterStates, status) {
-		return false
-	}
-	return !strings.HasPrefix(status, "inaccessible-") && !strings.HasPrefix(status, "incompatible-")
+// clusterBusyStates are the statuses of a cluster that aren't waited for. The RDS family documents a cluster that is
+// storage-optimization as fully operational, and that state can last more than a day, so AWS decides. The settled ones
+// won't become available without someone acting, such as a stopped cluster, or end with it gone, so waiting for them
+// can't help. Any other status is busy, so a status Neptune adds later is waited for rather than failed.
+var clusterBusyStates = awsapi.BusyStates{
+	Available: []string{"available", "storage-optimization"},
+	Settled:   []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "storage-full", "upgrade-failed", "inaccessible-", "incompatible-"},
 }
+
+// takenClusterStates are the busy states of a cluster in which Neptune took endpoint calls in a run against AWS
+// (Test_Replay_ClusterBusy).
+var takenClusterStates = []string{"backing-up", "modifying"}
 
 // endpointBusy reports whether an endpoint with status is changing and will be available again on its own: creating,
 // modifying, or a status Neptune adds later. An inactive endpoint is a finished state (see endpointStates), and a

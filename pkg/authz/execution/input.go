@@ -58,7 +58,7 @@ var (
 
 // Input is the complete routed input bound to an operation. Path is the escaped
 // resource path with any configured UCP path base removed; the query must have
-// carried only APIVersion. Headers bind conditional writes, body interpretation,
+// carried only APIVersion, plus force=true on a DELETE. Headers bind conditional writes, body interpretation,
 // and effective system metadata; binding metadata does not assert its provenance.
 // Empty Body means no body, which differs from "null".
 // Recipe is the exact pinned recipe queued work runs; nil means the work has no
@@ -76,6 +76,10 @@ type Input struct {
 	// RecipeParameters contains the fully resolved effective recipe parameters,
 	// including environment overrides. Nil means there are no parameters.
 	RecipeParameters []byte
+	// Force is a DELETE's force=true query parameter, which makes the provider
+	// skip its provisioning-state check. It is bound only when set, so the
+	// hash of every input without it is unchanged.
+	Force bool
 }
 
 // ValidComponentName reports whether name is a canonical <service>.<namespace>.svc identity.
@@ -88,7 +92,9 @@ func ValidInputHash(hash string) bool { return inputHash.MatchString(hash) }
 func SupportsInputMethod(method string) bool { return slices.Contains(writeMethods, method) }
 
 // InputFromRequest reads the input a receiver actually received. It removes
-// pathBase exactly, rejects any query other than one literal api-version, reads
+// pathBase exactly, rejects any query other than one literal api-version,
+// optionally followed by force=true on a DELETE in the form the client encodes
+// it ("api-version=<v>&force=true"), reads
 // at most maxBody bytes, and restores req.Body for the handler. HTTP requests
 // carry no recipe, so Recipe is nil.
 func InputFromRequest(req *http.Request, pathBase string, maxBody int64) (Input, error) {
@@ -101,8 +107,13 @@ func InputFromRequest(req *http.Request, pathBase string, maxBody int64) (Input,
 	}
 	query, err := url.ParseQuery(req.URL.RawQuery)
 	values := query["api-version"]
-	if err != nil || len(query) != 1 || len(values) != 1 || req.URL.RawQuery != "api-version="+values[0] {
-		return Input{}, invalidInput("request query must contain exactly one literal api-version")
+	force := req.Method == http.MethodDelete && len(query) == 2 && slices.Equal(query["force"], []string{"true"})
+	literal := "api-version=" + strings.Join(values, "")
+	if force {
+		literal += "&force=true"
+	}
+	if err != nil || (len(query) != 1 && !force) || len(values) != 1 || req.URL.RawQuery != literal {
+		return Input{}, invalidInput("request query must contain exactly one literal api-version, and force=true only on a DELETE")
 	}
 	for _, header := range []string{"If-Match", "If-None-Match", "Content-Type", "X-Ms-Arm-Resource-System-Data"} {
 		if len(req.Header.Values(header)) > 1 {
@@ -123,26 +134,75 @@ func InputFromRequest(req *http.Request, pathBase string, maxBody int64) (Input,
 	}
 	return Input{Method: req.Method, Path: path, APIVersion: values[0],
 		IfMatch: req.Header.Get("If-Match"), IfNoneMatch: req.Header.Get("If-None-Match"),
-		ContentType: req.Header.Get("Content-Type"), SystemData: req.Header.Get("X-Ms-Arm-Resource-System-Data"), Body: body}, nil
+		ContentType: req.Header.Get("Content-Type"), SystemData: req.Header.Get("X-Ms-Arm-Resource-System-Data"), Body: body,
+		Force: force}, nil
 }
 
 // Hash returns the versioned SHA-256 of the canonical input. Each field is
 // length-prefixed after a domain separator, so field boundaries are unambiguous.
 func (in Input) Hash() (string, error) {
-	if !SupportsInputMethod(in.Method) {
-		return "", invalidInput("method must be an uppercase write method")
-	}
-	if err := validatePath(in.Path); err != nil {
+	fields, err := in.canonicalFields()
+	if err != nil {
 		return "", err
 	}
+	return hashFields(fields), nil
+}
+
+func hashFields(fields []inputField) string {
+	h := sha256.New()
+	writeLengthPrefixed(h, inputDomain)
+	for _, field := range fields {
+		for _, value := range field.values {
+			writeLengthPrefixed(h, value)
+		}
+	}
+	return InputHashPrefix + hex.EncodeToString(h.Sum(nil))
+}
+
+// inputFieldDomain separates field digests from the input hash.
+const inputFieldDomain = "radius.execution.input-field/v1"
+
+// inputFieldDigestLength is the number of hex digits kept of each field
+// digest: 16 bits, enough to tell which fields changed. A collision only omits
+// that field from a diagnostic.
+const inputFieldDigestLength = 4
+
+// InputFieldDigests maps each bound input field name to a truncated digest of
+// its canonical value. It is diagnostic only: UCP stores it with an operation
+// so a mismatched claim or receipt can name the fields that differ.
+// Authorization never depends on it; the input hash alone decides. A
+// sensitive field records only whether it is present, never a digest.
+type InputFieldDigests map[string]string
+
+type inputField struct {
+	name   string
+	values []string
+	// sensitive marks a field that can carry secrets, such as a body or
+	// recipe parameters. An unkeyed digest of it alone would let anyone who
+	// reads the operation test guesses of its value, so it has none.
+	sensitive bool
+}
+
+// canonicalFields validates in and returns its canonical field values in hash
+// order. Hash and FieldDigests both use it, so they cannot disagree.
+func (in Input) canonicalFields() ([]inputField, error) {
+	if !SupportsInputMethod(in.Method) {
+		return nil, invalidInput("method must be an uppercase write method")
+	}
+	if err := validatePath(in.Path); err != nil {
+		return nil, err
+	}
 	if !apiVersion.MatchString(in.APIVersion) {
-		return "", invalidInput("api-version is invalid")
+		return nil, invalidInput("api-version is invalid")
+	}
+	if in.Force && in.Method != http.MethodDelete {
+		return nil, invalidInput("force applies only to a DELETE")
 	}
 	bodyKind, body := "absent", []byte(nil)
 	if len(in.Body) > 0 {
 		canonical, err := CanonicalJSON(in.Body)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		bodyKind, body = "json", canonical
 	}
@@ -150,29 +210,114 @@ func (in Input) Hash() (string, error) {
 	if in.Recipe != nil {
 		recipeKind, recipe = "present", *in.Recipe
 		if err := recipe.Validate(); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	parametersKind, parameters := "absent", []byte(nil)
 	if in.RecipeParameters != nil {
 		if in.Recipe == nil {
-			return "", invalidInput("recipe parameters require a pinned recipe")
+			return nil, invalidInput("recipe parameters require a pinned recipe")
 		}
 		var err error
 		parameters, err = CanonicalJSON(in.RecipeParameters)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		parametersKind = "json"
 	}
-	h := sha256.New()
-	for _, field := range []string{inputDomain, in.Method, in.Path, in.APIVersion, in.IfMatch, in.IfNoneMatch,
-		in.ContentType, in.SystemData, bodyKind, string(body), recipeKind, recipe.Reference, recipe.Version, recipe.Checksum,
-		parametersKind, string(parameters)} {
-		_, _ = fmt.Fprintf(h, "%d:", len(field))
-		_, _ = io.WriteString(h, field)
+	fields := []inputField{
+		{"method", []string{in.Method}, false},
+		{"path", []string{in.Path}, false},
+		{"apiVersion", []string{in.APIVersion}, false},
+		{"ifMatch", []string{in.IfMatch}, false},
+		{"ifNoneMatch", []string{in.IfNoneMatch}, false},
+		{"contentType", []string{in.ContentType}, false},
+		{"systemData", []string{in.SystemData}, false},
+		{"body", []string{bodyKind, string(body)}, true},
+		{"recipe", []string{recipeKind, recipe.Reference, recipe.Version, recipe.Checksum}, false},
+		{"recipeParameters", []string{parametersKind, string(parameters)}, true},
 	}
-	return InputHashPrefix + hex.EncodeToString(h.Sum(nil)), nil
+	// force is appended only when set: an input without it hashes exactly as
+	// it did before force was bound, and the extra length-prefixed values keep
+	// the two encodings distinct.
+	if in.Force {
+		fields = append(fields, inputField{"force", []string{"force", "true"}, false})
+	}
+	return fields, nil
+}
+
+// FieldDigests returns the truncated digest of each canonical input field. It
+// fails for input that Hash rejects.
+func (in Input) FieldDigests() (InputFieldDigests, error) {
+	fields, err := in.canonicalFields()
+	if err != nil {
+		return nil, err
+	}
+	digests := make(InputFieldDigests, len(fields))
+	for _, field := range fields {
+		digests[field.name] = field.digest()
+	}
+	return digests, nil
+}
+
+// digest returns the field's truncated digest, or for a sensitive field its
+// kind: "absent" or "json".
+func (f inputField) digest() string {
+	if f.sensitive {
+		return f.values[0]
+	}
+	h := sha256.New()
+	writeLengthPrefixed(h, inputFieldDomain)
+	writeLengthPrefixed(h, f.name)
+	for _, value := range f.values {
+		writeLengthPrefixed(h, value)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:inputFieldDigestLength]
+}
+
+// SensitiveInputField stands in for every sensitive input field (the body and
+// the recipe parameters) in MismatchedInputFields.
+const SensitiveInputField = "sensitiveInput"
+
+// MismatchedInputFields names, in hash order, the non-sensitive fields of in
+// that differ from the input op was bound to, followed by SensitiveInputField
+// when in carries a sensitive field or no non-sensitive field differs. That
+// entry depends only on the caller's own input and on what the named fields
+// already reveal, so no sequence of requests can learn which sensitive field
+// differs, or whether one does. It returns nil when the input hash matches,
+// when op has no stored field digests, for example an operation stored before
+// they were recorded, or when in is not a valid input.
+func MismatchedInputFields(op *Operation, in Input) []string {
+	if op == nil || len(op.InputFields) == 0 {
+		return nil
+	}
+	fields, err := in.canonicalFields()
+	if err != nil || hashFields(fields) == op.Approval.InputHash {
+		return nil
+	}
+	var names []string
+	sensitive, forced := false, false
+	for _, field := range fields {
+		forced = forced || field.name == "force"
+		if field.sensitive {
+			sensitive = sensitive || field.digest() != "absent"
+		} else if op.InputFields[field.name] != field.digest() {
+			names = append(names, field.name)
+		}
+	}
+	// force is bound only when set, so in lacks it when op was bound with it.
+	if _, ok := op.InputFields["force"]; ok && !forced {
+		names = append(names, "force")
+	}
+	if sensitive || len(names) == 0 {
+		names = append(names, SensitiveInputField)
+	}
+	return names
+}
+
+func writeLengthPrefixed(w io.Writer, value string) {
+	_, _ = fmt.Fprintf(w, "%d:", len(value))
+	_, _ = io.WriteString(w, value)
 }
 
 // Validate requires an immutable OCI digest or a versioned module and checksum.

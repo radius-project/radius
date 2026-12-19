@@ -45,12 +45,13 @@ type workRequest struct {
 	Body             json.RawMessage        `json:"body,omitempty"`
 	Recipe           *model.RecipeReference `json:"recipe,omitempty"`
 	RecipeParameters json.RawMessage        `json:"recipeParameters,omitempty"`
+	Force            bool                   `json:"force,omitempty"`
 }
 
 func (w workRequest) input() model.Input {
 	in := model.Input{Method: w.Method, Path: w.Path, APIVersion: w.APIVersion,
 		IfMatch: w.IfMatch, IfNoneMatch: w.IfNoneMatch, ContentType: w.ContentType, SystemData: w.SystemData,
-		Body: bytes.Clone(w.Body), RecipeParameters: bytes.Clone(w.RecipeParameters)}
+		Body: bytes.Clone(w.Body), RecipeParameters: bytes.Clone(w.RecipeParameters), Force: w.Force}
 	if w.Recipe != nil {
 		recipe := *w.Recipe
 		in.Recipe = &recipe
@@ -156,7 +157,7 @@ func (r *Runtime) handle(api string, fn apiFunc) http.HandlerFunc {
 		if err != nil {
 			var invalid *invalidRequestError
 			if errors.As(err, &invalid) {
-				apply(w, req, rest.NewBadRequestResponse(invalid.Error()))
+				apply(w, req, invalid.response())
 				return
 			}
 			apply(w, req, ErrorResponse(ctx, err, req.Method, req.URL.Path))
@@ -373,12 +374,36 @@ func checkAPIVersion(req *http.Request) rest.Response {
 	}})
 }
 
-type invalidRequestError struct{ err error }
+// invalidRequestError is a caller error answered with 400. A nonempty code
+// replaces BadRequest in the response, and the response then carries only
+// err's text.
+type invalidRequestError struct {
+	err  error
+	code string
+}
 
 func (e *invalidRequestError) Error() string { return "invalid execution request: " + e.err.Error() }
 func (e *invalidRequestError) Unwrap() error { return e.err }
 
+func (e *invalidRequestError) response() rest.Response {
+	if e.code != "" {
+		return rest.NewBadRequestResponseWithCode(e.code, e.err.Error())
+	}
+	return rest.NewBadRequestResponse(e.Error())
+}
+
 func badRequest(err error) error { return &invalidRequestError{err: err} }
+
+// notFoundError is answered with 404: the request names nothing UCP lets the
+// caller reach, and it is not forwarded.
+type notFoundError struct{ err error }
+
+func (e *notFoundError) Error() string { return "execution request target not found: " + e.err.Error() }
+func (e *notFoundError) Unwrap() error { return e.err }
+
+func (e *notFoundError) response() rest.Response {
+	return rest.NewNotFoundMessageResponse(e.err.Error())
+}
 
 // checkEnvelope rejects an envelope whose IDs are absent or not canonical
 // UUIDs. Such IDs cannot name stored work, so the request is a caller mistake

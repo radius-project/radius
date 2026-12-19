@@ -29,7 +29,9 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources/v4"
+	"github.com/google/uuid"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/azure/armauth"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
@@ -37,6 +39,7 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -794,6 +797,78 @@ func Test_Delete_UCP_AWSOwnerHeader(t *testing.T) {
 				require.Empty(t, got)
 			} else {
 				require.Equal(t, []string{tt.wantHeader}, got)
+			}
+		})
+	}
+}
+
+// Test_Delete_UCP_RecipeOutputDelete checks that a recipe output's DELETE, and
+// only the DELETE, carries the held operation's envelope: the API version
+// lookup and the poll are sent without it.
+func Test_Delete_UCP_RecipeOutputDelete(t *testing.T) {
+	const resourceID = "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/containers/made-by-recipe"
+	const operationPath = "/planes/radius/local/providers/Applications.Core/locations/global/operationStatuses/op-1"
+	op := dataaccess.Operation{
+		Envelope: execution.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 2, Proof: strings.Repeat("A", 43)},
+	}
+	wantEnvelope, err := op.Envelope.MarshalHeader()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name   string
+		ctx    func(context.Context) context.Context
+		marked bool
+	}{
+		{name: "held and marked", ctx: func(ctx context.Context) context.Context {
+			return WithRecipeOutputDelete(dataaccess.WithOperation(ctx, op))
+		}, marked: true},
+		{name: "held, not marked", ctx: func(ctx context.Context) context.Context { return dataaccess.WithOperation(ctx, op) }},
+		{name: "marked, not held", ctx: WithRecipeOutputDelete},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			envelopes := map[string]string{}
+			var mu sync.Mutex
+			seen := func(kind string, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				envelopes[kind] = r.Header.Get(execution.EnvelopeHeader)
+			}
+			var serverURL string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/planes/radius/local/providers/Applications.Core", func(w http.ResponseWriter, r *http.Request) {
+				seen("version", r)
+				handleJSONResponse(t, map[string]any{
+					"name":          "Applications.Core",
+					"resourceTypes": map[string]any{"containers": map[string]any{"apiVersions": map[string]any{"2023-10-01-preview": map[string]any{}}}},
+				}, http.StatusOK)(w, r)
+			})
+			mux.HandleFunc(operationPath, func(w http.ResponseWriter, r *http.Request) {
+				seen("poll", r)
+				handleJSONResponse(t, map[string]any{"status": "Succeeded"}, http.StatusOK)(w, r)
+			})
+			mux.HandleFunc(resourceID, func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodDelete, r.Method)
+				seen("delete", r)
+				w.Header().Set("Azure-AsyncOperation", serverURL+operationPath+"?api-version=2023-10-01-preview")
+				handleJSONResponse(t, map[string]any{}, http.StatusAccepted)(w, r)
+			})
+			server := httptest.NewServer(mux)
+			serverURL = server.URL
+			defer server.Close()
+
+			connection, err := sdk.NewDirectConnection(server.URL)
+			require.NoError(t, err)
+			require.NoError(t, NewResourceClient(nil, connection, nil).Delete(tt.ctx(t.Context()), resourceID))
+
+			require.Contains(t, envelopes, "poll")
+			require.Empty(t, envelopes["version"])
+			require.Empty(t, envelopes["poll"])
+			if tt.marked {
+				require.Equal(t, wantEnvelope, envelopes["delete"])
+			} else {
+				require.Empty(t, envelopes["delete"])
 			}
 		})
 	}

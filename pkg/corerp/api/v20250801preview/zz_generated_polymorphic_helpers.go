@@ -13,6 +13,9 @@ func unmarshalEnvironmentComputeClassification(rawMsg json.RawMessage) (Environm
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		return nil, nil
+	}
 	var b EnvironmentComputeClassification
 	switch m["kind"] {
 	case "kubernetes":
@@ -33,6 +36,9 @@ func unmarshalTerraformBackendClassification(rawMsg json.RawMessage) (TerraformB
 	var m map[string]any
 	if err := json.Unmarshal(rawMsg, &m); err != nil {
 		return nil, err
+	}
+	if m == nil {
+		return nil, nil
 	}
 	var b TerraformBackendClassification
 	switch m["type"] {

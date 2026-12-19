@@ -163,27 +163,56 @@ func isResourceID(value string) bool {
 // bodies is not exact, since references are approved per resource, not per
 // body, and each body is already bound to its own digest. Any other method's
 // body must carry no resource IDs.
-func checkBodyReferences(method, source string, body []byte, approved []model.PropertyReference, exact bool) error {
+//
+// slots are the JSON Pointers of the runtime slots of the approved body that
+// body matched, whose values already match their outputs' evidence. A PUT's
+// resource ID at or below a slot is returned as a runtime reference instead:
+// it was not known when the work was approved, so the caller must still check
+// it as a reference.
+func checkBodyReferences(method, source string, body []byte, approved []model.PropertyReference, exact bool, slots []string) ([]model.PropertyReference, error) {
 	found, err := scanBodyReferences(body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if method != http.MethodPut {
 		if len(found) > 0 {
-			return fmt.Errorf("%s body carries resource ID %q at %s", method, found[0].Target, found[0].Path)
+			return nil, fmt.Errorf("%s body carries resource ID %q at %s", method, found[0].Target, found[0].Path)
 		}
-		return nil
+		return nil, nil
 	}
 	want := sourceReferences(approved, source)
-	if exact && len(found) != len(want) {
-		return fmt.Errorf("write body carries %d resource IDs, but %d are approved", len(found), len(want))
-	}
+	var runtime []model.PropertyReference
+	pinned := 0
 	for _, ref := range found {
+		if inSlot(ref.Path, slots) {
+			runtime = append(runtime, model.PropertyReference{Source: source, Path: ref.Path, Target: ref.Target})
+			continue
+		}
+		pinned++
 		if !slices.ContainsFunc(want, func(w model.PropertyReference) bool { return w.Path == ref.Path && w.Target == ref.Target }) {
-			return fmt.Errorf("write body resource ID %q at %s is not approved", ref.Target, ref.Path)
+			return nil, fmt.Errorf("write body resource ID %q at %s is not approved", ref.Target, ref.Path)
 		}
 	}
-	return nil
+	if exact && pinned != len(want) {
+		return nil, fmt.Errorf("write body carries %d resource IDs, but %d are approved", pinned, len(want))
+	}
+	return runtime, nil
+}
+
+// inSlot reports whether path, a body path in the engine's grammar, is at or
+// below one of slots, JSON Pointers into the body. A path outside properties
+// is never in a slot.
+func inSlot(path string, slots []string) bool {
+	if len(slots) == 0 {
+		return false
+	}
+	pointer, err := pathPointer(path)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(slots, func(slot string) bool {
+		return pointer == slot || strings.HasPrefix(pointer, slot+"/")
+	})
 }
 
 func sourceReferences(refs []model.PropertyReference, source string) []model.PropertyReference {
@@ -283,10 +312,14 @@ func credentialPropertyCheck(catalog *authorization.Catalog, ref model.PropertyR
 		return nil, nil
 	}
 	target, err := resources.ParseResource(ref.Target)
-	if err != nil || !target.IsResource() || !model.SameID(target.Type(), field.targetType) {
-		return nil, fmt.Errorf("%w: credential reference requires %s", ErrInvalidPropertyReference, field.targetType)
+	if err != nil || !target.IsResource() {
+		return nil, fmt.Errorf("%w: credential reference requires %s", ErrInvalidPropertyReference, strings.Join(field.targetTypes, " or "))
 	}
-	check := authorization.Check{Permission: field.targetType + "/connect/action", Target: strings.ToLower(ref.Target)}
+	i := slices.IndexFunc(field.targetTypes, func(typ string) bool { return model.SameID(target.Type(), typ) })
+	if i < 0 {
+		return nil, fmt.Errorf("%w: credential reference requires %s", ErrInvalidPropertyReference, strings.Join(field.targetTypes, " or "))
+	}
+	check := authorization.Check{Permission: field.targetTypes[i] + "/connect/action", Target: strings.ToLower(ref.Target)}
 	if err := catalog.ValidatePermissions([]string{check.Permission}); err != nil {
 		return nil, fmt.Errorf("%w: credential permission: %w", ErrInvalidPropertyReference, err)
 	}
@@ -320,11 +353,51 @@ func volumeKind(source string, body map[string]any) {
 // becomes a one-element array, since reference rules do not depend on
 // position.
 func pathBody(path, value string) (map[string]any, error) {
+	segments, err := parsePath(path)
+	if err != nil {
+		return nil, err
+	}
+	var v any = value
+	for i := len(segments) - 1; i >= 0; i-- {
+		if segments[i].index {
+			v = []any{v}
+			continue
+		}
+		v = map[string]any{segments[i].name: v}
+	}
+	return map[string]any{"properties": v}, nil
+}
+
+// pathPointer returns the JSON Pointer of path, a path in the engine's
+// grammar; see pathBody.
+func pathPointer(path string) (string, error) {
+	segments, err := parsePath(path)
+	if err != nil {
+		return "", err
+	}
+	escape := strings.NewReplacer("~", "~0", "/", "~1")
+	var pointer strings.Builder
+	pointer.WriteString("/properties")
+	for _, segment := range segments {
+		pointer.WriteString("/" + escape.Replace(segment.name))
+	}
+	return pointer.String(), nil
+}
+
+// pathSegment is a member, or an array index, of a path below properties.
+type pathSegment struct {
+	name  string
+	index bool
+}
+
+// parsePath returns the segments below properties of path, a path in the
+// engine's grammar.
+func parsePath(path string) ([]pathSegment, error) {
 	rest, ok := strings.CutPrefix(path, "properties")
 	if !ok {
 		return nil, fmt.Errorf("property path %q does not start with properties", path)
 	}
-	var segments []func(any) any
+	var segments []pathSegment
 	for rest != "" {
 		switch {
 		case strings.HasPrefix(rest, "."):
@@ -336,7 +409,7 @@ func pathBody(path, value string) (map[string]any, error) {
 			if !simpleMember.MatchString(name) {
 				return nil, fmt.Errorf("property path %q has an invalid member", path)
 			}
-			segments = append(segments, member(name))
+			segments = append(segments, pathSegment{name: name})
 			rest = rest[end:]
 		case strings.HasPrefix(rest, "['"):
 			var name strings.Builder
@@ -353,7 +426,7 @@ func pathBody(path, value string) (map[string]any, error) {
 			if !strings.HasPrefix(rest[min(i, len(rest)):], "']") {
 				return nil, fmt.Errorf("property path %q has an unterminated member", path)
 			}
-			segments = append(segments, member(name.String()))
+			segments = append(segments, pathSegment{name: name.String()})
 			rest = rest[i+2:]
 		case strings.HasPrefix(rest, "["):
 			end := strings.IndexByte(rest, ']')
@@ -363,19 +436,11 @@ func pathBody(path, value string) (map[string]any, error) {
 			if _, err := strconv.ParseUint(rest[1:end], 10, 31); err != nil {
 				return nil, fmt.Errorf("property path %q has an invalid index", path)
 			}
-			segments = append(segments, func(v any) any { return []any{v} })
+			segments = append(segments, pathSegment{name: rest[1:end], index: true})
 			rest = rest[end+1:]
 		default:
 			return nil, fmt.Errorf("property path %q is not in the engine's grammar", path)
 		}
 	}
-	var v any = value
-	for i := len(segments) - 1; i >= 0; i-- {
-		v = segments[i](v)
-	}
-	return map[string]any{"properties": v}, nil
-}
-
-func member(name string) func(any) any {
-	return func(v any) any { return map[string]any{name: v} }
+	return segments, nil
 }
