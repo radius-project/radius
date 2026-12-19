@@ -351,6 +351,9 @@ type Impl struct {
 	ucpMutationGuard                 ucpMutationGuard
 	observeUCPServing                func(context.Context, string, string, kubernetes.Interface) error
 	observeUCPOffServing             func(context.Context, string, string, kubernetes.Interface) error
+	// observeLoadedTrust reads the components' loaded trust for CA lifecycle barriers. Nil reads the
+	// UCP observer that the Kubernetes context selects.
+	observeLoadedTrust loadedTrustObserveFunc
 }
 
 var _ Interface = &Impl{}

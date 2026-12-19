@@ -60,6 +60,8 @@ type CertificateOptions struct {
 	CABundle      string
 	RotationPhase string
 	RotateCA      bool
+	// caBundlePEM replays a recorded public bundle in place of the --ca-bundle file.
+	caBundlePEM []byte
 }
 
 // AddFlags registers the certificate options shared by install and upgrade.
@@ -69,8 +71,8 @@ func (o *CertificateOptions) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&o.CASecret, "ca-secret", "", "Existing operator-owned TLS signing Secret in radius-system; never adopted or overwritten")
 	flags.StringVar(&o.CertIssuer, "cert-issuer", "", "Existing cert-manager.io Issuer/name or ClusterIssuer/name; requires dedicated public --ca-bundle on fresh install; connected checks establish issuer readiness only")
 	flags.StringVar(&o.CABundle, "ca-bundle", "", "Path to exactly one public dedicated signing CA PEM for --cert-issuer; never a private key or parent chain")
-	flags.StringVar(&o.RotationPhase, "ca-rotation-phase", "", "CA rotation phase (blocked pending authenticated consumer observation; CA recovery is unsupported)")
-	flags.BoolVar(&o.RotateCA, "rotate-ca", false, "Replace both Radius-owned CAs (aggregation only with external TLS); currently blocked pending authenticated consumer observation")
+	flags.StringVar(&o.RotationPhase, "ca-rotation-phase", "", "CA rotation phase: publish, adopt, issue, retire, or recover (before issuance only; forward-only afterwards); each barrier waits for observed loaded trust")
+	flags.BoolVar(&o.RotateCA, "rotate-ca", false, "Replace both Radius-owned CAs (aggregation only with external TLS); internal CA changes stay blocked until every component, including the deployment engine, reports its loaded trust")
 }
 
 // Validate checks flag combinations before contacting the cluster.
@@ -515,7 +517,9 @@ func (i *Impl) prepareCertificateSelection(ctx context.Context, options ClusterO
 		settings["mode"] = "issuerRef"
 		delete(settings, "caSecret")
 		settings["issuerRef"] = map[string]any{"group": issuer.Group, "kind": issuer.Kind, "name": issuer.Name}
-		if o.CABundle != "" {
+		if o.caBundlePEM != nil {
+			settings["caBundle"] = string(o.caBundlePEM)
+		} else if o.CABundle != "" {
 			publicPEM, err := os.ReadFile(o.CABundle)
 			if err != nil {
 				return nil, fmt.Errorf("cannot read --ca-bundle file")

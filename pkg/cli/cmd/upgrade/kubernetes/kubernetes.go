@@ -68,10 +68,14 @@ aggregation DNS profiles; external requires aggregation DNS only. Local CA feasi
 proof of issuance by an external backend. Public trust staging and convergence require the
 paired certificate lifecycle implementation.
 
-Replacing component images does not enable CA rotation or recovery in this CLI.
-Rotation is blocked before any changes because the CLI cannot verify which trust
-bundles the running components have loaded. Recovery after CA expiry or compromise
-is not supported.
+Replacing component images does not rotate or recover a CA. '--ca-rotation-phase'
+runs the CA lifecycle (publish, adopt, issue, retire), and each barrier waits until
+every component reports the trust it has loaded. A rotation that changes internal
+trust is blocked before any changes until the deployment engine reports its loaded
+trust (radius-project/radius#14047). '--ca-rotation-phase recover' abandons a lifecycle
+before issuance and finishes only when every component is observed on the previous CA
+alone; from issuance onward the lifecycle is forward-only. Recovery after CA expiry or
+compromise is not supported.
 
 Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed.
 The 'global.rbac.enabled' and 'global.rbac.dryRun' Helm settings are experimental,

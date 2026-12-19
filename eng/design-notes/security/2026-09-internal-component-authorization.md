@@ -239,6 +239,13 @@ Each step is idempotent, so rerunning `rad upgrade kubernetes` after an interrup
 
 Step 2 relies on the reusable loaded-trust contract that CA rotation and TLS provider transitions share; see [loaded-trust reports and observation](../../../docs/architecture/ucp.md#loaded-trust-reports-and-observation).
 
+The rotation consumes the contract at each barrier:
+
+- **Before any change.** `rad upgrade kubernetes` observes once, read-only, before it takes the operation Lease or writes anything. While the engine has no producer, a rotation that changes internal trust stops here with an error that names radius-project/radius#14047, and no flag overrides it. A rotation that changes only aggregation trust leaves internal trust unchanged, so it proceeds without engine reports.
+- **Overlap.** Until an affected internal source is retired, every consumer must trust both the old and the new CA.
+- **Retirement.** After publishing the new-only source, `rad` records completion only when every consumer trusts the new CA and no longer trusts the old one.
+- **Recovery.** `--ca-rotation-phase recover` abandons a rotation before issuance starts. It restores the old-only sources and APIService `caBundle`, and records `reverted` only when every consumer is observed trusting the old CA and not the new one. Until then the journal stays `recovering`, and rerunning the command resumes it. Workloads restarted during adoption are not rolled back: they reload trust from their mounted files, and an operator can restart a pod that does not. Once any issuance step is recorded, certificates signed by the new CA may exist, so the rotation can only move forward. A reverted rotation blocks ordinary upgrades until a new rotation, started with `publish`, completes.
+
 ##### Using the customer's own network encryption
 
 Some organizations already encrypt and authenticate all traffic between pods with their own network stack and do not want Radius to add a second layer. Examples include a service mesh such as Istio (sidecar or ambient) or Linkerd, Cilium's mutual authentication or WireGuard encryption, and Azure networking features that encrypt pod-to-pod traffic. These installations turn off Radius-managed TLS and server certificates with `rad install kubernetes --tls-provider external` (Helm: `global.rbac.tls.provider=external`). The default stays `radius`.

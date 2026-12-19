@@ -109,9 +109,18 @@ func (o *identityOperation) checkProviderJournal(ctx context.Context, release st
 	if err := o.check(ctx); err != nil {
 		return err
 	}
-	cm, err := o.kube.CoreV1().ConfigMaps(o.lease.Namespace).Get(ctx, identityProviderJournal, metav1.GetOptions{})
+	if err := checkProviderJournalState(ctx, o.kube, o.lease.Namespace, release, validate); err != nil {
+		return err
+	}
+	return o.check(ctx)
+}
+
+// checkProviderJournalState validates the provider transition journal without
+// the operation lock, so read-only preflights refuse what the writer refuses.
+func checkProviderJournalState(ctx context.Context, kube kubernetes.Interface, namespace, release string, validate func(*corev1.ConfigMap) error) error {
+	cm, err := kube.CoreV1().ConfigMaps(namespace).Get(ctx, identityProviderJournal, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return o.check(ctx)
+		return nil
 	}
 
 	if err != nil {
@@ -159,12 +168,12 @@ func (o *identityOperation) checkProviderJournal(ctx context.Context, release st
 	if err := validate(cm.DeepCopy()); err != nil {
 		return fmt.Errorf("invalid completed provider transition: %w", err)
 	}
-	current, err := o.kube.CoreV1().ConfigMaps(o.lease.Namespace).Get(ctx, cm.Name, metav1.GetOptions{})
+	current, err := kube.CoreV1().ConfigMaps(namespace).Get(ctx, cm.Name, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
 	if current.UID != cm.UID || current.ResourceVersion != cm.ResourceVersion {
 		return errors.New("provider transition journal changed during CA operation checks")
 	}
-	return o.check(ctx)
+	return nil
 }
