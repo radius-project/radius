@@ -304,9 +304,13 @@ validate_backports() {
 }
 
 validate_sibling_repositories() {
-    CHANNEL="${CHANNEL}" jq -e '
+    local expected_names
+
+    expected_names="$(radius_release_sibling_names "${CHANNEL}")" ||
+        fail "release channel must use X.Y format"
+    CHANNEL="${CHANNEL}" EXPECTED_NAMES="${expected_names}" jq -e '
         type == "array" and
-        map(.name) == ["recipes", "dashboard", "bicep-types-aws"] and
+        map(.name) == (env.EXPECTED_NAMES | fromjson) and
         all(.[].sourceCommit; test("^[0-9a-f]{40}$")) and
         all(.[].repository; test("^radius-project/[^/]+$")) and
         all(.[].sourceRef;
@@ -648,6 +652,11 @@ write_release_plan() {
                 "includedBackports": load(strenv(BACKPORTS_FILE))
             } | ... style = ""
         ' > "${candidate_plan}"
+    if [[ "$(radius_release_plan_contract "${CHANNEL}")" == 2 ]]; then
+        yq -i '{"schemaVersion": .schemaVersion,
+            "releaseContractVersion": 2} + . | ... style = ""' \
+            "${candidate_plan}"
+    fi
 
     if [[ -n "${EXISTING_PLAN}" ]]; then
         if ! diff -u \

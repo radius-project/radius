@@ -55,6 +55,14 @@ write_pipeline() {
     printf '%s\n' 'on: [push, pull_request]' > "${WORKFLOWS}/lint.yaml"
 }
 
+# Adds the tag-owned readers of a unified (contract 2) release plan.
+write_unified_readers() {
+    cp "${ROOT}/.github/scripts/release-version.sh" \
+        "${ROOT}/.github/scripts/release-siblings.json" \
+        "${ROOT}/.github/scripts/validate-release-controller-plan.sh" \
+        "${ROOT}/.github/scripts/verify-release-manifest.mjs" "${REPO}/.github/scripts/"
+}
+
 use_legacy_contract() {
     yq -i -o=json '
         del(.bicepExtensionsContract) |
@@ -198,6 +206,34 @@ main() {
     yq -i '(.jobs."publish-sibling-releases".steps[] | select(.id == "publish")).env.ENGINE_RELEASE_TOKEN =
         "${{ steps.sibling-token.outputs.token }}"' "${WORKFLOWS}/build-release.yaml"
     expect "scoped radius-release token" "new release must use its engine-only token" HEAD --require-current-engine
+
+    # A contract 2 plan needs every tagged reader of it before any tag exists.
+    write_pipeline
+    expect pass "a contract 1 plan does not need the unified readers" HEAD --require-sibling-releases
+    expect "has no .github/scripts/release-version.sh" \
+        "a contract 2 plan rejects a source without the unified readers" HEAD --require-unified-release
+    write_unified_readers
+    expect pass "a contract 2 plan accepts a source with the unified readers" HEAD --require-unified-release
+    local reader
+    for reader in \
+        release-version.sh:radius_release_sibling_names \
+        validate-release-controller-plan.sh:radius_release_sibling_names \
+        validate-release-controller-plan.sh:releaseContractVersion \
+        publish-sibling-releases.mjs:release-siblings.json \
+        publish-sibling-releases.mjs:releaseContractVersion \
+        verify-release-manifest.mjs:releaseContractVersion; do
+        write_pipeline
+        write_unified_readers
+        sed "s/${reader#*:}/removed/g" "${ROOT}/.github/scripts/${reader%%:*}" \
+            > "${REPO}/.github/scripts/${reader%%:*}"
+        expect "cannot read a unified (contract 2) release plan" \
+            "a contract 2 plan rejects ${reader%%:*} without ${reader#*:}" HEAD --require-unified-release
+    done
+    write_pipeline
+    write_unified_readers
+    printf '%s\n' '["recipes", "dashboard", "bicep-types-aws"]' > "${REPO}/.github/scripts/release-siblings.json"
+    expect "has no release-siblings.json that lists the Deployment Engine" \
+        "a contract 2 plan rejects a sibling list without the Deployment Engine" HEAD --require-unified-release
 
     write_pipeline
     yq -i 'del(.jobs."publish-sibling-releases") |
