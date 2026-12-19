@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -417,7 +418,7 @@ func Test_UpdatePatchDoesNotApply(t *testing.T) {
 	var failure *native.Failure
 	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: access, Desired: access, Patch: patch}), &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.Contains(t, failure.Message, "doesn't apply to the access AWS has")
+	require.True(t, strings.HasPrefix(failure.Message, "UCP's update doesn't apply to the AWS::Transfer::Access access AWS has: "), failure.Message)
 	require.Zero(t, api.updates)
 }
 
