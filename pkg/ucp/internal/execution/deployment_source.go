@@ -55,7 +55,8 @@ func (r *Runtime) controllerRequest(req *http.Request) bool {
 // bindControllerRequest accepts only a deployment PUT naming, in exactly one
 // RecordHeader, a source record issued for that PUT; only a record carries the
 // source's namespace mapping. Execution headers are always removed. Off
-// forwards unchecked, DryRun logs the would-deny and forwards unbound, and
+// forwards unchecked, DryRun logs the would-deny, unless a source preview
+// covers the request (see PreviewCoverage), and forwards unbound, and
 // Enforce binds with bindSourceRecord.
 func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
 	records := headerValues(req.Header, RecordHeader)
@@ -79,6 +80,13 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 	if mode == authz.ModeDryRun {
 		if err == nil {
 			err = r.previewSourceRecord(req, records[0], escapedPath)
+		}
+		if err != nil && len(records) == 0 && extra == 0 && r.options.Coverage.coversController(req.Method, req.URL.Path) {
+			// No record is issued in dryRun; a previewed source covers the
+			// request it would have issued one for.
+			ucplog.FromContextOrDiscard(req.Context()).Info("Execution preview covers request",
+				"method", req.Method, "target", req.URL.Path)
+			return req, nil
 		}
 		if err != nil {
 			// DryRun's Apply logs the standard would-deny entry and allows.

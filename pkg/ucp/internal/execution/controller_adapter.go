@@ -61,6 +61,8 @@ type ControllerAuthority struct {
 	// groups creates the source's mapped resource group before a record is
 	// issued for it. The controller holds no group write of its own.
 	groups groupEnsurer
+	// coverage records successful source previews for dryRun; nil records none.
+	coverage *PreviewCoverage
 }
 
 // NewControllerAuthority requires trusted source-bound work and UCP sourceOptions.
