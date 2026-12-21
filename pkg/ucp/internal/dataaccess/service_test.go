@@ -81,6 +81,13 @@ type serviceFixture struct {
 
 func newServiceFixture(t *testing.T, method string) *serviceFixture {
 	t.Helper()
+	return newServiceFixtureWithInput(t, method, nil)
+}
+
+// newServiceFixtureWithInput is newServiceFixture with edit applied to the
+// work input before the operation binds it.
+func newServiceFixtureWithInput(t *testing.T, method string, edit func(*model.Input)) *serviceFixture {
+	t.Helper()
 	f := &serviceFixture{
 		now: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
 		ctx: context.WithValue(t.Context(), testIdentityKey{}, holder),
@@ -99,6 +106,9 @@ func newServiceFixture(t *testing.T, method string) *serviceFixture {
 	f.work = model.RoutedWork{ResourceID: resourceID, Action: action, Input: model.Input{
 		Method: method, Path: resourceID, APIVersion: "2023-10-01-preview", Body: []byte(`{"properties":{"requested":true}}`),
 	}}
+	if edit != nil {
+		edit(&f.work.Input)
+	}
 	record, etag, err := f.store.CreateRecord(t.Context(), model.Approval{
 		Subject: "fixture-user", Submitter: "bicep-de.radius-system.svc",
 		Application: "/app", Environment: "/env", TemplateDigest: "sha256:fixture",

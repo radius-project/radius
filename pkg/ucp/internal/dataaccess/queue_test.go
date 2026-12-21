@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/queue"
 	wire "github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/stretchr/testify/require"
@@ -72,6 +73,38 @@ func TestHolderQueueAuthorityKeepsPatchMethod(t *testing.T) {
 	require.NoError(t, json.Unmarshal(q.message.Data, &msg))
 	require.Equal(t, v1.OperationType{Type: "Contoso.Test/widgets", Method: v1.OperationPatch}.String(), msg.OperationType)
 	require.Equal(t, "PATCH", msg.Execution.Work.Input.Method)
+}
+
+// A forced DELETE reaches the worker as Request.Force only because UCP bound
+// force into the work's input hash; work that differs from the binding in
+// force, in either direction, is never published.
+func TestHolderQueueAuthorityCarriesBoundForce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bound bool
+	}{
+		{name: "forced", bound: true},
+		{name: "unforced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newServiceFixtureWithInput(t, "DELETE", func(in *model.Input) { in.Body, in.Force = nil, tc.bound })
+			q := &recordingQueue{}
+			attachQueue(t, f, q)
+			require.NoError(t, f.service.CreateStatus(f.ctx, f.env, f.attempt, f.work))
+
+			flipped := f.work
+			flipped.Input.Force = !tc.bound
+			err := f.service.Enqueue(f.ctx, wire.Enqueue{Operation: wire.Operation{Envelope: f.env, Attempt: f.attempt, Work: flipped}, Timeout: time.Minute})
+			denialCode(t, err, v1.CodeOperationInputMismatch)
+			require.Zero(t, q.calls)
+
+			require.NoError(t, f.service.Enqueue(f.ctx, wire.Enqueue{Operation: wire.Operation{Envelope: f.env, Attempt: f.attempt, Work: f.work}, Timeout: time.Minute}))
+			var msg ctrl.Request
+			require.NoError(t, json.Unmarshal(q.message.Data, &msg))
+			require.Equal(t, tc.bound, msg.Force)
+			require.Equal(t, tc.bound, msg.Execution.Work.Input.Force)
+		})
+	}
 }
 
 func TestHolderQueueAuthorityFailsClosedAndPreservesErrors(t *testing.T) {
