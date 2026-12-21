@@ -16,13 +16,24 @@ import {
   waitForReleaseState
 } from "./release-reconciliation.mjs";
 
-const siblingNames = ["recipes", "dashboard", "bicep-types-aws"];
+// The one list of release repositories, shared with the shell scripts through
+// radius_release_sibling_names in release-version.sh.
+const allSiblings = JSON.parse(
+  await readFile(new URL("./release-siblings.json", import.meta.url), "utf8")
+);
 const fullSha = /^[a-f0-9]{40}$/;
 
 export function releaseTargets(plan, manifest, sourceSha) {
   validatePublicationManifest(manifest, plan.version, sourceSha);
+  // A unified plan (releaseContractVersion 2) freezes the Deployment Engine
+  // commit alongside the other siblings. A legacy plan leaves it to the lock.
+  const unified = plan.releaseContractVersion === 2;
+  const planned = allSiblings.filter(
+    (name) => unified || name !== "deployment-engine"
+  );
   if (
     plan.schemaVersion !== 2 ||
+    (plan.releaseContractVersion !== undefined && !unified) ||
     !/^v\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/.test(plan.version) ||
     !["rc", "final", "patch"].includes(plan.releaseType) ||
     (plan.releaseType === "rc") !== plan.version.includes("-") ||
@@ -33,11 +44,11 @@ export function releaseTargets(plan, manifest, sourceSha) {
     createHash("sha256").update(JSON.stringify(plan)).digest("hex") !==
       manifest.planSha256 ||
     !Array.isArray(plan.siblingRepositories) ||
-    plan.siblingRepositories?.length !== siblingNames.length
+    plan.siblingRepositories?.length !== planned.length
   ) {
     throw new Error("Sibling releases require the exact verified release plan");
   }
-  const targets = siblingNames.map((name) => {
+  const entries = planned.map((name) => {
     const matches = plan.siblingRepositories.filter(
       (entry) => entry.name === name
     );
@@ -54,11 +65,22 @@ export function releaseTargets(plan, manifest, sourceSha) {
       sha: matches[0].sourceCommit
     };
   });
+  const targets = entries.filter((entry) => entry.repo !== "deployment-engine");
   const engines = manifest.observed?.imageLocks?.filter(
     (entry) => entry.name === "deployment-engine"
   );
   if (engines?.length !== 1 || !fullSha.test(engines[0].sourceSha)) {
     throw new Error("No verified Deployment Engine source lock");
+  }
+  // The released image must come from the commit the plan froze, so a final
+  // cannot publish a Deployment Engine release that its RC never tested.
+  const plannedEngine = entries.find(
+    (entry) => entry.repo === "deployment-engine"
+  );
+  if (plannedEngine && plannedEngine.sha !== engines[0].sourceSha) {
+    throw new Error(
+      "The Deployment Engine source lock differs from the approved release plan"
+    );
   }
   return [
     ...targets,

@@ -218,6 +218,11 @@ test_first_rc_resolves_squash_commit() {
         fail_test "controller did not emit the frozen recipes commit"
         return
     }
+    [[ "$(< "${output}/de-planned.txt")" == "false" &&
+        -z "$(< "${output}/deployment-engine-commit.txt")" ]] || {
+        fail_test "a legacy plan must not plan the Deployment Engine"
+        return
+    }
     pass_test
 }
 
@@ -561,6 +566,63 @@ test_stable_only_rc_contract() {
     pass_test
 }
 
+test_release_contract() {
+    local variant="$1"
+    local channel=0.64 version=v0.64.0-rc.1
+    local base source plan output
+
+    cleanup
+    init_fixture
+    write_initial_files
+    base="$(git -C "${REPO}" rev-parse HEAD)"
+    if [[ "${variant}" == legacy-marker || "${variant}" == legacy-null ]]; then
+        channel=0.61
+        version=v0.61.0-rc.1
+    fi
+    write_release_files "${version}" "${channel}"
+    git -C "${REPO}" show HEAD:CHANGELOG.md > "${REPO}/CHANGELOG.md"
+    plan="${REPO}/.github/release-plans/${version}.yaml"
+    write_plan "${plan}" "${version}" rc "${channel}" HEAD "${base}" \
+        "release PR squash commit on main"
+    yq -i '.changelogPolicy = "stable-only"' "${plan}"
+    case "${variant}" in
+        unified | legacy-marker | missing-de)
+            yq -i '.releaseContractVersion = 2' "${plan}"
+            ;;
+        quoted-marker) yq -i '.releaseContractVersion = "2"' "${plan}" ;;
+        legacy-null) yq -i '.releaseContractVersion = null' "${plan}" ;;
+    esac
+    case "${variant}" in
+        unified | missing-marker | quoted-marker)
+            yq -i '.siblingRepositories += [{"name": "deployment-engine",
+                "repository": "radius-project/deployment-engine",
+                "sourceRef": "main",
+                "sourceCommit": "4444444444444444444444444444444444444444"}]' \
+                "${plan}"
+            ;;
+    esac
+    git -C "${REPO}" add .
+    git -C "${REPO}" commit --quiet -m "chore(release): prepare ${version}"
+    source="$(git -C "${REPO}" rev-parse HEAD)"
+    output="${TEST_ROOT}/contract-output"
+    run_validator "${plan}" "${version}" "${source}" "${source}" \
+        dispatch "${output}"
+    case "${variant}" in
+        unified)
+            assert_success || return
+            [[ "$(< "${output}/de-planned.txt")" == "true" &&
+                "$(< "${output}/deployment-engine-commit.txt")" == "4444444444444444444444444444444444444444" ]] || {
+                fail_test "controller did not emit the planned Deployment Engine commit"
+                return
+            }
+            ;;
+        missing-marker | quoted-marker) assert_failure_contains "must declare releaseContractVersion 2" || return ;;
+        missing-de) assert_failure_contains "sibling repository state is invalid" || return ;;
+        legacy-marker | legacy-null) assert_failure_contains "marker is not valid before the unified contract" || return ;;
+    esac
+    pass_test
+}
+
 main() {
     command -v yq > /dev/null || {
         echo "yq is required" >&2
@@ -598,6 +660,12 @@ main() {
     test_stable_only_rc_contract unknown
     test_stable_only_rc_contract frozen-legacy
     test_stable_only_rc_contract frozen-changed-changelog
+    test_release_contract unified
+    test_release_contract missing-marker
+    test_release_contract quoted-marker
+    test_release_contract missing-de
+    test_release_contract legacy-marker
+    test_release_contract legacy-null
 
     if ((FAIL > 0)); then
         echo "Controller plan tests failed: ${PASS} passed, ${FAIL} failed"
