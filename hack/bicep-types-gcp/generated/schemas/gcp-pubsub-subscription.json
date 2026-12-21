@@ -1,0 +1,429 @@
+{
+  "typeName": "GCP.PubSub/Subscription",
+  "apiVersion": "v1",
+  "properties": {
+    "ackDeadlineSeconds": {
+      "type": "integer",
+      "description": "This value is the maximum time after a subscriber receives a message before the subscriber should acknowledge the message. After message delivery but before the ack deadline expires and before the message is acknowledged, it is an outstanding message and will not be delivered again during that time (on a best-effort basis).\n\nFor pull subscriptions, this value is used as the initial value for the ack deadline. To override this value for a given message, call subscriptions.modifyAckDeadline with the corresponding ackId if using pull. The minimum custom deadline you can specify is 10 seconds. The maximum custom deadline you can specify is 600 seconds (10 minutes). If this parameter is 0, a default value of 10 seconds is used.\n\nFor push delivery, this value is also used to set the request timeout for the call to the push endpoint.\n\nIf the subscriber never acknowledges the message, the Pub/Sub system will eventually redeliver the message."
+    },
+    "bigqueryConfig": {
+      "type": "object",
+      "description": "If delivery to BigQuery is used with this subscription, this field is used to configure it. Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set. If none of them are set, then the subscriber will pull and ack messages using API methods.",
+      "properties": {
+        "dropUnknownFields": {
+          "type": "boolean",
+          "description": "When true and use_topic_schema or use_table_schema is true, any fields that are a part of the topic schema or message schema that are not part of the BigQuery table schema are dropped when writing to BigQuery. Otherwise, the schemas must be kept in sync and any messages with extra fields are not written and remain in the subscription's backlog."
+        },
+        "serviceAccountEmail": {
+          "type": "string",
+          "description": "The service account to use to write to BigQuery. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used."
+        },
+        "table": {
+          "type": "string",
+          "description": "The name of the table to which to write data, of the form {projectId}.{datasetId}.{tableId}"
+        },
+        "useTableSchema": {
+          "type": "boolean",
+          "description": "When true, use the BigQuery table's schema as the columns to write to in BigQuery. Messages must be published in JSON format. Only one of use_topic_schema and use_table_schema can be set."
+        },
+        "useTopicSchema": {
+          "type": "boolean",
+          "description": "When true, use the topic's schema as the columns to write to in BigQuery, if it exists. Only one of use_topic_schema and use_table_schema can be set."
+        },
+        "writeMetadata": {
+          "type": "boolean",
+          "description": "When true, write the subscription name, messageId, publishTime, attributes, and orderingKey to additional columns in the table. The subscription name, messageId, and publishTime fields are put in their own columns while all other message properties (other than data) are written to a JSON object in the attributes column."
+        }
+      },
+      "required": [
+        "table"
+      ]
+    },
+    "bigtableConfig": {
+      "type": "object",
+      "description": "If delivery to Bigtable is used with this subscription, this field is used to configure it. Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set. If none of them are set, then the subscriber will pull and ack messages using API methods.",
+      "properties": {
+        "appProfileId": {
+          "type": "string",
+          "description": "The app profile to use for the Bigtable writes. If not specified, the \"default\" application profile will be used. The app profile must use single-cluster routing."
+        },
+        "columnFamilyMapping": {
+          "type": "object",
+          "description": "Configuration that allows writing row keys and/or columns based on fields in the input message. The input message format must be JSON if this field is set.\n\nIf this field is set, top-level message fields are written to the `data` column family with the field name as the column qualifier by default, or to an existing column family whose name matches the field name. The cell timestamp is the message publish time.\n\nIf this field is not set, the row key is constructed from the subscription name, message ID hash, and message ID delimited by `#`, and the message bytes are written to the `data` column family with an empty-string column qualifier.",
+          "properties": {
+            "delimitedKey": {
+              "type": "object",
+              "description": "If set, the row key is constructed from the given key fields and delimiter. All key fields must be present in the message; otherwise, the message remains in the subscription backlog.",
+              "properties": {
+                "delimiter": {
+                  "type": "string",
+                  "description": "The byte sequence used to delimit concatenated key fields, as a base64-encoded string (for example, `Iw==` for `#`). Must be specified if multiple key fields are used. The delimiter must contain at least 1 character and at most 50 characters."
+                },
+                "keyFields": {
+                  "type": "array",
+                  "description": "The key fields to construct the row key from. The fields must be present in the message as top-level fields; JSON path expressions will not traverse into nested objects.",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "keyFields"
+              ]
+            },
+            "rowKeySchema": {
+              "type": "object",
+              "description": "If set, the row key is constructed from the field names of the table's [structured row key](https://cloud.google.com/bigtable/docs/manage-row-key-schemas). If a field is nullable in the structured row key, it need not be present in the message; null will be used instead."
+            }
+          }
+        },
+        "serviceAccountEmail": {
+          "type": "string",
+          "description": "The service account to use to write to Bigtable. The subscription creator or updater that specifies this field must have `iam.serviceAccounts.actAs` permission on the service account. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used."
+        },
+        "state": {
+          "type": "string",
+          "description": "An output-only field that indicates whether or not the subscription can receive messages."
+        },
+        "table": {
+          "type": "string",
+          "description": "The unique name of the table to write messages to, of the form `projects/{project}/instances/{instance}/tables/{table}`."
+        },
+        "writeMetadata": {
+          "type": "boolean",
+          "description": "When true, write the subscription name, messageId, publishTime, attributes, and orderingKey to additional columns in the table under the `pubsub_metadata` column family. The subscription name, messageId, and publishTime fields are put in their own columns while all other message properties (other than data) are written to a JSON object in the attributes column."
+        }
+      },
+      "required": [
+        "table"
+      ]
+    },
+    "cloudStorageConfig": {
+      "type": "object",
+      "description": "If delivery to Cloud Storage is used with this subscription, this field is used to configure it. Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set. If none of them are set, then the subscriber will pull and ack messages using API methods.",
+      "properties": {
+        "avroConfig": {
+          "type": "object",
+          "description": "If set, message data will be written to Cloud Storage in Avro format.",
+          "properties": {
+            "useTopicSchema": {
+              "type": "boolean",
+              "description": "When true, the output Cloud Storage file will be serialized using the topic schema, if it exists."
+            },
+            "writeMetadata": {
+              "type": "boolean",
+              "description": "When true, write the subscription name, messageId, publishTime, attributes, and orderingKey as additional fields in the output."
+            }
+          }
+        },
+        "bucket": {
+          "type": "string",
+          "description": "User-provided name for the Cloud Storage bucket. The bucket must be created by the user. The bucket name must be without any prefix like \"gs://\"."
+        },
+        "filenameDatetimeFormat": {
+          "type": "string",
+          "description": "User-provided format string specifying how to represent datetimes in Cloud Storage filenames."
+        },
+        "filenamePrefix": {
+          "type": "string",
+          "description": "User-provided prefix for Cloud Storage filename."
+        },
+        "filenameSuffix": {
+          "type": "string",
+          "description": "User-provided suffix for Cloud Storage filename. Must not end in \"/\"."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "description": "The maximum bytes that can be written to a Cloud Storage file before a new file is created. Min 1 KB, max 10 GiB. The maxBytes limit may be exceeded in cases where messages are larger than the limit."
+        },
+        "maxDuration": {
+          "type": "string",
+          "description": "The maximum duration that can elapse before a new Cloud Storage file is created. Min 1 minute, max 10 minutes, default 5 minutes. May not exceed the subscription's acknowledgement deadline. A duration in seconds with up to nine fractional digits, ending with 's'. Example: \"3.5s\"."
+        },
+        "maxMessages": {
+          "type": "integer",
+          "description": "The maximum messages that can be written to a Cloud Storage file before a new file is created. Min 1000 messages."
+        },
+        "serviceAccountEmail": {
+          "type": "string",
+          "description": "The service account to use to write to Cloud Storage. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used."
+        },
+        "state": {
+          "type": "string",
+          "description": "An output-only field that indicates whether or not the subscription can receive messages."
+        },
+        "textConfig": {
+          "type": "object",
+          "description": "If set, message data will be written to Cloud Storage in text format.",
+          "properties": {
+            "state": {
+              "type": "string",
+              "description": "Output only. Placeholder to allow the empty text_config block."
+            }
+          }
+        }
+      },
+      "required": [
+        "bucket"
+      ]
+    },
+    "deadLetterPolicy": {
+      "type": "object",
+      "description": "A policy that specifies the conditions for dead lettering messages in this subscription. If dead_letter_policy is not set, dead lettering is disabled.\n\nThe Cloud Pub/Sub service account associated with this subscription's parent project (i.e., service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have permission to Acknowledge() messages on this subscription.",
+      "properties": {
+        "deadLetterTopic": {
+          "type": "string",
+          "description": "The name of the topic to which dead letter messages should be published. Format is `projects/{project}/topics/{topic}`.\n\nThe Cloud Pub/Sub service account associated with the enclosing subscription's parent project (i.e., service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have permission to Publish() to this topic.\n\nThe operation will fail if the topic does not exist. Users should ensure that there is a subscription attached to this topic since messages published to a topic with no subscriptions are lost."
+        },
+        "maxDeliveryAttempts": {
+          "type": "integer",
+          "description": "The maximum number of delivery attempts for any message. The value must be between 5 and 100.\n\nThe number of delivery attempts is defined as 1 + (the sum of number of NACKs and number of times the acknowledgement deadline has been exceeded for the message).\n\nA NACK is any call to ModifyAckDeadline with a 0 deadline. Note that client libraries may automatically extend ack_deadlines.\n\nThis field will be honored on a best effort basis.\n\nIf this parameter is 0, a default value of 5 is used."
+        }
+      }
+    },
+    "detached": {
+      "type": "boolean",
+      "description": "Indicates whether the subscription is detached from its topic. Detached subscriptions don't receive messages from their topic and don't retain any backlog. `Pull` and `StreamingPull` requests will return FAILED_PRECONDITION. If the subscription is a push subscription, pushes to the endpoint will not be made."
+    },
+    "enableExactlyOnceDelivery": {
+      "type": "boolean",
+      "description": "If `true`, Pub/Sub provides the following guarantees for the delivery of a message with a given value of messageId on this Subscriptions':\n\n- The message sent to a subscriber is guaranteed not to be resent before the message's acknowledgement deadline expires.\n\n- An acknowledged message will not be resent to a subscriber.\n\nNote that subscribers may still receive multiple copies of a message when `enable_exactly_once_delivery` is true if the message was published multiple times by a publisher client. These copies are considered distinct by Pub/Sub and have distinct messageId values"
+    },
+    "enableMessageOrdering": {
+      "type": "boolean",
+      "description": "If `true`, messages published with the same orderingKey in PubsubMessage will be delivered to the subscribers in the order in which they are received by the Pub/Sub system. Otherwise, they may be delivered in any order."
+    },
+    "expirationPolicy": {
+      "type": "object",
+      "description": "A policy that specifies the conditions for this subscription's expiration. A subscription is considered active as long as any connected subscriber is successfully consuming messages from the subscription or is issuing operations on the subscription. If expirationPolicy is not set, a default policy with ttl of 31 days will be used.  If it is set but ttl is \"\", the resource never expires.  The minimum allowed value for expirationPolicy.ttl is 1 day.",
+      "properties": {
+        "ttl": {
+          "type": "string",
+          "description": "Specifies the \"time-to-live\" duration for an associated resource. The resource expires if it is not active for a period of ttl. If ttl is set to \"\", the associated resource never expires. A duration in seconds with up to nine fractional digits, terminated by 's'. Example - \"3.5s\"."
+        }
+      },
+      "required": [
+        "ttl"
+      ]
+    },
+    "filter": {
+      "type": "string",
+      "description": "The subscription only delivers the messages that match the filter. Pub/Sub automatically acknowledges the messages that don't match the filter. You can filter messages by their attributes. The maximum length of a filter is 256 bytes. After creating the subscription, you can't modify the filter."
+    },
+    "labels": {
+      "type": "object",
+      "description": "A set of key/value label pairs to assign to this Subscription.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "messageRetentionDuration": {
+      "type": "string",
+      "description": "How long to retain unacknowledged messages in the subscription's backlog, from the moment a message is published. If retain_acked_messages is true, then this also configures the retention of acknowledged messages, and thus configures how far back in time a subscriptions.seek can be done. Defaults to 7 days. Cannot be more than 31 days (`\"2678400s\"`) or less than 10 minutes (`\"600s\"`).\n\nA duration in seconds with up to nine fractional digits, terminated by 's'. Example: `\"600.5s\"`."
+    },
+    "messageTransforms": {
+      "type": "array",
+      "description": "Transforms to be applied to messages published to the topic. Transforms are applied in the order specified.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "aiInference": {
+            "type": "object",
+            "description": "AI Inference. Specifies the Vertex AI endpoint that inference requests built from the Pub/Sub message data and provided parameters will be sent to.",
+            "properties": {
+              "endpoint": {
+                "type": "string",
+                "description": "The endpoint to a Vertex AI model of the form `projects/{project}/locations/{location}/endpoints/{endpoint}` or `projects/{project}/locations/{location}/publishers/{publisher}/models/{model}`. Vertex AI API requests will be sent to this endpoint."
+              },
+              "serviceAccountEmail": {
+                "type": "string",
+                "description": "The service account to use to make prediction requests against endpoints."
+              },
+              "unstructuredInference": {
+                "type": "object",
+                "description": "Configuration for making inferences using arbitrary JSON payloads.",
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "description": "A parameters object to be included in each inference request. The parameters object is combined with the data field of the Pub/Sub message to form the inference request.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "compression": {
+            "type": "object",
+            "description": "Compression/Decompression. Configuration for compressing/decompressing message data using a user-specified compression algorithm.",
+            "properties": {
+              "compressionAlgorithm": {
+                "type": "string",
+                "description": "Specifies the compression algorithm to use. Possible values include `ZLIB`."
+              },
+              "compressionMode": {
+                "type": "string",
+                "description": "Specifies whether to compress or decompress the message.",
+                "enum": [
+                  "COMPRESS",
+                  "DECOMPRESS"
+                ]
+              }
+            },
+            "required": [
+              "compressionAlgorithm",
+              "compressionMode"
+            ]
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Controls whether or not to use this transform. If not set or `false`, the transform will be applied to messages. Default: `true`."
+          },
+          "javascriptUdf": {
+            "type": "object",
+            "description": "Javascript User Defined Function. If multiple Javascript UDFs are specified on a resource, each one must have a unique `function_name`.",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "JavaScript code that contains a function `function_name` with the following signature: ```\n  /**\n  * Transforms a Pub/Sub message.\n  *\n  * @return {(Object<string, (string | Object<string, string>)>|null)} - To\n  * filter a message, return `null`. To transform a message return a map\n  * with the following keys:\n  *   - (required) 'data' : {string}\n  *   - (optional) 'attributes' : {Object<string, string>}\n  * Returning empty `attributes` will remove all attributes from the\n  * message.\n  *\n  * @param  {(Object<string, (string | Object<string, string>)>} Pub/Sub\n  * message. Keys:\n  *   - (required) 'data' : {string}\n  *   - (required) 'attributes' : {Object<string, string>}\n  *\n  * @param  {Object<string, any>} metadata - Pub/Sub message metadata.\n  * Keys:\n  *   - (required) 'message_id'  : {string}\n  *   - (optional) 'publish_time': {string} YYYY-MM-DDTHH:MM:SSZ format\n  *   - (optional) 'ordering_key': {string}\n  */\n  function <function_name>(message, metadata) {\n  } ```"
+              },
+              "functionName": {
+                "type": "string",
+                "description": "Name of the JavaScript function that should be applied to Pub/Sub messages."
+              }
+            },
+            "required": [
+              "functionName",
+              "code"
+            ]
+          }
+        }
+      }
+    },
+    "name": {
+      "type": "string",
+      "description": "Name of the subscription."
+    },
+    "pushConfig": {
+      "type": "object",
+      "description": "If push delivery is used with this subscription, this field is used to configure it. An empty pushConfig signifies that the subscriber will pull and ack messages using API methods.",
+      "properties": {
+        "attributes": {
+          "type": "object",
+          "description": "Endpoint configuration attributes.\n\nEvery endpoint has a set of API supported attributes that can be used to control different aspects of the message delivery.\n\nThe currently supported attribute is x-goog-version, which you can use to change the format of the pushed message. This attribute indicates the version of the data expected by the endpoint. This controls the shape of the pushed message (i.e., its fields and metadata). The endpoint version is based on the version of the Pub/Sub API.\n\nIf not present during the subscriptions.create call, it will default to the version of the API used to make such call. If not present during a subscriptions.modifyPushConfig call, its value will not be changed. subscriptions.get calls will always return a valid version, even if the subscription was created without this attribute.\n\nThe possible values for this attribute are:\n\n- v1beta1: uses the push format defined in the v1beta1 Pub/Sub API.\n- v1 or v1beta2: uses the push format defined in the v1 Pub/Sub API.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "noWrapper": {
+          "type": "object",
+          "description": "When set, the payload to the push endpoint is not wrapped.Sets the `data` field as the HTTP body for delivery.",
+          "properties": {
+            "writeMetadata": {
+              "type": "boolean",
+              "description": "When true, writes the Pub/Sub message metadata to `x-goog-pubsub-<KEY>:<VAL>` headers of the HTTP request. Writes the Pub/Sub message attributes to `<KEY>:<VAL>` headers of the HTTP request."
+            }
+          },
+          "required": [
+            "writeMetadata"
+          ]
+        },
+        "oidcToken": {
+          "type": "object",
+          "description": "If specified, Pub/Sub will generate and attach an OIDC JWT token as an Authorization header in the HTTP request for every pushed message.",
+          "properties": {
+            "audience": {
+              "type": "string",
+              "description": "Audience to be used when generating OIDC token. The audience claim identifies the recipients that the JWT is intended for. The audience value is a single case-sensitive string. Having multiple values (array) for the audience field is not supported. More info about the OIDC JWT token audience here: https://tools.ietf.org/html/rfc7519#section-4.1.3 Note: if not specified, the Push endpoint URL will be used."
+            },
+            "serviceAccountEmail": {
+              "type": "string",
+              "description": "Service account email to be used for generating the OIDC token. The caller (for subscriptions.create, subscriptions.patch, and subscriptions.modifyPushConfig RPCs) must have the iam.serviceAccounts.actAs permission for the service account."
+            }
+          },
+          "required": [
+            "serviceAccountEmail"
+          ]
+        },
+        "pubsubWrapper": {
+          "type": "object",
+          "description": "When set, the payload to the push endpoint is in the form of the JSON representation of a [PubsubMessage](https://cloud.google.com/pubsub/docs/reference/rpc/google.pubsub.v1#pubsubmessage)."
+        },
+        "pushEndpoint": {
+          "type": "string",
+          "description": "A URL locating the endpoint to which messages should be pushed. For example, a Webhook endpoint might use \"https://example.com/push\"."
+        }
+      },
+      "required": [
+        "pushEndpoint"
+      ]
+    },
+    "retainAckedMessages": {
+      "type": "boolean",
+      "description": "Indicates whether to retain acknowledged messages. If `true`, then messages are not expunged from the subscription's backlog, even if they are acknowledged, until they fall out of the messageRetentionDuration window."
+    },
+    "retryPolicy": {
+      "type": "object",
+      "description": "A policy that specifies how Pub/Sub retries message delivery for this subscription.\n\nIf not set, the default retry policy is applied. This generally implies that messages will be retried as soon as possible for healthy subscribers. RetryPolicy will be triggered on NACKs or acknowledgement deadline exceeded events for a given message",
+      "properties": {
+        "maximumBackoff": {
+          "type": "string",
+          "description": "The maximum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 600 seconds. A duration in seconds with up to nine fractional digits, terminated by 's'. Example: \"3.5s\"."
+        },
+        "minimumBackoff": {
+          "type": "string",
+          "description": "The minimum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 10 seconds. A duration in seconds with up to nine fractional digits, terminated by 's'. Example: \"3.5s\"."
+        }
+      }
+    },
+    "tags": {
+      "type": "object",
+      "description": "Input only. Resource manager tags to be bound to the subscription. Tag keys and values have the same definition as resource manager tags. Keys must be in the format tagKeys/{tag_key_id}, and values are in the format tagValues/456. The field is ignored when empty. The field is immutable and causes resource replacement when mutated. This field is only set at create time and modifying this field after creation will trigger recreation. To apply tags to an existing resource, see the `google_tags_tag_value` resource.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "topic": {
+      "type": "string",
+      "description": "A reference to a Topic resource, of the form projects/{project}/topics/{{name}} (as in the id property of a google_pubsub_topic), or just a topic name if the topic is in the same project as the subscription."
+    }
+  },
+  "required": [
+    "name",
+    "topic"
+  ],
+  "createOnlyProperties": [
+    "/properties/name",
+    "/properties/topic",
+    "/properties/filter",
+    "/properties/enableMessageOrdering",
+    "/properties/tags"
+  ],
+  "readOnlyProperties": [
+    "/properties/cloudStorageConfig/state",
+    "/properties/cloudStorageConfig/textConfig/state",
+    "/properties/bigtableConfig/state",
+    "/properties/detached"
+  ],
+  "writeOnlyProperties": [
+    "/properties/tags"
+  ],
+  "primaryIdentifier": [
+    "/properties/name"
+  ],
+  "api": {
+    "baseUrl": "https://pubsub.googleapis.com/v1/",
+    "createMethod": "PUT",
+    "createPath": "projects/{project}/subscriptions/{name}",
+    "getPath": "projects/{project}/subscriptions/{name}",
+    "patchPath": "projects/{project}/subscriptions/{name}",
+    "deletePath": "projects/{project}/subscriptions/{name}",
+    "listPath": "projects/{project}/subscriptions",
+    "listField": "subscriptions",
+    "updateMaskQueryParameter": "updateMask"
+  }
+}

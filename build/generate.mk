@@ -250,6 +250,24 @@ publish-bicep-extension: ## Publish the unified `radius` Bicep extension to BICE
 	@echo "$(ARROW) Publishing Bicep extension index $(BICEP_PUBLISH_INDEX) -> $(BICEP_PUBLISH_TARGET)"
 	bicep publish-extension "$(BICEP_PUBLISH_INDEX)" --target "$(BICEP_PUBLISH_TARGET)" --force
 
+# The `gcp` Bicep extension and GCP resource schemas, generated from the Magic
+# Modules definitions vendored under hack/bicep-types-gcp. Set FETCH=true to
+# download the definitions again at the commit pinned in resources.yaml, such as
+# after adding a type or changing the commit.
+GCP_TYPES_DIR := hack/bicep-types-gcp
+GCP_TYPES_PACKAGE ?= $(OUT_DIR)/gcp.tgz
+
+.PHONY: generate-gcp-types
+generate-gcp-types: ## Generates the GCP resource schemas and `gcp` Bicep types. Set FETCH=true to download the Magic Modules definitions first.
+	@echo "$(ARROW) Generating GCP types..."
+	go run ./bicep-tools/cmd/gcp-types --dir $(GCP_TYPES_DIR) $(if $(filter true,$(FETCH)),--fetch)
+
+.PHONY: package-gcp-types
+package-gcp-types: generate-gcp-types ## Packages the `gcp` Bicep extension as GCP_TYPES_PACKAGE (default ./dist/gcp.tgz) for use from bicepconfig.json.
+	@which bicep > /dev/null || { echo "ERROR: 'bicep' CLI not found in PATH"; exit 1; }
+	@mkdir -p $(dir $(GCP_TYPES_PACKAGE))
+	bicep publish-extension $(GCP_TYPES_DIR)/generated/bicep/index.json --target "$(GCP_TYPES_PACKAGE)" --force
+
 # go-get-tool will 'go get' any package $2 and install it to $1.
 PROJECT_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))..
 define go-get-tool

@@ -1,0 +1,21 @@
+{
+  "resources": {
+    "GCP.PubSub/Subscription@v1": {
+      "$ref": "types.json#/36"
+    },
+    "GCP.PubSub/Topic@v1": {
+      "$ref": "types.json#/75"
+    },
+    "GCP.Storage/Bucket@v1": {
+      "$ref": "types.json#/106"
+    }
+  },
+  "resourceFunctions": {},
+  "settings": {
+    "name": "gcp",
+    "version": "0.1.0",
+    "configurationType": {
+      "$ref": "types.json#/1"
+    }
+  }
+}

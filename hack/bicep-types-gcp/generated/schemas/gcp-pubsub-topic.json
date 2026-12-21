@@ -1,0 +1,411 @@
+{
+  "typeName": "GCP.PubSub/Topic",
+  "apiVersion": "v1",
+  "properties": {
+    "ingestionDataSourceSettings": {
+      "type": "object",
+      "description": "Settings for ingestion from a data source into this topic.",
+      "properties": {
+        "awsKinesis": {
+          "type": "object",
+          "description": "Settings for ingestion from Amazon Kinesis Data Streams.",
+          "properties": {
+            "awsRoleArn": {
+              "type": "string",
+              "description": "AWS role ARN to be used for Federated Identity authentication with Kinesis. Check the Pub/Sub docs for how to set up this role and the required permissions that need to be attached to it."
+            },
+            "consumerArn": {
+              "type": "string",
+              "description": "The Kinesis consumer ARN to used for ingestion in Enhanced Fan-Out mode. The consumer must be already created and ready to be used."
+            },
+            "gcpServiceAccount": {
+              "type": "string",
+              "description": "The GCP service account to be used for Federated Identity authentication with Kinesis (via a `AssumeRoleWithWebIdentity` call for the provided role). The `awsRoleArn` must be set up with `accounts.google.com:sub` equals to this service account number."
+            },
+            "state": {
+              "type": "string",
+              "description": "The state of the Kinesis ingestion source. Possible values include `ACTIVE`, `KINESIS_PERMISSION_DENIED`, `PUBLISH_PERMISSION_DENIED`, `STREAM_NOT_FOUND`, `CONSUMER_NOT_FOUND`, and `CONFLICTING_REGION_CONSTRAINTS`."
+            },
+            "streamArn": {
+              "type": "string",
+              "description": "The Kinesis stream ARN to ingest data from."
+            }
+          },
+          "required": [
+            "streamArn",
+            "consumerArn",
+            "awsRoleArn",
+            "gcpServiceAccount"
+          ]
+        },
+        "awsMsk": {
+          "type": "object",
+          "description": "Settings for ingestion from Amazon Managed Streaming for Apache Kafka.",
+          "properties": {
+            "awsRoleArn": {
+              "type": "string",
+              "description": "AWS role ARN to be used for Federated Identity authentication with MSK. Check the Pub/Sub docs for how to set up this role and the required permissions that need to be attached to it."
+            },
+            "clusterArn": {
+              "type": "string",
+              "description": "ARN that uniquely identifies the MSK cluster."
+            },
+            "gcpServiceAccount": {
+              "type": "string",
+              "description": "The GCP service account to be used for Federated Identity authentication with MSK (via a `AssumeRoleWithWebIdentity` call for the provided role). The `awsRoleArn` must be set up with `accounts.google.com:sub` equals to this service account number."
+            },
+            "state": {
+              "type": "string",
+              "description": "The state of the Amazon MSK ingestion source. Possible values include `ACTIVE`, `MSK_PERMISSION_DENIED`, `PUBLISH_PERMISSION_DENIED`, `CLUSTER_NOT_FOUND`, `TOPIC_NOT_FOUND`, and `CONFLICTING_REGION_CONSTRAINTS`."
+            },
+            "topic": {
+              "type": "string",
+              "description": "The name of the MSK topic that Pub/Sub will import from."
+            }
+          },
+          "required": [
+            "clusterArn",
+            "topic",
+            "awsRoleArn",
+            "gcpServiceAccount"
+          ]
+        },
+        "azureEventHubs": {
+          "type": "object",
+          "description": "Settings for ingestion from Azure Event Hubs.",
+          "properties": {
+            "clientId": {
+              "type": "string",
+              "description": "The Azure event hub client ID to use for ingestion."
+            },
+            "eventHub": {
+              "type": "string",
+              "description": "The Azure event hub to ingest data from."
+            },
+            "gcpServiceAccount": {
+              "type": "string",
+              "description": "The GCP service account to be used for Federated Identity authentication with Azure (via a `AssumeRoleWithWebIdentity` call for the provided role)."
+            },
+            "namespace": {
+              "type": "string",
+              "description": "The Azure event hub namespace to ingest data from."
+            },
+            "resourceGroup": {
+              "type": "string",
+              "description": "The name of the resource group within an Azure subscription."
+            },
+            "state": {
+              "type": "string",
+              "description": "The state of the Event Hubs ingestion source. Possible values include `ACTIVE`, `EVENT_HUBS_PERMISSION_DENIED`, `PUBLISH_PERMISSION_DENIED`, `NAMESPACE_NOT_FOUND`, `EVENT_HUB_NOT_FOUND`, `SUBSCRIPTION_NOT_FOUND`, `RESOURCE_GROUP_NOT_FOUND`, and `CONFLICTING_REGION_CONSTRAINTS`."
+            },
+            "subscriptionId": {
+              "type": "string",
+              "description": "The Azure event hub subscription ID to use for ingestion."
+            },
+            "tenantId": {
+              "type": "string",
+              "description": "The Azure event hub tenant ID to use for ingestion."
+            }
+          }
+        },
+        "cloudStorage": {
+          "type": "object",
+          "description": "Settings for ingestion from Cloud Storage.",
+          "properties": {
+            "avroFormat": {
+              "type": "object",
+              "description": "Configuration for reading Cloud Storage data in Avro binary format. The bytes of each object will be set to the `data` field of a Pub/Sub message."
+            },
+            "bucket": {
+              "type": "string",
+              "description": "Cloud Storage bucket. The bucket name must be without any prefix like \"gs://\". See the bucket naming requirements: https://cloud.google.com/storage/docs/buckets#naming."
+            },
+            "matchGlob": {
+              "type": "string",
+              "description": "Glob pattern used to match objects that will be ingested. If unset, all objects will be ingested. See the supported patterns: https://cloud.google.com/storage/docs/json_api/v1/objects/list#list-objects-and-prefixes-using-glob"
+            },
+            "minimumObjectCreateTime": {
+              "type": "string",
+              "description": "The timestamp set in RFC3339 text format. If set, only objects with a larger or equal timestamp will be ingested. Unset by default, meaning all objects will be ingested."
+            },
+            "pubsubAvroFormat": {
+              "type": "object",
+              "description": "Configuration for reading Cloud Storage data written via Cloud Storage subscriptions(See https://cloud.google.com/pubsub/docs/cloudstorage). The data and attributes fields of the originally exported Pub/Sub message will be restored when publishing."
+            },
+            "state": {
+              "type": "string",
+              "description": "The state of the Cloud Storage ingestion source. Possible values include `ACTIVE`, `CLOUD_STORAGE_PERMISSION_DENIED`, `PUBLISH_PERMISSION_DENIED`, `BUCKET_NOT_FOUND`, `TOO_MANY_OBJECTS`, and `CONFLICTING_REGION_CONSTRAINTS`."
+            },
+            "textFormat": {
+              "type": "object",
+              "description": "Configuration for reading Cloud Storage data in text format. Each line of text as specified by the delimiter will be set to the `data` field of a Pub/Sub message.",
+              "properties": {
+                "delimiter": {
+                  "type": "string",
+                  "description": "The delimiter to use when using the 'text' format. Each line of text as specified by the delimiter will be set to the 'data' field of a Pub/Sub message. When unset, '\\n' is used."
+                }
+              }
+            }
+          },
+          "required": [
+            "bucket"
+          ]
+        },
+        "confluentCloud": {
+          "type": "object",
+          "description": "Settings for ingestion from Confluent Cloud.",
+          "properties": {
+            "bootstrapServer": {
+              "type": "string",
+              "description": "The Confluent Cloud bootstrap server. The format is url:port."
+            },
+            "clusterId": {
+              "type": "string",
+              "description": "The Confluent Cloud cluster ID."
+            },
+            "gcpServiceAccount": {
+              "type": "string",
+              "description": "The GCP service account to be used for Federated Identity authentication with Confluent Cloud."
+            },
+            "identityPoolId": {
+              "type": "string",
+              "description": "Identity pool ID to be used for Federated Identity authentication with Confluent Cloud."
+            },
+            "state": {
+              "type": "string",
+              "description": "The state of the Confluent Cloud ingestion source. Possible values include `ACTIVE`, `CONFLUENT_CLOUD_PERMISSION_DENIED`, `PUBLISH_PERMISSION_DENIED`, `UNREACHABLE_BOOTSTRAP_SERVER`, `CLUSTER_NOT_FOUND`, `TOPIC_NOT_FOUND`, and `CONFLICTING_REGION_CONSTRAINTS`."
+            },
+            "topic": {
+              "type": "string",
+              "description": "Name of the Confluent Cloud topic that Pub/Sub will import from."
+            }
+          },
+          "required": [
+            "bootstrapServer",
+            "topic",
+            "identityPoolId",
+            "gcpServiceAccount"
+          ]
+        },
+        "platformLogsSettings": {
+          "type": "object",
+          "description": "Settings for Platform Logs regarding ingestion to Pub/Sub. If unset, no Platform Logs will be generated.'",
+          "properties": {
+            "severity": {
+              "type": "string",
+              "description": "The minimum severity level of Platform Logs that will be written. If unspecified, no Platform Logs will be written.",
+              "enum": [
+                "SEVERITY_UNSPECIFIED",
+                "DISABLED",
+                "DEBUG",
+                "INFO",
+                "WARNING",
+                "ERROR"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "kmsKeyName": {
+      "type": "string",
+      "description": "The resource name of the Cloud KMS CryptoKey to be used to protect access to messages published on this topic. Your project's PubSub service account (`service-{{PROJECT_NUMBER}}@gcp-sa-pubsub.iam.gserviceaccount.com`) must have `roles/cloudkms.cryptoKeyEncrypterDecrypter` to use this feature. The expected format is `projects/*/locations/*/keyRings/*/cryptoKeys/*`"
+    },
+    "labels": {
+      "type": "object",
+      "description": "A set of key/value label pairs to assign to this Topic.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "messageRetentionDuration": {
+      "type": "string",
+      "description": "Indicates the minimum duration to retain a message after it is published to the topic. If this field is set, messages published to the topic in the last messageRetentionDuration are always available to subscribers. For instance, it allows any attached subscription to seek to a timestamp that is up to messageRetentionDuration in the past. If this field is not set, message retention is controlled by settings on individual subscriptions. The rotation period has the format of a decimal number, followed by the letter `s` (seconds). Cannot be more than 31 days or less than 10 minutes."
+    },
+    "messageStoragePolicy": {
+      "type": "object",
+      "description": "Policy constraining the set of Google Cloud Platform regions where messages published to the topic may be stored. If not present, then no constraints are in effect.",
+      "properties": {
+        "allowedPersistenceRegions": {
+          "type": "array",
+          "description": "A list of IDs of GCP regions where messages that are published to the topic may be persisted in storage. Messages published by publishers running in non-allowed GCP regions (or running outside of GCP altogether) will be routed for storage in one of the allowed regions. An empty list means that no regions are allowed, and is not a valid configuration.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enforceInTransit": {
+          "type": "boolean",
+          "description": "If true, `allowedPersistenceRegions` is also used to enforce in-transit guarantees for messages. That is, Pub/Sub will fail topics.publish operations on this topic and subscribe operations on any subscription attached to this topic in any region that is not in `allowedPersistenceRegions`."
+        }
+      },
+      "required": [
+        "allowedPersistenceRegions"
+      ]
+    },
+    "messageTransforms": {
+      "type": "array",
+      "description": "Transforms to be applied to messages published to the topic. Transforms are applied in the order specified.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "aiInference": {
+            "type": "object",
+            "description": "AI Inference. Specifies the Vertex AI endpoint that inference requests built from the Pub/Sub message data and provided parameters will be sent to.",
+            "properties": {
+              "endpoint": {
+                "type": "string",
+                "description": "The endpoint to a Vertex AI model of the form `projects/{project}/locations/{location}/endpoints/{endpoint}` or `projects/{project}/locations/{location}/publishers/{publisher}/models/{model}`. Vertex AI API requests will be sent to this endpoint."
+              },
+              "serviceAccountEmail": {
+                "type": "string",
+                "description": "The service account to use to make prediction requests against endpoints."
+              },
+              "unstructuredInference": {
+                "type": "object",
+                "description": "Configuration for making inferences using arbitrary JSON payloads.",
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "description": "A parameters object to be included in each inference request. The parameters object is combined with the data field of the Pub/Sub message to form the inference request.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "endpoint"
+            ]
+          },
+          "compression": {
+            "type": "object",
+            "description": "Configuration for compressing/decompressing message data using a user-specified compression algorithm.",
+            "properties": {
+              "compressionAlgorithm": {
+                "type": "string",
+                "description": "Specifies the compression algorithm to use. Possible values include `ZLIB`. See [CompressionAlgorithm](https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.topics#CompressionAlgorithm) for allowed values."
+              },
+              "compressionMode": {
+                "type": "string",
+                "description": "Specifies whether to compress or decompress the message.",
+                "enum": [
+                  "COMPRESS",
+                  "DECOMPRESS"
+                ]
+              }
+            },
+            "required": [
+              "compressionAlgorithm",
+              "compressionMode"
+            ]
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Controls whether or not to use this transform. If not set or `false`, the transform will be applied to messages. Default: `true`."
+          },
+          "javascriptUdf": {
+            "type": "object",
+            "description": "Javascript User Defined Function. If multiple Javascript UDFs are specified on a resource, each one must have a unique `function_name`.",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "JavaScript code that contains a function `function_name` with the following signature: ```\n  /**\n  * Transforms a Pub/Sub message.\n  *\n  * @return {(Object<string, (string | Object<string, string>)>|null)} - To\n  * filter a message, return `null`. To transform a message return a map\n  * with the following keys:\n  *   - (required) 'data' : {string}\n  *   - (optional) 'attributes' : {Object<string, string>}\n  * Returning empty `attributes` will remove all attributes from the\n  * message.\n  *\n  * @param  {(Object<string, (string | Object<string, string>)>} Pub/Sub\n  * message. Keys:\n  *   - (required) 'data' : {string}\n  *   - (required) 'attributes' : {Object<string, string>}\n  *\n  * @param  {Object<string, any>} metadata - Pub/Sub message metadata.\n  * Keys:\n  *   - (required) 'message_id'  : {string}\n  *   - (optional) 'publish_time': {string} YYYY-MM-DDTHH:MM:SSZ format\n  *   - (optional) 'ordering_key': {string}\n  */\n  function <function_name>(message, metadata) {\n  } ```"
+              },
+              "functionName": {
+                "type": "string",
+                "description": "Name of the JavaScript function that should be applied to Pub/Sub messages."
+              }
+            },
+            "required": [
+              "functionName",
+              "code"
+            ]
+          }
+        }
+      }
+    },
+    "name": {
+      "type": "string",
+      "description": "Name of the topic."
+    },
+    "satisfiesPzs": {
+      "type": "boolean",
+      "description": "Reserved for future use."
+    },
+    "schemaSettings": {
+      "type": "object",
+      "description": "Settings for validating messages published against a schema.",
+      "properties": {
+        "encoding": {
+          "type": "string",
+          "description": "The encoding of messages validated against schema.",
+          "enum": [
+            "ENCODING_UNSPECIFIED",
+            "JSON",
+            "BINARY"
+          ]
+        },
+        "firstRevisionId": {
+          "type": "string",
+          "description": "The minimum (inclusive) revision allowed for validating messages. If empty or not present, allow any revision to be validated against last_revision or any revision created before."
+        },
+        "lastRevisionId": {
+          "type": "string",
+          "description": "The maximum (inclusive) revision allowed for validating messages. If empty or not present, allow any revision to be validated against first_revision or any revision created after."
+        },
+        "schema": {
+          "type": "string",
+          "description": "The name of the schema that messages published should be validated against. Format is projects/{project}/schemas/{schema}. The value of this field will be _deleted-schema_ if the schema has been deleted."
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "description": "The state of the topic. Possible values include `ACTIVE` and `INGESTION_RESOURCE_ERROR`."
+    },
+    "tags": {
+      "type": "object",
+      "description": "Input only. Resource manager tags to be bound to the topic. Tag keys and values have the same definition as resource manager tags. Keys must be in the format tagKeys/{tag_key_id}, and values are in the format tagValues/456. The field is ignored when empty. The field is immutable and causes resource replacement when mutated. This field is only set at create time and modifying this field after creation will trigger recreation. To apply tags to an existing resource, see the `google_tags_tag_value` resource.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "createOnlyProperties": [
+    "/properties/name",
+    "/properties/tags"
+  ],
+  "readOnlyProperties": [
+    "/properties/ingestionDataSourceSettings/awsKinesis/state",
+    "/properties/ingestionDataSourceSettings/cloudStorage/state",
+    "/properties/ingestionDataSourceSettings/azureEventHubs/state",
+    "/properties/ingestionDataSourceSettings/awsMsk/state",
+    "/properties/ingestionDataSourceSettings/confluentCloud/state",
+    "/properties/satisfiesPzs",
+    "/properties/state"
+  ],
+  "writeOnlyProperties": [
+    "/properties/tags"
+  ],
+  "primaryIdentifier": [
+    "/properties/name"
+  ],
+  "api": {
+    "baseUrl": "https://pubsub.googleapis.com/v1/",
+    "createMethod": "PUT",
+    "createPath": "projects/{project}/topics/{name}",
+    "getPath": "projects/{project}/topics/{name}",
+    "patchPath": "projects/{project}/topics/{name}",
+    "deletePath": "projects/{project}/topics/{name}",
+    "listPath": "projects/{project}/topics",
+    "listField": "topics",
+    "updateMaskQueryParameter": "updateMask"
+  }
+}

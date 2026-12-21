@@ -1,0 +1,850 @@
+# Copyright 2024 Google Inc.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+name: Subscription
+description: |
+  A named resource representing the stream of messages from a single,
+  specific topic, to be delivered to the subscribing application.
+references:
+  guides:
+    Managing Subscriptions: https://cloud.google.com/pubsub/docs/admin#managing_subscriptions
+  api: https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions
+docs:
+  note: |
+    You can retrieve the email of the Google Managed Pub/Sub Service Account used for forwarding
+    by using the `google_project_service_identity` resource.
+base_url: projects/{{project}}/subscriptions
+update_url: projects/{{project}}/subscriptions/{{name}}
+update_mask: true
+create_verb: PUT
+update_verb: PATCH
+id_format: projects/{{project}}/subscriptions/{{name}}
+generate_list_resource: true
+async:
+  type: PollAsync
+  actions:
+    - create
+  check_response_func_existence: transport_tpg.PollCheckForExistence
+  check_response_func_absence: transport_tpg.PollCheckForAbsence
+  suppress_error: true
+  target_occurrences: 1
+include_in_tgc_next: true
+custom_code:
+  encoder: templates/terraform/encoders/no_send_name.go.tmpl
+  update_encoder: templates/terraform/update_encoder/pubsub_subscription.tmpl
+  constants: templates/terraform/constants/subscription.go.tmpl
+  pre_update: templates/terraform/pre_update/pubsub_subscription.go.tmpl
+  tgc_ignore_terraform_encoder: true
+samples:
+  - name: pubsub_subscription_push
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_pubsub_wrapper
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_pubsub_wrapper
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+      - name: pubsub_subscription_push
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+      - name: pubsub_subscription_push_pubsub_wrapper
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_pull
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_pull
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_pull_filter
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_pull_filter
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_dead_letter
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_dead_letter
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_bq
+    primary_resource_id: example
+    bootstrap_iam:
+      - member: serviceAccount:service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com
+        role: roles/bigquery.dataEditor
+      - member: serviceAccount:service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com
+        role: roles/bigquery.metadataViewer
+    steps:
+      - name: pubsub_subscription_push_bq
+        resource_id_vars:
+          dataset_id: example_dataset
+          subscription_name: example-subscription
+          table_id: example_table
+          topic_name: example-topic
+  - name: pubsub_subscription_push_bq_table_schema
+    primary_resource_id: example
+    bootstrap_iam:
+      - member: serviceAccount:service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com
+        role: roles/bigquery.dataEditor
+      - member: serviceAccount:service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com
+        role: roles/bigquery.metadataViewer
+    steps:
+      - name: pubsub_subscription_push_bq_table_schema
+        resource_id_vars:
+          dataset_id: example_dataset
+          subscription_name: example-subscription
+          table_id: example_table
+          topic_name: example-topic
+  - name: pubsub_subscription_push_bq_service_account
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_bq_service_account
+        resource_id_vars:
+          dataset_id: example_dataset
+          service_account_id: example-bqw
+          subscription_name: example-subscription
+          table_id: example_table
+          topic_name: example-topic
+  - name: pubsub_subscription_push_cloudstorage
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_cloudstorage
+        resource_id_vars:
+          bucket_name: example-bucket
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_cloudstorage_text
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_cloudstorage_text
+        resource_id_vars:
+          bucket_name: example-bucket
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_cloudstorage_avro
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_cloudstorage_avro
+        resource_id_vars:
+          bucket_name: example-bucket
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_cloudstorage_service_account
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_push_cloudstorage_service_account
+        resource_id_vars:
+          bucket_name: example-bucket
+          service_account_id: example-stw
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_push_bigtable
+    primary_resource_id: example
+    # Bigtable instances and tables don't use the shared HTTP client, so they can't be recorded by VCR.
+    skip_vcr: true
+    bootstrap_iam:
+      - member: serviceAccount:service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com
+        role: roles/bigtable.user
+    steps:
+      - name: pubsub_subscription_push_bigtable
+        resource_id_vars:
+          app_profile_id: example-profile
+          instance_name: example-bt
+          subscription_name: example-subscription
+          table_name: example-table
+          topic_name: example-topic
+  - name: pubsub_subscription_single_smt
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_single_smt
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_multiple_smts
+    primary_resource_id: example
+    tgc_skip_test: The dynamic block is in test configuration. The test takes time to fix.
+    steps:
+      - name: pubsub_subscription_multiple_smts
+        resource_id_vars:
+          subscription_name: example-subscription
+          topic_name: example-topic
+  - name: pubsub_subscription_tags
+    primary_resource_id: example
+    steps:
+      - name: pubsub_subscription_tags
+        resource_id_vars:
+          subscription_name: example-subscription
+          tag_key: tag_key
+          tag_value: tag_value
+          topic_name: example-topic
+        test_vars_overrides:
+          tag_key: tags.BootstrapSharedTestProjectTagKey(t, "pubsub-subscription-tagkey", nil)
+          tag_value: tags.BootstrapSharedTestProjectTagValue(t, "pubsub-subscription-tagvalue", tags.BootstrapSharedTestProjectTagKey(t, "pubsub-subscription-tagkey", nil))
+  - name: pubsub_subscription_ai_inference
+    primary_resource_id: example
+    external_providers: [time]
+    steps:
+      - name: pubsub_subscription_ai_inference
+        resource_id_vars:
+          topic_name: example-topic
+          subscription_name: example-subscription
+          service_account_id: example-sa
+        test_env_vars:
+          project_name: PROJECT_NAME
+properties:
+  - name: name
+    type: String
+    required: true
+    description: Name of the subscription.
+    immutable: true
+    custom_expand: templates/terraform/custom_expand/shortname_to_url.go.tmpl
+    custom_flatten: templates/terraform/custom_flatten/name_from_self_link.tmpl
+  - name: topic
+    type: ResourceRef
+    required: true
+    description: |
+      A reference to a Topic resource, of the form projects/{project}/topics/{{name}}
+      (as in the id property of a google_pubsub_topic), or just a topic name if
+      the topic is in the same project as the subscription.
+    immutable: true
+    resource: Topic
+    imports: name
+    diff_suppress_func: tpgresource.CompareSelfLinkOrResourceName
+    custom_expand: templates/terraform/custom_expand/computed_subscription_topic.tmpl
+  - name: labels
+    type: KeyValueLabels
+    description: |
+      A set of key/value label pairs to assign to this Subscription.
+  - name: bigqueryConfig
+    type: NestedObject
+    description: |
+      If delivery to BigQuery is used with this subscription, this field is used to configure it.
+      Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set.
+      If none of them are set, then the subscriber will pull and ack messages using API methods.
+    conflicts:
+      - push_config
+      - cloud_storage_config
+      - bigtable_config
+    properties:
+      - name: table
+        type: String
+        required: true
+        description: |
+          The name of the table to which to write data, of the form {projectId}.{datasetId}.{tableId}
+        is_missing_in_cai: true
+      - name: useTopicSchema
+        type: Boolean
+        description: |
+          When true, use the topic's schema as the columns to write to in BigQuery, if it exists.
+          Only one of use_topic_schema and use_table_schema can be set.
+      - name: useTableSchema
+        type: Boolean
+        description: |
+          When true, use the BigQuery table's schema as the columns to write to in BigQuery. Messages
+          must be published in JSON format. Only one of use_topic_schema and use_table_schema can be set.
+        is_missing_in_cai: true
+      - name: writeMetadata
+        type: Boolean
+        description: |
+          When true, write the subscription name, messageId, publishTime, attributes, and orderingKey to additional columns in the table.
+          The subscription name, messageId, and publishTime fields are put in their own columns while all other message properties (other than data) are written to a JSON object in the attributes column.
+        is_missing_in_cai: true
+      - name: dropUnknownFields
+        type: Boolean
+        description: |
+          When true and use_topic_schema or use_table_schema is true, any fields that are a part of the topic schema or message schema that
+          are not part of the BigQuery table schema are dropped when writing to BigQuery. Otherwise, the schemas must be kept in sync
+          and any messages with extra fields are not written and remain in the subscription's backlog.
+      - name: serviceAccountEmail
+        type: String
+        description: |
+          The service account to use to write to BigQuery. If not specified, the Pub/Sub
+          [service agent](https://cloud.google.com/iam/docs/service-agents),
+          service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.
+        is_missing_in_cai: true
+  - name: cloudStorageConfig
+    type: NestedObject
+    description: |
+      If delivery to Cloud Storage is used with this subscription, this field is used to configure it.
+      Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set.
+      If none of them are set, then the subscriber will pull and ack messages using API methods.
+    conflicts:
+      - push_config
+      - bigquery_config
+      - bigtable_config
+    is_missing_in_cai: true
+    properties:
+      - name: bucket
+        type: String
+        required: true
+        description: |
+          User-provided name for the Cloud Storage bucket. The bucket must be created by the user. The bucket name must be without any prefix like "gs://".
+      - name: filenamePrefix
+        type: String
+        description: |
+          User-provided prefix for Cloud Storage filename.
+      - name: filenameSuffix
+        type: String
+        description: |
+          User-provided suffix for Cloud Storage filename. Must not end in "/".
+      - name: filenameDatetimeFormat
+        type: String
+        description: |
+          User-provided format string specifying how to represent datetimes in Cloud Storage filenames.
+      - name: maxDuration
+        type: String
+        default_value: 300s
+        description: |
+          The maximum duration that can elapse before a new Cloud Storage file is created. Min 1 minute, max 10 minutes, default 5 minutes.
+          May not exceed the subscription's acknowledgement deadline.
+          A duration in seconds with up to nine fractional digits, ending with 's'. Example: "3.5s".
+      - name: maxBytes
+        type: Integer
+        description: |
+          The maximum bytes that can be written to a Cloud Storage file before a new file is created. Min 1 KB, max 10 GiB.
+          The maxBytes limit may be exceeded in cases where messages are larger than the limit.
+      - name: maxMessages
+        type: Integer
+        description: |
+          The maximum messages that can be written to a Cloud Storage file before a new file is created. Min 1000 messages.
+      - name: state
+        type: String
+        description: |
+          An output-only field that indicates whether or not the subscription can receive messages.
+        output: true
+      - name: avroConfig
+        type: NestedObject
+        description: |
+          If set, message data will be written to Cloud Storage in Avro format.
+        send_empty_value: true
+        allow_empty_object: true
+        properties:
+          - name: writeMetadata
+            type: Boolean
+            description: |
+              When true, write the subscription name, messageId, publishTime, attributes, and orderingKey as additional fields in the output.
+            send_empty_value: true
+            is_missing_in_cai: true
+          - name: useTopicSchema
+            type: Boolean
+            description: |
+              When true, the output Cloud Storage file will be serialized using the topic schema, if it exists.
+      - name: textConfig
+        type: NestedObject
+        description: |
+          If set, message data will be written to Cloud Storage in text format.
+        allow_empty_object: true
+        default_from_api: true
+        properties:
+          - name: state
+            type: String
+            description: |
+              Output only. Placeholder to allow the empty text_config block.
+            output: true
+      - name: serviceAccountEmail
+        type: String
+        description: |
+          The service account to use to write to Cloud Storage. If not specified, the Pub/Sub
+          [service agent](https://cloud.google.com/iam/docs/service-agents),
+          service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.
+  - name: bigtableConfig
+    type: NestedObject
+    description: |
+      If delivery to Bigtable is used with this subscription, this field is used to configure it.
+      Only one of pushConfig, bigqueryConfig, cloudStorageConfig, or bigtableConfig can be set.
+      If none of them are set, then the subscriber will pull and ack messages using API methods.
+    conflicts:
+      - push_config
+      - bigquery_config
+      - cloud_storage_config
+    properties:
+      - name: table
+        type: String
+        required: true
+        description: |
+          The unique name of the table to write messages to, of the form
+          `projects/{project}/instances/{instance}/tables/{table}`.
+      - name: appProfileId
+        type: String
+        description: |
+          The app profile to use for the Bigtable writes. If not specified, the "default" application
+          profile will be used. The app profile must use single-cluster routing.
+      - name: serviceAccountEmail
+        type: String
+        description: |
+          The service account to use to write to Bigtable. The subscription creator or updater that
+          specifies this field must have `iam.serviceAccounts.actAs` permission on the service account.
+          If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents),
+          service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.
+      - name: writeMetadata
+        type: Boolean
+        description: |
+          When true, write the subscription name, messageId, publishTime, attributes, and orderingKey to
+          additional columns in the table under the `pubsub_metadata` column family. The subscription name,
+          messageId, and publishTime fields are put in their own columns while all other message properties
+          (other than data) are written to a JSON object in the attributes column.
+      - name: columnFamilyMapping
+        type: NestedObject
+        description: |
+          Configuration that allows writing row keys and/or columns based on fields in the input message.
+          The input message format must be JSON if this field is set.
+
+          If this field is set, top-level message fields are written to the `data` column family with
+          the field name as the column qualifier by default, or to an existing column family whose name
+          matches the field name. The cell timestamp is the message publish time.
+
+          If this field is not set, the row key is constructed from the subscription name, message ID hash,
+          and message ID delimited by `#`, and the message bytes are written to the `data` column family
+          with an empty-string column qualifier.
+        send_empty_value: true
+        allow_empty_object: true
+        properties:
+          - name: rowKeySchema
+            type: NestedObject
+            description: |
+              If set, the row key is constructed from the field names of the table's
+              [structured row key](https://cloud.google.com/bigtable/docs/manage-row-key-schemas).
+              If a field is nullable in the structured row key, it need not be present in the message;
+              null will be used instead.
+            conflicts:
+              - bigtable_config.0.column_family_mapping.0.delimited_key
+            send_empty_value: true
+            allow_empty_object: true
+            properties: []
+          - name: delimitedKey
+            type: NestedObject
+            description: |
+              If set, the row key is constructed from the given key fields and delimiter. All key fields
+              must be present in the message; otherwise, the message remains in the subscription backlog.
+            conflicts:
+              - bigtable_config.0.column_family_mapping.0.row_key_schema
+            properties:
+              - name: keyFields
+                type: Array
+                required: true
+                description: |
+                  The key fields to construct the row key from. The fields must be present in the message
+                  as top-level fields; JSON path expressions will not traverse into nested objects.
+                item_type:
+                  type: String
+              - name: delimiter
+                type: String
+                description: |
+                  The byte sequence used to delimit concatenated key fields, as a base64-encoded string
+                  (for example, `Iw==` for `#`). Must be specified if multiple key fields are used. The
+                  delimiter must contain at least 1 character and at most 50 characters.
+      - name: state
+        type: String
+        description: |
+          An output-only field that indicates whether or not the subscription can receive messages.
+        output: true
+  - name: pushConfig
+    type: NestedObject
+    description: |
+      If push delivery is used with this subscription, this field is used to
+      configure it. An empty pushConfig signifies that the subscriber will
+      pull and ack messages using API methods.
+    conflicts:
+      - bigquery_config
+      - cloud_storage_config
+      - bigtable_config
+    properties:
+      - name: oidcToken
+        type: NestedObject
+        description: |
+          If specified, Pub/Sub will generate and attach an OIDC JWT token as
+          an Authorization header in the HTTP request for every pushed message.
+        properties:
+          - name: serviceAccountEmail
+            type: String
+            required: true
+            description: |
+              Service account email to be used for generating the OIDC token.
+              The caller (for subscriptions.create, subscriptions.patch, and
+              subscriptions.modifyPushConfig RPCs) must have the
+              iam.serviceAccounts.actAs permission for the service account.
+          - name: audience
+            type: String
+            description: |
+              Audience to be used when generating OIDC token. The audience claim
+              identifies the recipients that the JWT is intended for. The audience
+              value is a single case-sensitive string. Having multiple values (array)
+              for the audience field is not supported. More info about the OIDC JWT
+              token audience here: https://tools.ietf.org/html/rfc7519#section-4.1.3
+              Note: if not specified, the Push endpoint URL will be used.
+      - name: pushEndpoint
+        type: String
+        required: true
+        description: |
+          A URL locating the endpoint to which messages should be pushed.
+          For example, a Webhook endpoint might use
+          "https://example.com/push".
+      - name: attributes
+        type: KeyValuePairs
+        description: |
+          Endpoint configuration attributes.
+
+          Every endpoint has a set of API supported attributes that can
+          be used to control different aspects of the message delivery.
+
+          The currently supported attribute is x-goog-version, which you
+          can use to change the format of the pushed message. This
+          attribute indicates the version of the data expected by
+          the endpoint. This controls the shape of the pushed message
+          (i.e., its fields and metadata). The endpoint version is
+          based on the version of the Pub/Sub API.
+
+          If not present during the subscriptions.create call,
+          it will default to the version of the API used to make
+          such call. If not present during a subscriptions.modifyPushConfig
+          call, its value will not be changed. subscriptions.get
+          calls will always return a valid version, even if the
+          subscription was created without this attribute.
+
+          The possible values for this attribute are:
+
+          - v1beta1: uses the push format defined in the v1beta1 Pub/Sub API.
+          - v1 or v1beta2: uses the push format defined in the v1 Pub/Sub API.
+        diff_suppress_func: IgnoreMissingKeyInMap("x-goog-version")
+      - name: noWrapper
+        type: NestedObject
+        description: |
+          When set, the payload to the push endpoint is not wrapped.Sets the
+          `data` field as the HTTP body for delivery.
+        custom_flatten: templates/terraform/custom_flatten/pubsub_no_wrapper_write_metadata_flatten.go.tmpl
+        properties:
+          - name: writeMetadata
+            type: Boolean
+            required: true
+            description: |
+              When true, writes the Pub/Sub message metadata to
+              `x-goog-pubsub-<KEY>:<VAL>` headers of the HTTP request. Writes the
+              Pub/Sub message attributes to `<KEY>:<VAL>` headers of the HTTP request.
+            send_empty_value: true
+            is_missing_in_cai: true
+      - name: pubsubWrapper
+        type: NestedObject
+        description: |
+          When set, the payload to the push endpoint is in the form of the JSON
+          representation of a [PubsubMessage](https://cloud.google.com/pubsub/docs/reference/rpc/google.pubsub.v1#pubsubmessage).
+        conflicts:
+          - push_config.0.no_wrapper
+        send_empty_value: true
+        allow_empty_object: true
+        properties: []
+  - name: ackDeadlineSeconds
+    type: Integer
+    description: |
+      This value is the maximum time after a subscriber receives a message
+      before the subscriber should acknowledge the message. After message
+      delivery but before the ack deadline expires and before the message is
+      acknowledged, it is an outstanding message and will not be delivered
+      again during that time (on a best-effort basis).
+
+      For pull subscriptions, this value is used as the initial value for
+      the ack deadline. To override this value for a given message, call
+      subscriptions.modifyAckDeadline with the corresponding ackId if using
+      pull. The minimum custom deadline you can specify is 10 seconds. The
+      maximum custom deadline you can specify is 600 seconds (10 minutes).
+      If this parameter is 0, a default value of 10 seconds is used.
+
+      For push delivery, this value is also used to set the request timeout
+      for the call to the push endpoint.
+
+      If the subscriber never acknowledges the message, the Pub/Sub system
+      will eventually redeliver the message.
+    default_from_api: true
+  - name: messageRetentionDuration
+    type: String
+    default_value: 604800s
+    description: |
+      How long to retain unacknowledged messages in the subscription's
+      backlog, from the moment a message is published. If
+      retain_acked_messages is true, then this also configures the retention
+      of acknowledged messages, and thus configures how far back in time a
+      subscriptions.seek can be done. Defaults to 7 days. Cannot be more
+      than 31 days (`"2678400s"`) or less than 10 minutes (`"600s"`).
+
+      A duration in seconds with up to nine fractional digits, terminated
+      by 's'. Example: `"600.5s"`.
+  - name: retainAckedMessages
+    type: Boolean
+    description: |
+      Indicates whether to retain acknowledged messages. If `true`, then
+      messages are not expunged from the subscription's backlog, even if
+      they are acknowledged, until they fall out of the
+      messageRetentionDuration window.
+  - name: expirationPolicy
+    type: NestedObject
+    description: |
+      A policy that specifies the conditions for this subscription's expiration.
+      A subscription is considered active as long as any connected subscriber
+      is successfully consuming messages from the subscription or is issuing
+      operations on the subscription. If expirationPolicy is not set, a default
+      policy with ttl of 31 days will be used.  If it is set but ttl is "", the
+      resource never expires.  The minimum allowed value for expirationPolicy.ttl
+      is 1 day.
+    send_empty_value: true
+    allow_empty_object: true
+    default_from_api: true
+    properties:
+      - name: ttl
+        type: String
+        required: true
+        description: |
+          Specifies the "time-to-live" duration for an associated resource. The
+          resource expires if it is not active for a period of ttl.
+          If ttl is set to "", the associated resource never expires.
+          A duration in seconds with up to nine fractional digits, terminated by 's'.
+          Example - "3.5s".
+        diff_suppress_func: comparePubsubSubscriptionExpirationPolicy
+        is_missing_in_cai: true
+  - name: filter
+    type: String
+    description: |
+      The subscription only delivers the messages that match the filter.
+      Pub/Sub automatically acknowledges the messages that don't match the filter. You can filter messages
+      by their attributes. The maximum length of a filter is 256 bytes. After creating the subscription,
+      you can't modify the filter.
+    immutable: true
+    validation:
+      regex: ^[\s\S]{0,256}$
+  - name: deadLetterPolicy
+    type: NestedObject
+    description: |
+      A policy that specifies the conditions for dead lettering messages in
+      this subscription. If dead_letter_policy is not set, dead lettering
+      is disabled.
+
+      The Cloud Pub/Sub service account associated with this subscription's
+      parent project (i.e.,
+      service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have
+      permission to Acknowledge() messages on this subscription.
+    send_empty_value: true
+    properties:
+      - name: deadLetterTopic
+        type: String
+        description: |
+          The name of the topic to which dead letter messages should be published.
+          Format is `projects/{project}/topics/{topic}`.
+
+          The Cloud Pub/Sub service account associated with the enclosing subscription's
+          parent project (i.e.,
+          service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have
+          permission to Publish() to this topic.
+
+          The operation will fail if the topic does not exist.
+          Users should ensure that there is a subscription attached to this topic
+          since messages published to a topic with no subscriptions are lost.
+      - name: maxDeliveryAttempts
+        type: Integer
+        description: |
+          The maximum number of delivery attempts for any message. The value must be
+          between 5 and 100.
+
+          The number of delivery attempts is defined as 1 + (the sum of number of
+          NACKs and number of times the acknowledgement deadline has been exceeded for the message).
+
+          A NACK is any call to ModifyAckDeadline with a 0 deadline. Note that
+          client libraries may automatically extend ack_deadlines.
+
+          This field will be honored on a best effort basis.
+
+          If this parameter is 0, a default value of 5 is used.
+  - name: retryPolicy
+    type: NestedObject
+    description: |
+      A policy that specifies how Pub/Sub retries message delivery for this subscription.
+
+      If not set, the default retry policy is applied. This generally implies that messages will be retried as soon as possible for healthy subscribers.
+      RetryPolicy will be triggered on NACKs or acknowledgement deadline exceeded events for a given message
+    send_empty_value: true
+    allow_empty_object: true
+    properties:
+      - name: minimumBackoff
+        type: String
+        description: |
+          The minimum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 10 seconds.
+          A duration in seconds with up to nine fractional digits, terminated by 's'. Example: "3.5s".
+        diff_suppress_func: tpgresource.DurationDiffSuppress
+        default_from_api: true
+      - name: maximumBackoff
+        type: String
+        description: |
+          The maximum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 600 seconds.
+          A duration in seconds with up to nine fractional digits, terminated by 's'. Example: "3.5s".
+        diff_suppress_func: tpgresource.DurationDiffSuppress
+        default_from_api: true
+  - name: enableMessageOrdering
+    type: Boolean
+    description: |
+      If `true`, messages published with the same orderingKey in PubsubMessage will be delivered to
+      the subscribers in the order in which they are received by the Pub/Sub system. Otherwise, they
+      may be delivered in any order.
+    immutable: true
+  - name: enableExactlyOnceDelivery
+    type: Boolean
+    description: |
+      If `true`, Pub/Sub provides the following guarantees for the delivery
+      of a message with a given value of messageId on this Subscriptions':
+
+      - The message sent to a subscriber is guaranteed not to be resent before the message's acknowledgement deadline expires.
+
+      - An acknowledged message will not be resent to a subscriber.
+
+      Note that subscribers may still receive multiple copies of a message when `enable_exactly_once_delivery`
+      is true if the message was published multiple times by a publisher client. These copies are considered distinct by Pub/Sub and have distinct messageId values
+  - name: messageTransforms
+    type: Array
+    description: |
+      Transforms to be applied to messages published to the topic. Transforms are applied in the
+      order specified.
+    item_type:
+      type: NestedObject
+      properties:
+        - name: aiInference
+          type: NestedObject
+          description: |
+            AI Inference. Specifies the Vertex AI endpoint that inference
+            requests built from the Pub/Sub message data and provided parameters will
+            be sent to.
+          properties:
+            - name: endpoint
+              type: String
+              required: true
+              description: |
+                The endpoint to a Vertex AI model of the form
+                `projects/{project}/locations/{location}/endpoints/{endpoint}` or
+                `projects/{project}/locations/{location}/publishers/{publisher}/models/{model}`.
+                Vertex AI API requests will be sent to this endpoint.
+            - name: unstructuredInference
+              type: NestedObject
+              description: |
+                Configuration for making inferences using arbitrary JSON payloads.
+              properties:
+                - name: parameters
+                  type: KeyValuePairs
+                  description: |
+                    A parameters object to be included in each inference request.
+                    The parameters object is combined with the data field of the Pub/Sub
+                    message to form the inference request.
+            - name: serviceAccountEmail
+              type: String
+              description: |
+                The service account to use to make prediction requests against
+                endpoints.
+        - name: compression
+          type: NestedObject
+          description: |
+            Compression/Decompression. Configuration for compressing/decompressing
+            message data using a user-specified compression algorithm.
+          properties:
+            - name: compressionAlgorithm
+              type: String
+              required: true
+              description: |
+                Specifies the compression algorithm to use.
+                Possible values include `ZLIB`.
+            - name: compressionMode
+              type: Enum
+              required: true
+              description: |
+                Specifies whether to compress or decompress the message.
+              enum_values:
+                - COMPRESS
+                - DECOMPRESS
+        - name: javascriptUdf
+          type: NestedObject
+          description: |
+            Javascript User Defined Function. If multiple Javascript UDFs are specified on a resource,
+            each one must have a unique `function_name`.
+          is_missing_in_cai: true
+          properties:
+            - name: functionName
+              type: String
+              required: true
+              description: |
+                Name of the JavaScript function that should be applied to Pub/Sub messages.
+            - name: code
+              type: String
+              required: true
+              description: |
+                JavaScript code that contains a function `function_name` with the
+                following signature:
+                ```
+                  /**
+                  * Transforms a Pub/Sub message.
+                  *
+                  * @return {(Object<string, (string | Object<string, string>)>|null)} - To
+                  * filter a message, return `null`. To transform a message return a map
+                  * with the following keys:
+                  *   - (required) 'data' : {string}
+                  *   - (optional) 'attributes' : {Object<string, string>}
+                  * Returning empty `attributes` will remove all attributes from the
+                  * message.
+                  *
+                  * @param  {(Object<string, (string | Object<string, string>)>} Pub/Sub
+                  * message. Keys:
+                  *   - (required) 'data' : {string}
+                  *   - (required) 'attributes' : {Object<string, string>}
+                  *
+                  * @param  {Object<string, any>} metadata - Pub/Sub message metadata.
+                  * Keys:
+                  *   - (required) 'message_id'  : {string}
+                  *   - (optional) 'publish_time': {string} YYYY-MM-DDTHH:MM:SSZ format
+                  *   - (optional) 'ordering_key': {string}
+                  */
+                  function <function_name>(message, metadata) {
+                  }
+                ```
+        - name: disabled
+          type: Boolean
+          default_value: false
+          description: |
+            Controls whether or not to use this transform. If not set or `false`,
+            the transform will be applied to messages. Default: `true`.
+  - name: tags
+    type: KeyValuePairs
+    description: |
+      Input only. Resource manager tags to be bound to the subscription. Tag
+      keys and values have the same definition as resource manager tags. Keys
+      must be in the format tagKeys/{tag_key_id}, and values are in the format
+      tagValues/456. The field is ignored when empty. The field is immutable and
+      causes resource replacement when mutated. This field is only set at create
+      time and modifying this field after creation will trigger recreation. To
+      apply tags to an existing resource, see the `google_tags_tag_value`
+      resource.
+    immutable: true
+    ignore_read: true
+  - name: detached
+    type: Boolean
+    description: |
+      Indicates whether the subscription is detached from its topic. Detached
+      subscriptions don't receive messages from their topic and don't retain any
+      backlog. `Pull` and `StreamingPull` requests will return
+      FAILED_PRECONDITION. If the subscription is a push subscription, pushes to
+      the endpoint will not be made.
+    output: true

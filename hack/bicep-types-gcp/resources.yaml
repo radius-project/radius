@@ -1,0 +1,17 @@
+# GCP types in the `gcp` Bicep extension. To add a type, add its Magic Modules
+# definition path under mmv1/products as <product>/<Resource>, then run
+# `make generate-gcp-types FETCH=true`.
+
+# GoogleCloudPlatform/magic-modules commit of the vendored definitions.
+magicModulesCommit: f86a3009b8f08aca6001abd20c008257e00d68bf
+# Radius API version of every type, as in GCP.Storage/Bucket@v1.
+apiVersion: v1
+# Version recorded in the extension's index.json.
+extensionVersion: 0.1.0
+# Service names in Bicep type names, for products whose Magic Modules name differs.
+services:
+  pubsub: PubSub
+resources:
+  - storage/Bucket
+  - pubsub/Topic
+  - pubsub/Subscription

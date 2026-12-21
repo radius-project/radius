@@ -1,0 +1,23 @@
+# Magic Modules marks Bucket with exclude_resource because its provider resource
+# is handwritten, but the definition still describes the JSON API's fields.
+resource:
+  # The definition reads the bucket with ?projection=full, which only adds the
+  # access control lists that this override leaves out.
+  self_link: b/{{name}}
+  # The JSON API updates a bucket with PATCH. Magic Modules defaults to PUT.
+  update_verb: PATCH
+excludeProperties:
+  # Access control lists need projection=full to read, and uniform bucket-level
+  # access is the recommended way to control access.
+  - acl
+  - defaultObjectAcl
+  - owner
+# The definition leaves these lifecycle fields to handwritten code.
+properties:
+  name:
+    required: true
+    immutable: true
+  location:
+    immutable: true
+  metageneration:
+    output: true
