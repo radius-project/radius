@@ -46,11 +46,14 @@ func Test_ResourceDeleteForce(t *testing.T) {
 	options := rp.NewRPTestOptions(t)
 	cli := radcli.NewCLI(t, options.ConfigFilePath)
 
-	groupName := fmt.Sprintf("test-resource-delete-force-%d", time.Now().Unix())
+	// The namespace is unique like the group, so a rerun never deploys into a namespace that the
+	// previous run's cleanup is still terminating.
+	unique := time.Now().Unix()
+	groupName := fmt.Sprintf("test-resource-delete-force-%d", unique)
+	envNamespace := fmt.Sprintf("resource-delete-force-%d", unique)
 	appName := "resource-delete-force-app"
 	containerName := "resource-delete-force-ctnr"
 	const containerType = "Applications.Core/containers"
-	envNamespace := "default-resource-delete-force-env"
 
 	t.Cleanup(func() {
 		// Use a fresh context because t.Context() is cancelled before cleanup runs.
@@ -66,7 +69,7 @@ func Test_ResourceDeleteForce(t *testing.T) {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	templateFilePath := filepath.Join(cwd, "testdata/corerp-resource-delete-force.bicep")
-	require.NoError(t, cli.DeployWithGroup(ctx, templateFilePath, "", "", groupName), "failed to deploy environment and application")
+	require.NoError(t, cli.DeployWithGroup(ctx, templateFilePath, "", "", groupName, "namespace="+envNamespace), "failed to deploy environment and application")
 
 	scope := "planes/radius/local/resourceGroups/" + groupName
 	client, err := generated.NewGenericResourcesClient(containerType, scope, &aztoken.AnonymousCredential{},

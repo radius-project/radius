@@ -3,6 +3,9 @@ extension radius
 @description('Specifies the location for resources.')
 param location string = 'global'
 
+@description('Specifies the Kubernetes namespace for the environment.')
+param namespace string
+
 resource env 'Applications.Core/environments@2023-10-01-preview' = {
   name: 'resource-delete-force-env'
   location: location
@@ -10,7 +13,7 @@ resource env 'Applications.Core/environments@2023-10-01-preview' = {
     compute: {
       kind: 'kubernetes'
       resourceId: 'self'
-      namespace: 'default-resource-delete-force-env'
+      namespace: namespace
     }
   }
 }
