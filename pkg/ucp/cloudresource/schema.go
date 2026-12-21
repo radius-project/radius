@@ -61,6 +61,11 @@ type Schema struct {
 	// by keyed fingerprints (see FingerprintKey).
 	WriteOnlyProperties []string `json:"writeOnlyProperties,omitempty"`
 
+	// PropertyTransform maps a property's JSON Pointer to an expression that turns the template's value into the form
+	// the cloud returns, as in CloudFormation schemas, such as "$uppercase(location)" for a bucket location the cloud
+	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/aws/operations).
+	PropertyTransform map[string]string `json:"propertyTransform,omitempty"`
+
 	// ServerAssignedName is true when the cloud assigns the identifier on create, such as a Monitoring alert policy.
 	// UCP saves the identifier on the record once the create returns it.
 	ServerAssignedName bool `json:"serverAssignedName,omitempty"`
@@ -159,7 +164,9 @@ func (s *Schema) OnDeleteAction() OnDelete {
 func (s *Schema) ReadOnlyPaths() []string { return awsoperations.PropertyPaths(s.ReadOnlyProperties) }
 
 // CreateOnlyPaths returns the create-only paths relative to the properties object.
-func (s *Schema) CreateOnlyPaths() []string { return awsoperations.PropertyPaths(s.CreateOnlyProperties) }
+func (s *Schema) CreateOnlyPaths() []string {
+	return awsoperations.PropertyPaths(s.CreateOnlyProperties)
+}
 
 // WriteOnlyPaths returns the write-only paths relative to the properties object.
 func (s *Schema) WriteOnlyPaths() []string { return awsoperations.PropertyPaths(s.WriteOnlyProperties) }

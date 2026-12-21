@@ -44,6 +44,7 @@
     "/properties/updated",
     "/properties/locationType"
   ],
+  "propertyTransform": { "/properties/location": "$uppercase(location)" },
   "metadata": { "identityScope": "project" },
   "api": {
     "host": "storage.googleapis.com",

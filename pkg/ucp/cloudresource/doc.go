@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
+
 // Package cloudresource is UCP's cloud-neutral core for resources a cloud's own API owns, such as GCP buckets and
 // Pub/Sub topics. A template deploys each one by alias, under a UCP resource ID such as
 // /planes/gcp/gcp/projects/contoso-dev/locations/us-central1/providers/GCP.Storage/Bucket/uploads. The core keeps a

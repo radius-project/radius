@@ -1,0 +1,119 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cloudresource
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/wI2L/jsondiff"
+
+	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+)
+
+// comparison is the result of comparing a deploy with the cloud and the last deploy.
+type comparison struct {
+	// patch updates the cloud's properties to the template's. It is empty when nothing changes.
+	patch jsondiff.Patch
+
+	// createOnly are create-only properties the deploy changes or removes, which the cloud can't change after create.
+	createOnly []string
+}
+
+// compare computes the update from current, the resource's properties as the cloud reports them, to desired, the
+// template's properties without read-only values. A property the cloud reports that the template doesn't set is
+// kept, unless the last deploy set it (rec.LastApplied), and then the patch clears it. Values the schema's
+// propertyTransform or insertionOrder rules count as the same are unchanged. Write-only values whose fingerprint
+// shows the last deploy set the same value are left out, because the cloud never returns them.
+//
+// It uses the patch generator of pkg/aws/operations, which works on any schema with CloudFormation-style JSON
+// Pointer paths.
+func compare(rec *Record, schema *Schema, current map[string]any, desired map[string]any, fingerprints *Fingerprints) (comparison, error) {
+	schemaJSON, err := schema.patchSchema()
+	if err != nil {
+		return comparison{}, err
+	}
+
+	removed := []string{}
+	if rec.Properties.LastApplied != nil {
+		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, desired)
+	}
+	createOnly, err := awsoperations.RemovedCreateOnly(current, schemaJSON, removed)
+	if err != nil {
+		return comparison{}, err
+	}
+	if len(createOnly) > 0 {
+		return comparison{createOnly: createOnly}, nil
+	}
+
+	currentJSON, err := json.Marshal(current)
+	if err != nil {
+		return comparison{}, err
+	}
+	desiredJSON, err := json.Marshal(desired)
+	if err != nil {
+		return comparison{}, err
+	}
+	patch, err := awsoperations.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, awsoperations.PatchOptions{
+		Removed:     removed,
+		LastApplied: rec.Properties.LastApplied,
+	})
+	if err != nil {
+		return comparison{}, err
+	}
+
+	unchanged := unchangedWriteOnly(rec.Properties.Fingerprints, fingerprints)
+	kept := jsondiff.Patch{}
+	for _, op := range patch {
+		path := strings.TrimPrefix(op.Path, "/")
+		if underAny(path, unchanged) {
+			continue
+		}
+		kept = append(kept, op)
+	}
+
+	result := comparison{patch: kept}
+	for _, op := range kept {
+		path := strings.TrimPrefix(op.Path, "/")
+		for _, p := range schema.CreateOnlyPaths() {
+			if (path == p || strings.HasPrefix(path, p+"/") || strings.HasPrefix(p, path+"/")) && !slices.Contains(result.createOnly, p) {
+				result.createOnly = append(result.createOnly, p)
+			}
+		}
+	}
+	slices.Sort(result.createOnly)
+	return result, nil
+}
+
+// underAny reports whether path is one of paths or under one.
+func underAny(path string, paths []string) bool {
+	for _, p := range paths {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutPaths returns a deep copy of properties without the values at paths.
+func withoutPaths(properties map[string]any, paths []string) map[string]any {
+	out := map[string]any{}
+	_ = convert(properties, &out)
+	awsoperations.RemovePaths(out, paths)
+	return out
+}
