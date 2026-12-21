@@ -23,7 +23,7 @@ import (
 
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // comparison is the result of comparing a deploy with the cloud and the last deploy.
@@ -41,7 +41,7 @@ type comparison struct {
 // propertyTransform or insertionOrder rules count as the same are unchanged. Write-only values whose fingerprint
 // shows the last deploy set the same value are left out, because the cloud never returns them.
 //
-// It uses the patch generator of pkg/aws/operations, which works on any schema with CloudFormation-style JSON
+// It uses the patch generator of pkg/ucp/cloudresource/propertypatch, which works on any schema with CloudFormation-style JSON
 // Pointer paths.
 func compare(rec *Record, schema *Schema, current map[string]any, desired map[string]any, fingerprints *Fingerprints) (comparison, error) {
 	schemaJSON, err := schema.patchSchema()
@@ -51,9 +51,9 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 
 	removed := []string{}
 	if rec.Properties.LastApplied != nil {
-		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, desired)
+		removed = propertypatch.RemovedPaths(rec.Properties.LastApplied, desired)
 	}
-	createOnly, err := awsoperations.RemovedCreateOnly(current, schemaJSON, removed)
+	createOnly, err := propertypatch.RemovedCreateOnly(current, schemaJSON, removed)
 	if err != nil {
 		return comparison{}, err
 	}
@@ -69,7 +69,7 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 	if err != nil {
 		return comparison{}, err
 	}
-	patch, err := awsoperations.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, awsoperations.PatchOptions{
+	patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, propertypatch.PatchOptions{
 		Removed:     removed,
 		LastApplied: rec.Properties.LastApplied,
 	})
@@ -114,6 +114,6 @@ func underAny(path string, paths []string) bool {
 func withoutPaths(properties map[string]any, paths []string) map[string]any {
 	out := map[string]any{}
 	_ = convert(properties, &out)
-	awsoperations.RemovePaths(out, paths)
+	propertypatch.RemovePaths(out, paths)
 	return out
 }

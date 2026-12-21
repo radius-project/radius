@@ -153,11 +153,13 @@ func apiError(statusCode int, data []byte) *APIError {
 }
 
 // startFailure returns the cloudresource.Failure of a start call that failed with err, which says how much of it GCP
-// applied: an error status below 500 means GCP rejected the call and changed nothing. ErrNotFound and errors without
-// a status are returned as they are.
-func startFailure(err error) error {
+// applied: an error status below 500 means GCP rejected the call and changed nothing. A 404 of an update or delete
+// means the resource is gone, and is returned as it is (ErrNotFound). A 404 of a create names something the create
+// refers to, such as a subscription's topic, so it is the request's fault. Errors without a status are returned as
+// they are.
+func startFailure(err error, create bool) error {
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode == http.StatusNotFound {
+	if !errors.As(err, &apiErr) || (apiErr.StatusCode == http.StatusNotFound && !create) {
 		return err
 	}
 	failure := &cloudresource.Failure{Message: "GCP returned " + apiErr.Error(), Outcome: cloudresource.OutcomeUnknown}

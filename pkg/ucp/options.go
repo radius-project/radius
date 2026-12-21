@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
@@ -51,6 +52,10 @@ type Options struct {
 	// AWSPlaneIssuer is the credential broker for the AWS plane's clients in Enforce. The frontend sets it when it
 	// builds the broker; until then brokered AWS-plane calls fail.
 	AWSPlaneIssuer *DeferredAWSPlaneIssuer
+
+	// GCPPlane is the GCP plane the frontend and backend share. NewOptions leaves it unset, and server.NewServer
+	// creates it before the frontend and backend start. Tests set it first to use the GCP fake.
+	GCPPlane *cloudresource.Plane
 
 	// Config is the configuration for the server.
 	Config *Config

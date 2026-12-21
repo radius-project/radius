@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/gcp/schemas"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 var _ cloudresource.Handler = (*Handler)(nil)
@@ -134,18 +135,14 @@ func (h *Handler) fromAPI(body map[string]any) map[string]any {
 	return properties
 }
 
-// toAPI returns the API's form of properties: without read-only values, and with the full name in name when the
-// API takes one.
+// toAPI returns the API's form of properties: without read-only values, at any depth, and with name set to the ID,
+// or the full name when the API takes one. An empty name leaves name out.
 func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, name string, properties map[string]any) map[string]any {
 	body := map[string]any{}
-	for k, v := range properties {
-		body[k] = v
-	}
-	for _, p := range h.schema.ReadOnlyPaths() {
-		if !strings.Contains(p, "/") {
-			delete(body, p)
-		}
-	}
+	data, _ := json.Marshal(properties)
+	_ = json.Unmarshal(data, &body)
+	propertypatch.RemovePaths(body, h.schema.ReadOnlyPaths())
+	delete(body, "name")
 	if name != "" {
 		if h.api().FullName {
 			body["name"] = h.fullName(scope, name)
@@ -171,7 +168,8 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	case schemas.CreateOnResource:
 		c.method = http.MethodPut
 		c.path = h.path(api.ResourcePath, request.Scope, request.Identifier)
-		c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, request.Identifier, request.Properties)
+		// The path names the resource, so the body leaves name out.
+		c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
 	default:
 		c.method = http.MethodPost
 		c.path = h.path(api.CollectionPath, request.Scope, "")
@@ -179,9 +177,7 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 			if request.Identifier != "" {
 				c.query.Set(api.Create.IDParam, request.Identifier)
 			}
-			body := h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
-			delete(body, "name")
-			c.body = body
+			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
 		} else {
 			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, request.Identifier, request.Properties)
 		}
@@ -189,14 +185,14 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
-	return h.start(ctx, c, request.Identifier == "")
+	return h.start(ctx, c, true, request.Identifier == "")
 }
 
 // start sends a start call and returns the operation to poll, if the response is one.
-func (h *Handler) start(ctx context.Context, c call, assigned bool) (cloudresource.Started, error) {
+func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool) (cloudresource.Started, error) {
 	response := map[string]any{}
 	if err := h.client.do(ctx, c, &response); err != nil {
-		return cloudresource.Started{}, startFailure(err)
+		return cloudresource.Started{}, startFailure(err, create)
 	}
 	poller := pollers[h.api().Operation]
 	if poller != nil {
@@ -281,7 +277,7 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 		c.query.Set("updateMask", mask)
 	}
 	c.body = body
-	return h.start(ctx, c, false)
+	return h.start(ctx, c, false, false)
 }
 
 // patched returns the properties the update leaves the resource with: Current with Patch applied.
@@ -340,7 +336,7 @@ func hasKey(m map[string]any, k string) bool {
 
 // Delete deletes the resource.
 func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) (cloudresource.Started, error) {
-	started, err := h.start(ctx, call{method: http.MethodDelete, host: h.host(scope), path: h.path(h.api().ResourcePath, scope, identifier)}, false)
+	started, err := h.start(ctx, call{method: http.MethodDelete, host: h.host(scope), path: h.path(h.api().ResourcePath, scope, identifier)}, false, false)
 	if errors.Is(err, cloudresource.ErrNotFound) {
 		return cloudresource.Started{}, cloudresource.ErrNotFound
 	}

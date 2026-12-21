@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"strings"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // Schema is UCP's model of a cloud resource type: what UCP needs to compare a deploy with the cloud and with the last
@@ -63,7 +63,7 @@ type Schema struct {
 
 	// PropertyTransform maps a property's JSON Pointer to an expression that turns the template's value into the form
 	// the cloud returns, as in CloudFormation schemas, such as "$uppercase(location)" for a bucket location the cloud
-	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/aws/operations).
+	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/ucp/cloudresource/propertypatch).
 	PropertyTransform map[string]string `json:"propertyTransform,omitempty"`
 
 	// ServerAssignedName is true when the cloud assigns the identifier on create, such as a Monitoring alert policy.
@@ -160,24 +160,24 @@ func (s *Schema) OnDeleteAction() OnDelete {
 }
 
 // ReadOnlyPaths returns the read-only paths relative to the properties object, such as labels/team, as
-// awsoperations.FlattenProperties keys them. CreateOnlyPaths and WriteOnlyPaths do the same for theirs.
-func (s *Schema) ReadOnlyPaths() []string { return awsoperations.PropertyPaths(s.ReadOnlyProperties) }
+// propertypatch.FlattenProperties keys them. CreateOnlyPaths and WriteOnlyPaths do the same for theirs.
+func (s *Schema) ReadOnlyPaths() []string { return propertypatch.PropertyPaths(s.ReadOnlyProperties) }
 
 // CreateOnlyPaths returns the create-only paths relative to the properties object.
 func (s *Schema) CreateOnlyPaths() []string {
-	return awsoperations.PropertyPaths(s.CreateOnlyProperties)
+	return propertypatch.PropertyPaths(s.CreateOnlyProperties)
 }
 
 // WriteOnlyPaths returns the write-only paths relative to the properties object.
-func (s *Schema) WriteOnlyPaths() []string { return awsoperations.PropertyPaths(s.WriteOnlyProperties) }
+func (s *Schema) WriteOnlyPaths() []string { return propertypatch.PropertyPaths(s.WriteOnlyProperties) }
 
 // Identifier returns the primary identifier the properties give: the values of the primary identifier properties
 // joined with "|". It returns "" when the properties don't set all of them, and an error when one is not a string or
 // a number.
 func (s *Schema) Identifier(properties map[string]any) (string, error) {
 	values := []string{}
-	for _, path := range awsoperations.PropertyPaths(s.PrimaryIdentifier) {
-		value, ok := valueAt(properties, awsoperations.PathSegments(path))
+	for _, path := range propertypatch.PropertyPaths(s.PrimaryIdentifier) {
+		value, ok := valueAt(properties, propertypatch.PathSegments(path))
 		if !ok || value == nil {
 			return "", nil
 		}

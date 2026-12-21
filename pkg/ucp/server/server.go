@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/backend"
 	"github.com/radius-project/radius/pkg/ucp/frontend/api"
 	ucp_aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
+	ucp_gcp_frontend "github.com/radius-project/radius/pkg/ucp/frontend/gcp"
 	"github.com/radius-project/radius/pkg/ucp/initializer"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
@@ -51,6 +52,9 @@ func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error)
 		return nil, err
 	}
 	if err := ucp_aws_frontend.InitializeClients(ctx, options); err != nil {
+		return nil, err
+	}
+	if err := ucp_gcp_frontend.InitializePlane(ctx, options); err != nil {
 		return nil, err
 	}
 

@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/resourcegroups"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/resourceproviders"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
@@ -114,6 +115,13 @@ func (w *Service) Run(ctx context.Context) error {
 	// AWS resource operations, which wait for AWS Cloud Control and update the resource records.
 	if w.options.AWSClients.CloudControl != nil {
 		if err := awsresources.Register(w.Controllers(), w.options.AWSClients, w.awsExecutionBinder(), opts); err != nil {
+			return err
+		}
+	}
+
+	// GCP resource operations, which wait for Google APIs and update the resource records.
+	if w.options.GCPPlane != nil {
+		if err := cloudresource.RegisterWorker(w.Controllers(), w.options.GCPPlane, opts); err != nil {
 			return err
 		}
 	}

@@ -28,7 +28,7 @@ import (
 	"slices"
 	"strings"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const (
@@ -96,7 +96,7 @@ func fingerprintsOf(key *FingerprintKey, resourceID string, schema *Schema, prop
 	}
 	digests := map[string]string{}
 	for _, path := range paths {
-		value, ok := valueAt(properties, awsoperations.PathSegments(path))
+		value, ok := valueAt(properties, propertypatch.PathSegments(path))
 		if !ok {
 			continue
 		}
@@ -119,11 +119,11 @@ func fingerprintsOf(key *FingerprintKey, resourceID string, schema *Schema, prop
 func writeOnlyRoots(schema *Schema) []string {
 	out := []string{}
 	for _, path := range schema.WriteOnlyPaths() {
-		segments := awsoperations.PathSegments(path)
+		segments := propertypatch.PathSegments(path)
 		if i := slices.Index(segments, "*"); i >= 0 {
 			segments = segments[:i]
 		}
-		root := awsoperations.JoinPath(segments)
+		root := propertypatch.JoinPath(segments)
 		if root != "" && !slices.Contains(out, root) {
 			out = append(out, root)
 		}

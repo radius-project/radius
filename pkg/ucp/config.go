@@ -43,6 +43,9 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
+	// GCP is the configuration for the GCP plane.
+	GCP GCPConfig `yaml:"gcp"`
+
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
 
@@ -211,6 +214,17 @@ type AWSConfig struct {
 	// Defaults to the path where the Helm chart mounts the key. Set it to use a different key file, such as when
 	// running UCP as a local process.
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
+}
+
+// GCPConfig provides configuration for the GCP plane.
+type GCPConfig struct {
+	// Endpoint, when set, replaces https://{host} of every Google API call, such as http://gcp-fake.radius-system:8080
+	// for the GCP fake (cmd/gcp-fake). Leave it empty to call Google.
+	Endpoint string `yaml:"endpoint"`
+
+	// StaticToken, when set, is the bearer token of every Google API call, instead of a token from the registered GCP
+	// credential. It is for the GCP fake, which checks only that a token is sent. Never set it with Google.
+	StaticToken string `yaml:"staticToken"`
 }
 
 // ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.

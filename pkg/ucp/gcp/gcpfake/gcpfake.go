@@ -139,6 +139,14 @@ func (f *Fake) Put(key string, resource map[string]any) {
 	f.createdAt[key] = time.Time{}
 }
 
+// Delete removes the resource at key, as if it had been deleted outside Radius.
+func (f *Fake) Delete(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.resources, key)
+	delete(f.createdAt, key)
+}
+
 // Keys returns the keys of the resources the fake holds.
 func (f *Fake) Keys() []string {
 	f.mu.Lock()
