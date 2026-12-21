@@ -158,10 +158,11 @@ func (t templateIdentities) prepare(ctx context.Context, request KubernetesIssue
 // it enforces a binding shortly after the binding is written, and a token used at once could be
 // denied. It checks every issuance, not only one that wrote a binding, because a concurrent
 // issuance may have just written it. The check is a SelfSubjectAccessReview made with token for a
-// request the first resource rule of ClusterRole TemplateClusterRole allows, which the identity
-// holds in a namespace only through that namespace's binding. A missing ClusterRole, or one
-// without resource rules, grants nothing to wait for. Each API server has its own cache, so on a
-// cluster with several, one that did not answer the check may still deny for a moment.
+// request that a resource rule of ClusterRole TemplateClusterRole allows and that the identity
+// cannot already make without that binding; see bindingProbe. A missing ClusterRole, or one that
+// grants nothing beyond what the identity already holds, leaves nothing to wait for. Each API
+// server has its own cache, so on a cluster with several, one that did not answer the check may
+// still deny for a moment.
 func (t templateIdentities) awaitAccess(ctx context.Context, token string, namespaces []string) error {
 	if len(namespaces) == 0 {
 		return nil
@@ -173,13 +174,13 @@ func (t templateIdentities) awaitAccess(ctx context.Context, token string, names
 	if err != nil {
 		return fmt.Errorf("read ClusterRole %s: %w", TemplateClusterRole, err)
 	}
-	probe, ok := ruleProbe(role.Rules)
-	if !ok {
-		return nil
-	}
 	client, err := t.tokenClient(token)
 	if err != nil {
 		return fmt.Errorf("create a client for the issued template token: %w", err)
+	}
+	probe, ok, err := t.bindingProbe(ctx, client, role.Rules)
+	if err != nil || !ok {
+		return err
 	}
 	for _, namespace := range namespaces {
 		if err := awaitNamespaceAccess(ctx, client, namespace, probe); err != nil {
@@ -189,9 +190,28 @@ func (t templateIdentities) awaitAccess(ctx context.Context, token string, names
 	return nil
 }
 
-// ruleProbe returns a request that the first resource rule of rules allows. Each field is copied
-// from the rule as written, wildcards included, so that rule matches it.
-func ruleProbe(rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, bool) {
+// bindingProbe returns the first request from ruleProbes(rules) that client's identity may not
+// make in the template namespace. UCP never binds the identity there, so a request it may make
+// there, such as one every authenticated user may make, would not show that a binding is in
+// effect. It returns false when there is no such request.
+func (t templateIdentities) bindingProbe(ctx context.Context, client kubernetes.Interface, rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, bool, error) {
+	for _, probe := range ruleProbes(rules) {
+		probe.Namespace = t.namespace
+		allowed, err := accessAllowed(ctx, client, probe)
+		if err != nil {
+			return authorizationv1.ResourceAttributes{}, false, fmt.Errorf("check the template identity's access in namespace %s: %w", t.namespace, err)
+		}
+		if !allowed {
+			return probe, true, nil
+		}
+	}
+	return authorizationv1.ResourceAttributes{}, false, nil
+}
+
+// ruleProbes returns, for each resource rule of rules, a request that rule allows. Each field is
+// copied from the rule as written, wildcards included, so the rule matches it.
+func ruleProbes(rules []rbacv1.PolicyRule) []authorizationv1.ResourceAttributes {
+	var probes []authorizationv1.ResourceAttributes
 	for _, rule := range rules {
 		if len(rule.APIGroups) == 0 || len(rule.Resources) == 0 || len(rule.Verbs) == 0 {
 			continue
@@ -203,9 +223,9 @@ func ruleProbe(rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, b
 		if len(rule.ResourceNames) > 0 {
 			probe.Name = rule.ResourceNames[0]
 		}
-		return probe, true
+		probes = append(probes, probe)
 	}
-	return authorizationv1.ResourceAttributes{}, false
+	return probes
 }
 
 // awaitNamespaceAccess waits until client's identity may make probe in namespace, for at most
@@ -213,13 +233,7 @@ func ruleProbe(rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, b
 func awaitNamespaceAccess(ctx context.Context, client kubernetes.Interface, namespace string, probe authorizationv1.ResourceAttributes) error {
 	probe.Namespace = namespace
 	err := wait.PollUntilContextTimeout(ctx, templateAccessInterval, templateAccessTimeout, true, func(ctx context.Context) (bool, error) {
-		review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
-			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &probe},
-		}, metav1.CreateOptions{})
-		if err != nil {
-			return false, err
-		}
-		return review.Status.Allowed, nil
+		return accessAllowed(ctx, client, probe)
 	})
 	if wait.Interrupted(err) && ctx.Err() == nil {
 		return fmt.Errorf("the API server did not enforce RoleBinding %s/%s for the template identity within %s",
@@ -229,6 +243,17 @@ func awaitNamespaceAccess(ctx context.Context, client kubernetes.Interface, name
 		return fmt.Errorf("check the template identity's access in namespace %s: %w", namespace, err)
 	}
 	return nil
+}
+
+// accessAllowed asks the API server, with a SelfSubjectAccessReview, whether client's identity may make probe.
+func accessAllowed(ctx context.Context, client kubernetes.Interface, probe authorizationv1.ResourceAttributes) (bool, error) {
+	review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &probe},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		return false, err
+	}
+	return review.Status.Allowed, nil
 }
 
 // protectedTemplateNamespace refuses Kubernetes' reserved kube- namespaces, where namespace admin

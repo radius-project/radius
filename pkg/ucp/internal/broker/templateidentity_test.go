@@ -130,9 +130,14 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 	templateAccessTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { templateAccessTimeout = previous })
 
+	// The first rule grants what every authenticated user already holds through system:basic-user,
+	// so only the second shows that a binding is in effect.
 	templateRole := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create", "get"}}},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews"}, Verbs: []string{"create"}},
+			{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create", "get"}},
+		},
 	}
 	namespaces := []runtime.Object{namespaceObject("team", "uid-team"), namespaceObject("team-app", "uid-app")}
 	type newIssuer func(t *testing.T, tokenClient func(string) (kubernetes.Interface, error), objects ...runtime.Object) (KubernetesIssuer, *fake.Clientset)
@@ -154,8 +159,24 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 		Identity: KubernetesTemplateIdentity, Environment: testEnvironment, Namespace: "team", NamespaceUID: "uid-team",
 		ApplicationNamespace: "team-app", ApplicationNamespaceUID: "uid-app", Duration: 10 * time.Minute,
 	}
-	createConfigMaps := func(token, namespace string) tokenReview {
-		return tokenReview{token: token, attributes: authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Resource: "configmaps"}}
+	review := func(token, namespace, group, resource string) tokenReview {
+		return tokenReview{token: token, attributes: authorizationv1.ResourceAttributes{
+			Namespace: namespace, Verb: "create", Group: group, Resource: resource,
+		}}
+	}
+	// enforcedAfter allows the identity's own self reviews everywhere, and ConfigMaps only in the
+	// namespaces UCP bound, from the given check on.
+	enforcedAfter := func(checks int) func(authorizationv1.ResourceAttributes, int) (bool, error) {
+		return func(attributes authorizationv1.ResourceAttributes, n int) (bool, error) {
+			switch {
+			case attributes.Resource == "selfsubjectaccessreviews":
+				return true, nil
+			case attributes.Namespace == DefaultTemplateNamespace:
+				return false, nil
+			default:
+				return checks > 0 && n >= checks, nil
+			}
+		}
 	}
 
 	for name, newIssuer := range issuers {
@@ -163,29 +184,40 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 			withRole := append(slices.Clone(namespaces), templateRole)
 
 			t.Run("waits until the API server enforces each binding", func(t *testing.T) {
-				// The API server enforces the bindings only from the third check on.
-				access := &tokenAccess{allowed: func(n int) (bool, error) { return n > 2, nil }}
+				access := &tokenAccess{allowed: enforcedAfter(3)}
 				issuer, _ := newIssuer(t, access.client, withRole...)
 				token, err := issuer.IssueKubernetes(t.Context(), bound)
 				require.NoError(t, err)
 				require.Equal(t, []tokenReview{
-					createConfigMaps(token.Token, "team"), createConfigMaps(token.Token, "team"), createConfigMaps(token.Token, "team"),
-					createConfigMaps(token.Token, "team-app"),
+					// The probe skips the rule the identity holds without a binding.
+					review(token.Token, DefaultTemplateNamespace, "authorization.k8s.io", "selfsubjectaccessreviews"),
+					review(token.Token, DefaultTemplateNamespace, "", "configmaps"),
+					review(token.Token, "team", "", "configmaps"), review(token.Token, "team", "", "configmaps"),
+					review(token.Token, "team", "", "configmaps"),
+					review(token.Token, "team-app", "", "configmaps"), review(token.Token, "team-app", "", "configmaps"),
+					review(token.Token, "team-app", "", "configmaps"),
 				}, access.recorded())
 			})
 
 			t.Run("fails when a binding is never enforced", func(t *testing.T) {
-				access := &tokenAccess{allowed: func(int) (bool, error) { return false, nil }}
+				access := &tokenAccess{allowed: enforcedAfter(0)}
 				issuer, _ := newIssuer(t, access.client, withRole...)
 				_, err := issuer.IssueKubernetes(t.Context(), bound)
 				require.ErrorContains(t, err, "the API server did not enforce RoleBinding team/radius-template for the template identity within 300ms")
 			})
 
 			t.Run("fails when the access check fails", func(t *testing.T) {
-				access := &tokenAccess{allowed: func(int) (bool, error) { return false, errors.New("unavailable") }}
-				issuer, _ := newIssuer(t, access.client, withRole...)
-				_, err := issuer.IssueKubernetes(t.Context(), bound)
-				require.ErrorContains(t, err, "check the template identity's access in namespace team: unavailable")
+				for _, failing := range []string{DefaultTemplateNamespace, "team"} {
+					access := &tokenAccess{allowed: func(attributes authorizationv1.ResourceAttributes, _ int) (bool, error) {
+						if attributes.Namespace == failing {
+							return false, errors.New("unavailable")
+						}
+						return false, nil
+					}}
+					issuer, _ := newIssuer(t, access.client, withRole...)
+					_, err := issuer.IssueKubernetes(t.Context(), bound)
+					require.ErrorContains(t, err, "check the template identity's access in namespace "+failing+": unavailable")
+				}
 			})
 
 			t.Run("fails when the token client cannot be built", func(t *testing.T) {
@@ -206,17 +238,26 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 				require.Empty(t, access.recorded())
 			})
 
-			t.Run("does not wait when the ClusterRole grants nothing", func(t *testing.T) {
-				for _, objects := range [][]runtime.Object{
-					namespaces,
-					append(slices.Clone(namespaces), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole}}),
+			t.Run("does not wait when the ClusterRole grants nothing new", func(t *testing.T) {
+				for name, objects := range map[string][]runtime.Object{
+					"missing": namespaces,
+					"empty":   append(slices.Clone(namespaces), &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole}}),
 				} {
 					access := &tokenAccess{}
 					issuer, _ := newIssuer(t, access.client, objects...)
 					_, err := issuer.IssueKubernetes(t.Context(), bound)
-					require.NoError(t, err)
-					require.Empty(t, access.recorded())
+					require.NoError(t, err, name)
+					require.Empty(t, access.recorded(), name)
 				}
+				// Every rule is one the identity already holds in the template namespace.
+				access := &tokenAccess{}
+				issuer, _ := newIssuer(t, access.client, withRole...)
+				token, err := issuer.IssueKubernetes(t.Context(), bound)
+				require.NoError(t, err)
+				require.Equal(t, []tokenReview{
+					review(token.Token, DefaultTemplateNamespace, "authorization.k8s.io", "selfsubjectaccessreviews"),
+					review(token.Token, DefaultTemplateNamespace, "", "configmaps"),
+				}, access.recorded())
 			})
 
 			t.Run("checks only the namespaces it bound", func(t *testing.T) {
@@ -227,13 +268,17 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 					// The recipe identity has no namespace bindings.
 					{Identity: KubernetesRecipeIdentity, Environment: testEnvironment, Namespace: "team", NamespaceUID: "uid-team", Duration: 10 * time.Minute},
 				} {
-					access := &tokenAccess{}
+					access := &tokenAccess{allowed: enforcedAfter(1)}
 					issuer, _ := newIssuer(t, access.client, withRole...)
 					token, err := issuer.IssueKubernetes(t.Context(), request)
 					require.NoError(t, err)
 					var want []tokenReview
 					if request.Identity == KubernetesTemplateIdentity {
-						want = []tokenReview{createConfigMaps(token.Token, "team-app")}
+						want = []tokenReview{
+							review(token.Token, DefaultTemplateNamespace, "authorization.k8s.io", "selfsubjectaccessreviews"),
+							review(token.Token, DefaultTemplateNamespace, "", "configmaps"),
+							review(token.Token, "team-app", "", "configmaps"),
+						}
 					}
 					require.Equal(t, want, access.recorded())
 				}
@@ -242,45 +287,20 @@ func TestTemplateIssuanceAwaitsBindings(t *testing.T) {
 	}
 }
 
-func TestRuleProbe(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		rules []rbacv1.PolicyRule
-		want  *authorizationv1.ResourceAttributes
-	}{
-		{
-			name:  "first resource rule",
-			rules: []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets"}, Verbs: []string{"get", "list"}}},
-			want:  &authorizationv1.ResourceAttributes{Group: "apps", Resource: "deployments", Verb: "get"},
-		},
-		{
-			name:  "subresource",
-			rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create"}}},
-			want:  &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Verb: "create"},
-		},
-		{
-			name:  "wildcards and a resource name",
-			rules: []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*/scale"}, Verbs: []string{"*"}, ResourceNames: []string{"web"}}},
-			want:  &authorizationv1.ResourceAttributes{Group: "*", Resource: "*", Subresource: "scale", Verb: "*", Name: "web"},
-		},
-		{
-			name: "skips rules that match no resource request",
-			rules: []rbacv1.PolicyRule{
-				{NonResourceURLs: []string{"/healthz"}, Verbs: []string{"get"}},
-				{APIGroups: []string{""}, Resources: []string{"secrets"}},
-				{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
-			},
-			want: &authorizationv1.ResourceAttributes{Resource: "secrets", Verb: "get"},
-		},
-		{name: "no rules"},
-		{name: "only non-resource rules", rules: []rbacv1.PolicyRule{{NonResourceURLs: []string{"/healthz"}, Verbs: []string{"get"}}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			probe, ok := ruleProbe(tc.rules)
-			require.Equal(t, tc.want != nil, ok)
-			if tc.want != nil {
-				require.Equal(t, *tc.want, probe)
-			}
-		})
-	}
+func TestRuleProbes(t *testing.T) {
+	require.Empty(t, ruleProbes(nil))
+	require.Equal(t, []authorizationv1.ResourceAttributes{
+		{Group: "apps", Resource: "deployments", Verb: "get"},
+		{Resource: "pods", Subresource: "exec", Verb: "create"},
+		{Group: "*", Resource: "*", Subresource: "scale", Verb: "*", Name: "web"},
+		{Resource: "secrets", Verb: "get"},
+	}, ruleProbes([]rbacv1.PolicyRule{
+		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets"}, Verbs: []string{"get", "list"}},
+		{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"*"}, Resources: []string{"*/scale"}, Verbs: []string{"*"}, ResourceNames: []string{"web"}},
+		// Rules that match no resource request are skipped.
+		{NonResourceURLs: []string{"/healthz"}, Verbs: []string{"get"}},
+		{APIGroups: []string{""}, Resources: []string{"secrets"}},
+		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
+	}))
 }

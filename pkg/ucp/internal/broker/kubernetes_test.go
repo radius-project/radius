@@ -115,8 +115,9 @@ type tokenReview struct {
 type tokenAccess struct {
 	mu      sync.Mutex
 	reviews []tokenReview
-	// allowed, when set, answers the review numbered n, from 1. Otherwise every review is allowed.
-	allowed func(n int) (bool, error)
+	// allowed, when set, answers a review of attributes; n counts the reviews of those
+	// attributes so far, from 1. Otherwise every review is allowed.
+	allowed func(attributes authorizationv1.ResourceAttributes, n int) (bool, error)
 }
 
 func (a *tokenAccess) client(token string) (kubernetes.Interface, error) {
@@ -125,12 +126,19 @@ func (a *tokenAccess) client(token string) (kubernetes.Interface, error) {
 		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.reviews = append(a.reviews, tokenReview{token: token, attributes: *review.Spec.ResourceAttributes})
+		attributes := *review.Spec.ResourceAttributes
+		a.reviews = append(a.reviews, tokenReview{token: token, attributes: attributes})
 		if a.allowed == nil {
 			review.Status.Allowed = true
 			return true, review, nil
 		}
-		allowed, err := a.allowed(len(a.reviews))
+		n := 0
+		for _, earlier := range a.reviews {
+			if earlier.attributes == attributes {
+				n++
+			}
+		}
+		allowed, err := a.allowed(attributes, n)
 		review.Status.Allowed = allowed
 		return true, review, err
 	})
