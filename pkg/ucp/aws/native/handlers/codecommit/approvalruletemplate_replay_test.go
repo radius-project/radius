@@ -60,14 +60,32 @@ func Test_Replay_ApprovalRuleTemplate(t *testing.T) {
 				ApprovalRuleTemplateName: aws.String(name), RepositoryName: aws.String(repository),
 			})
 			require.NoError(t, err)
+			disassociate := &codecommit.DisassociateApprovalRuleTemplateFromRepositoryInput{
+				ApprovalRuleTemplateName: aws.String(name), RepositoryName: aws.String(repository),
+			}
+			associated := true
+			if s.Recording() {
+				// A recording that fails before the disassociation below still leaves no association, so the
+				// Lifecycle's cleanup, which runs after this one, can delete the template. A recording that disassociated
+				// calls nothing here, so the cassette holds only the test's calls.
+				t.Cleanup(func() {
+					if !associated {
+						return
+					}
+					ctx, cancel := awsreplay.CleanupContext(t)
+					defer cancel()
+					if _, err := api.DisassociateApprovalRuleTemplateFromRepository(ctx, disassociate); err != nil {
+						t.Errorf("failed to disassociate %s from %s, so disassociate it in AWS: %v", name, repository, err)
+					}
+				})
+			}
 			end := s.Scope(templateType, "delete")
 			err = h.Delete(t.Context(), awsreplay.Region, name)
 			end()
 			require.Contains(t, requireNotReady(t, err), "is associated with one or more repositories")
-			_, err = api.DisassociateApprovalRuleTemplateFromRepository(t.Context(), &codecommit.DisassociateApprovalRuleTemplateFromRepositoryInput{
-				ApprovalRuleTemplateName: aws.String(name), RepositoryName: aws.String(repository),
-			})
+			_, err = api.DisassociateApprovalRuleTemplateFromRepository(t.Context(), disassociate)
 			require.NoError(t, err)
+			associated = false
 		},
 		Update: map[string]any{
 			"ApprovalRuleTemplateName":        name,
