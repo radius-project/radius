@@ -19,6 +19,7 @@ package execution
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -189,33 +190,51 @@ func (f verifySourceErrFunc) VerifyCreationSource(context.Context, model.Provena
 	return f()
 }
 
+// heldOutput is an output deleteOnlyHeld's source owns. An environment
+// attributes it to that environment rather than the source's own.
+type heldOutput struct {
+	action, target, environment string
+}
+
 // deleteOnlyHeld derives a delete-only record for a source that owns
 // authorityTarget and binds that output's delete as UCP's output deleter
 // does: a root operation of the record, claimed by applications-rp.
 //
-// owned maps further resource IDs the source owns to the write that created
-// each, as a provider request under the source's record does.
-func deleteOnlyHeld(t *testing.T, owned ...model.ActionTarget) (*authorityFixture, *Runtime, *model.Record, CallbackAnchor) {
+// owned lists further outputs the source owns, each recorded by the write
+// that created it, as a provider request under the source's record does.
+func deleteOnlyHeld(t *testing.T, owned ...heldOutput) (*authorityFixture, *Runtime, *model.Record, CallbackAnchor) {
 	t.Helper()
 	f, r, _ := sourceRuntime(t)
 	r.options.Router.(*routerFake).owners["radius.security/secrets"] = secretComponent
 	prov := sourceProvenance()
 	recordOutput(t, f.store, subjectApproval(t, f, prov), ownedResource)
 	deleted := []string{ownedResource}
+	partitions := map[string]bool{"": true}
 	for _, o := range owned {
-		id := strings.ToLower(o.Target)
-		w := claimWrite(t, f.store, subjectApproval(t, f, prov), o.Action, id)
+		id := strings.ToLower(o.target)
+		base := subjectApproval(t, f, prov)
+		if o.environment != "" {
+			base.Environment = o.environment
+		}
+		w := claimWrite(t, f.store, base, o.action, id)
 		w.prepare(t, f.store, id)
 		_, err := w.confirm(f.store, id)
 		require.NoError(t, err)
-		deleted = append(deleted, id)
+		partitions[o.environment] = true
+		if o.environment == "" {
+			deleted = append(deleted, id)
+		}
 	}
 	a, err := r.authority()
 	require.NoError(t, err)
 	records, err := a.DeriveDeleteOnly(t.Context(), prov)
 	require.NoError(t, err)
-	require.Len(t, records, 1)
-	record := records[0]
+	require.Len(t, records, len(partitions))
+	index := slices.IndexFunc(records, func(r *model.Record) bool {
+		return model.ContainsPair(r.Approval.Routes, ownedDelete, ownedResource)
+	})
+	require.GreaterOrEqual(t, index, 0)
+	record := records[index]
 	f.bounds = deleteOnlyBounds(f)
 	f.bounds.TemplateDigest = DeleteOnlyDigest(deleted)
 	input := model.Input{Method: http.MethodDelete, Path: authorityTarget, APIVersion: testAPIVersion}
@@ -277,18 +296,25 @@ func TestProviderRequestDeleteUnderDeleteOnlySource(t *testing.T) {
 // provider, so the cleanup accepts it as that output's receipt rather than
 // waiting for a delete it can no longer derive.
 func TestProviderRequestOwnedCascadeDeleteIsSourceReceipt(t *testing.T) {
+	otherEnvironment := "/planes/radius/local/resourcegroups/rg/providers/applications.core/environments/other"
 	for _, tc := range []struct {
-		name, write, executor string
-		path                  func(*testing.T) string
-		recipe                bool
+		name, write, executor, environment string
+		path                               func(*testing.T) string
+		recipe                             bool
 	}{
 		{name: "managed secret", write: "Radius.Security/secrets/write", executor: secretComponent, path: managedSecretPath},
 		{name: "recipe output", write: ownedWrite, executor: testOwner, recipe: true,
 			path: func(*testing.T) string { return recipeResource }},
+		// The output is attributed to another environment the source
+		// approves, so the source's record for that partition covers it.
+		{name: "managed secret in another environment", write: "Radius.Security/secrets/write", executor: secretComponent,
+			environment: otherEnvironment, path: managedSecretPath},
+		{name: "recipe output in another environment", write: ownedWrite, executor: testOwner, recipe: true,
+			environment: otherEnvironment, path: func(*testing.T) string { return recipeResource }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := tc.path(t)
-			f, r, parent, held := deleteOnlyHeld(t, model.ActionTarget{Action: tc.write, Target: path})
+			f, r, parent, held := deleteOnlyHeld(t, heldOutput{action: tc.write, target: path, environment: tc.environment})
 			if tc.recipe {
 				recordRecipeWrite(t, r, path, authorityTarget)
 			}
@@ -311,7 +337,11 @@ func TestProviderRequestOwnedCascadeDeleteIsSourceReceipt(t *testing.T) {
 			}
 			op := routedOp(out)
 			require.NotNil(t, op)
-			require.Equal(t, parent.ID, op.RecordID)
+			record, _, err := f.store.GetRecord(t.Context(), op.RecordID)
+			require.NoError(t, err)
+			require.True(t, record.Approval.DeleteOnly)
+			require.Equal(t, parent.Approval.Provenance, record.Approval.Provenance)
+			require.Equal(t, tc.environment == "", parent.ID == op.RecordID)
 			require.Equal(t, tc.executor, op.Approval.AssignedComponent)
 			require.True(t, model.IsDeleteAction(op.Approval.Action))
 
@@ -331,7 +361,7 @@ func TestProviderRequestOwnedCascadeDeleteIsSourceReceipt(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, open)
 			require.NotNil(t, receipt, "the cascaded delete is the source cleanup's receipt for the output")
-			require.Equal(t, parent.ID, receipt.RecordID)
+			require.Equal(t, op.RecordID, receipt.RecordID)
 			require.Equal(t, op.ID, receipt.OperationID)
 		})
 	}

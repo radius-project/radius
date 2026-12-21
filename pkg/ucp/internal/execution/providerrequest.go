@@ -557,18 +557,24 @@ func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAncho
 }
 
 // issueCascadeDelete issues the delete of a resource the held operation's
-// resource owns. Under a controller source's delete-only record whose scope
-// covers check, the delete is bound as another operation of that record,
-// assigned to the owner of check's target: the source's cleanup then finds
-// its receipt (see ControllerSourceDeletions.receipt), and the delete stays
-// limited to what the source owns. Otherwise the delete gets its own direct
-// record (see issueDirectDelete).
+// resource owns. Under a controller source's delete-only record, when the
+// source also owns check's target, the delete is bound as another operation
+// of the source's delete-only record whose scope covers it, assigned to the
+// owner of check's target: the source's cleanup then finds its receipt (see
+// ControllerSourceDeletions.receipt), and the delete stays limited to what
+// the source owns. That record is parent itself or, when the target was
+// attributed to another application or environment than parent's resource,
+// the source's record for that partition, which cleanup derived alongside
+// parent. Otherwise the delete gets its own direct record (see
+// issueDirectDelete).
 func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, verifier *model.AssignedCallerVerifier, parent *model.Record, check authorization.Check, input model.Input) (*model.Operation, callbackFinalizer, error) {
 	ctx := req.Context()
 	method, target := req.Method, req.URL.Path
-	p := parent.Approval
-	if !p.DeleteOnly || p.Provenance == nil ||
-		checkDeleteOnly(ctx, r.options.Store, p, []authorization.Check{check}, method, target) != nil {
+	record, err := r.cascadeRecord(ctx, parent, check)
+	if err != nil {
+		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if record == nil {
 		op, err := r.issueDirectDelete(req, anchor, verifier, parent, check, input)
 		if err != nil {
 			return nil, nil, err
@@ -586,11 +592,11 @@ func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, v
 	if _, err := verifier.VerifyHeldOperation(ctx, anchor.Envelope, anchor.Attempt, method, target); err != nil {
 		return nil, nil, err
 	}
-	_, etag, err := r.options.Store.GetRecord(ctx, parent.ID)
+	_, etag, err := r.options.Store.GetRecord(ctx, record.ID)
 	if err != nil {
 		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
 	}
-	op, _, err := r.options.Store.CreateBoundOperation(ctx, parent.ID, etag, binding, fields)
+	op, _, err := r.options.Store.CreateBoundOperation(ctx, record.ID, etag, binding, fields)
 	if err != nil {
 		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
 	}
@@ -606,6 +612,31 @@ func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, v
 	return op, r.finalizer(op.RecordID, op.ID, func(_ context.Context, resp *http.Response, err error) (model.OperationStatus, []string) {
 		return directOutcome(resp, err), nil
 	}), nil
+}
+
+// cascadeRecord returns the delete-only record of parent's source whose scope
+// covers check (see issueCascadeDelete), or nil when parent is not such a
+// record or the source has no active record covering check.
+func (r *Runtime) cascadeRecord(ctx context.Context, parent *model.Record, check authorization.Check) (*model.Record, error) {
+	p := parent.Approval
+	if !p.DeleteOnly || p.Provenance == nil {
+		return nil, nil
+	}
+	checks := []authorization.Check{check}
+	if checkDeleteOnly(ctx, r.options.Store, p, checks, "", "") == nil {
+		return parent, nil
+	}
+	sibling, _, err := r.options.Store.FindDeleteOnlyRecord(ctx, p.Provenance.Ref(), p.Subject,
+		model.ActionTarget{Action: check.Permission, Target: check.Target})
+	switch {
+	case errors.Is(err, &database.ErrNotFound{}):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case checkDeleteOnly(ctx, r.options.Store, sibling.Approval, checks, "", "") != nil:
+		return nil, nil
+	}
+	return sibling, nil
 }
 
 // checkDirectDelete checks that held is the operation of a resource's delete
