@@ -141,6 +141,7 @@ func TestOutputDeleteDispatcher(t *testing.T) {
 	refused := errors.New("bind refused")
 	for name, tc := range map[string]struct {
 		status  int
+		force   bool
 		bindErr error
 		// forwarded is the DELETE the provider should receive, if any.
 		forwarded bool
@@ -148,6 +149,7 @@ func TestOutputDeleteDispatcher(t *testing.T) {
 	}{
 		"accepted":         {status: http.StatusOK, forwarded: true},
 		"accepted async":   {status: http.StatusAccepted, forwarded: true},
+		"forced":           {status: http.StatusAccepted, force: true, forwarded: true},
 		"provider refused": {status: http.StatusInternalServerError, forwarded: true, wantErr: true},
 		"binder refused":   {status: http.StatusOK, bindErr: refused, wantErr: true},
 	} {
@@ -167,9 +169,10 @@ func TestOutputDeleteDispatcher(t *testing.T) {
 				},
 				transport: http.DefaultTransport,
 			}
-			var paths []string
-			err := d.DispatchOutputDelete(t.Context(), id, func(req *http.Request, escapedPath string) (*http.Request, error) {
+			var paths, queries []string
+			err := d.DispatchOutputDelete(t.Context(), id, tc.force, func(req *http.Request, escapedPath string) (*http.Request, error) {
 				paths = append(paths, req.Method+" "+escapedPath)
+				queries = append(queries, req.URL.RawQuery)
 				if tc.bindErr != nil {
 					return nil, tc.bindErr
 				}
@@ -192,7 +195,12 @@ func TestOutputDeleteDispatcher(t *testing.T) {
 				require.Empty(t, deletes, "a refused binding is never forwarded")
 				return
 			}
-			require.Equal(t, []string{"DELETE " + outputDeleteResource + "?api-version=2023-10-01-preview yes"}, deletes)
+			query := "api-version=2023-10-01-preview"
+			if tc.force {
+				query += "&force=true"
+			}
+			require.Equal(t, []string{query}, queries, "the binder pins the query the provider receives")
+			require.Equal(t, []string{"DELETE " + outputDeleteResource + "?" + query + " yes"}, deletes)
 		})
 	}
 }

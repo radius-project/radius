@@ -374,7 +374,7 @@ func Test_DeploymentTemplate_RadiusRecipe(t *testing.T) {
 		require.Eventually(t, func() bool {
 			err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
 			return apierrors.IsNotFound(err)
-		}, time.Minute*3, time.Second*10, "waiting for deploymentTemplate to be deleted")
+		}, time.Minute*7, time.Second*10, "waiting for deploymentTemplate to be deleted")
 		require.Zero(t, recipeDeployments(t), "deleting the template deletes the recipe's Deployment")
 	})
 

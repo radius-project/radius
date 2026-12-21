@@ -18,6 +18,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
@@ -46,20 +48,29 @@ type outputDeleteProvider struct {
 	// accepts without finishing.
 	refuse  error
 	pending bool
-	calls   int
-	ops     []*model.Operation
+	// failCodes fail the provider's unforced deletes with each code in turn,
+	// as a delete whose recipe cleanup fails does.
+	failCodes []string
+	calls     int
+	forced    []bool
+	ops       []*model.Operation
 }
 
-func (p *outputDeleteProvider) DispatchOutputDelete(ctx context.Context, id resources.ID, bind OutputDeleteBinder) error {
+func (p *outputDeleteProvider) DispatchOutputDelete(ctx context.Context, id resources.ID, force bool, bind OutputDeleteBinder) error {
 	t := p.t
 	p.calls++
+	p.forced = append(p.forced, force)
+	query := "?api-version=2023-10-01-preview"
+	if force {
+		query += "&force=true"
+	}
 	path := id.String()
 	if p.path != "" {
 		path = p.path
 	}
 	var bound *http.Request
 	for range max(p.binds, 1) {
-		req := httptest.NewRequestWithContext(ctx, http.MethodDelete, path+"?api-version=2023-10-01-preview", nil)
+		req := httptest.NewRequestWithContext(ctx, http.MethodDelete, path+query, nil)
 		var err error
 		if bound, err = bind(req, req.URL.EscapedPath()); err != nil {
 			return err
@@ -81,6 +92,16 @@ func (p *outputDeleteProvider) DispatchOutputDelete(ctx context.Context, id reso
 		model.RoutedWork{ResourceID: op.Approval.ResourceID, Action: op.Approval.Action, Input: input}, DefaultLeaseDuration)
 	require.NoError(t, err)
 	require.Equal(t, ClaimAcquired, claim.Outcome)
+	require.Equal(t, force, input.Force, "the bound input pins force")
+	if !force && len(p.failCodes) > 0 {
+		code := p.failCodes[0]
+		p.failCodes = p.failCodes[1:]
+		result, err := json.Marshal(map[string]any{"state": "Failed", "error": map[string]string{"code": code}})
+		require.NoError(t, err)
+		_, err = p.store.CompleteOperation(ctx, op.Envelope(), worker, claim.Attempt(), model.OperationFailed, result)
+		require.NoError(t, err)
+		return nil
+	}
 	token, err := p.store.PrepareDelete(ctx, op.Envelope(), worker, claim.Attempt(), op.Approval.ResourceID)
 	require.NoError(t, err)
 	return p.store.FinishDelete(ctx, op.Envelope(), worker, claim.Attempt(), op.Approval.ResourceID, token, nil)
@@ -165,6 +186,37 @@ func TestControllerOutputDeleteWaitsForReceipt(t *testing.T) {
 		require.False(t, released)
 	}
 	require.Equal(t, 1, x.provider.calls)
+}
+
+// A provider that cannot recover a failed recipe deployment's inventory fails
+// every unforced delete, so after that failure the source's delete is retried
+// with force; any other failure is retried unforced.
+func TestControllerOutputDeleteForcesUnrecoverableRecipeCleanup(t *testing.T) {
+	require.Equal(t, recipes.RecipeCleanupInventoryUnavailable, recipeCleanupInventoryUnavailable)
+	for _, tc := range []struct {
+		name   string
+		codes  []string
+		forced []bool
+	}{
+		{name: "unrecoverable inventory", codes: []string{recipes.RecipeCleanupInventoryUnavailable}, forced: []bool{false, true}},
+		{name: "other failure", codes: []string{v1.CodeInternal}, forced: []bool{false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newOutputDeleteFixture(t)
+			x.provider.failCodes = tc.codes
+			c8ReachCleanup(t, x.authority, x.source, x.ctx)
+			released := false
+			for range 6 {
+				var err error
+				if released, err = x.reconcile(); err != nil || released {
+					require.NoError(t, err)
+					break
+				}
+			}
+			require.True(t, released)
+			require.Equal(t, tc.forced, x.provider.forced)
+		})
+	}
 }
 
 // Every failure to issue, bind or forward the delete keeps the finalizer and

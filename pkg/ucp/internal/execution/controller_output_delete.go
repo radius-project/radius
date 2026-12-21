@@ -18,6 +18,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -41,12 +43,19 @@ type OutputDeleteBinder func(req *http.Request, escapedPath string) (*http.Reque
 
 // OutputDeleteDispatcher forwards a DELETE of id to the provider that owns it,
 // through UCP's routed proxy path. It must call bind exactly once, on the
-// outgoing request, before sending it, and send the request bind returns. It
-// returns an error unless the provider accepted the delete; acceptance is not
-// evidence of deletion.
+// outgoing request, before sending it, and send the request bind returns. When
+// force is set the DELETE carries force=true, which the bound operation's
+// input pins. It returns an error unless the provider accepted the delete;
+// acceptance is not evidence of deletion.
 type OutputDeleteDispatcher interface {
-	DispatchOutputDelete(ctx context.Context, id resources.ID, bind OutputDeleteBinder) error
+	DispatchOutputDelete(ctx context.Context, id resources.ID, force bool, bind OutputDeleteBinder) error
 }
+
+// recipeCleanupInventoryUnavailable is the error code (recipes.
+// RecipeCleanupInventoryUnavailable) a provider fails a delete with when it
+// cannot recover which resources a failed recipe deployment created. Only
+// force=true lets the provider skip that deployment and delete the rest.
+const recipeCleanupInventoryUnavailable = "RecipeCleanupInventoryUnavailable"
 
 // InstallOutputDeletes installs the production SourceOutputExecutor, which
 // forwards each frozen output's delete through dispatch. A nil host, runtime
@@ -113,7 +122,15 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 	}
 	bound := &outputDeleteBinding{store: e.store, catalog: e.runtime.options.Catalog, recordID: record.ID,
 		path: id.String(), check: check, owner: owner}
-	dispatchErr := e.dispatch.DispatchOutputDelete(ctx, id, bound.bind)
+	force, err := e.inventoryUnrecoverable(ctx, record, output)
+	if err != nil {
+		return err
+	}
+	if force {
+		ucplog.FromContextOrDiscard(ctx).Info("Forcing a source's output delete: its owning provider cannot recover a failed recipe deployment's resources, which are left in place",
+			"resourceId", output.ResourceID, "sourceKind", source.Source.Kind, "sourceNamespace", source.Source.Namespace, "sourceName", source.Source.Name)
+	}
+	dispatchErr := e.dispatch.DispatchOutputDelete(ctx, id, force, bound.bind)
 	if dispatchErr == nil {
 		if bound.operation() == nil {
 			return deny(v1.CodeAuthorizationUnavailable, method, target, errors.New("the dispatcher sent no bound delete"))
@@ -135,6 +152,49 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 		return dispatchErr
 	}
 	return deny(v1.CodeAuthorizationUnavailable, method, target, dispatchErr)
+}
+
+// inventoryUnrecoverable reports whether the owning provider already failed
+// this source's delete of output because a failed recipe deployment's
+// inventory cannot be recovered. Without force that delete fails on every
+// retry, and the user has no other way to delete a source-owned output, so the
+// retry is forced: the provider still deletes every resource it can identify
+// and reports the deployments it skipped. Only a failed delete operation on a
+// delete-only record of the same source counts; nothing the source or the user
+// can edit selects force.
+func (e *controllerOutputDeleter) inventoryUnrecoverable(ctx context.Context, record *model.Record, output model.OwnedOutput) (bool, error) {
+	source := record.Approval.Provenance.Ref()
+	found := false
+	err := eachOperation(ctx, e.store, func(op model.Operation) error {
+		if found || op.Status != model.OperationFailed || !model.IsDeleteAction(op.Approval.Action) ||
+			!model.SameID(op.Approval.ResourceID, output.ResourceID) || failureCode(op.Result) != recipeCleanupInventoryUnavailable {
+			return nil
+		}
+		r, _, err := e.store.GetRecord(ctx, op.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = r.Approval.DeleteOnly && r.Approval.Provenance != nil && r.Approval.Provenance.Ref() == source
+		return nil
+	})
+	return found, err
+}
+
+// failureCode returns the error code of a provider's completion result, or ""
+// when it has none.
+func failureCode(result json.RawMessage) string {
+	var body struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if len(result) == 0 || json.Unmarshal(result, &body) != nil || body.Error == nil {
+		return ""
+	}
+	return body.Error.Code
 }
 
 // route returns the single catalog check of the output's DELETE. Only a

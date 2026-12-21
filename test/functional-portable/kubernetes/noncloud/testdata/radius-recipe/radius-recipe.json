@@ -57,9 +57,7 @@
           }
         }
       },
-      "dependsOn": [
-        "app"
-      ]
+      "dependsOn": ["app"]
     }
   }
 }
