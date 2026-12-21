@@ -9,7 +9,7 @@
     },
     "Status": {
       "type": "string",
-      "description": "Whether the grant is active. A template that leaves it out sets it to ACTIVE. AWS accepts a grant as DISABLED, and the deploy activates it with a new version of the grant.",
+      "description": "Whether the grant is ACTIVE or DISABLED. AWS accepts a grant as DISABLED, and the deploy sets this status with a new version of the grant.",
       "enum": ["ACTIVE", "DISABLED"]
     },
     "GrantName": {
@@ -32,7 +32,7 @@
       }
     }
   },
-  "required": ["GrantArn"],
+  "required": ["GrantArn", "Status"],
   "additionalProperties": false,
   "primaryIdentifier": ["/properties/GrantArn"],
   "createOnlyProperties": ["/properties/GrantArn"],

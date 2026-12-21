@@ -89,8 +89,8 @@ var grantAccepted = []types.GrantStatus{types.GrantStatusActive, types.GrantStat
 // accepted and activated. Its identifier, GrantArn, is the ARN of the grant, which the template gives. The resource is
 // the acceptance: a grant pending acceptance reads as absent, so the first deploy accepts it with AcceptGrant, and one
 // accepted before, such as by hand, reads as present, so a deploy takes it over. A grant AWS doesn't have, or that was
-// rejected or deleted, fails the deploy with AWS's error, and UCP keeps nothing. Status, ACTIVE or DISABLED, is the only
-// property a deploy can change, with CreateGrantVersion. Delete rejects the grant with RejectGrant, which is how the
+// rejected or deleted, fails the deploy with AWS's error, and UCP keeps nothing. Status, ACTIVE or DISABLED, is required
+// and is the only property a deploy can change, with CreateGrantVersion. Delete rejects the grant with RejectGrant, which is how the
 // grantee ends it.
 //
 // There is no busy parent. AWS documents no state in which a grant or its license holds up these calls, and the
@@ -130,15 +130,15 @@ func (h *AcceptedGrant) Validate(properties map[string]any) error {
 	return err
 }
 
-// grantSettings is what a template sets. status is ACTIVE when the template leaves it out.
+// grantSettings is what a template sets.
 type grantSettings struct {
 	arn    string
 	status types.GrantStatus
 }
 
-// grantTemplate returns what properties set, or a client failure for a value AWS wouldn't take.
+// grantTemplate returns what properties set, or a client failure for a value AWS wouldn't take or a Status left out.
 func grantTemplate(properties map[string]any) (grantSettings, error) {
-	out := grantSettings{status: types.GrantStatusActive}
+	var out grantSettings
 	err := awsapi.CheckStrings(acceptedGrantType, properties,
 		awsapi.StringRule{Name: "GrantArn", Want: grantARNForm, Valid: grantARN.MatchString},
 		awsapi.StringRule{Name: "Status", Want: "ACTIVE or DISABLED", Valid: func(s string) bool { return slices.Contains(grantAccepted, types.GrantStatus(s)) }},
@@ -147,8 +147,11 @@ func grantTemplate(properties map[string]any) (grantSettings, error) {
 		return out, err
 	}
 	out.arn = awsapi.String(properties, "GrantArn")
-	if status := awsapi.String(properties, "Status"); status != "" {
-		out.status = types.GrantStatus(status)
+	out.status = types.GrantStatus(awsapi.String(properties, "Status"))
+	if out.status == "" {
+		// AWS accepts a grant as DISABLED, and UCP updates only what a template sets, so a default of ACTIVE the
+		// template doesn't show would leave a grant disabled after an accept whose activation failed.
+		return out, awsapi.Invalid(acceptedGrantType, "Status", "set, to ACTIVE or DISABLED")
 	}
 	return out, nil
 }
@@ -287,8 +290,7 @@ func (h *AcceptedGrant) Create(ctx context.Context, request native.CreateRequest
 	return settings.arn, nil
 }
 
-// Update sets the grant's status when the template's differs from AWS's. A template that leaves it out sets it to
-// ACTIVE.
+// Update sets the grant's status when the template's differs from AWS's.
 func (h *AcceptedGrant) Update(ctx context.Context, request native.UpdateRequest) error {
 	settings, err := grantTemplate(request.Desired)
 	if err != nil {

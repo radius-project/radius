@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"testing"
 
@@ -56,9 +57,10 @@ func updateRequest(t *testing.T, identifier string, current map[string]any, desi
 	return native.UpdateRequest{Region: testRegion, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
-// grantProps returns the template that accepts grantTestARN, with changes, where a nil value removes the property.
+// grantProps returns the template that accepts and activates grantTestARN, with changes, where a nil value removes the
+// property.
 func grantProps(changes map[string]any) map[string]any {
-	out := map[string]any{"GrantArn": grantTestARN}
+	out := map[string]any{"GrantArn": grantTestARN, "Status": "ACTIVE"}
 	maps.Copy(out, changes)
 	for k, v := range out {
 		if v == nil {
@@ -85,7 +87,12 @@ func requireOutcome(t *testing.T, err error, outcome native.Outcome, client bool
 }
 
 func Test_Suite_AcceptedGrant(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, grantSuite(t))
+}
+
+// grantSuite returns the shared suite's configuration for AcceptedGrant.
+func grantSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName:    acceptedGrantType,
 		Schema:      handWritten(t, "aws-licensemanager-acceptedgrant.json"),
 		Metadata:    handWritten(t, "aws-licensemanager-acceptedgrant.metadata.json"),
@@ -99,9 +106,7 @@ func Test_Suite_AcceptedGrant(t *testing.T) {
 		Properties:         grantProps(nil),
 		Identifier:         grantTestARN,
 		Changed:            grantProps(map[string]any{"Status": "DISABLED"}),
-		// AWS reports the status of every accepted grant, so a template that removes it sets ACTIVE
-		// (Test_AcceptedGrant_Update), and the property is never absent.
-		CreateOnlyChange: grantProps(map[string]any{"GrantArn": grantTestOther}),
+		CreateOnlyChange:   grantProps(map[string]any{"GrantArn": grantTestOther}),
 		// A rejected grant can't be accepted again.
 		CreateFails: true,
 		Invalid: []map[string]any{
@@ -115,10 +120,45 @@ func Test_Suite_AcceptedGrant(t *testing.T) {
 			grantProps(map[string]any{"Status": "REJECTED"}),
 			grantProps(map[string]any{"Status": "active"}),
 			grantProps(map[string]any{"Status": true}),
+			grantProps(map[string]any{"Status": nil}),
 		},
 		EmptyRejected: []string{"GrantArn", "Status"},
 		API:           acceptedGrantAPI,
-	})
+	}
+}
+
+// Test_AcceptedGrant_RedeployActivates checks, through UCP, that a deploy after an accept whose activation failed sets
+// the template's Status, and that a template without Status gets 400 before UCP calls AWS. AWS accepts a grant as
+// DISABLED, and UCP updates only what a template sets.
+func Test_AcceptedGrant_RedeployActivates(t *testing.T) {
+	for _, status := range []string{"ACTIVE", "DISABLED"} {
+		t.Run(status, func(t *testing.T) {
+			var api *grantFake
+			s := grantSuite(t)
+			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+				addGrants(store)
+				api = newGrantFake(store)
+				return NewAcceptedGrant(api, api)
+			}
+			d := nativetest.NewDeployment(t, s)
+			template := grantProps(map[string]any{"Status": status})
+			api.errs["CreateGrantVersion"] = grantFault("ThrottlingException", "Rate exceeded")
+			code, _ := d.Put(template)
+			if status == "ACTIVE" {
+				require.Equal(t, http.StatusTooManyRequests, code, "AWS accepted the grant but throttled its activation")
+				require.Equal(t, "DISABLED", api.store.Resource(acceptedGrantType, grantTestARN)["Status"])
+			}
+			api.errs["CreateGrantVersion"] = nil
+			d.Deploy(template)
+			require.Equal(t, status, api.store.Resource(acceptedGrantType, grantTestARN)["Status"])
+
+			calls := api.calls["AcceptGrant"]
+			code, _ = d.Put(grantProps(map[string]any{"Status": nil}))
+			require.Equal(t, http.StatusBadRequest, code)
+			require.Equal(t, calls, api.calls["AcceptGrant"])
+			require.Equal(t, status, api.store.Resource(acceptedGrantType, grantTestARN)["Status"], "a template without Status changes nothing")
+		})
+	}
 }
 
 func Test_AcceptedGrant_Create(t *testing.T) {
@@ -363,3 +403,4 @@ func (e *endedOnReject) RejectGrant(ctx context.Context, in *awslicensemanager.R
 	e.set(aws.ToString(in.GrantArn), "DELETED")
 	return nil, grantFault(grantInvalid, "Grants can only be rejected in [PENDING_ACCEPT, DISABLED] status.")
 }
+

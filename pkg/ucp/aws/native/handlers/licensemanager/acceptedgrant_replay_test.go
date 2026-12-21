@@ -40,8 +40,8 @@ func newGrantReplay(t *testing.T, s *awsreplay.Session) *AcceptedGrant {
 	return NewAcceptedGrant(awslicensemanager.NewFromConfig(cfg), sts.NewFromConfig(cfg))
 }
 
-// Test_Replay_AcceptedGrant accepts and activates a grant, disables it, removes Status, which activates it again, and
-// rejects it, against AWS's responses.
+// Test_Replay_AcceptedGrant accepts and activates a grant, disables it, activates it again, and rejects it, against
+// AWS's responses.
 func Test_Replay_AcceptedGrant(t *testing.T) {
 	s := awsreplay.New(t, "testdata/acceptedgrant.json")
 	s.ScrubAccount(s.Input("RADIUS_REC_OTHER_ACCOUNT"))
@@ -64,7 +64,7 @@ func Test_Replay_AcceptedGrant(t *testing.T) {
 	nativetest.Lifecycle{
 		Handler:     h,
 		Session:     s,
-		Properties:  map[string]any{"GrantArn": arn},
+		Properties:  map[string]any{"GrantArn": arn, "Status": "ACTIVE"},
 		Want:        map[string]any{"GrantArn": arn, "Status": "ACTIVE"},
 		Update:      map[string]any{"GrantArn": arn, "Status": "DISABLED"},
 		WantUpdated: map[string]any{"GrantArn": arn, "Status": "DISABLED"},
@@ -77,7 +77,7 @@ func Test_Replay_AcceptedGrant(t *testing.T) {
 	current, err := h.Read(t.Context(), awsreplay.Region, arn)
 	end()
 	require.NoError(t, err)
-	desired := map[string]any{"GrantArn": arn}
+	desired := map[string]any{"GrantArn": arn, "Status": "ACTIVE"}
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
 	end = s.Scope(acceptedGrantType, "update")
@@ -89,7 +89,7 @@ func Test_Replay_AcceptedGrant(t *testing.T) {
 	end()
 	require.NoError(t, err)
 	require.True(t, progress.Done)
-	require.Equal(t, "ACTIVE", progress.State, "removing Status activates the grant")
+	require.Equal(t, "ACTIVE", progress.State)
 
 	end = s.Scope(acceptedGrantType, "delete")
 	err = h.Delete(t.Context(), awsreplay.Region, arn)
@@ -115,7 +115,7 @@ func Test_Replay_AcceptedGrantRejected(t *testing.T) {
 		"arn:aws:license-manager::" + other + ":grant:g-0123456789abcdef0123456789abcdef",
 	} {
 		end := s.Scope(acceptedGrantType, "create")
-		created, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"GrantArn": arn}, ClientToken: "11111111-2222-3333-4444-555555555555"})
+		created, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"GrantArn": arn, "Status": "ACTIVE"}, ClientToken: "11111111-2222-3333-4444-555555555555"})
 		end()
 		require.Empty(t, created, "AWS accepted nothing")
 		require.ErrorContains(t, err, grantInvalid)
