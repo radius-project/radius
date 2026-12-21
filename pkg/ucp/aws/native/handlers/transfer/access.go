@@ -363,7 +363,7 @@ func cantRemove(name string) error {
 // as AWS has it, such as nested values the template never set. Patched values come from Read and the template, which
 // parse already checked.
 func patched(request native.UpdateRequest) (values, error) {
-	target, err := awsapi.Patched(request, "the access")
+	target, err := awsapi.Patched(request, "the AWS::Transfer::Access access")
 	if err != nil {
 		return values{}, err
 	}
