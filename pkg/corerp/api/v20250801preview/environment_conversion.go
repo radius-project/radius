@@ -21,6 +21,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/to"
+	gcpresource "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 )
 
 // ConvertTo converts from the versioned Environment resource to version-agnostic datamodel.
@@ -55,6 +56,11 @@ func (src *EnvironmentResource) ConvertTo() (v1.DataModelInterface, error) {
 
 	// Convert Providers
 	if src.Properties.Providers != nil {
+		if gcp := src.Properties.Providers.Gcp; gcp != nil {
+			if _, err := gcpresource.Scope(to.String(gcp.Project), to.String(gcp.Location)); err != nil {
+				return nil, v1.NewClientErrInvalidRequest(err.Error())
+			}
+		}
 		converted.Properties.Providers = toProvidersDataModel(src.Properties.Providers)
 	}
 
@@ -168,6 +174,12 @@ func toProvidersDataModel(providers *Providers) *datamodel.Providers_v20250801pr
 			AccountID: to.String(providers.Aws.AccountID),
 		}
 	}
+	if providers.Gcp != nil {
+		result.GCP = &datamodel.ProvidersGCP_v20250801preview{
+			Project:  to.String(providers.Gcp.Project),
+			Location: to.String(providers.Gcp.Location),
+		}
+	}
 
 	return result
 }
@@ -209,6 +221,12 @@ func fromProvidersDataModel(providers *datamodel.Providers_v20250801preview) *Pr
 		result.Aws = &ProvidersAws{
 			Region:    new(providers.AWS.Region),
 			AccountID: new(providers.AWS.AccountID),
+		}
+	}
+	if providers.GCP != nil {
+		result.Gcp = &ProvidersGcp{
+			Project:  new(providers.GCP.Project),
+			Location: new(providers.GCP.Location),
 		}
 	}
 

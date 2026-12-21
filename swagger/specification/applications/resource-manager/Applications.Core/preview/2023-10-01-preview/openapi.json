@@ -3995,6 +3995,10 @@
         "aws": {
           "$ref": "#/definitions/ProvidersAws",
           "description": "The AWS cloud provider configuration."
+        },
+        "gcp": {
+          "$ref": "#/definitions/ProvidersGcp",
+          "description": "The GCP cloud provider configuration."
         }
       }
     },
@@ -4018,6 +4022,19 @@
         "scope": {
           "type": "string",
           "description": "Target scope for Azure resources to be deployed into.  For example: '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/testGroup'."
+        }
+      },
+      "required": [
+        "scope"
+      ]
+    },
+    "ProvidersGcp": {
+      "type": "object",
+      "description": "The GCP cloud provider definition.",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "Target UCP scope for GCP resources."
         }
       },
       "required": [

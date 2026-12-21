@@ -66,6 +66,9 @@ type Providers_v20250801preview struct {
 	// AWS provider configuration
 	AWS *ProvidersAWS_v20250801preview `json:"aws,omitempty"`
 
+	// GCP provider configuration.
+	GCP *ProvidersGCP_v20250801preview `json:"gcp,omitempty"`
+
 	// Kubernetes provider configuration
 	Kubernetes *ProvidersKubernetes_v20250801preview `json:"kubernetes,omitempty"`
 }
@@ -100,4 +103,10 @@ type ProvidersAWS_v20250801preview struct {
 
 	// Region is the AWS region hosting deployed resources.
 	Region string `json:"region"`
+}
+
+// ProvidersGCP_v20250801preview is the GCP project and location.
+type ProvidersGCP_v20250801preview struct {
+	Project  string `json:"project"`
+	Location string `json:"location"`
 }

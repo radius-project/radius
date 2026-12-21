@@ -49,6 +49,12 @@
       "name": "AwsPlanes"
     },
     {
+      "name": "GcpCredentials"
+    },
+    {
+      "name": "GcpPlanes"
+    },
+    {
       "name": "AzureCredentials"
     },
     {
@@ -1101,6 +1107,205 @@
           },
           "Delete an Azure Workload Identity credential": {
             "$ref": "./examples/AzureCredential_WorkloadIdentity_Delete.json"
+          }
+        }
+      }
+    },
+    "/planes/gcp": {
+      "get": {
+        "operationId": "GcpPlanes_List",
+        "tags": [
+          "GcpPlanes"
+        ],
+        "description": "List GCP planes.",
+        "parameters": [
+          {
+            "$ref": "../../../../../common-types/resource-management/v3/types.json#/parameters/ApiVersionParameter"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Azure operation completed successfully.",
+            "schema": {
+              "$ref": "#/definitions/GcpPlaneResourceListResult"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/ErrorResponse"
+            }
+          }
+        },
+        "x-ms-pageable": {
+          "nextLinkName": "nextLink"
+        }
+      }
+    },
+    "/planes/gcp/{planeName}": {
+      "get": {
+        "operationId": "GcpPlanes_Get",
+        "tags": [
+          "GcpPlanes"
+        ],
+        "description": "Get a GCP plane by name.",
+        "parameters": [
+          {
+            "$ref": "../../../../../common-types/resource-management/v3/types.json#/parameters/ApiVersionParameter"
+          },
+          {
+            "name": "planeName",
+            "in": "path",
+            "description": "The plane name.",
+            "required": true,
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Azure operation completed successfully.",
+            "schema": {
+              "$ref": "#/definitions/GcpPlaneResource"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/ErrorResponse"
+            }
+          }
+        }
+      }
+    },
+    "/planes/gcp/{planeName}/providers/System.GCP/credentials/{credentialName}": {
+      "get": {
+        "operationId": "GcpCredentials_Get",
+        "tags": [
+          "GcpCredentials"
+        ],
+        "description": "Get GCP credential metadata.",
+        "parameters": [
+          {
+            "$ref": "../../../../../common-types/resource-management/v3/types.json#/parameters/ApiVersionParameter"
+          },
+          {
+            "$ref": "#/parameters/GcpPlaneNameParameter"
+          },
+          {
+            "name": "credentialName",
+            "in": "path",
+            "description": "The GCP credential name.",
+            "required": true,
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Azure operation completed successfully.",
+            "schema": {
+              "$ref": "#/definitions/GcpCredentialResource"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/ErrorResponse"
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "GcpCredentials_CreateOrUpdate",
+        "tags": [
+          "GcpCredentials"
+        ],
+        "description": "Create or replace a GCP credential.",
+        "parameters": [
+          {
+            "$ref": "../../../../../common-types/resource-management/v3/types.json#/parameters/ApiVersionParameter"
+          },
+          {
+            "$ref": "#/parameters/GcpPlaneNameParameter"
+          },
+          {
+            "name": "credentialName",
+            "in": "path",
+            "description": "The GCP credential name.",
+            "required": true,
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$"
+          },
+          {
+            "name": "resource",
+            "in": "body",
+            "description": "Resource create parameters.",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/GcpCredentialResource"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resource 'GcpCredentialResource' update operation succeeded",
+            "schema": {
+              "$ref": "#/definitions/GcpCredentialResource"
+            }
+          },
+          "201": {
+            "description": "Resource 'GcpCredentialResource' create operation succeeded",
+            "schema": {
+              "$ref": "#/definitions/GcpCredentialResource"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/ErrorResponse"
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "GcpCredentials_Delete",
+        "tags": [
+          "GcpCredentials"
+        ],
+        "description": "Delete a GCP credential.",
+        "parameters": [
+          {
+            "$ref": "../../../../../common-types/resource-management/v3/types.json#/parameters/ApiVersionParameter"
+          },
+          {
+            "$ref": "#/parameters/GcpPlaneNameParameter"
+          },
+          {
+            "name": "credentialName",
+            "in": "path",
+            "description": "The GCP credential name.",
+            "required": true,
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resource deleted successfully."
+          },
+          "204": {
+            "description": "Resource does not exist."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/ErrorResponse"
+            }
           }
         }
       }
@@ -3514,6 +3719,161 @@
         "kind"
       ]
     },
+    "GcpCredentialKind": {
+      "type": "string",
+      "description": "The GCP credential kind.",
+      "enum": [
+        "WorkloadIdentityFederation",
+        "ServiceAccountKey"
+      ],
+      "x-ms-enum": {
+        "name": "GcpCredentialKind",
+        "modelAsString": false,
+        "values": [
+          {
+            "name": "WorkloadIdentityFederation",
+            "value": "WorkloadIdentityFederation",
+            "description": "Federated workload identity."
+          },
+          {
+            "name": "ServiceAccountKey",
+            "value": "ServiceAccountKey",
+            "description": "A service account key."
+          }
+        ]
+      }
+    },
+    "GcpCredentialProperties": {
+      "type": "object",
+      "description": "GCP credential metadata.",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/GcpCredentialKind",
+          "description": "The credential kind."
+        }
+      },
+      "discriminator": "kind",
+      "required": [
+        "kind"
+      ]
+    },
+    "GcpCredentialResource": {
+      "type": "object",
+      "description": "A GCP credential registered on a UCP plane.",
+      "properties": {
+        "properties": {
+          "$ref": "#/definitions/GcpCredentialProperties",
+          "description": "The resource-specific properties for this resource.",
+          "x-ms-client-flatten": true,
+          "x-ms-mutability": [
+            "read",
+            "create"
+          ]
+        }
+      },
+      "required": [
+        "properties"
+      ],
+      "allOf": [
+        {
+          "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/TrackedResource"
+        }
+      ]
+    },
+    "GcpPlaneResource": {
+      "type": "object",
+      "description": "The GCP plane resource.",
+      "properties": {
+        "properties": {
+          "$ref": "#/definitions/GenericPlaneResourceProperties",
+          "description": "The resource-specific properties for this resource.",
+          "x-ms-client-flatten": true,
+          "x-ms-mutability": [
+            "read",
+            "create"
+          ]
+        }
+      },
+      "required": [
+        "properties"
+      ],
+      "allOf": [
+        {
+          "$ref": "../../../../../common-types/resource-management/v3/types.json#/definitions/TrackedResource"
+        }
+      ]
+    },
+    "GcpPlaneResourceListResult": {
+      "type": "object",
+      "description": "The response of a GcpPlaneResource list operation.",
+      "properties": {
+        "value": {
+          "type": "array",
+          "description": "The GcpPlaneResource items on this page",
+          "items": {
+            "$ref": "#/definitions/GcpPlaneResource"
+          }
+        },
+        "nextLink": {
+          "type": "string",
+          "format": "uri",
+          "description": "The link to the next page of items"
+        }
+      },
+      "required": [
+        "value"
+      ]
+    },
+    "GcpServiceAccountKeyCredentialProperties": {
+      "type": "object",
+      "description": "A service account key credential.",
+      "properties": {
+        "serviceAccountKey": {
+          "type": "string",
+          "format": "password",
+          "description": "The service account key file, encoded as JSON.",
+          "x-ms-mutability": [
+            "update",
+            "create"
+          ],
+          "x-ms-secret": true
+        }
+      },
+      "required": [
+        "serviceAccountKey"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/definitions/GcpCredentialProperties"
+        }
+      ],
+      "x-ms-discriminator-value": "ServiceAccountKey"
+    },
+    "GcpWorkloadIdentityFederationCredentialProperties": {
+      "type": "object",
+      "description": "A federated workload identity credential.",
+      "properties": {
+        "externalAccount": {
+          "type": "string",
+          "format": "password",
+          "description": "The external account credential configuration, encoded as JSON.",
+          "x-ms-mutability": [
+            "update",
+            "create"
+          ],
+          "x-ms-secret": true
+        }
+      },
+      "required": [
+        "externalAccount"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/definitions/GcpCredentialProperties"
+        }
+      ],
+      "x-ms-discriminator-value": "WorkloadIdentityFederation"
+    },
     "GenericPlaneResource": {
       "type": "object",
       "description": "The generic representation of a plane resource",
@@ -4211,6 +4571,17 @@
       "name": "planeName",
       "in": "path",
       "description": "The name of the plane",
+      "required": true,
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?$",
+      "x-ms-parameter-location": "method",
+      "x-ms-skip-url-encoding": true
+    },
+    "GcpPlaneNameParameter": {
+      "name": "planeName",
+      "in": "path",
+      "description": "The name of the GCP plane.",
       "required": true,
       "type": "string",
       "maxLength": 63,

@@ -45,6 +45,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	gcpresource "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	"github.com/spf13/cobra"
 	"golang.org/x/exp/maps"
 )
@@ -675,11 +676,18 @@ func (r *Runner) FetchEnvironment(ctx context.Context, envNameOrID string) (*Env
 	return result, nil
 }
 
-// setupCloudProviders sets up AWS and Azure providers based on environment properties
-func (r *Runner) setupCloudProviders(properties any) {
+// setupCloudProviders sets up cloud providers based on environment properties.
+func (r *Runner) setupCloudProviders(properties any) error {
 	switch props := properties.(type) {
 	case *v20231001preview.EnvironmentProperties:
 		if props != nil && props.Providers != nil {
+			if gcp := props.Providers.Gcp; gcp != nil {
+				scope := to.String(gcp.Scope)
+				if _, _, err := gcpresource.ParseScope(scope); err != nil {
+					return fmt.Errorf("invalid GCP environment provider: %w", err)
+				}
+				r.Providers.GCP = &clients.GCPProvider{Scope: scope}
+			}
 			if props.Providers.Aws != nil {
 				r.Providers.AWS = &clients.AWSProvider{
 					Scope: *props.Providers.Aws.Scope,
@@ -693,6 +701,13 @@ func (r *Runner) setupCloudProviders(properties any) {
 		}
 	case *v20250801preview.EnvironmentProperties:
 		if props != nil && props.Providers != nil {
+			if gcp := props.Providers.Gcp; gcp != nil {
+				scope, err := gcpresource.Scope(to.String(gcp.Project), to.String(gcp.Location))
+				if err != nil {
+					return fmt.Errorf("invalid GCP environment provider: %w", err)
+				}
+				r.Providers.GCP = &clients.GCPProvider{Scope: scope}
+			}
 			if props.Providers.Aws != nil {
 				r.Providers.AWS = &clients.AWSProvider{
 					Scope: "/planes/aws/aws/accounts/" + *props.Providers.Aws.AccountID + "/regions/" + *props.Providers.Aws.Region,
@@ -709,6 +724,7 @@ func (r *Runner) setupCloudProviders(properties any) {
 			}
 		}
 	}
+	return nil
 }
 
 // setupRecipePack ensures recipe pack(s) for all Radius.Core/environments resources in the template.
@@ -833,7 +849,9 @@ func (r *Runner) configureProviders() error {
 	case *v20231001preview.EnvironmentResource:
 		if e != nil && e.ID != nil {
 			r.setupEnvironmentID(e.ID)
-			r.setupCloudProviders(e.Properties)
+			if err := r.setupCloudProviders(e.Properties); err != nil {
+				return err
+			}
 		}
 		if r.ApplicationName != "" {
 			// Extract provider namespace from environment ID to preserve casing
@@ -847,7 +865,9 @@ func (r *Runner) configureProviders() error {
 	case *v20250801preview.EnvironmentResource:
 		if e != nil && e.ID != nil {
 			r.setupEnvironmentID(e.ID)
-			r.setupCloudProviders(e.Properties)
+			if err := r.setupCloudProviders(e.Properties); err != nil {
+				return err
+			}
 		}
 		if r.ApplicationName != "" {
 			// Extract provider namespace from environment ID to preserve casing

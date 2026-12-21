@@ -887,6 +887,7 @@ func (p Providers) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
 	populate(objectMap, "aws", p.Aws)
 	populate(objectMap, "azure", p.Azure)
+	populate(objectMap, "gcp", p.Gcp)
 	populate(objectMap, "kubernetes", p.Kubernetes)
 	return json.Marshal(objectMap)
 }
@@ -905,6 +906,9 @@ func (p *Providers) UnmarshalJSON(data []byte) error {
 			delete(rawMsg, key)
 		case "azure":
 			err = unpopulate(val, "Azure", &p.Azure)
+			delete(rawMsg, key)
+		case "gcp":
+			err = unpopulate(val, "Gcp", &p.Gcp)
 			delete(rawMsg, key)
 		case "kubernetes":
 			err = unpopulate(val, "Kubernetes", &p.Kubernetes)
@@ -974,6 +978,37 @@ func (p *ProvidersAzure) UnmarshalJSON(data []byte) error {
 			delete(rawMsg, key)
 		case "subscriptionId":
 			err = unpopulate(val, "SubscriptionID", &p.SubscriptionID)
+			delete(rawMsg, key)
+		}
+		if err != nil {
+			return fmt.Errorf("unmarshalling type %T: %s", p, err.Error())
+		}
+	}
+	return nil
+}
+
+// MarshalJSON implements the json.Marshaller interface for type ProvidersGcp.
+func (p ProvidersGcp) MarshalJSON() ([]byte, error) {
+	objectMap := make(map[string]any)
+	populate(objectMap, "location", p.Location)
+	populate(objectMap, "project", p.Project)
+	return json.Marshal(objectMap)
+}
+
+// UnmarshalJSON implements the json.Unmarshaller interface for type ProvidersGcp.
+func (p *ProvidersGcp) UnmarshalJSON(data []byte) error {
+	var rawMsg map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMsg); err != nil {
+		return fmt.Errorf("unmarshalling type %T: %s", p, err.Error())
+	}
+	for key, val := range rawMsg {
+		var err error
+		switch key {
+		case "location":
+			err = unpopulate(val, "Location", &p.Location)
+			delete(rawMsg, key)
+		case "project":
+			err = unpopulate(val, "Project", &p.Project)
 			delete(rawMsg, key)
 		}
 		if err != nil {

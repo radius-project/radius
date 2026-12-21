@@ -326,6 +326,8 @@ de:
       memory: "300Mi"
 
 ucp:
+  # Leave empty unless running the GCP prototype against a local fake service.
+  gcpFakeEndpoint: ""
   # Enable the unauthenticated profiling listener only for temporary diagnostics.
   profilerEnabled: false
   # Stable issuer for users/groups verified through this cluster's front proxy.

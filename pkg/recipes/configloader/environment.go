@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/rp/kube"
 	"github.com/radius-project/radius/pkg/rp/util"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	gcpresource "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	"github.com/radius-project/radius/pkg/ucp/resources/radius"
 )
 
@@ -178,6 +179,13 @@ func getConfigurationV20250801(ctx context.Context, environment *v20250801previe
 		if envDatamodel.Properties.Providers.AWS != nil {
 			config.Providers.AWS = datamodel.ProvidersAWS{
 				Scope: "/planes/aws/aws/accounts/" + envDatamodel.Properties.Providers.AWS.AccountID + "/regions/" + envDatamodel.Properties.Providers.AWS.Region,
+			}
+			if gcp := envDatamodel.Properties.Providers.GCP; gcp != nil {
+				scope, err := gcpresource.Scope(gcp.Project, gcp.Location)
+				if err != nil {
+					return nil, fmt.Errorf("invalid GCP environment provider: %w", err)
+				}
+				config.Providers.GCP = &datamodel.ProvidersGCP{Scope: scope}
 			}
 		}
 	}

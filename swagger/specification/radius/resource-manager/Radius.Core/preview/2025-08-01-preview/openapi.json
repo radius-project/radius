@@ -1931,6 +1931,10 @@
         "aws": {
           "$ref": "#/definitions/ProvidersAws",
           "description": "(Optional) Configuration for deploying resources to AWS."
+        },
+        "gcp": {
+          "$ref": "#/definitions/ProvidersGcp",
+          "description": "(Optional) Configuration for deploying resources to GCP."
         }
       }
     },
@@ -1971,6 +1975,24 @@
       },
       "required": [
         "subscriptionId"
+      ]
+    },
+    "ProvidersGcp": {
+      "type": "object",
+      "description": "The GCP cloud provider configuration.",
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "The GCP project hosting deployed resources."
+        },
+        "location": {
+          "type": "string",
+          "description": "The GCP location hosting deployed resources, or global."
+        }
+      },
+      "required": [
+        "project",
+        "location"
       ]
     },
     "ProvidersKubernetes": {

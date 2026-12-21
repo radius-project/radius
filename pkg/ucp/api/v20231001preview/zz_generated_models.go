@@ -359,6 +359,104 @@ func (c *CredentialStorageProperties) GetCredentialStorageProperties() *Credenti
 	return c
 }
 
+// GcpCredentialProperties - GCP credential metadata.
+type GcpCredentialProperties struct {
+	// REQUIRED; The credential kind.
+	Kind *GcpCredentialKind
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpCredentialProperties.
+func (g *GcpCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties { return g }
+
+// GcpCredentialResource - A GCP credential registered on a UCP plane.
+type GcpCredentialResource struct {
+	// REQUIRED; The geo-location where the resource lives
+	Location *string
+
+	// REQUIRED; The resource-specific properties for this resource.
+	Properties GcpCredentialPropertiesClassification
+
+	// Resource tags.
+	Tags map[string]*string
+
+	// READ-ONLY; Fully qualified resource ID for the resource. Ex - /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProviderNamespace}/{resourceType}/{resourceName}
+	ID *string
+
+	// READ-ONLY; The name of the resource
+	Name *string
+
+	// READ-ONLY; Azure Resource Manager metadata containing createdBy and modifiedBy information.
+	SystemData *SystemData
+
+	// READ-ONLY; The type of the resource. E.g. "Microsoft.Compute/virtualMachines" or "Microsoft.Storage/storageAccounts"
+	Type *string
+}
+
+// GcpPlaneResource - The GCP plane resource.
+type GcpPlaneResource struct {
+	// REQUIRED; The geo-location where the resource lives
+	Location *string
+
+	// REQUIRED; The resource-specific properties for this resource.
+	Properties *GenericPlaneResourceProperties
+
+	// Resource tags.
+	Tags map[string]*string
+
+	// READ-ONLY; Fully qualified resource ID for the resource. Ex - /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProviderNamespace}/{resourceType}/{resourceName}
+	ID *string
+
+	// READ-ONLY; The name of the resource
+	Name *string
+
+	// READ-ONLY; Azure Resource Manager metadata containing createdBy and modifiedBy information.
+	SystemData *SystemData
+
+	// READ-ONLY; The type of the resource. E.g. "Microsoft.Compute/virtualMachines" or "Microsoft.Storage/storageAccounts"
+	Type *string
+}
+
+// GcpPlaneResourceListResult - The response of a GcpPlaneResource list operation.
+type GcpPlaneResourceListResult struct {
+	// REQUIRED; The GcpPlaneResource items on this page
+	Value []*GcpPlaneResource
+
+	// The link to the next page of items
+	NextLink *string
+}
+
+// GcpServiceAccountKeyCredentialProperties - A service account key credential.
+type GcpServiceAccountKeyCredentialProperties struct {
+	// CONSTANT; Field has constant value GcpCredentialKindServiceAccountKey, any specified value is ignored.
+	Kind *GcpCredentialKind
+
+	// REQUIRED; The service account key file, encoded as JSON.
+	ServiceAccountKey *string
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpServiceAccountKeyCredentialProperties.
+func (g *GcpServiceAccountKeyCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties {
+	return &GcpCredentialProperties{
+		Kind: g.Kind,
+	}
+}
+
+// GcpWorkloadIdentityFederationCredentialProperties - A federated workload identity credential.
+type GcpWorkloadIdentityFederationCredentialProperties struct {
+	// REQUIRED; The external account credential configuration, encoded as JSON.
+	ExternalAccount *string
+
+	// CONSTANT; Field has constant value GcpCredentialKindWorkloadIdentityFederation, any specified value is ignored.
+	Kind *GcpCredentialKind
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpWorkloadIdentityFederationCredentialProperties.
+func (g *GcpWorkloadIdentityFederationCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties {
+	return &GcpCredentialProperties{
+		Kind: g.Kind,
+	}
+}
+
 // GenericPlaneResource - The generic representation of a plane resource
 type GenericPlaneResource struct {
 	// REQUIRED; The geo-location where the resource lives

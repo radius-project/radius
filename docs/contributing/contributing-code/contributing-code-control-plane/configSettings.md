@@ -181,6 +181,12 @@ Both trust loaders require at least one valid X.509 `CERTIFICATE` PEM block, no 
 
 Aggregation-proxy trust is a startup snapshot. **Restart every UCP replica after rotating the proxy CA bundle or changing allowed names or issuer.** A ConfigMap or projected file update alone does not replace the active proxy trust snapshot. Invalid trust configuration or configured authentication without server TLS fails startup. The aggregation listener requests, but does not require, a client certificate: headerless deployment-engine access on port 9443 remains available until the engine migrates to the internal listener. This does not bypass the separate internal listener's token checks. Serving-certificate reloads preserve the aggregation proxy's client-certificate policy. Verified Kubernetes user identity feeds the separate user-authorization runtime and inspection operations; component tokens never establish that identity.
 
+#### Run the GCP prototype against a fake
+
+For local development, run `go run ./cmd/gcp-fake -listen 127.0.0.1:8095` and set `gcpFakeEndpoint: http://127.0.0.1:8095` in the UCP configuration. In kind, run the fake as a cluster service and set the Helm value `ucp.gcpFakeEndpoint` to its cluster HTTP address instead. Restart UCP after changing the endpoint. Leave it unset in shared installations. The fake plane requires `authorization.mode: off`, does not contact Google, and does not use registered credentials.
+
+Set an environment's deployment scope with `rad env update myenv --gcp-project demo-project --gcp-location global`. The bundled bucket, topic, and subscription APIs use the `global` location. Resources are served under `/planes/gcp/gcp/projects/demo-project/locations/global/providers/` followed by the resource type and name.
+
 ### 3. Configure supported environment overrides
 
 Some behavior is read directly from the process environment:

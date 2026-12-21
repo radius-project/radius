@@ -218,6 +218,13 @@
         },
         "flags": 0,
         "description": "The AWS cloud provider configuration."
+      },
+      "gcp": {
+        "type": {
+          "$ref": "#/26"
+        },
+        "flags": 0,
+        "description": "The GCP cloud provider configuration."
       }
     }
   },
@@ -248,6 +255,19 @@
     }
   },
   {
+    "$type": "ObjectType",
+    "name": "ProvidersGcp",
+    "properties": {
+      "scope": {
+        "type": {
+          "$ref": "#/0"
+        },
+        "flags": 1,
+        "description": "Target UCP scope for GCP resources."
+      }
+    }
+  },
+  {
     "$type": "BooleanType"
   },
   {
@@ -264,7 +284,7 @@
       },
       "parameters": {
         "type": {
-          "$ref": "#/29"
+          "$ref": "#/30"
         },
         "flags": 0,
         "description": "Key/value parameters to pass to the recipe template at deployment."
@@ -272,10 +292,10 @@
     },
     "elements": {
       "bicep": {
-        "$ref": "#/31"
+        "$ref": "#/32"
       },
       "terraform": {
-        "$ref": "#/33"
+        "$ref": "#/34"
       }
     }
   },
@@ -287,7 +307,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -300,14 +320,14 @@
     "properties": {
       "templateKind": {
         "type": {
-          "$ref": "#/30"
+          "$ref": "#/31"
         },
         "flags": 1,
         "description": "The Bicep template kind."
       },
       "plainHttp": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Connect to the Bicep registry using HTTP (not-HTTPS). This should be used when the registry is known not to support HTTPS, for example in a locally-hosted registry. Defaults to false (use HTTPS/TLS)."
@@ -324,7 +344,7 @@
     "properties": {
       "templateKind": {
         "type": {
-          "$ref": "#/32"
+          "$ref": "#/33"
         },
         "flags": 1,
         "description": "The Terraform template kind."
@@ -343,7 +363,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/27"
+      "$ref": "#/28"
     }
   },
   {
@@ -351,7 +371,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/34"
+      "$ref": "#/35"
     }
   },
   {
@@ -360,28 +380,28 @@
     "properties": {
       "terraform": {
         "type": {
-          "$ref": "#/37"
+          "$ref": "#/38"
         },
         "flags": 0,
         "description": "Configuration for Terraform Recipes. Controls how Terraform plans and applies templates as part of Recipe deployment."
       },
       "bicep": {
         "type": {
-          "$ref": "#/47"
+          "$ref": "#/48"
         },
         "flags": 0,
         "description": "Configuration for Bicep Recipes. Controls how Bicep plans and applies templates as part of Recipe deployment."
       },
       "env": {
         "type": {
-          "$ref": "#/50"
+          "$ref": "#/51"
         },
         "flags": 0,
         "description": "Environment variables injected during recipe execution for the recipes in the environment, currently supported for Terraform recipes."
       },
       "envSecrets": {
         "type": {
-          "$ref": "#/51"
+          "$ref": "#/52"
         },
         "flags": 0,
         "description": "Environment variables containing sensitive information can be stored as secrets. The secrets are stored in Applications.Core/SecretStores resource."
@@ -394,14 +414,14 @@
     "properties": {
       "authentication": {
         "type": {
-          "$ref": "#/38"
+          "$ref": "#/39"
         },
         "flags": 0,
         "description": "Authentication information used to access private Terraform module sources. Supported module sources: Git."
       },
       "providers": {
         "type": {
-          "$ref": "#/46"
+          "$ref": "#/47"
         },
         "flags": 0,
         "description": "Configuration for Terraform Recipe Providers. Controls how Terraform interacts with cloud providers, SaaS providers, and other APIs. For more information, please see: https://developer.hashicorp.com/terraform/language/providers/configuration."
@@ -414,7 +434,7 @@
     "properties": {
       "git": {
         "type": {
-          "$ref": "#/39"
+          "$ref": "#/40"
         },
         "flags": 0,
         "description": "Authentication information used to access private Terraform modules from Git repository sources."
@@ -427,7 +447,7 @@
     "properties": {
       "pat": {
         "type": {
-          "$ref": "#/41"
+          "$ref": "#/42"
         },
         "flags": 0,
         "description": "Personal Access Token (PAT) configuration used to authenticate to Git platforms."
@@ -452,7 +472,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/40"
+      "$ref": "#/41"
     }
   },
   {
@@ -461,14 +481,14 @@
     "properties": {
       "secrets": {
         "type": {
-          "$ref": "#/44"
+          "$ref": "#/45"
         },
         "flags": 0,
         "description": "Sensitive data in provider configuration can be stored as secrets. The secrets are stored in Applications.Core/SecretStores resource."
       }
     },
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -496,13 +516,13 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/43"
+      "$ref": "#/44"
     }
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/42"
+      "$ref": "#/43"
     }
   },
   {
@@ -510,7 +530,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/45"
+      "$ref": "#/46"
     }
   },
   {
@@ -519,7 +539,7 @@
     "properties": {
       "authentication": {
         "type": {
-          "$ref": "#/49"
+          "$ref": "#/50"
         },
         "flags": 0,
         "description": "Authentication information used to access private bicep registries, which is a map of registry hostname to secret config that contains credential information."
@@ -544,7 +564,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/48"
+      "$ref": "#/49"
     }
   },
   {
@@ -560,7 +580,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/43"
+      "$ref": "#/44"
     }
   },
   {
@@ -570,16 +590,16 @@
     "baseProperties": {},
     "elements": {
       "daprSidecar": {
-        "$ref": "#/66"
+        "$ref": "#/67"
       },
       "kubernetesMetadata": {
-        "$ref": "#/58"
+        "$ref": "#/59"
       },
       "kubernetesNamespace": {
-        "$ref": "#/54"
+        "$ref": "#/55"
       },
       "manualScaling": {
-        "$ref": "#/61"
+        "$ref": "#/62"
       }
     }
   },
@@ -593,7 +613,7 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/53"
+          "$ref": "#/54"
         },
         "flags": 1,
         "description": "The kind of the resource."
@@ -633,21 +653,21 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/55"
+          "$ref": "#/56"
         },
         "flags": 1,
         "description": "The kind of the resource."
       },
       "annotations": {
         "type": {
-          "$ref": "#/56"
+          "$ref": "#/57"
         },
         "flags": 0,
         "description": "Annotations to be applied to the Kubernetes resources output by the resource"
       },
       "labels": {
         "type": {
-          "$ref": "#/57"
+          "$ref": "#/58"
         },
         "flags": 0,
         "description": "Labels to be applied to the Kubernetes resources output by the resource"
@@ -667,14 +687,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/59"
+          "$ref": "#/60"
         },
         "flags": 1,
         "description": "Specifies the extension of the resource"
       },
       "replicas": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 1,
         "description": "Replica count."
@@ -697,10 +717,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/63"
+        "$ref": "#/64"
       },
       {
-        "$ref": "#/64"
+        "$ref": "#/65"
       }
     ]
   },
@@ -710,14 +730,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/62"
+          "$ref": "#/63"
         },
         "flags": 1,
         "description": "Specifies the extension of the resource"
       },
       "appPort": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "The Dapr appPort. Specifies the internal listening port for the application to handle requests from the Dapr sidecar. "
@@ -738,7 +758,7 @@
       },
       "protocol": {
         "type": {
-          "$ref": "#/65"
+          "$ref": "#/66"
         },
         "flags": 0,
         "description": "Specifies the Dapr app-protocol to use for the resource."
@@ -748,7 +768,7 @@
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -757,7 +777,7 @@
     "properties": {
       "provisioningState": {
         "type": {
-          "$ref": "#/77"
+          "$ref": "#/78"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
@@ -778,28 +798,28 @@
       },
       "simulated": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Simulated environment."
       },
       "recipes": {
         "type": {
-          "$ref": "#/79"
+          "$ref": "#/80"
         },
         "flags": 0,
         "description": "Specifies Recipes linked to the Environment."
       },
       "recipeConfig": {
         "type": {
-          "$ref": "#/36"
+          "$ref": "#/37"
         },
         "flags": 0,
         "description": "Configuration for Recipes. Defines how each type of Recipe should be configured and run."
       },
       "extensions": {
         "type": {
-          "$ref": "#/80"
+          "$ref": "#/81"
         },
         "flags": 0,
         "description": "The environment extension."
@@ -842,9 +862,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/69"
-      },
-      {
         "$ref": "#/70"
       },
       {
@@ -864,6 +881,9 @@
       },
       {
         "$ref": "#/76"
+      },
+      {
+        "$ref": "#/77"
       }
     ]
   },
@@ -872,7 +892,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/27"
+      "$ref": "#/28"
     }
   },
   {
@@ -880,13 +900,13 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/78"
+      "$ref": "#/79"
     }
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -910,7 +930,7 @@
       },
       "createdByType": {
         "type": {
-          "$ref": "#/87"
+          "$ref": "#/88"
         },
         "flags": 0,
         "description": "The type of identity that created the resource."
@@ -931,7 +951,7 @@
       },
       "lastModifiedByType": {
         "type": {
-          "$ref": "#/92"
+          "$ref": "#/93"
         },
         "flags": 0,
         "description": "The type of identity that last modified the resource."
@@ -965,9 +985,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/83"
-      },
-      {
         "$ref": "#/84"
       },
       {
@@ -975,6 +992,9 @@
       },
       {
         "$ref": "#/86"
+      },
+      {
+        "$ref": "#/87"
       }
     ]
   },
@@ -998,9 +1018,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/88"
-      },
-      {
         "$ref": "#/89"
       },
       {
@@ -1008,6 +1025,9 @@
       },
       {
         "$ref": "#/91"
+      },
+      {
+        "$ref": "#/92"
       }
     ]
   },
@@ -1066,42 +1086,42 @@
       },
       "simulated": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 2,
         "description": "Simulated environment."
       },
       "recipes": {
         "type": {
-          "$ref": "#/35"
+          "$ref": "#/36"
         },
         "flags": 2,
         "description": "Specifies Recipes linked to the Environment."
       },
       "recipeConfig": {
         "type": {
-          "$ref": "#/36"
+          "$ref": "#/37"
         },
         "flags": 2,
         "description": "Configuration for Recipes. Defines how each type of Recipe should be configured and run."
       },
       "extensions": {
         "type": {
-          "$ref": "#/67"
+          "$ref": "#/68"
         },
         "flags": 2,
         "description": "The environment extension."
       },
       "properties": {
         "type": {
-          "$ref": "#/68"
+          "$ref": "#/69"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/81"
+          "$ref": "#/82"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -1115,7 +1135,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -1149,14 +1169,14 @@
       },
       "parameters": {
         "type": {
-          "$ref": "#/95"
+          "$ref": "#/96"
         },
         "flags": 1,
         "description": "The key/value parameters to pass to the recipe template at deployment."
       },
       "plainHttp": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Connect to the Bicep registry using HTTP (not-HTTPS). This should be used when the registry is known not to support HTTPS, for example in a locally-hosted registry. Defaults to false (use HTTPS/TLS)."
@@ -1168,7 +1188,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -1190,21 +1210,21 @@
       }
     ],
     "output": {
-      "$ref": "#/94"
+      "$ref": "#/95"
     }
   },
   {
     "$type": "ResourceType",
     "name": "Applications.Core/environments@2023-10-01-preview",
     "body": {
-      "$ref": "#/93"
+      "$ref": "#/94"
     },
     "readableScopes": 0,
     "writableScopes": 0,
     "functions": {
       "getMetadata": {
         "type": {
-          "$ref": "#/96"
+          "$ref": "#/97"
         },
         "description": "getMetadata"
       }
@@ -1254,9 +1274,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/100"
-      },
-      {
         "$ref": "#/101"
       },
       {
@@ -1276,13 +1293,16 @@
       },
       {
         "$ref": "#/107"
+      },
+      {
+        "$ref": "#/108"
       }
     ]
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -1298,14 +1318,14 @@
       },
       "recipe": {
         "type": {
-          "$ref": "#/111"
+          "$ref": "#/112"
         },
         "flags": 2,
         "description": "The recipe data at the time of deployment"
       },
       "outputResources": {
         "type": {
-          "$ref": "#/113"
+          "$ref": "#/114"
         },
         "flags": 0,
         "description": "Properties of an output resource"
@@ -1359,7 +1379,7 @@
       },
       "radiusManaged": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Determines whether Radius manages the lifecycle of the underlying resource."
@@ -1376,7 +1396,7 @@
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/112"
+      "$ref": "#/113"
     }
   },
   {
@@ -1385,7 +1405,7 @@
     "properties": {
       "provisioningState": {
         "type": {
-          "$ref": "#/123"
+          "$ref": "#/124"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
@@ -1399,14 +1419,14 @@
       },
       "extensions": {
         "type": {
-          "$ref": "#/124"
+          "$ref": "#/125"
         },
         "flags": 0,
         "description": "The application extension."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
@@ -1449,9 +1469,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/115"
-      },
-      {
         "$ref": "#/116"
       },
       {
@@ -1471,13 +1488,16 @@
       },
       {
         "$ref": "#/122"
+      },
+      {
+        "$ref": "#/123"
       }
     ]
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -1508,21 +1528,21 @@
       },
       "type": {
         "type": {
-          "$ref": "#/98"
+          "$ref": "#/99"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/99"
+          "$ref": "#/100"
         },
         "flags": 10,
         "description": "The resource api version"
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/108"
+          "$ref": "#/109"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
@@ -1536,28 +1556,28 @@
       },
       "extensions": {
         "type": {
-          "$ref": "#/109"
+          "$ref": "#/110"
         },
         "flags": 2,
         "description": "The application extension."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "properties": {
         "type": {
-          "$ref": "#/114"
+          "$ref": "#/115"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/125"
+          "$ref": "#/126"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -1571,7 +1591,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -1584,7 +1604,7 @@
     "properties": {
       "resources": {
         "type": {
-          "$ref": "#/137"
+          "$ref": "#/138"
         },
         "flags": 1,
         "description": "The resources in the application graph."
@@ -1618,14 +1638,14 @@
       },
       "outputResources": {
         "type": {
-          "$ref": "#/130"
+          "$ref": "#/131"
         },
         "flags": 1,
         "description": "The resources that comprise this resource."
       },
       "connections": {
         "type": {
-          "$ref": "#/135"
+          "$ref": "#/136"
         },
         "flags": 1,
         "description": "The connections between resources in the application graph."
@@ -1646,7 +1666,7 @@
       },
       "properties": {
         "type": {
-          "$ref": "#/136"
+          "$ref": "#/137"
         },
         "flags": 0,
         "description": "Resource-type-specific properties of the resource as returned by its resource provider. The shape of this map varies by `type` (e.g. an `Applications.Core/containers` resource exposes different keys than `Applications.Datastores/redisCaches` or any user-defined resource type) and matches the `properties` returned by that resource's GET response. Top-level keys already surfaced as first-class fields on this model (`provisioningState`, `connections`) are omitted. The whole `status` object is also omitted because it may contain computed values that include sensitive data (for example, connection strings); the redundant `status.outputResources` list is surfaced via the dedicated `outputResources` field instead. Use `diffHash` rather than a byte-wise compare of this map to detect change."
@@ -1690,7 +1710,7 @@
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/129"
+      "$ref": "#/130"
     }
   },
   {
@@ -1706,7 +1726,7 @@
       },
       "direction": {
         "type": {
-          "$ref": "#/134"
+          "$ref": "#/135"
         },
         "flags": 1,
         "description": "The direction of the connection. 'Outbound' indicates this connection specifies the ID of the destination and 'Inbound' indicates indicates this connection specifies the ID of the source."
@@ -1725,17 +1745,17 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/132"
+        "$ref": "#/133"
       },
       {
-        "$ref": "#/133"
+        "$ref": "#/134"
       }
     ]
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/131"
+      "$ref": "#/132"
     }
   },
   {
@@ -1743,34 +1763,34 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/128"
+      "$ref": "#/129"
     }
   },
   {
     "$type": "FunctionType",
     "parameters": [],
     "output": {
-      "$ref": "#/127"
+      "$ref": "#/128"
     }
   },
   {
     "$type": "ResourceType",
     "name": "Applications.Core/applications@2023-10-01-preview",
     "body": {
-      "$ref": "#/126"
+      "$ref": "#/127"
     },
     "readableScopes": 0,
     "writableScopes": 0,
     "functions": {
       "getGraph": {
         "type": {
-          "$ref": "#/138"
+          "$ref": "#/139"
         },
         "description": "getGraph"
       }
@@ -1820,9 +1840,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/142"
-      },
-      {
         "$ref": "#/143"
       },
       {
@@ -1842,6 +1859,9 @@
       },
       {
         "$ref": "#/149"
+      },
+      {
+        "$ref": "#/150"
       }
     ]
   },
@@ -1858,56 +1878,56 @@
       },
       "imagePullPolicy": {
         "type": {
-          "$ref": "#/155"
+          "$ref": "#/156"
         },
         "flags": 0,
         "description": "The pull policy for the container image"
       },
       "env": {
         "type": {
-          "$ref": "#/158"
+          "$ref": "#/159"
         },
         "flags": 0,
         "description": "environment"
       },
       "ports": {
         "type": {
-          "$ref": "#/163"
+          "$ref": "#/164"
         },
         "flags": 0,
         "description": "container ports"
       },
       "readinessProbe": {
         "type": {
-          "$ref": "#/164"
+          "$ref": "#/165"
         },
         "flags": 0,
         "description": "readiness probe properties"
       },
       "livenessProbe": {
         "type": {
-          "$ref": "#/164"
+          "$ref": "#/165"
         },
         "flags": 0,
         "description": "liveness probe properties"
       },
       "volumes": {
         "type": {
-          "$ref": "#/183"
+          "$ref": "#/184"
         },
         "flags": 0,
         "description": "container volumes"
       },
       "command": {
         "type": {
-          "$ref": "#/184"
+          "$ref": "#/185"
         },
         "flags": 0,
         "description": "Entrypoint array. Overrides the container image's ENTRYPOINT"
       },
       "args": {
         "type": {
-          "$ref": "#/185"
+          "$ref": "#/186"
         },
         "flags": 0,
         "description": "Arguments to the entrypoint. Overrides the container image's CMD"
@@ -1937,13 +1957,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/152"
-      },
-      {
         "$ref": "#/153"
       },
       {
         "$ref": "#/154"
+      },
+      {
+        "$ref": "#/155"
       }
     ]
   },
@@ -1960,7 +1980,7 @@
       },
       "valueFrom": {
         "type": {
-          "$ref": "#/157"
+          "$ref": "#/158"
         },
         "flags": 0,
         "description": "The reference to the variable"
@@ -1973,7 +1993,7 @@
     "properties": {
       "secretRef": {
         "type": {
-          "$ref": "#/43"
+          "$ref": "#/44"
         },
         "flags": 1,
         "description": "The secret reference"
@@ -1985,7 +2005,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/156"
+      "$ref": "#/157"
     }
   },
   {
@@ -1994,14 +2014,14 @@
     "properties": {
       "containerPort": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 1,
         "description": "The listening port number"
       },
       "protocol": {
         "type": {
-          "$ref": "#/162"
+          "$ref": "#/163"
         },
         "flags": 0,
         "description": "Protocol in use by the port"
@@ -2015,7 +2035,7 @@
       },
       "port": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "Specifies the port that will be exposed by this container. Must be set when value different from containerPort is desired"
@@ -2034,10 +2054,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/160"
+        "$ref": "#/161"
       },
       {
-        "$ref": "#/161"
+        "$ref": "#/162"
       }
     ]
   },
@@ -2046,7 +2066,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/159"
+      "$ref": "#/160"
     }
   },
   {
@@ -2056,28 +2076,28 @@
     "baseProperties": {
       "initialDelaySeconds": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "Initial delay in seconds before probing for readiness/liveness"
       },
       "failureThreshold": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "Threshold number of times the probe fails after which a failure would be reported"
       },
       "periodSeconds": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "Interval for the readiness/liveness probe in seconds"
       },
       "timeoutSeconds": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 0,
         "description": "Number of seconds after which the readiness/liveness probe times out. Defaults to 5 seconds"
@@ -2085,13 +2105,13 @@
     },
     "elements": {
       "exec": {
-        "$ref": "#/171"
+        "$ref": "#/172"
       },
       "httpGet": {
-        "$ref": "#/167"
+        "$ref": "#/168"
       },
       "tcp": {
-        "$ref": "#/169"
+        "$ref": "#/170"
       }
     }
   },
@@ -2113,14 +2133,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/165"
+          "$ref": "#/166"
         },
         "flags": 1,
         "description": "The HealthProbeProperties kind"
       },
       "containerPort": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 1,
         "description": "The listening port number"
@@ -2134,7 +2154,7 @@
       },
       "headers": {
         "type": {
-          "$ref": "#/166"
+          "$ref": "#/167"
         },
         "flags": 0,
         "description": "Custom HTTP headers to add to the get request"
@@ -2151,14 +2171,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/168"
+          "$ref": "#/169"
         },
         "flags": 1,
         "description": "The HealthProbeProperties kind"
       },
       "containerPort": {
         "type": {
-          "$ref": "#/60"
+          "$ref": "#/61"
         },
         "flags": 1,
         "description": "The listening port number"
@@ -2175,7 +2195,7 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/170"
+          "$ref": "#/171"
         },
         "flags": 1,
         "description": "The HealthProbeProperties kind"
@@ -2204,10 +2224,10 @@
     },
     "elements": {
       "ephemeral": {
-        "$ref": "#/177"
+        "$ref": "#/178"
       },
       "persistent": {
-        "$ref": "#/182"
+        "$ref": "#/183"
       }
     }
   },
@@ -2227,10 +2247,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/174"
+        "$ref": "#/175"
       },
       {
-        "$ref": "#/175"
+        "$ref": "#/176"
       }
     ]
   },
@@ -2240,14 +2260,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/173"
+          "$ref": "#/174"
         },
         "flags": 1,
         "description": "The Volume kind"
       },
       "managedStore": {
         "type": {
-          "$ref": "#/176"
+          "$ref": "#/177"
         },
         "flags": 1,
         "description": "Backing store for the ephemeral volume"
@@ -2270,10 +2290,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/179"
+        "$ref": "#/180"
       },
       {
-        "$ref": "#/180"
+        "$ref": "#/181"
       }
     ]
   },
@@ -2283,14 +2303,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/178"
+          "$ref": "#/179"
         },
         "flags": 1,
         "description": "The Volume kind"
       },
       "permission": {
         "type": {
-          "$ref": "#/181"
+          "$ref": "#/182"
         },
         "flags": 0,
         "description": "Container read/write access to the volume"
@@ -2309,7 +2329,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/172"
+      "$ref": "#/173"
     }
   },
   {
@@ -2337,14 +2357,14 @@
       },
       "disableDefaultEnvVars": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "default environment variable override"
       },
       "iam": {
         "type": {
-          "$ref": "#/187"
+          "$ref": "#/188"
         },
         "flags": 0,
         "description": "iam properties"
@@ -2357,14 +2377,14 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/190"
+          "$ref": "#/191"
         },
         "flags": 1,
         "description": "The kind of IAM provider to configure"
       },
       "roles": {
         "type": {
-          "$ref": "#/191"
+          "$ref": "#/192"
         },
         "flags": 0,
         "description": "RBAC permissions to be assigned on the source resource"
@@ -2383,10 +2403,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/188"
+        "$ref": "#/189"
       },
       {
-        "$ref": "#/189"
+        "$ref": "#/190"
       }
     ]
   },
@@ -2401,13 +2421,13 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/186"
+      "$ref": "#/187"
     }
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -2422,10 +2442,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/194"
+        "$ref": "#/195"
       },
       {
-        "$ref": "#/195"
+        "$ref": "#/196"
       }
     ]
   },
@@ -2445,7 +2465,7 @@
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/197"
+      "$ref": "#/198"
     }
   },
   {
@@ -2464,13 +2484,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/199"
-      },
-      {
         "$ref": "#/200"
       },
       {
         "$ref": "#/201"
+      },
+      {
+        "$ref": "#/202"
       }
     ]
   },
@@ -2480,7 +2500,7 @@
     "properties": {
       "kubernetes": {
         "type": {
-          "$ref": "#/204"
+          "$ref": "#/205"
         },
         "flags": 0,
         "description": "The runtime configuration properties for Kubernetes"
@@ -2500,7 +2520,7 @@
       },
       "pod": {
         "type": {
-          "$ref": "#/205"
+          "$ref": "#/206"
         },
         "flags": 0,
         "description": "A strategic merge patch that will be applied to the PodSpec object when this container is being deployed."
@@ -2512,7 +2532,7 @@
     "name": "KubernetesPodSpec",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -2535,28 +2555,28 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/215"
+          "$ref": "#/216"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "container": {
         "type": {
-          "$ref": "#/151"
+          "$ref": "#/152"
         },
         "flags": 1,
         "description": "Definition of a container."
       },
       "connections": {
         "type": {
-          "$ref": "#/216"
+          "$ref": "#/217"
         },
         "flags": 0,
         "description": "Specifies a connection to another resource."
@@ -2570,35 +2590,35 @@
       },
       "extensions": {
         "type": {
-          "$ref": "#/217"
+          "$ref": "#/218"
         },
         "flags": 0,
         "description": "Extensions spec of the resource"
       },
       "resourceProvisioning": {
         "type": {
-          "$ref": "#/220"
+          "$ref": "#/221"
         },
         "flags": 0,
         "description": "Specifies how the underlying container resource is provisioned and managed."
       },
       "resources": {
         "type": {
-          "$ref": "#/221"
+          "$ref": "#/222"
         },
         "flags": 0,
         "description": "A collection of references to resources associated with the container"
       },
       "restartPolicy": {
         "type": {
-          "$ref": "#/225"
+          "$ref": "#/226"
         },
         "flags": 0,
         "description": "The restart policy for the underlying container"
       },
       "runtimes": {
         "type": {
-          "$ref": "#/203"
+          "$ref": "#/204"
         },
         "flags": 0,
         "description": "Specifies Runtime-specific functionality"
@@ -2641,9 +2661,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/207"
-      },
-      {
         "$ref": "#/208"
       },
       {
@@ -2663,6 +2680,9 @@
       },
       {
         "$ref": "#/214"
+      },
+      {
+        "$ref": "#/215"
       }
     ]
   },
@@ -2671,13 +2691,13 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/186"
+      "$ref": "#/187"
     }
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/52"
+      "$ref": "#/53"
     }
   },
   {
@@ -2692,17 +2712,17 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/218"
+        "$ref": "#/219"
       },
       {
-        "$ref": "#/219"
+        "$ref": "#/220"
       }
     ]
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/197"
+      "$ref": "#/198"
     }
   },
   {
@@ -2721,13 +2741,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/222"
-      },
-      {
         "$ref": "#/223"
       },
       {
         "$ref": "#/224"
+      },
+      {
+        "$ref": "#/225"
       }
     ]
   },
@@ -2759,14 +2779,14 @@
       },
       "type": {
         "type": {
-          "$ref": "#/140"
+          "$ref": "#/141"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/141"
+          "$ref": "#/142"
         },
         "flags": 10,
         "description": "The resource api version"
@@ -2787,28 +2807,28 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/150"
+          "$ref": "#/151"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "container": {
         "type": {
-          "$ref": "#/151"
+          "$ref": "#/152"
         },
         "flags": 2,
         "description": "Definition of a container."
       },
       "connections": {
         "type": {
-          "$ref": "#/192"
+          "$ref": "#/193"
         },
         "flags": 2,
         "description": "Specifies a connection to another resource."
@@ -2822,49 +2842,49 @@
       },
       "extensions": {
         "type": {
-          "$ref": "#/193"
+          "$ref": "#/194"
         },
         "flags": 2,
         "description": "Extensions spec of the resource"
       },
       "resourceProvisioning": {
         "type": {
-          "$ref": "#/196"
+          "$ref": "#/197"
         },
         "flags": 2,
         "description": "Specifies how the underlying container resource is provisioned and managed."
       },
       "resources": {
         "type": {
-          "$ref": "#/198"
+          "$ref": "#/199"
         },
         "flags": 2,
         "description": "A collection of references to resources associated with the container"
       },
       "restartPolicy": {
         "type": {
-          "$ref": "#/202"
+          "$ref": "#/203"
         },
         "flags": 2,
         "description": "The restart policy for the underlying container"
       },
       "runtimes": {
         "type": {
-          "$ref": "#/203"
+          "$ref": "#/204"
         },
         "flags": 2,
         "description": "Specifies Runtime-specific functionality"
       },
       "properties": {
         "type": {
-          "$ref": "#/206"
+          "$ref": "#/207"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/226"
+          "$ref": "#/227"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -2878,7 +2898,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -2889,7 +2909,7 @@
     "$type": "ResourceType",
     "name": "Applications.Core/containers@2023-10-01-preview",
     "body": {
-      "$ref": "#/227"
+      "$ref": "#/228"
     },
     "readableScopes": 0,
     "writableScopes": 0,
@@ -2939,9 +2959,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/231"
-      },
-      {
         "$ref": "#/232"
       },
       {
@@ -2961,6 +2978,9 @@
       },
       {
         "$ref": "#/238"
+      },
+      {
+        "$ref": "#/239"
       }
     ]
   },
@@ -3011,14 +3031,14 @@
       },
       "enableWebsockets": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Enables websocket support for the route. Defaults to false."
       },
       "timeoutPolicy": {
         "type": {
-          "$ref": "#/242"
+          "$ref": "#/243"
         },
         "flags": 0,
         "description": "The timeout policy for the route."
@@ -3048,7 +3068,7 @@
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/241"
+      "$ref": "#/242"
     }
   },
   {
@@ -3057,14 +3077,14 @@
     "properties": {
       "sslPassthrough": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "If true, gateway lets the https traffic sslPassthrough to the backend servers for decryption."
       },
       "minimumProtocolVersion": {
         "type": {
-          "$ref": "#/247"
+          "$ref": "#/248"
         },
         "flags": 0,
         "description": "TLS minimum protocol version (defaults to 1.2)."
@@ -3090,10 +3110,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/245"
+        "$ref": "#/246"
       },
       {
-        "$ref": "#/246"
+        "$ref": "#/247"
       }
     ]
   },
@@ -3117,42 +3137,42 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/257"
+          "$ref": "#/258"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "internal": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 0,
         "description": "Sets Gateway to not be exposed externally (no public IP address associated). Defaults to false (exposed to internet)."
       },
       "hostname": {
         "type": {
-          "$ref": "#/240"
+          "$ref": "#/241"
         },
         "flags": 0,
         "description": "Declare hostname information for the Gateway. Leaving the hostname empty auto-assigns one: mygateway.myapp.PUBLICHOSTNAMEORIP.nip.io."
       },
       "routes": {
         "type": {
-          "$ref": "#/258"
+          "$ref": "#/259"
         },
         "flags": 1,
         "description": "Routes attached to this Gateway"
       },
       "tls": {
         "type": {
-          "$ref": "#/244"
+          "$ref": "#/245"
         },
         "flags": 0,
         "description": "TLS configuration for the Gateway."
@@ -3202,9 +3222,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/249"
-      },
-      {
         "$ref": "#/250"
       },
       {
@@ -3224,13 +3241,16 @@
       },
       {
         "$ref": "#/256"
+      },
+      {
+        "$ref": "#/257"
       }
     ]
   },
   {
     "$type": "ArrayType",
     "itemType": {
-      "$ref": "#/241"
+      "$ref": "#/242"
     }
   },
   {
@@ -3261,14 +3281,14 @@
       },
       "type": {
         "type": {
-          "$ref": "#/229"
+          "$ref": "#/230"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/230"
+          "$ref": "#/231"
         },
         "flags": 10,
         "description": "The resource api version"
@@ -3289,42 +3309,42 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/239"
+          "$ref": "#/240"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "internal": {
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         },
         "flags": 2,
         "description": "Sets Gateway to not be exposed externally (no public IP address associated). Defaults to false (exposed to internet)."
       },
       "hostname": {
         "type": {
-          "$ref": "#/240"
+          "$ref": "#/241"
         },
         "flags": 2,
         "description": "Declare hostname information for the Gateway. Leaving the hostname empty auto-assigns one: mygateway.myapp.PUBLICHOSTNAMEORIP.nip.io."
       },
       "routes": {
         "type": {
-          "$ref": "#/243"
+          "$ref": "#/244"
         },
         "flags": 2,
         "description": "Routes attached to this Gateway"
       },
       "tls": {
         "type": {
-          "$ref": "#/244"
+          "$ref": "#/245"
         },
         "flags": 2,
         "description": "TLS configuration for the Gateway."
@@ -3338,14 +3358,14 @@
       },
       "properties": {
         "type": {
-          "$ref": "#/248"
+          "$ref": "#/249"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/259"
+          "$ref": "#/260"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -3359,7 +3379,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -3370,7 +3390,7 @@
     "$type": "ResourceType",
     "name": "Applications.Core/gateways@2023-10-01-preview",
     "body": {
-      "$ref": "#/260"
+      "$ref": "#/261"
     },
     "readableScopes": 0,
     "writableScopes": 0,
@@ -3404,28 +3424,28 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/273"
+          "$ref": "#/274"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "type": {
         "type": {
-          "$ref": "#/279"
+          "$ref": "#/280"
         },
         "flags": 0,
         "description": "The type of secret store data"
       },
       "data": {
         "type": {
-          "$ref": "#/285"
+          "$ref": "#/286"
         },
         "flags": 1,
         "description": "An object to represent key-value type secrets"
@@ -3475,9 +3495,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/265"
-      },
-      {
         "$ref": "#/266"
       },
       {
@@ -3497,6 +3514,9 @@
       },
       {
         "$ref": "#/272"
+      },
+      {
+        "$ref": "#/273"
       }
     ]
   },
@@ -3524,9 +3544,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/274"
-      },
-      {
         "$ref": "#/275"
       },
       {
@@ -3537,6 +3554,9 @@
       },
       {
         "$ref": "#/278"
+      },
+      {
+        "$ref": "#/279"
       }
     ]
   },
@@ -3546,7 +3566,7 @@
     "properties": {
       "encoding": {
         "type": {
-          "$ref": "#/283"
+          "$ref": "#/284"
         },
         "flags": 0,
         "description": "The encoding of value"
@@ -3560,7 +3580,7 @@
       },
       "valueFrom": {
         "type": {
-          "$ref": "#/284"
+          "$ref": "#/285"
         },
         "flags": 0,
         "description": "The referenced secret in properties.resource"
@@ -3579,10 +3599,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/281"
+        "$ref": "#/282"
       },
       {
-        "$ref": "#/282"
+        "$ref": "#/283"
       }
     ]
   },
@@ -3611,7 +3631,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/280"
+      "$ref": "#/281"
     }
   },
   {
@@ -3642,28 +3662,28 @@
       },
       "type": {
         "type": {
-          "$ref": "#/262"
+          "$ref": "#/263"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/263"
+          "$ref": "#/264"
         },
         "flags": 10,
         "description": "The resource api version"
       },
       "properties": {
         "type": {
-          "$ref": "#/264"
+          "$ref": "#/265"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/286"
+          "$ref": "#/287"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -3677,7 +3697,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -3690,14 +3710,14 @@
     "properties": {
       "type": {
         "type": {
-          "$ref": "#/294"
+          "$ref": "#/295"
         },
         "flags": 1,
         "description": "The type of secret store data"
       },
       "data": {
         "type": {
-          "$ref": "#/295"
+          "$ref": "#/296"
         },
         "flags": 1,
         "description": "An object to represent key-value type secrets"
@@ -3728,9 +3748,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/289"
-      },
-      {
         "$ref": "#/290"
       },
       {
@@ -3741,6 +3758,9 @@
       },
       {
         "$ref": "#/293"
+      },
+      {
+        "$ref": "#/294"
       }
     ]
   },
@@ -3749,28 +3769,28 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/280"
+      "$ref": "#/281"
     }
   },
   {
     "$type": "FunctionType",
     "parameters": [],
     "output": {
-      "$ref": "#/288"
+      "$ref": "#/289"
     }
   },
   {
     "$type": "ResourceType",
     "name": "Applications.Core/secretStores@2023-10-01-preview",
     "body": {
-      "$ref": "#/287"
+      "$ref": "#/288"
     },
     "readableScopes": 0,
     "writableScopes": 0,
     "functions": {
       "listSecrets": {
         "type": {
-          "$ref": "#/296"
+          "$ref": "#/297"
         },
         "description": "listSecrets"
       }
@@ -3805,14 +3825,14 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/309"
+          "$ref": "#/310"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
@@ -3820,7 +3840,7 @@
     },
     "elements": {
       "azure.com.keyvault": {
-        "$ref": "#/332"
+        "$ref": "#/333"
       }
     }
   },
@@ -3860,9 +3880,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/301"
-      },
-      {
         "$ref": "#/302"
       },
       {
@@ -3882,6 +3899,9 @@
       },
       {
         "$ref": "#/308"
+      },
+      {
+        "$ref": "#/309"
       }
     ]
   },
@@ -3902,14 +3922,14 @@
       },
       "encoding": {
         "type": {
-          "$ref": "#/315"
+          "$ref": "#/316"
         },
         "flags": 0,
         "description": "Encoding format. Default utf-8"
       },
       "format": {
         "type": {
-          "$ref": "#/318"
+          "$ref": "#/319"
         },
         "flags": 0,
         "description": "Certificate format. Default pem"
@@ -3923,7 +3943,7 @@
       },
       "certType": {
         "type": {
-          "$ref": "#/322"
+          "$ref": "#/323"
         },
         "flags": 0,
         "description": "Certificate object type to be downloaded - the certificate itself, private key or public key of the certificate"
@@ -3953,13 +3973,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/312"
-      },
-      {
         "$ref": "#/313"
       },
       {
         "$ref": "#/314"
+      },
+      {
+        "$ref": "#/315"
       }
     ]
   },
@@ -3975,10 +3995,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/316"
+        "$ref": "#/317"
       },
       {
-        "$ref": "#/317"
+        "$ref": "#/318"
       }
     ]
   },
@@ -3998,13 +4018,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/319"
-      },
-      {
         "$ref": "#/320"
       },
       {
         "$ref": "#/321"
+      },
+      {
+        "$ref": "#/322"
       }
     ]
   },
@@ -4013,7 +4033,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/311"
+      "$ref": "#/312"
     }
   },
   {
@@ -4048,7 +4068,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/324"
+      "$ref": "#/325"
     }
   },
   {
@@ -4064,7 +4084,7 @@
       },
       "encoding": {
         "type": {
-          "$ref": "#/330"
+          "$ref": "#/331"
         },
         "flags": 0,
         "description": "Encoding format. Default utf-8"
@@ -4101,13 +4121,13 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/327"
-      },
-      {
         "$ref": "#/328"
       },
       {
         "$ref": "#/329"
+      },
+      {
+        "$ref": "#/330"
       }
     ]
   },
@@ -4116,7 +4136,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/326"
+      "$ref": "#/327"
     }
   },
   {
@@ -4125,21 +4145,21 @@
     "properties": {
       "kind": {
         "type": {
-          "$ref": "#/310"
+          "$ref": "#/311"
         },
         "flags": 1,
         "description": "The Azure Key Vault Volume kind"
       },
       "certificates": {
         "type": {
-          "$ref": "#/323"
+          "$ref": "#/324"
         },
         "flags": 0,
         "description": "The KeyVault certificates that this volume exposes"
       },
       "keys": {
         "type": {
-          "$ref": "#/325"
+          "$ref": "#/326"
         },
         "flags": 0,
         "description": "The KeyVault keys that this volume exposes"
@@ -4153,7 +4173,7 @@
       },
       "secrets": {
         "type": {
-          "$ref": "#/331"
+          "$ref": "#/332"
         },
         "flags": 0,
         "description": "The KeyVault secrets that this volume exposes"
@@ -4188,28 +4208,28 @@
       },
       "type": {
         "type": {
-          "$ref": "#/298"
+          "$ref": "#/299"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/299"
+          "$ref": "#/300"
         },
         "flags": 10,
         "description": "The resource api version"
       },
       "properties": {
         "type": {
-          "$ref": "#/300"
+          "$ref": "#/301"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/333"
+          "$ref": "#/334"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -4223,7 +4243,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -4234,7 +4254,7 @@
     "$type": "ResourceType",
     "name": "Applications.Core/volumes@2023-10-01-preview",
     "body": {
-      "$ref": "#/334"
+      "$ref": "#/335"
     },
     "readableScopes": 0,
     "writableScopes": 0,
@@ -4284,9 +4304,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/338"
-      },
-      {
         "$ref": "#/339"
       },
       {
@@ -4306,6 +4323,9 @@
       },
       {
         "$ref": "#/345"
+      },
+      {
+        "$ref": "#/346"
       }
     ]
   },
@@ -4314,7 +4334,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -4330,7 +4350,7 @@
       },
       "parameters": {
         "type": {
-          "$ref": "#/349"
+          "$ref": "#/350"
         },
         "flags": 0,
         "description": "Key/value parameters to pass into the recipe at deployment"
@@ -4342,7 +4362,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -4357,10 +4377,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/350"
+        "$ref": "#/351"
       },
       {
-        "$ref": "#/351"
+        "$ref": "#/352"
       }
     ]
   },
@@ -4384,42 +4404,42 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/362"
+          "$ref": "#/363"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "secrets": {
         "type": {
-          "$ref": "#/363"
+          "$ref": "#/364"
         },
         "flags": 0,
         "description": "The secrets for referenced resource"
       },
       "recipe": {
         "type": {
-          "$ref": "#/348"
+          "$ref": "#/349"
         },
         "flags": 0,
         "description": "The recipe used to automatically deploy underlying infrastructure for the extender portable resource"
       },
       "resourceProvisioning": {
         "type": {
-          "$ref": "#/366"
+          "$ref": "#/367"
         },
         "flags": 0,
         "description": "Specifies how the underlying service/resource is provisioned and managed."
       }
     },
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -4458,9 +4478,6 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/354"
-      },
-      {
         "$ref": "#/355"
       },
       {
@@ -4480,6 +4497,9 @@
       },
       {
         "$ref": "#/361"
+      },
+      {
+        "$ref": "#/362"
       }
     ]
   },
@@ -4488,7 +4508,7 @@
     "name": "Record",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
@@ -4503,10 +4523,10 @@
     "$type": "UnionType",
     "elements": [
       {
-        "$ref": "#/364"
+        "$ref": "#/365"
       },
       {
-        "$ref": "#/365"
+        "$ref": "#/366"
       }
     ]
   },
@@ -4538,14 +4558,14 @@
       },
       "type": {
         "type": {
-          "$ref": "#/336"
+          "$ref": "#/337"
         },
         "flags": 10,
         "description": "The resource type"
       },
       "apiVersion": {
         "type": {
-          "$ref": "#/337"
+          "$ref": "#/338"
         },
         "flags": 10,
         "description": "The resource api version"
@@ -4566,49 +4586,49 @@
       },
       "provisioningState": {
         "type": {
-          "$ref": "#/346"
+          "$ref": "#/347"
         },
         "flags": 2,
         "description": "The status of the asynchronous operation."
       },
       "status": {
         "type": {
-          "$ref": "#/110"
+          "$ref": "#/111"
         },
         "flags": 2,
         "description": "Status of a resource."
       },
       "secrets": {
         "type": {
-          "$ref": "#/347"
+          "$ref": "#/348"
         },
         "flags": 2,
         "description": "The secrets for referenced resource"
       },
       "recipe": {
         "type": {
-          "$ref": "#/348"
+          "$ref": "#/349"
         },
         "flags": 2,
         "description": "The recipe used to automatically deploy underlying infrastructure for the extender portable resource"
       },
       "resourceProvisioning": {
         "type": {
-          "$ref": "#/352"
+          "$ref": "#/353"
         },
         "flags": 2,
         "description": "Specifies how the underlying service/resource is provisioned and managed."
       },
       "properties": {
         "type": {
-          "$ref": "#/353"
+          "$ref": "#/354"
         },
         "flags": 1,
         "description": "The resource-specific properties for this resource."
       },
       "tags": {
         "type": {
-          "$ref": "#/367"
+          "$ref": "#/368"
         },
         "flags": 0,
         "description": "Resource tags."
@@ -4622,7 +4642,7 @@
       },
       "systemData": {
         "type": {
-          "$ref": "#/82"
+          "$ref": "#/83"
         },
         "flags": 2,
         "description": "Azure Resource Manager metadata containing createdBy and modifiedBy information."
@@ -4634,28 +4654,28 @@
     "name": "ExtenderListSecretResponse",
     "properties": {},
     "additionalProperties": {
-      "$ref": "#/28"
+      "$ref": "#/29"
     }
   },
   {
     "$type": "FunctionType",
     "parameters": [],
     "output": {
-      "$ref": "#/369"
+      "$ref": "#/370"
     }
   },
   {
     "$type": "ResourceType",
     "name": "Applications.Core/extenders@2023-10-01-preview",
     "body": {
-      "$ref": "#/368"
+      "$ref": "#/369"
     },
     "readableScopes": 0,
     "writableScopes": 0,
     "functions": {
       "listSecrets": {
         "type": {
-          "$ref": "#/370"
+          "$ref": "#/371"
         },
         "description": "listSecrets"
       }

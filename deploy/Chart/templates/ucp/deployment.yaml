@@ -34,6 +34,9 @@ spec:
         {{- end }}
         checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
+        {{- with .Values.ucp.gcpFakeEndpoint }}
+        checksum/gcp-fake-endpoint: {{ . | sha256sum }}
+        {{- end }}
         checksum/execution-mode-fence: {{ dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp | sha256sum }}
         {{- /* UCP reads the ownership table only at startup, so adding or removing a type must roll it. */}}
         {{- if ne (include "radius.authz.mode" .) "off" }}

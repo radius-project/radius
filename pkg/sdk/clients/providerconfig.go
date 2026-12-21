@@ -26,6 +26,8 @@ const (
 	ProviderTypeAzure = "AzureResourceManager"
 	// ProviderTypeAWS is used to specify the provider configuration for AWS resources.
 	ProviderTypeAWS = "AWS"
+	// ProviderTypeGCP selects the GCP extension.
+	ProviderTypeGCP = "GCP"
 	// ProviderTypeDeployments is used to specify the provider configuration for Bicep modules.
 	ProviderTypeDeployments = "Microsoft.Resources"
 	// ProviderTypeRadius is used to specify the provider configuration for Radius resources.

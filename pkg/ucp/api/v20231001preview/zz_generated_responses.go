@@ -142,6 +142,35 @@ type AzurePlanesClientUpdateResponse struct {
 	// placeholder for future response values
 }
 
+// GcpCredentialsClientCreateOrUpdateResponse contains the response from method GcpCredentialsClient.CreateOrUpdate.
+type GcpCredentialsClientCreateOrUpdateResponse struct {
+	// A GCP credential registered on a UCP plane.
+	GcpCredentialResource
+}
+
+// GcpCredentialsClientDeleteResponse contains the response from method GcpCredentialsClient.Delete.
+type GcpCredentialsClientDeleteResponse struct {
+	// placeholder for future response values
+}
+
+// GcpCredentialsClientGetResponse contains the response from method GcpCredentialsClient.Get.
+type GcpCredentialsClientGetResponse struct {
+	// A GCP credential registered on a UCP plane.
+	GcpCredentialResource
+}
+
+// GcpPlanesClientGetResponse contains the response from method GcpPlanesClient.Get.
+type GcpPlanesClientGetResponse struct {
+	// The GCP plane resource.
+	GcpPlaneResource
+}
+
+// GcpPlanesClientListResponse contains the response from method GcpPlanesClient.NewListPager.
+type GcpPlanesClientListResponse struct {
+	// The response of a GcpPlaneResource list operation.
+	GcpPlaneResourceListResult
+}
+
 // LocationsClientCreateOrUpdateResponse contains the response from method LocationsClient.BeginCreateOrUpdate.
 type LocationsClientCreateOrUpdateResponse struct {
 	// The resource type for defining a location of the containing resource provider. The location resource represents a logical

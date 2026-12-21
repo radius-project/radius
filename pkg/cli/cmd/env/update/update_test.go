@@ -111,6 +111,24 @@ func Test_Validate(t *testing.T) {
 			},
 		},
 		{
+			Name:          "Update environment with GCP project and location",
+			Input:         []string{"default", "--gcp-project", "demo-project", "--gcp-location", "global"},
+			ExpectedValid: true,
+			ConfigHolder:  framework.ConfigHolder{Config: configWithWorkspace},
+			ValidateCallback: func(t *testing.T, runner framework.Runner) {
+				gcp := runner.(*Runner).providers.Gcp
+				require.NotNil(t, gcp)
+				require.Equal(t, "demo-project", *gcp.Project)
+				require.Equal(t, "global", *gcp.Location)
+			},
+		},
+		{
+			Name:          "Reject GCP project without a location",
+			Input:         []string{"default", "--gcp-project", "demo-project"},
+			ExpectedValid: false,
+			ConfigHolder:  framework.ConfigHolder{Config: configWithWorkspace},
+		},
+		{
 			Name:          "Update Env Command with deprecated --namespace alias",
 			Input:         []string{"default", "-n", "testNamespace"},
 			ExpectedValid: true,

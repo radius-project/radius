@@ -15,6 +15,9 @@ data:
     environment:
       name: self-hosted
       roleLocation: "global"
+    {{- with .Values.ucp.gcpFakeEndpoint }}
+    gcpFakeEndpoint: {{ . | quote }}
+    {{- end }}
     server:
       port: 9443
       pathBase: /apis/api.ucp.dev/v1alpha3

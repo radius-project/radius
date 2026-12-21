@@ -23,6 +23,9 @@ import "./planes.tsp";
 import "./aws-credentials.tsp";
 import "./aws-plane.tsp";
 
+import "./gcp-credentials.tsp";
+import "./gcp-plane.tsp";
+
 import "./azure-credentials.tsp";
 import "./azure-plane.tsp";
 

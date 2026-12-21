@@ -1,0 +1,24 @@
+{
+  "typeName": "GCP.PubSub/Subscription",
+  "apiVersion": "v1",
+  "properties": {
+    "name": { "type": "string" },
+    "topic": { "type": "string" },
+    "ackDeadlineSeconds": { "type": "integer" },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+  },
+  "required": ["topic"],
+  "createOnlyProperties": ["/properties/topic"],
+  "readOnlyProperties": ["/properties/name"],
+  "primaryIdentifier": ["/properties/name"],
+  "api": {
+    "baseUrl": "https://pubsub.googleapis.com",
+    "createMethod": "PUT",
+    "createPath": "/v1/projects/{project}/subscriptions/{name}",
+    "getPath": "/v1/projects/{project}/subscriptions/{name}",
+    "patchPath": "/v1/projects/{project}/subscriptions/{name}",
+    "deletePath": "/v1/projects/{project}/subscriptions/{name}",
+    "listPath": "/v1/projects/{project}/subscriptions",
+    "listField": "subscriptions"
+  }
+}

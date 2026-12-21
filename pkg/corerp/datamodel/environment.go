@@ -80,6 +80,8 @@ type Providers struct {
 	Azure ProvidersAzure `json:"azure"`
 	// AWS provider information
 	AWS ProvidersAWS `json:"aws"`
+	// GCP provider information.
+	GCP *ProvidersGCP `json:"gcp,omitempty"`
 }
 
 // ProvidersAzure represents the azure provider configs
@@ -92,4 +94,9 @@ type ProvidersAzure struct {
 type ProvidersAWS struct {
 	// Scope is the target level for deploying the aws resources
 	Scope string `json:"scope,omitempty"`
+}
+
+// ProvidersGCP is a target scope for GCP resources.
+type ProvidersGCP struct {
+	Scope string `json:"scope"`
 }

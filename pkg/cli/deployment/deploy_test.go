@@ -156,6 +156,16 @@ func Test_GetProviderConfigsWithoutAWSScope_HasNoAWSProvider(t *testing.T) {
 	require.Nil(t, resourceDeploymentClient.GetProviderConfigs(options).AWS)
 }
 
+func TestGetProviderConfigsCarriesGCPScope(t *testing.T) {
+	scope := "/planes/gcp/gcp/projects/demo-project/locations/global"
+	client := ResourceDeploymentClient{RadiusResourceGroup: "testrg"}
+	cfg := client.GetProviderConfigs(clients.DeploymentOptions{
+		Providers: &clients.Providers{GCP: &clients.GCPProvider{Scope: scope}},
+	})
+	require.Equal(t, &sdkclients.GCP{Type: "GCP", Value: sdkclients.Value{Scope: scope}}, cfg.GCP)
+	require.Nil(t, cfg.AWS)
+}
+
 func Test_monitorProgress_StopsWhenContextCanceled(t *testing.T) {
 	requests := atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

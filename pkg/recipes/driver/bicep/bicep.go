@@ -181,7 +181,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
 	}
 
-	// Provider config will specify the Azure and AWS scopes (if provided).
+	// Provider config specifies any cloud scopes set on the environment.
 	providerConfig := newProviderConfig(deploymentID.FindScope(resources_radius.ScopeResourceGroups), opts.Configuration.Providers, awsOwner(opts.Recipe))
 
 	logger.Info("deploying bicep template for recipe", "deploymentID", deploymentID)
@@ -939,6 +939,12 @@ func newProviderConfig(resourceGroup string, envProviders coredm.Providers, owne
 				Scope: envProviders.AWS.Scope,
 				Owner: owner,
 			},
+		}
+	}
+	if envProviders.GCP != nil && envProviders.GCP.Scope != "" {
+		config.GCP = &clients.GCP{
+			Type:  clients.ProviderTypeGCP,
+			Value: clients.Value{Scope: envProviders.GCP.Scope},
 		}
 	}
 

@@ -148,6 +148,9 @@ model Providers {
 
   @doc("The AWS cloud provider configuration.")
   aws?: ProvidersAws;
+
+  @doc("The GCP cloud provider configuration.")
+  gcp?: ProvidersGcp;
 }
 
 @doc("The Azure cloud provider definition.")
@@ -159,6 +162,12 @@ model ProvidersAzure {
 @doc("The AWS cloud provider definition.")
 model ProvidersAws {
   @doc("Target scope for AWS resources to be deployed into.  For example: '/planes/aws/aws/accounts/000000000000/regions/us-west-2'.")
+  scope: string;
+}
+
+@doc("The GCP cloud provider definition.")
+model ProvidersGcp {
+  @doc("Target UCP scope for GCP resources.")
   scope: string;
 }
 

@@ -591,6 +591,9 @@ type Providers struct {
 	// (Optional) Configuration for deploying resources to Azure.
 	Azure *ProvidersAzure
 
+	// (Optional) Configuration for deploying resources to GCP.
+	Gcp *ProvidersGcp
+
 	// (Optional) Configuration for deploying resources to Kubernetes.
 	Kubernetes *ProvidersKubernetes
 }
@@ -615,6 +618,15 @@ type ProvidersAzure struct {
 	// (Optional) Name of the Azure resource group that resources are deployed into. Most Bicep and Terraform Recipes expect a
 	// resource group in the deployment context, so set this whenever deploying Azure resources.
 	ResourceGroupName *string
+}
+
+// ProvidersGcp - The GCP cloud provider configuration.
+type ProvidersGcp struct {
+	// REQUIRED; The GCP location hosting deployed resources, or global.
+	Location *string
+
+	// REQUIRED; The GCP project hosting deployed resources.
+	Project *string
 }
 
 type ProvidersKubernetes struct {

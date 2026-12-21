@@ -36,10 +36,13 @@ import (
 	corerpv20250801 "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	gcpresource "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 )
 
 const (
 	envNotFoundErrMessageFmt = "The environment %q does not exist. Please select a new environment and try again."
+	gcpProjectFlag           = "gcp-project"
+	gcpLocationFlag          = "gcp-location"
 
 	// defaultKubernetesNamespace is used when neither the user nor the existing
 	// environment specifies one. Recipes that deploy Kubernetes resources
@@ -63,7 +66,7 @@ func NewCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 This command updates the configuration of an environment for properties that are able to be changed.
 
 Properties that can be updated include:
-- providers (Azure, AWS)
+- providers (Azure, AWS, GCP)
 
 All other properties require the environment to be deleted and recreated.
 `,
@@ -74,6 +77,9 @@ rad env update myenv --azure-subscription-id **** --azure-resource-group myrg
 
 ## Add AWS cloud provider for deploying AWS resources
 rad env update myenv --aws-region us-west-2 --aws-account-id *****
+
+## Add the GCP provider for global GCP resources
+rad env update myenv --gcp-project my-project --gcp-location global
 
 ## Remove Azure cloud provider
 rad env update myenv --clear-azure
@@ -112,6 +118,8 @@ rad env update myenv --recipe-packs pack1 --recipe-pack-group other-group
 	cmd.Flags().StringP("recipe-pack-group", "", "", "Specify the resource group containing the recipe packs named in --recipe-packs, if different from the environment's resource group.")
 	commonflags.AddAzureScopeFlags(cmd)
 	commonflags.AddAWSScopeFlags(cmd)
+	cmd.Flags().String(gcpProjectFlag, "", "GCP project for deployed resources")
+	cmd.Flags().String(gcpLocationFlag, "", "GCP location for deployed resources, or global")
 	commonflags.AddKubernetesScopeFlags(cmd)
 	commonflags.AddNamespaceFlag(cmd)
 	commonflags.MarkNamespaceFlagDeprecated(cmd)
@@ -211,6 +219,21 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	r.clearEnvAws, err = cmd.Flags().GetBool(commonflags.ClearEnvAWSFlag)
 	if err != nil {
 		return err
+	}
+
+	if cmd.Flags().Changed(gcpProjectFlag) || cmd.Flags().Changed(gcpLocationFlag) {
+		project, err := cmd.Flags().GetString(gcpProjectFlag)
+		if err != nil {
+			return err
+		}
+		location, err := cmd.Flags().GetString(gcpLocationFlag)
+		if err != nil {
+			return err
+		}
+		if _, err := gcpresource.Scope(project, location); err != nil {
+			return clierrors.Message("Provide a valid project and location together with --%s and --%s.", gcpProjectFlag, gcpLocationFlag)
+		}
+		r.providers.Gcp = &corerpv20250801.ProvidersGcp{Project: &project, Location: &location}
 	}
 
 	k8sNamespace, k8sNamespaceSet, err := commonflags.ResolveKubernetesNamespaceFlag(cmd)
@@ -326,6 +349,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		env.Properties.Providers.Aws = r.providers.Aws
 	}
 
+	if r.providers.Gcp != nil {
+		if env.Properties.Providers == nil {
+			env.Properties.Providers = &corerpv20250801.Providers{}
+		}
+		env.Properties.Providers.Gcp = r.providers.Gcp
+	}
+
 	// only update kubernetes provider info if user requires it.
 	if r.clearEnvKubernetes && env.Properties.Providers != nil {
 		env.Properties.Providers.Kubernetes = nil
@@ -342,7 +372,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	// silently adding a Kubernetes namespace would be incorrect.
 	if !r.clearEnvKubernetes {
 		hasOtherProviders := env.Properties.Providers != nil &&
-			(env.Properties.Providers.Azure != nil || env.Properties.Providers.Aws != nil)
+			(env.Properties.Providers.Azure != nil || env.Properties.Providers.Aws != nil || env.Properties.Providers.Gcp != nil)
 		if !hasOtherProviders {
 			if env.Properties.Providers == nil {
 				env.Properties.Providers = &corerpv20250801.Providers{}

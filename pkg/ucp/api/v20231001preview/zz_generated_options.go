@@ -136,6 +136,32 @@ type AzurePlanesClientListOptions struct {
 	// placeholder for future optional parameters
 }
 
+// GcpCredentialsClientCreateOrUpdateOptions contains the optional parameters for the GcpCredentialsClient.CreateOrUpdate
+// method.
+type GcpCredentialsClientCreateOrUpdateOptions struct {
+	// placeholder for future optional parameters
+}
+
+// GcpCredentialsClientDeleteOptions contains the optional parameters for the GcpCredentialsClient.Delete method.
+type GcpCredentialsClientDeleteOptions struct {
+	// placeholder for future optional parameters
+}
+
+// GcpCredentialsClientGetOptions contains the optional parameters for the GcpCredentialsClient.Get method.
+type GcpCredentialsClientGetOptions struct {
+	// placeholder for future optional parameters
+}
+
+// GcpPlanesClientGetOptions contains the optional parameters for the GcpPlanesClient.Get method.
+type GcpPlanesClientGetOptions struct {
+	// placeholder for future optional parameters
+}
+
+// GcpPlanesClientListOptions contains the optional parameters for the GcpPlanesClient.NewListPager method.
+type GcpPlanesClientListOptions struct {
+	// placeholder for future optional parameters
+}
+
 // LocationsClientBeginCreateOrUpdateOptions contains the optional parameters for the LocationsClient.BeginCreateOrUpdate
 // method.
 type LocationsClientBeginCreateOrUpdateOptions struct {

@@ -212,6 +212,18 @@ model Providers {
 
   @doc("(Optional) Configuration for deploying resources to AWS.")
   aws?: ProvidersAws;
+
+  @doc("(Optional) Configuration for deploying resources to GCP.")
+  gcp?: ProvidersGcp;
+}
+
+@doc("The GCP cloud provider configuration.")
+model ProvidersGcp {
+  @doc("The GCP project hosting deployed resources.")
+  project: string;
+
+  @doc("The GCP location hosting deployed resources, or global.")
+  location: string;
 }
 
 @armResourceOperations

@@ -163,6 +163,12 @@ func (dc *ResourceDeploymentClient) GetProviderConfigs(options clients.Deploymen
 			},
 		}
 	}
+	if options.Providers.GCP != nil && options.Providers.GCP.Scope != "" {
+		providerConfig.GCP = &sdkclients.GCP{
+			Type:  sdkclients.ProviderTypeGCP,
+			Value: sdkclients.Value{Scope: options.Providers.GCP.Scope},
+		}
+	}
 
 	return providerConfig
 }

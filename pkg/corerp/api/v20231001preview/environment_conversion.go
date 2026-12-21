@@ -28,6 +28,7 @@ import (
 
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/to"
+	gcpresource "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 )
 
 const (
@@ -94,6 +95,15 @@ func (src *EnvironmentResource) ConvertTo() (v1.DataModelInterface, error) {
 			converted.Properties.Providers.AWS = datamodel.ProvidersAWS{
 				Scope: to.String(src.Properties.Providers.Aws.Scope),
 			}
+			if src.Properties.Providers.Gcp != nil {
+				scope := to.String(src.Properties.Providers.Gcp.Scope)
+				if _, _, err := gcpresource.ParseScope(scope); err != nil {
+					return nil, v1.NewClientErrInvalidRequest(err.Error())
+				}
+				converted.Properties.Providers.GCP = &datamodel.ProvidersGCP{
+					Scope: scope,
+				}
+			}
 		}
 	}
 
@@ -156,6 +166,11 @@ func (dst *EnvironmentResource) ConvertFrom(src v1.DataModelInterface) error {
 		if env.Properties.Providers.AWS != (datamodel.ProvidersAWS{}) {
 			dst.Properties.Providers.Aws = &ProvidersAws{
 				Scope: new(env.Properties.Providers.AWS.Scope),
+			}
+			if env.Properties.Providers.GCP != nil {
+				dst.Properties.Providers.Gcp = &ProvidersGcp{
+					Scope: new(env.Properties.Providers.GCP.Scope),
+				}
 			}
 		}
 	}

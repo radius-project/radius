@@ -84,6 +84,24 @@ func PossibleCredentialStorageKindValues() []CredentialStorageKind {
 	}
 }
 
+// GcpCredentialKind - The GCP credential kind.
+type GcpCredentialKind string
+
+const (
+	// GcpCredentialKindServiceAccountKey - A service account key.
+	GcpCredentialKindServiceAccountKey GcpCredentialKind = "ServiceAccountKey"
+	// GcpCredentialKindWorkloadIdentityFederation - Federated workload identity.
+	GcpCredentialKindWorkloadIdentityFederation GcpCredentialKind = "WorkloadIdentityFederation"
+)
+
+// PossibleGcpCredentialKindValues returns the possible values for the GcpCredentialKind const type.
+func PossibleGcpCredentialKindValues() []GcpCredentialKind {
+	return []GcpCredentialKind{
+		GcpCredentialKindServiceAccountKey,
+		GcpCredentialKindWorkloadIdentityFederation,
+	}
+}
+
 // ProvisioningState - Provisioning state of the resource at the time the operation was called
 type ProvisioningState string
 

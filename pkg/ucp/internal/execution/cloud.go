@@ -31,6 +31,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
+	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -435,6 +436,8 @@ type CloudScope struct {
 	// Azure is /planes/azure/azure/subscriptions/<subscription>, followed by
 	// /resourcegroups/<group> when the environment names a resource group.
 	Azure string
+	// GCP is the declared prototype scope, not an authorization grant.
+	GCP string
 }
 
 // Declares reports whether s declares the cloud of the cloud resource target.
@@ -491,16 +494,17 @@ var ErrCloudScopeConflict = errors.New("the environment declares conflicting clo
 
 // EnvironmentCloudScope returns the cloud scope that an environment body of
 // type environmentType declares: properties.providers.aws.scope and
-// properties.providers.azure.scope for Applications.Core, and
+// properties.providers.{azure,gcp}.scope for Applications.Core, and
 // properties.providers.aws.{accountId,region} and
-// properties.providers.azure.{subscriptionId,resourceGroupName} for
+// properties.providers.azure.{subscriptionId,resourceGroupName} and
+// properties.providers.gcp.{project,location} for
 // Radius.Core. The resource providers decode these members by exact name, and
 // a body may also carry case variants, so every variant is read and variants
 // that disagree are ErrCloudScopeConflict; whichever the provider keeps, the
 // scope is the same. A missing or malformed value leaves that cloud empty.
 func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, error) {
 	providers := jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "providers")
-	aws, azure := jsonMembers(providers, "aws"), jsonMembers(providers, "azure")
+	aws, azure, gcp := jsonMembers(providers, "aws"), jsonMembers(providers, "azure"), jsonMembers(providers, "gcp")
 	var scope CloudScope
 	var err error
 	switch {
@@ -511,12 +515,17 @@ func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, err
 		if scope.Azure, err = foldString(azure, "scope", azureScope); err != nil {
 			return CloudScope{}, err
 		}
+		if scope.GCP, err = foldString(gcp, "scope", gcpScopeOf); err != nil {
+			return CloudScope{}, err
+		}
 	case model.SameID(environmentType, "Radius.Core/environments"):
 		account, err1 := foldString(aws, "accountId", segment)
 		region, err2 := foldString(aws, "region", segment)
 		subscription, err3 := foldString(azure, "subscriptionId", segment)
 		group, err4 := foldString(azure, "resourceGroupName", segment)
-		if err := errors.Join(err1, err2, err3, err4); err != nil {
+		project, err5 := foldString(gcp, "project", segment)
+		location, err6 := foldString(gcp, "location", segment)
+		if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 			return CloudScope{}, err
 		}
 		if account != "" && region != "" {
@@ -528,10 +537,20 @@ func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, err
 				scope.Azure += "/resourcegroups/" + group
 			}
 		}
+		if gcpScope, err := resources_gcp.Scope(project, location); err == nil {
+			scope.GCP = gcpScope
+		}
 	default:
 		return CloudScope{}, fmt.Errorf("%q is not an environment type", environmentType)
 	}
 	return scope, nil
+}
+
+func gcpScopeOf(value string) string {
+	if _, _, err := resources_gcp.ParseScope(value); err != nil {
+		return ""
+	}
+	return value
 }
 
 // errKubernetesNamespaceConflict means an environment body names its

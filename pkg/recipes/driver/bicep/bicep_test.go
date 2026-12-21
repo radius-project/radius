@@ -684,9 +684,11 @@ func Test_createProviderConfig_defaults(t *testing.T) {
 func Test_createProviderConfig_hasProviders(t *testing.T) {
 	aws := "/planes/aws/aws/accounts/000/regions/cool-region"
 	azure := "/subscriptions/000/resourceGroups/cool-azure-group"
+	gcp := "/planes/gcp/gcp/projects/demo-project/locations/global"
 	providers := corerp_datamodel.Providers{
 		Azure: corerp_datamodel.ProvidersAzure{Scope: azure},
 		AWS:   corerp_datamodel.ProvidersAWS{Scope: aws},
+		GCP:   &corerp_datamodel.ProvidersGCP{Scope: gcp},
 	}
 
 	expected := clients.NewDefaultProviderConfig("test-rg")
@@ -698,6 +700,7 @@ func Test_createProviderConfig_hasProviders(t *testing.T) {
 		Type:  clients.ProviderTypeAWS,
 		Value: clients.Value{Scope: aws, Owner: "owner"},
 	}
+	expected.GCP = &clients.GCP{Type: "GCP", Value: clients.Value{Scope: gcp}}
 	actual := newProviderConfig("test-rg", providers, "owner")
 	require.Equal(t, expected, actual)
 }

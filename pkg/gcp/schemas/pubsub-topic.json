@@ -1,0 +1,20 @@
+{
+  "typeName": "GCP.PubSub/Topic",
+  "apiVersion": "v1",
+  "properties": {
+    "name": { "type": "string" },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+  },
+  "readOnlyProperties": ["/properties/name"],
+  "primaryIdentifier": ["/properties/name"],
+  "api": {
+    "baseUrl": "https://pubsub.googleapis.com",
+    "createMethod": "PUT",
+    "createPath": "/v1/projects/{project}/topics/{name}",
+    "getPath": "/v1/projects/{project}/topics/{name}",
+    "patchPath": "/v1/projects/{project}/topics/{name}",
+    "deletePath": "/v1/projects/{project}/topics/{name}",
+    "listPath": "/v1/projects/{project}/topics",
+    "listField": "topics"
+  }
+}

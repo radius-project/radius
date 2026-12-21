@@ -89,6 +89,12 @@ type AWS struct {
 	Value Value  `json:"value"`
 }
 
+// GCP holds the Deployment Engine extension configuration for GCP.
+type GCP struct {
+	Type  string `json:"type,omitempty"`
+	Value Value  `json:"value"`
+}
+
 type Deployments struct {
 	Type  string `json:"type,omitempty"`
 	Value Value  `json:"value"`
@@ -98,6 +104,7 @@ type ProviderConfig struct {
 	Radius      *Radius      `json:"radius,omitempty"`
 	Az          *Az          `json:"az,omitempty"`
 	AWS         *AWS         `json:"aws,omitempty"`
+	GCP         *GCP         `json:"gcp,omitempty"`
 	Deployments *Deployments `json:"deployments,omitempty"`
 }
 

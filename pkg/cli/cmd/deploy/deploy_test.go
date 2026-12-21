@@ -1681,7 +1681,7 @@ func Test_setupCloudProviders(t *testing.T) {
 				Providers: &clients.Providers{},
 			}
 
-			runner.setupCloudProviders(tc.properties)
+			require.NoError(t, runner.setupCloudProviders(tc.properties))
 
 			require.Equal(t, tc.expectedAWS, runner.Providers.AWS)
 			require.Equal(t, tc.expectedAzure, runner.Providers.Azure)

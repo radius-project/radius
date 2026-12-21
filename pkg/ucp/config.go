@@ -43,6 +43,9 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
+	// GCPFakeEndpoint enables the prototype GCP plane against a trusted fake.
+	GCPFakeEndpoint string `yaml:"gcpFakeEndpoint,omitempty"`
+
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
 

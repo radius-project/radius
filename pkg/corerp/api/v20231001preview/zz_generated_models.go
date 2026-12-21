@@ -1027,6 +1027,9 @@ type Providers struct {
 
 	// The Azure cloud provider configuration.
 	Azure *ProvidersAzure
+
+	// The GCP cloud provider configuration.
+	Gcp *ProvidersGcp
 }
 
 // ProvidersAws - The AWS cloud provider definition.
@@ -1038,6 +1041,12 @@ type ProvidersAws struct {
 // ProvidersAzure - The Azure cloud provider definition.
 type ProvidersAzure struct {
 	// REQUIRED; Target scope for Azure resources to be deployed into. For example: '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/testGroup'.
+	Scope *string
+}
+
+// ProvidersGcp - The GCP cloud provider definition.
+type ProvidersGcp struct {
+	// REQUIRED; Target UCP scope for GCP resources.
 	Scope *string
 }
 

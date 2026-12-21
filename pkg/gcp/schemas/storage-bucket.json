@@ -1,0 +1,23 @@
+{
+  "typeName": "GCP.Storage/Bucket",
+  "apiVersion": "v1",
+  "properties": {
+    "name": { "type": "string" },
+    "location": { "type": "string" },
+    "storageClass": { "type": "string" },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } }
+  },
+  "createOnlyProperties": ["/properties/name", "/properties/location"],
+  "primaryIdentifier": ["/properties/name"],
+  "api": {
+    "baseUrl": "https://storage.googleapis.com",
+    "createMethod": "POST",
+    "createPath": "/storage/v1/b",
+    "getPath": "/storage/v1/b/{name}",
+    "patchPath": "/storage/v1/b/{name}",
+    "deletePath": "/storage/v1/b/{name}",
+    "listPath": "/storage/v1/b",
+    "listField": "items",
+    "projectQueryParameter": "project"
+  }
+}

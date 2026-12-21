@@ -20,6 +20,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/credential/common"
 	credential_register_aws "github.com/radius-project/radius/pkg/cli/cmd/credential/register/aws"
 	credential_register_azure "github.com/radius-project/radius/pkg/cli/cmd/credential/register/azure"
+	credential_register_gcp "github.com/radius-project/radius/pkg/cli/cmd/credential/register/gcp"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/spf13/cobra"
 )
@@ -43,6 +44,9 @@ rad credential register azure wi --client-id <client id> --tenant-id <tenant id>
 rad credential register aws access-key --access-key-id <access-key-id> --secret-access-key <secret-access-key>
 # Register (Add or update) cloud provider credential for AWS with IRSA (IAM Roles for service Accounts).
 rad credential register aws irsa --iam-role <roleARN>
+# Register a GCP workload identity configuration or service account key.
+rad credential register gcp wif --file <external-account.json>
+rad credential register gcp key --file <service-account.json>
 `,
 	}
 
@@ -51,6 +55,7 @@ rad credential register aws irsa --iam-role <roleARN>
 
 	aws := credential_register_aws.NewCommand(factory)
 	cmd.AddCommand(aws)
+	cmd.AddCommand(credential_register_gcp.NewCommand(factory))
 
 	return cmd
 }
