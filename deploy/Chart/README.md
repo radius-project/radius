@@ -483,9 +483,9 @@ The token is not proof of backend isolation. UCP also requires the live [provide
 
 When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces.
 
-Dynamic RP also owns each resource type registered in UCP for Dynamic RP, such as a type created with `rad resource-type create` after install. UCP checks the registration on each request: a type is owned while its resource type record exists and its provider's `global` location lists it without an address, which is the same rule UCP uses to route requests to Dynamic RP. A new type works as soon as it is registered, without a Helm upgrade or a UCP restart. Deleting the registration, or giving the provider an explicit address, stops ownership within about 10 seconds. A registration never takes a type from another component: types in namespaces another component owns, and types in the `System.*`, `Microsoft.*` and `AWS.*` namespaces, stay with their owner or unowned. UCP fails closed for a type that is not registered.
+Dynamic RP also owns each resource type registered in UCP for it, such as one created with `rad resource-type create` after install. On each request UCP checks that the type's record exists and its provider's `global` location lists it without an address, the same rule it uses to route requests to Dynamic RP. A new type works once registered, with no Helm upgrade or UCP restart; deleting the registration or giving the provider an explicit address ends ownership within about 10 seconds. A registration never takes a type from another component: types in namespaces another component owns, or in `System.*`, `Microsoft.*` and `AWS.*`, stay with their owner or unowned. UCP fails closed for an unregistered type.
 
-`dynamicrp.ownedResourceTypes` remains available for compatibility. It gives Dynamic RP exact types whether or not they are registered, and you no longer need it for types registered through UCP:
+`dynamicrp.ownedResourceTypes` remains for compatibility. It gives Dynamic RP exact types, registered or not; types registered through UCP no longer need it:
 
 ```bash
 rad install kubernetes \
