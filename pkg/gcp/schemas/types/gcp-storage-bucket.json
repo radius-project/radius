@@ -1,0 +1,57 @@
+{
+  "typeName": "GCP.Storage/Bucket",
+  "description": "A Cloud Storage bucket.",
+  "properties": {
+    "name": { "type": "string", "description": "The bucket's name, which is globally unique." },
+    "location": { "type": "string", "description": "The bucket's location, such as US-CENTRAL1. Defaults to US." },
+    "storageClass": { "type": "string", "description": "The default storage class, such as STANDARD." },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+    "versioning": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } }
+    },
+    "iamConfiguration": {
+      "type": "object",
+      "properties": {
+        "uniformBucketLevelAccess": {
+          "type": "object",
+          "properties": { "enabled": { "type": "boolean" } }
+        },
+        "publicAccessPrevention": { "type": "string" }
+      }
+    },
+    "id": { "type": "string" },
+    "kind": { "type": "string" },
+    "selfLink": { "type": "string" },
+    "projectNumber": { "type": "string" },
+    "metageneration": { "type": "string" },
+    "etag": { "type": "string" },
+    "timeCreated": { "type": "string" },
+    "updated": { "type": "string" },
+    "locationType": { "type": "string" }
+  },
+  "required": ["name"],
+  "primaryIdentifier": ["/properties/name"],
+  "createOnlyProperties": ["/properties/name", "/properties/location"],
+  "readOnlyProperties": [
+    "/properties/id",
+    "/properties/kind",
+    "/properties/selfLink",
+    "/properties/projectNumber",
+    "/properties/metageneration",
+    "/properties/etag",
+    "/properties/timeCreated",
+    "/properties/updated",
+    "/properties/locationType"
+  ],
+  "metadata": { "identityScope": "project" },
+  "api": {
+    "host": "storage.googleapis.com",
+    "basePath": "storage/v1",
+    "resourcePath": "b/{name}",
+    "collectionPath": "b",
+    "create": { "query": { "project": "{project}" } },
+    "update": { "mask": "none" },
+    "listField": "items"
+  }
+}

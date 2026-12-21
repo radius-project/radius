@@ -1,0 +1,34 @@
+{
+  "typeName": "GCP.PubSub/Topic",
+  "description": "A Pub/Sub topic.",
+  "properties": {
+    "name": { "type": "string", "description": "The topic's ID, such as jobs." },
+    "id": { "type": "string", "description": "The topic's full name, projects/{project}/topics/{name}, which a subscription's topic takes." },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+    "messageRetentionDuration": { "type": "string", "description": "How long to keep messages, such as 86400s." },
+    "kmsKeyName": { "type": "string" },
+    "messageStoragePolicy": {
+      "type": "object",
+      "properties": {
+        "allowedPersistenceRegions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "state": { "type": "string" }
+  },
+  "required": ["name"],
+  "primaryIdentifier": ["/properties/name"],
+  "createOnlyProperties": ["/properties/name"],
+  "readOnlyProperties": ["/properties/id", "/properties/state"],
+  "metadata": { "identityScope": "project" },
+  "api": {
+    "host": "pubsub.googleapis.com",
+    "basePath": "v1",
+    "resourcePath": "projects/{project}/topics/{name}",
+    "collectionPath": "projects/{project}/topics",
+    "fullName": true,
+    "create": { "target": "resource" },
+    "update": { "mask": "body", "bodyField": "topic" },
+    "waitAfterCreate": "60s",
+    "listField": "topics"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "typeName": "GCP.PubSub/Subscription",
+  "description": "A Pub/Sub subscription.",
+  "properties": {
+    "name": { "type": "string", "description": "The subscription's ID, such as jobs-worker." },
+    "id": { "type": "string", "description": "The subscription's full name, projects/{project}/subscriptions/{name}." },
+    "topic": { "type": "string", "description": "The full name of the topic, projects/{project}/topics/{topic}, such as a topic's properties.id." },
+    "ackDeadlineSeconds": { "type": "integer" },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+    "messageRetentionDuration": { "type": "string" },
+    "retainAckedMessages": { "type": "boolean" },
+    "enableMessageOrdering": { "type": "boolean" },
+    "filter": { "type": "string" },
+    "expirationPolicy": {
+      "type": "object",
+      "properties": { "ttl": { "type": "string" } }
+    },
+    "pushConfig": {
+      "type": "object",
+      "properties": {
+        "pushEndpoint": { "type": "string" },
+        "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "state": { "type": "string" }
+  },
+  "required": ["name", "topic"],
+  "primaryIdentifier": ["/properties/name"],
+  "createOnlyProperties": [
+    "/properties/name",
+    "/properties/topic",
+    "/properties/enableMessageOrdering",
+    "/properties/filter"
+  ],
+  "readOnlyProperties": ["/properties/id", "/properties/state"],
+  "metadata": { "identityScope": "project" },
+  "api": {
+    "host": "pubsub.googleapis.com",
+    "basePath": "v1",
+    "resourcePath": "projects/{project}/subscriptions/{name}",
+    "collectionPath": "projects/{project}/subscriptions",
+    "fullName": true,
+    "create": { "target": "resource" },
+    "update": { "mask": "body", "bodyField": "subscription" },
+    "waitAfterCreate": "60s",
+    "listField": "subscriptions"
+  }
+}
