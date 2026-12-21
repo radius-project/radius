@@ -18,3 +18,5 @@ jobs:
     uses: radius-project/.github/.github/workflows/__close-stale-prs.yml@main
     permissions:
       pull-requests: write
+    with:
+      labels: ${{ vars.PR_STATUS_LABELS }}
