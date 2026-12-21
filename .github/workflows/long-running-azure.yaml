@@ -488,12 +488,15 @@ jobs:
           #     isn't a resource ID, so the app delete fails with RecipeDeletionFailed. Fixed
           #     on main in #14093 (reported in #14066); remove this skip once LRT runs v0.64.0
           #     or later.
+          #   - Test_AWSNativeTypeRedeployAndDelete: v0.63.0 requires a final DocumentDB
+          #     snapshot even when Cloud Control deleted the cluster. Fixed on main in
+          #     #14167; remove this skip once LRT runs v0.64.0 or later (tracked in #14335).
           # Skip these exact tests until a release that includes the fixes is cut.
-          # See #12044, #12163, #12247, #12701, and #14093.
+          # See #12044, #12163, #12247, #12701, #14093, #14167, and #14335.
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AuthzMode_LoggedByEveryComponent)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AWSNativeTypeRedeployAndDelete|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail
