@@ -147,6 +147,7 @@ func TestCatalogWithRegisteredTypes(t *testing.T) {
 	t.Run("a runtime type has the default permissions with its registered casing", func(t *testing.T) {
 		for _, operation := range []string{"read", "write", "delete", "connect/action"} {
 			require.NoError(t, catalog.ValidatePermissions([]string{"contoso.example/WIDGETS/" + operation}))
+			require.NoError(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/" + strings.ToUpper(operation)}))
 		}
 		mapping, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/contoso.example/widgets/w")
 		require.NoError(t, err)

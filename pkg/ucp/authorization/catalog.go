@@ -154,7 +154,7 @@ func (c *Catalog) lookup(permission string) (string, bool) {
 	if canonical, ok := c.permissions[lower]; ok {
 		return canonical, true
 	}
-	typ, operation, ok := c.runtimeType(permission)
+	typ, operation, ok := c.runtimeType(lower)
 	if !ok {
 		return "", false
 	}
