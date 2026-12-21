@@ -393,7 +393,6 @@
     }
   },
   "required": [
-    "name",
     "topic"
   ],
   "createOnlyProperties": [
@@ -416,14 +415,13 @@
     "/properties/name"
   ],
   "api": {
-    "baseUrl": "https://pubsub.googleapis.com/v1/",
+    "baseUrl": "https://pubsub.googleapis.com",
     "createMethod": "PUT",
-    "createPath": "projects/{project}/subscriptions/{name}",
-    "getPath": "projects/{project}/subscriptions/{name}",
-    "patchPath": "projects/{project}/subscriptions/{name}",
-    "deletePath": "projects/{project}/subscriptions/{name}",
-    "listPath": "projects/{project}/subscriptions",
-    "listField": "subscriptions",
-    "updateMaskQueryParameter": "updateMask"
+    "createPath": "/v1/projects/{project}/subscriptions/{name}",
+    "getPath": "/v1/projects/{project}/subscriptions/{name}",
+    "patchPath": "/v1/projects/{project}/subscriptions/{name}",
+    "deletePath": "/v1/projects/{project}/subscriptions/{name}",
+    "listPath": "/v1/projects/{project}/subscriptions",
+    "listField": "subscriptions"
   }
 }

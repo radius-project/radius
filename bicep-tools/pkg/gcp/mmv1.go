@@ -105,7 +105,8 @@ func Convert(product *Product, resource *Resource, typeName, apiVersion string) 
 			return nil, fmt.Errorf("%s: %w", resource.Name, err)
 		}
 		properties[p.key()] = schema
-		if p.Required && !p.Output {
+		// The name is the resource's identifier, which a template always sets.
+		if p.Required && !p.Output && p.key() != "name" {
 			required = append(required, p.key())
 		}
 	}
@@ -236,8 +237,23 @@ func gaBaseURL(product *Product) (string, error) {
 
 // restAPI derives REST paths the way Magic Modules does: create goes to the
 // collection for POST and to the self link otherwise, and get, update and delete
-// go to the self link unless the resource names its own URL.
-func restAPI(baseURL string, r *Resource) (*RESTAPI, error) {
+// go to the self link unless the resource names its own URL. The base URL is the
+// product's scheme and host, and paths start with the rest of the product's URL.
+func restAPI(productURL string, r *Resource) (*RESTAPI, error) {
+	base, err := url.Parse(productURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return nil, fmt.Errorf("product base URL %q isn't an absolute URL", productURL)
+	}
+	prefix := "/" + strings.Trim(base.Path, "/") + "/"
+	if prefix == "//" {
+		prefix = "/"
+	}
+	r, err = withPathPrefix(r, prefix)
+	if err != nil {
+		return nil, err
+	}
+	baseURL := base.Scheme + "://" + base.Host
+
 	collection, err := parseURL(r.BaseURL)
 	if err != nil {
 		return nil, err
@@ -316,6 +332,20 @@ func restAPI(baseURL string, r *Resource) (*RESTAPI, error) {
 		api.LROStyle = LROStyleLongRunning
 	}
 	return api, nil
+}
+
+// withPathPrefix returns a copy of the resource whose URLs start with prefix.
+func withPathPrefix(r *Resource, prefix string) (*Resource, error) {
+	if r.BaseURL == "" {
+		return nil, fmt.Errorf("resource has no base_url")
+	}
+	c := *r
+	for _, u := range []*string{&c.BaseURL, &c.SelfLink, &c.CreateURL, &c.UpdateURL, &c.DeleteURL} {
+		if *u != "" {
+			*u = prefix + strings.TrimPrefix(*u, "/")
+		}
+	}
+	return &c, nil
 }
 
 type parsedURL struct {

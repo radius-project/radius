@@ -57,20 +57,20 @@ properties:
 	schema, err := Convert(product, &resource, "GCP.Widgets/Widget", "v1")
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"name"}, schema.Required)
+	require.Empty(t, schema.Required, "the name is the identifier, so it isn't listed")
 	require.Equal(t, []string{"/properties/name"}, schema.CreateOnlyProperties)
 	require.Equal(t, []string{"/properties/parts/*/serial"}, schema.ReadOnlyProperties)
 	require.Equal(t, []string{"/properties/parts/*/secret"}, schema.WriteOnlyProperties)
 	require.NotContains(t, schema.Properties, "preview")
 	require.Equal(t, []string{"sizeBytes"}, schema.Properties["byKey"].AdditionalProperties.Required)
 	require.Equal(t, &RESTAPI{
-		BaseURL:          "https://widgets.googleapis.com/v1/",
+		BaseURL:          "https://widgets.googleapis.com",
 		CreateMethod:     "POST",
-		CreatePath:       "projects/{project}/locations/{location}/widgets",
-		GetPath:          "projects/{project}/locations/{location}/widgets/{name}",
-		PatchPath:        "projects/{project}/locations/{location}/widgets/{name}",
-		DeletePath:       "projects/{project}/locations/{location}/widgets/{name}",
-		ListPath:         "projects/{project}/locations/{location}/widgets",
+		CreatePath:       "/v1/projects/{project}/locations/{location}/widgets",
+		GetPath:          "/v1/projects/{project}/locations/{location}/widgets/{name}",
+		PatchPath:        "/v1/projects/{project}/locations/{location}/widgets/{name}",
+		DeletePath:       "/v1/projects/{project}/locations/{location}/widgets/{name}",
+		ListPath:         "/v1/projects/{project}/locations/{location}/widgets",
 		ListField:        "widgets",
 		IDQueryParameter: "widgetId",
 		UpdateMaskQuery:  "updateMask",

@@ -1,0 +1,5 @@
+resource:
+  # Pub/Sub takes the update mask in the PATCH request body, next to the
+  # resource, not as a query parameter. The schema format can't express that
+  # yet, so leave the mask out rather than send it where Pub/Sub ignores it.
+  update_mask: false

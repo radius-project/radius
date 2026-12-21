@@ -239,9 +239,6 @@
       }
     }
   },
-  "required": [
-    "name"
-  ],
   "createOnlyProperties": [
     "/properties/location",
     "/properties/name"
@@ -257,13 +254,13 @@
     "/properties/name"
   ],
   "api": {
-    "baseUrl": "https://storage.googleapis.com/storage/v1/",
+    "baseUrl": "https://storage.googleapis.com",
     "createMethod": "POST",
-    "createPath": "b",
-    "getPath": "b/{name}",
-    "patchPath": "b/{name}",
-    "deletePath": "b/{name}",
-    "listPath": "b",
+    "createPath": "/storage/v1/b",
+    "getPath": "/storage/v1/b/{name}",
+    "patchPath": "/storage/v1/b/{name}",
+    "deletePath": "/storage/v1/b/{name}",
+    "listPath": "/storage/v1/b",
     "listField": "items",
     "projectQueryParameter": "project"
   }
