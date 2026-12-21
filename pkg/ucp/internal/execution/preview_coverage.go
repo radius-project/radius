@@ -129,22 +129,28 @@ func (c *PreviewCoverage) coversPut(path string, inputHash func() (string, bool)
 	return ok && slices.Contains(hashes, hash)
 }
 
-// coversDelete reports whether a DELETE of path removes a resource a source
-// preview approved writing, after a deletion preview of that same source
-// succeeded. Enforce deletes a source's outputs only while it terminates; a
-// live source's stale outputs are retained (ControllerSourceDeletions.PruneSource).
-func (c *PreviewCoverage) coversDelete(path string) bool {
+// deleteSubjects returns the subjects of the source previews that approved
+// writing path, for each source whose deletion preview also succeeded.
+// Enforce deletes a source's outputs only while it terminates; a live source's
+// stale outputs are retained (ControllerSourceDeletions.PruneSource). The
+// caller still checks each subject's current delete permission, as enforce's
+// delete-only records do.
+func (c *PreviewCoverage) deleteSubjects(path string) []string {
 	if c == nil {
-		return false
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entries := c.live()
-	return slices.ContainsFunc(entries, func(e previewEntry) bool {
-		return e.source != "" &&
+	var subjects []string
+	for _, e := range entries {
+		if e.source != "" && !slices.Contains(subjects, e.approval.Subject) &&
 			slices.ContainsFunc(entries, func(d previewEntry) bool { return d.deleting == e.source }) &&
 			slices.ContainsFunc(e.approval.Routes, func(r model.ActionTarget) bool {
 				return model.SameID(r.Target, path) && strings.HasSuffix(strings.ToLower(r.Action), "/write")
-			})
-	})
+			}) {
+			subjects = append(subjects, e.approval.Subject)
+		}
+	}
+	return subjects
 }

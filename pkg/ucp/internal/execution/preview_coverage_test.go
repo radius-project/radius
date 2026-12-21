@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/middleware"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 )
 
 func TestPreviewCoverage(t *testing.T) {
@@ -44,7 +46,7 @@ func TestPreviewCoverage(t *testing.T) {
 	now := time.Now()
 	coverage := NewPreviewCoverage(func() time.Time { return now })
 	coverage.add(previewEntry{
-		approval: model.Approval{RootInputHash: "planned", Routes: []model.ActionTarget{
+		approval: model.Approval{Subject: "subject", RootInputHash: "planned", Routes: []model.ActionTarget{
 			{Action: "Applications.Core/environments/write", Target: env},
 			{Action: "Applications.Core/secretStores/listSecrets/action", Target: secrets},
 		}},
@@ -70,19 +72,19 @@ func TestPreviewCoverage(t *testing.T) {
 
 	// Output DELETEs are covered only for previewed writes, and only after a
 	// deletion preview of the same source.
-	require.False(t, coverage.coversDelete(env), "the source is not being deleted")
+	require.Empty(t, coverage.deleteSubjects(env), "the source is not being deleted")
 	coverage.add(previewEntry{deleting: "other-uid", expires: now.Add(time.Minute)})
-	require.False(t, coverage.coversDelete(env), "another source is being deleted")
+	require.Empty(t, coverage.deleteSubjects(env), "another source is being deleted")
 	coverage.add(previewEntry{deleting: "uid", expires: now.Add(time.Minute)})
-	require.True(t, coverage.coversDelete(env))
-	require.True(t, coverage.coversDelete(strings.ToLower(env)))
+	require.Equal(t, []string{"subject"}, coverage.deleteSubjects(env))
+	require.Equal(t, []string{"subject"}, coverage.deleteSubjects(strings.ToLower(env)))
 	for _, path := range []string{secrets, deployment, group} {
-		require.False(t, coverage.coversDelete(path), "DELETE %s", path)
+		require.Empty(t, coverage.deleteSubjects(path), "DELETE %s", path)
 	}
 
 	now = now.Add(time.Minute)
 	require.False(t, coverage.coversPut(group, hash("")), "expired")
-	require.False(t, coverage.coversDelete(env), "expired")
+	require.Empty(t, coverage.deleteSubjects(env), "expired")
 
 	// The plan's expiry is capped at the coverage lifetime, and the oldest
 	// entry is dropped past the entry bound.
@@ -99,7 +101,7 @@ func TestPreviewCoverage(t *testing.T) {
 	var none *PreviewCoverage
 	none.add(previewEntry{group: "/first"})
 	require.False(t, none.coversPut("/first", hash("")))
-	require.False(t, none.coversDelete("/first"))
+	require.Empty(t, none.deleteSubjects("/first"))
 }
 
 // Coverage only changes dryRun logging, and only for the input the preview
@@ -145,4 +147,51 @@ func TestPreviewCoverageModes(t *testing.T) {
 	req := deploymentRequest(t.Context(), deploymentTarget, deploymentBody)
 	require.False(t, NewRuntime(RuntimeOptions{ComponentMode: authz.ModeDryRun}).CoversPreview("controller", req, deploymentTarget),
 		"no controller source is configured")
+}
+
+// A DELETE is covered only while the previewed subject may still delete the
+// output, as enforce's delete-only record requires; a write is not enough.
+func TestPreviewCoverageDeletePermission(t *testing.T) {
+	for name, denied := range map[string]bool{"allowed": false, "delete denied": true} {
+		t.Run(name, func(t *testing.T) {
+			f, r, _ := sourceRuntime(t)
+			r.options.ComponentMode = authz.ModeDryRun
+			approval := subjectApproval(t, f, sourceProvenance())
+			approval.Routes = []model.ActionTarget{{Action: ownedWrite, Target: ownedResource}}
+			r.options.Coverage.add(previewEntry{approval: approval, source: sourceProvenance().Source.UID})
+			r.options.Coverage.add(previewEntry{deleting: sourceProvenance().Source.UID})
+			f.denied = denied
+			f.policyChecks = nil
+
+			req := httptest.NewRequest(http.MethodDelete, "http://ucp"+ownedResource, nil).WithContext(controllerContext(t))
+			require.Equal(t, !denied, r.CoversPreview("controller", req, ownedResource))
+			require.Equal(t, []authorization.Check{{Permission: ownedDelete, Target: ownedResource}}, f.policyChecks,
+				"the subject's current delete permission is checked")
+		})
+	}
+}
+
+// Enforce refuses a deployment PUT without the runtime's issue adapters, so
+// dryRun does not cover one, and does not reach the missing router.
+func TestPreviewCoverageMissingRouter(t *testing.T) {
+	_, r, _ := sourceRuntime(t)
+	r.options.ComponentMode = authz.ModeDryRun
+	r.options.Router = nil
+	target := middleware.NormalizeRoutingPath(deploymentTarget)
+	input, err := model.InputFromRequest(deploymentRequest(t.Context(), target, deploymentBody), "", model.MaxRoutedBodyBytes)
+	require.NoError(t, err)
+	planned, err := input.Hash()
+	require.NoError(t, err)
+	r.options.Coverage.add(previewEntry{approval: model.Approval{RootInputHash: planned}, deployment: target})
+
+	require.NotPanics(t, func() {
+		require.False(t, r.CoversPreview("controller", deploymentRequest(t.Context(), deploymentTarget, deploymentBody), deploymentTarget))
+	})
+	var logs []string
+	ctx := logr.NewContext(controllerContext(t), funcr.NewJSON(func(entry string) { logs = append(logs, entry) }, funcr.Options{}))
+	require.NotPanics(t, func() {
+		_, response := r.BindProxyRequest(deploymentRequest(ctx, target, deploymentBody), target)
+		require.Nil(t, response)
+	})
+	require.Contains(t, strings.Join(logs, "\n"), `"authzWouldDeny":true`)
 }

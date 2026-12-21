@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -121,7 +122,42 @@ func (r *Runtime) coversController(req *http.Request, path, escapedPath string) 
 	case http.MethodPut:
 		return r.options.Coverage.coversPut(path, func() (string, bool) { return r.previewInputHash(req, path, escapedPath) })
 	case http.MethodDelete:
-		return r.options.Coverage.coversDelete(path)
+		return r.coversDelete(req, path, escapedPath)
+	}
+	return false
+}
+
+// coversDelete reports whether a DELETE of path removes an output a source
+// preview approved writing, once that source's deletion preview succeeded,
+// and the preview's subject may still delete it. Enforce's delete-only
+// records check the same permission (deriveDeleteOnly); a write permission
+// alone does not cover a delete.
+func (r *Runtime) coversDelete(req *http.Request, path, escapedPath string) bool {
+	subjects := r.options.Coverage.deleteSubjects(path)
+	if len(subjects) == 0 {
+		return false
+	}
+	route := Route{Method: http.MethodDelete, Path: escapedPath}
+	mapped, err := planRoute(r.options.Catalog, route)
+	if err != nil || len(mapped) != 1 || !model.IsDeleteAction(mapped[0].Permission) {
+		return false
+	}
+	credentials, err := cloudUserChecks(r.options.Catalog, []Route{route})
+	if err != nil {
+		return false
+	}
+	checks := userChecks(append([]authorization.Check{mapped[0]}, credentials...))
+	ctx := req.Context()
+	for _, subject := range subjects {
+		principal, err := decodeSubject(subject)
+		if err != nil {
+			continue
+		}
+		if _, err := CheckUser(ctx, r.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, r.options.Subjects, principal, subject, http.MethodDelete, path)
+		}, checks, http.MethodDelete, path); err == nil {
+			return true
+		}
 	}
 	return false
 }
@@ -130,6 +166,11 @@ func (r *Runtime) coversController(req *http.Request, path, escapedPath string) 
 // record's RootInputHash for req sent as a deployment PUT of path (see
 // checkSourceRecord). req's body stays forwardable.
 func (r *Runtime) previewInputHash(req *http.Request, path, escapedPath string) (string, bool) {
+	// Enforce refuses the PUT without these adapters (bindSourceDeployment),
+	// and deploymentRoute needs the router.
+	if r.Missing(APIIssue) != nil {
+		return "", false
+	}
 	body, ok := peekBody(req, model.MaxRoutedBodyBytes)
 	if !ok {
 		return "", false
