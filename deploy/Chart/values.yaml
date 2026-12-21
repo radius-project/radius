@@ -298,7 +298,10 @@ controller:
     requests:
       memory: "60Mi"
     limits:
-      memory: "300Mi"
+      # limit is higher for controller because Flux GitOps reconciliation runs
+      # the Bicep CLI in the controller container. One Bicep process peaks at
+      # about 300Mi on its own, and the controller runs at most one at a time.
+      memory: "512Mi"
 
 de:
   image: deployment-engine

@@ -394,7 +394,9 @@ func (r *FluxController) runBicepBuild(ctx context.Context, filepath, filename s
 
 	// Run bicep build on the bicep file
 	logger.Info(fmt.Sprintf("Running command: bicep build %s --outfile %s", bicepFile, outFile))
+	bicepProcess.Lock()
 	_, err = r.Bicep.Call("build", bicepFile, "--outfile", outFile)
+	bicepProcess.Unlock()
 	if err != nil {
 		logger.Error(err, "failed to run bicep build")
 		return "", err
@@ -418,7 +420,9 @@ func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, file
 
 	// Run bicep build-params on the bicep file
 	logger.Info("Running bicep build-params on " + bicepParamsFile)
+	bicepProcess.Lock()
 	_, err := r.Bicep.Call("build-params", bicepParamsFile, "--outfile", outfile)
+	bicepProcess.Unlock()
 	if err != nil {
 		logger.Error(err, "failed to run bicep build-params")
 		return inputparameters.Document{}, err
