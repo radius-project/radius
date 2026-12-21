@@ -541,6 +541,10 @@ jobs:
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${group}'"
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.environments[0]=/planes/radius/local/resourceGroups/${group}/providers/Applications.Core/environments/${group}-env'"
             done
+            # This template deploys to a Radius.Core environment the test creates with rad.
+            args+=" --set global.rbac.namespaceMappings.dt-pack-ns.revision=1"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.resourceGroups[0]=/planes/radius/local/resourceGroups/dt-pack'"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.environments[0]=/planes/radius/local/resourceGroups/dt-pack/providers/Radius.Core/environments/dt-pack-env'"
             index=0
             for source in flux-basic flux-complex; do
               prefix="global.rbac.gitopsSources[${index}]"

@@ -412,6 +412,21 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 			requireAuthorityCode(t, a.CheckNamespace(ctx, approval), code)
 		}
 	})
+	t.Run("provider request is checked against its owner resource", func(t *testing.T) {
+		// A recipe's outputs are not references the source wrote: the
+		// mapping admits the owner resource the source deployed instead.
+		providerRequest := func(owner string) model.Approval {
+			approval := cloneApproval(record.Approval)
+			approval.Recipe = &model.RecipeReference{}
+			approval.Targets = []string{"/planes/radius/local/resourceGroups/unmapped/providers/Applications.Core/extenders/output"}
+			approval.ProviderRequest = &model.ProviderRequest{Kind: model.ProviderRequestRecipe, Resource: owner}
+			return approval
+		}
+		require.NoError(t, a.CheckNamespace(ctx, providerRequest(authorityTarget)))
+		requireAuthorityCode(t, a.CheckNamespace(ctx,
+			providerRequest("/planes/radius/local/resourceGroups/unmapped/providers/Applications.Core/containers/c")),
+			v1.CodeAuthorizationFailed)
+	})
 	t.Run("capture must return the selected source", func(t *testing.T) {
 		selected := source.prov.Source
 		selected.Name = "another"

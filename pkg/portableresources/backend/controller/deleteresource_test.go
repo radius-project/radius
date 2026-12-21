@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"uuid"
 
@@ -132,7 +133,7 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 				EnvironmentID: TestEnvironmentID,
 				ApplicationID: TestApplicationID,
 				Parameters:    nil,
-				ResourceID:    resourceID,
+				ResourceID:    TestResourceID,
 				Properties:    properties,
 			}
 
@@ -261,6 +262,40 @@ func TestDeleteResource_Run_InvalidApplicationID(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
 		require.Equal(t, []string{"test-env-namespace"}, processor.namespaces)
+	})
+
+	t.Run("recipe engine gets the stored resource ID for a lowercase request", func(t *testing.T) {
+		// A controller source deletes its inventoried outputs by their lowercase IDs, but the environment
+		// registers recipes by the resource type's own casing.
+		lower := strings.ToLower(TestResourceID)
+		mctrl := gomock.NewController(t)
+		db := database.NewMockClient(mctrl)
+		db.EXPECT().Get(gomock.Any(), lower).Return(&database.Object{Data: map[string]any{
+			"id":       TestResourceID,
+			"name":     "tr",
+			"type":     TestResourceType,
+			"location": v1.LocationGlobal,
+			"properties": map[string]any{
+				"application": TestApplicationID,
+				"environment": TestEnvironmentID,
+				"recipe":      map[string]any{"name": "default"},
+			},
+		}}, nil)
+		db.EXPECT().Delete(gomock.Any(), lower, gomock.Any()).Return(nil)
+		eng := engine.NewMockEngine(mctrl)
+		eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
+			require.Equal(t, TestResourceID, opts.Recipe.ResourceID)
+			return nil
+		})
+
+		remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db},
+			processors.ResourceProcessor[*TestResource, TestResource](&runtimeRecordingProcessor{}), eng,
+			newUCPLoader(t, map[string]ucpResponse{TestEnvironmentID: testEnvironmentResponse, TestApplicationID: testApplicationResponse}))
+		require.NoError(t, err)
+
+		result, err := remove.Run(t.Context(), &ctrl.Request{ResourceID: lower})
+		require.NoError(t, err)
+		require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
 	})
 }
 

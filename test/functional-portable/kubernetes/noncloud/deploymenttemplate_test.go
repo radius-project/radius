@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/controller/reconciler"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/testutil"
 
@@ -212,9 +213,6 @@ func Test_DeploymentTemplate_Module(t *testing.T) {
 }
 
 func Test_DeploymentTemplate_Recipe(t *testing.T) {
-	if os.Getenv("AUTHZ_EXPECTED_MODE") == "enforce" {
-		t.Skip("enforce denies a controller source's recipe provider requests: https://github.com/radius-project/radius/issues/14306")
-	}
 	t.Parallel()
 	ctx := t.Context()
 	opts := rp.NewRPTestOptions(t)
@@ -241,6 +239,12 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 	// Create the namespace, if it already exists we can ignore the error.
 	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
 	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+
+	// The application deploys the recipe's objects into this pre-created namespace, so bind the
+	// environment's template identity there as an administrator would. The helper skips the
+	// binding when authorization is off.
+	environmentID := fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Applications.Core/environments/%s-env", name, name)
+	require.NoError(t, rp.BindEnvironmentTemplateIdentity(ctx, opts.K8sClient, namespace, environmentID))
 
 	deploymentTemplate := makeDeploymentTemplate(types.NamespacedName{Name: name, Namespace: namespace}, string(template), providerConfig, parametersMap)
 
@@ -288,6 +292,96 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 
 	t.Run("Delete namespace", func(t *testing.T) {
 		t.Log("Deleting namespace")
+		deleteNamespace(ctx, t, namespace, opts)
+		deleteNamespace(ctx, t, envNamespace, opts)
+	})
+}
+
+// Test_DeploymentTemplate_RadiusRecipe deploys a recipe-backed Radius.* type through a
+// DeploymentTemplate. Dynamic-rp deploys its recipe as a provider request under the template's
+// operation, which enforce admits only while the template still verifies. Deleting the template
+// must delete the resource and the Kubernetes objects its recipe created.
+func Test_DeploymentTemplate_RadiusRecipe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	opts := rp.NewRPTestOptions(t)
+	cli := radcli.NewCLI(t, opts.ConfigFilePath)
+
+	name := "dt-pack"
+	namespace := "dt-pack-ns"
+	envName := fmt.Sprintf("%s-env", name)
+	envNamespace := envName
+	environmentID := fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Radius.Core/environments/%s", name, envName)
+	templateFilePath := path.Join("testdata", "radius-recipe", "radius-recipe.json")
+
+	providerConfig, err := sdkclients.NewDefaultProviderConfig(name).String()
+	require.NoError(t, err)
+
+	template, err := os.ReadFile(templateFilePath)
+	require.NoError(t, err)
+
+	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
+	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+
+	// The environment is created outside the template, as `rad env create` registers the default
+	// recipe pack that backs Radius.Compute/containers.
+	envClient, err := rp.DeploymentTargetK8sClient(opts)
+	require.NoError(t, err)
+	require.NoError(t, cli.GroupCreate(ctx, name))
+	require.NoError(t, rp.PrepareEnvironmentNamespace(ctx, envClient, envNamespace, environmentID))
+	_, err = cli.EnvironmentCreatePreview(ctx, envName, name, envNamespace)
+	require.NoError(t, err)
+
+	deploymentTemplate := makeDeploymentTemplate(types.NamespacedName{Name: name, Namespace: namespace}, string(template), providerConfig, map[string]string{
+		"name":        name,
+		"environment": environmentID,
+		"image":       strings.TrimPrefix(testutil.GetMagpieImage(), "magpieimage="),
+	})
+
+	recipeDeployments := func(t *testing.T) int {
+		deployments, err := envClient.AppsV1().Deployments(envNamespace).List(ctx, metav1.ListOptions{})
+		require.NoError(t, err)
+		return len(deployments.Items)
+	}
+
+	t.Run("Create DeploymentTemplate", func(t *testing.T) {
+		err = opts.Client.Create(ctx, deploymentTemplate)
+		require.NoError(t, err)
+	})
+
+	t.Run("Check DeploymentTemplate status", func(t *testing.T) {
+		err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
+		require.NoError(t, err)
+
+		deploymentTemplate, err := waitForDeploymentTemplateReady(t, ctx, types.NamespacedName{Name: name, Namespace: namespace}, opts.Client, deploymentTemplate.ResourceVersion)
+		require.NoError(t, err)
+
+		scope, err := reconciler.ParseDeploymentScopeFromProviderConfig(deploymentTemplate.Spec.ProviderConfig)
+		require.NoError(t, err)
+
+		err = assertExpectedResourcesExistAt(ctx, scope, radiusAPIVersion, [][]string{
+			{"Radius.Core/applications", fmt.Sprintf("%s-app", name)},
+			{"Radius.Compute/containers", fmt.Sprintf("%s-ctnr", name)},
+		}, opts.Connection)
+		require.NoError(t, err)
+		require.Positive(t, recipeDeployments(t), "the container's recipe creates its Deployment")
+	})
+
+	t.Run("Delete DeploymentTemplate", func(t *testing.T) {
+		err = opts.Client.Delete(ctx, deploymentTemplate)
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
+			return apierrors.IsNotFound(err)
+		}, time.Minute*3, time.Second*10, "waiting for deploymentTemplate to be deleted")
+		require.Zero(t, recipeDeployments(t), "deleting the template deletes the recipe's Deployment")
+	})
+
+	t.Run("Delete environment and namespaces", func(t *testing.T) {
+		_, err = cli.EnvironmentDeletePreview(ctx, envName, name)
+		require.NoError(t, err)
+		require.NoError(t, cli.GroupDelete(ctx, name, radcli.DeleteOptions{Confirm: true}))
 		deleteNamespace(ctx, t, namespace, opts)
 		deleteNamespace(ctx, t, envNamespace, opts)
 	})
@@ -382,11 +476,22 @@ func createParametersMap(parameters []string) map[string]string {
 // assertExpectedResourcesExist asserts that the expected resources exist
 // in Radius for the given scope.
 func assertExpectedResourcesExist(ctx context.Context, scope string, expectedResources [][]string, connection sdk.Connection) error {
+	return assertExpectedResourcesExistAt(ctx, scope, "", expectedResources, connection)
+}
+
+// radiusAPIVersion is the api-version of the Radius.* resource types the tests deploy.
+const radiusAPIVersion = "2025-08-01-preview"
+
+// assertExpectedResourcesExistAt asserts that the expected resources exist, reading them at
+// apiVersion, or at the generic client's default when apiVersion is empty.
+func assertExpectedResourcesExistAt(ctx context.Context, scope, apiVersion string, expectedResources [][]string, connection sdk.Connection) error {
+	clientOptions := sdk.NewClientOptions(connection)
+	clientOptions.APIVersion = apiVersion
 	for _, resource := range expectedResources {
 		resourceType := resource[0]
 		resourceName := resource[1]
 
-		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, sdk.NewClientOptions(connection))
+		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, clientOptions)
 		if err != nil {
 			return err
 		}

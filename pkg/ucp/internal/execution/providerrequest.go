@@ -44,7 +44,9 @@ import (
 // RecipeHeader values. Under a direct record, whose executor is the provider
 // itself, only a delete is one: of the managed secret the operation's
 // resource owns (see bindDirectSecretDelete) or, under that resource's
-// delete, of a recipe output (see bindRecipeOutputDelete).
+// delete, of a recipe output (see bindRecipeOutputDelete). The same holds
+// under a controller source's delete-only record, whose output deletes UCP
+// binds as root operations assigned to the output's provider.
 func (r *Runtime) providerRequest(req *http.Request, anchor CallbackAnchor, recipe []string) bool {
 	if len(recipe) > 0 {
 		return true
@@ -65,6 +67,11 @@ func (r *Runtime) providerRequest(req *http.Request, anchor CallbackAnchor, reci
 	if p.Direct {
 		return req.Method == http.MethodDelete && op.ParentOperationID == "" && caller == p.Submitter &&
 			(r.isManagedSecretOf(req, op.Approval.ResourceID) || model.IsDeleteAction(op.Approval.Action))
+	}
+	// UCP binds a source's output delete as a root operation of its
+	// delete-only record, assigned to the output's provider.
+	if p.DeleteOnly && op.ParentOperationID == "" {
+		return req.Method == http.MethodDelete && caller != p.Submitter && model.IsDeleteAction(op.Approval.Action)
 	}
 	return op.ParentOperationID != "" && caller != p.Submitter
 }
@@ -151,13 +158,13 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	parent, op := held.Record, held.Operation
 	caller := op.Approval.AssignedComponent
 	p := parent.Approval
-	if p.Direct && len(recipe) == 0 {
+	if (p.Direct || p.DeleteOnly) && len(recipe) == 0 && method == http.MethodDelete {
 		if r.isManagedSecretOf(req, op.Approval.ResourceID) {
 			return r.bindDirectSecretDelete(req, anchor, verifier, held, input)
 		}
 		return r.bindRecipeOutputDelete(req, anchor, verifier, held, input)
 	}
-	if p.Direct || p.Provenance != nil || p.DeleteOnly || caller == r.options.Submitter || caller == p.Submitter {
+	if p.Direct || p.DeleteOnly || caller == r.options.Submitter || caller == p.Submitter {
 		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, errors.New("provider requests are admitted only under a deployment's operation"))
 	}
 	depth, err := model.CheckAncestors(ctx, r.options.Store, parent, r.options.Now())
@@ -212,11 +219,22 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	if _, ok := plannedRoute(r.options.Catalog, nested.Approval, checks[0]); !ok {
 		return cleanup(deny(v1.CodeGrantScopeExceeded, method, target, nil))
 	}
-	nestedOp, _, err := r.options.Store.CreateBoundOperation(ctx, nested.ID, nestedETag, binding, fields)
+	// A controller source's record is submitted by the controller, so its
+	// deployment engine work runs as the record's source root (see
+	// Authority.sourceRoot), as for a nested deployment.
+	var nestedOp *model.Operation
+	if nested.Approval.Provenance != nil && executor != nested.Approval.Submitter && executor == r.options.Submitter {
+		nestedOp, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding, fields)
+	} else {
+		nestedOp, _, err = r.options.Store.CreateBoundOperation(ctx, nested.ID, nestedETag, binding, fields)
+	}
 	if err != nil {
 		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
 	}
 	if _, err := verifier.VerifyHeldOperation(ctx, anchor.Envelope, anchor.Attempt, method, target); err != nil {
+		return cleanup(err)
+	}
+	if err := checkSource(ctx, r.options.Controller, nested.Approval, method, target); err != nil {
 		return cleanup(err)
 	}
 	if err := checkGeneration(ctx, r.options.Store, nested, method, target); err != nil {
@@ -542,18 +560,44 @@ func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAncho
 	return secretOp, r.directFinalizer(secretOp.RecordID, secretOp.ID), nil
 }
 
-// checkDirectDelete checks that held is the operation of a resource's direct
-// delete, the only direct operation under which a provider may delete another
-// resource, and that its record is of the current generation.
+// checkDirectDelete checks that held is the operation of a resource's delete
+// under which a provider may delete another resource, and that its record is
+// of the current generation. Under a direct record that is the operation of
+// the resource's direct delete (a user's `rad resource delete`). Under a
+// controller source's delete-only record it is the callback operation UCP
+// assigned the resource's provider for the delete of one of the source's
+// deletable owned outputs: the record's source is rechecked, and the delete
+// must still be within the source's current inventory.
 func (r *Runtime) checkDirectDelete(req *http.Request, held *model.OperationRead) error {
+	ctx := req.Context()
 	method, target := req.Method, req.URL.Path
 	parent, op := held.Record, held.Operation
 	p := parent.Approval
-	if method != http.MethodDelete || op.ParentOperationID != "" || op.Approval.AssignedComponent != p.Submitter ||
-		len(p.Bounds) != 1 || !model.SameID(p.Bounds[0].Target, op.Approval.ResourceID) || !model.IsDeleteAction(op.Approval.Action) {
-		return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("under a direct record a provider may only delete the managed secret or recipe outputs of the resource it deletes"))
+	caller := op.Approval.AssignedComponent
+	if method != http.MethodDelete || !model.IsDeleteAction(op.Approval.Action) {
+		return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("a provider may only delete the managed secret or recipe outputs of the resource it deletes"))
 	}
-	return checkGeneration(req.Context(), r.options.Store, parent, method, target)
+	switch {
+	case p.Direct:
+		if op.ParentOperationID != "" || caller != p.Submitter ||
+			len(p.Bounds) != 1 || !model.SameID(p.Bounds[0].Target, op.Approval.ResourceID) {
+			return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("under a direct record a provider may only delete the managed secret or recipe outputs of the resource it deletes"))
+		}
+	case p.DeleteOnly && p.Provenance != nil:
+		if caller == p.Submitter || caller == r.options.Submitter {
+			return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("under a delete-only record a provider may only delete the managed secret or recipe outputs of the resource it deletes"))
+		}
+		if err := checkSource(ctx, r.options.Controller, p, method, target); err != nil {
+			return err
+		}
+		checks := []authorization.Check{{Permission: op.Approval.Action, Target: op.Approval.ResourceID}}
+		if err := checkDeleteOnly(ctx, r.options.Store, p, checks, method, target); err != nil {
+			return err
+		}
+	default:
+		return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("a provider may delete another resource only under a direct or delete-only record"))
+	}
+	return checkGeneration(ctx, r.options.Store, parent, method, target)
 }
 
 // checkCascadedForce denies a forced delete a provider makes under held
@@ -669,11 +713,13 @@ func (r *Runtime) bindRecipeOutputDelete(req *http.Request, anchor CallbackAncho
 }
 
 // inheritScope returns a provider request's approval with parent's subject,
-// submitter and scope.
+// submitter, scope and provenance. A controller source's request keeps its
+// source, so its record is rechecked against that source and its policy
+// generation, and what it creates is inventoried for the source.
 func inheritScope(parent *model.Record) model.Approval {
 	p := parent.Approval
 	return model.Approval{
-		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
+		Subject: p.Subject, Submitter: p.Submitter, Provenance: p.Provenance, Application: p.Application, Environment: p.Environment,
 		Applications: slices.Clone(p.Applications), Environments: slices.Clone(p.Environments), CloudEnvironment: p.CloudEnvironment,
 		KubernetesNamespaces: slices.Clone(p.KubernetesNamespaces), QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 	}

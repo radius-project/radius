@@ -99,12 +99,19 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		// The request ID keeps the caller's casing, which may not match the
+		// resource type the environment registers its recipe for, so use the
+		// ID stored with the resource when there is one.
+		resourceID := id.String()
+		if stored := data.GetBaseResource().ID; stored != "" {
+			resourceID = stored
+		}
 		recipeData := recipes.ResourceMetadata{
 			Name:          recipeDataModel.GetRecipe().Name,
 			EnvironmentID: data.ResourceMetadata().EnvironmentID(),
 			ApplicationID: data.ResourceMetadata().ApplicationID(),
 			Parameters:    recipeDataModel.GetRecipe().Parameters,
-			ResourceID:    id.String(),
+			ResourceID:    resourceID,
 			Properties:    resourceProperties,
 		}
 
