@@ -3,6 +3,10 @@
 // lifecycle and identifier arrays use JSON Pointers rooted at /properties.
 // REST bindings use /-prefixed paths with {project}, {location}, and {name}.
 // An empty lroStyle is synchronous; google.longrunning polls the operation name.
+// Update follows AIP-134 by default: PATCH patchPath with the changed fields as
+// the body and the comma-separated mask in updateMaskQueryParameter. Services
+// that differ (Pub/Sub wraps the resource and mask in the body; Cloud Storage
+// takes a partial body with no mask) use per-type overrides in pkg/ucp/gcp.
 package schemas
 
 import (

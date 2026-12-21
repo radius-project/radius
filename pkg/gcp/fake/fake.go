@@ -129,7 +129,25 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request, collection, proje
 			http.NotFound(w, r)
 			return
 		}
-		if !storage {
+		switch {
+		case async:
+			// AIP-134: the body is the resource and the mask is a query parameter.
+			mask := r.URL.Query().Get("updateMask")
+			if mask == "" || body["updateMask"] != nil {
+				http.Error(w, "updateMask must be a query parameter", http.StatusBadRequest)
+				return
+			}
+			entry := body
+			body = map[string]any{}
+			for field := range strings.SplitSeq(mask, ",") {
+				body[field] = entry[field]
+			}
+		case !storage:
+			// Pub/Sub v1 wraps the resource and carries the mask in the body.
+			if r.URL.Query().Has("updateMask") {
+				http.Error(w, "Pub/Sub expects updateMask in the request body", http.StatusBadRequest)
+				return
+			}
 			mask, _ := body["updateMask"].(string)
 			entry, _ := body[strings.TrimSuffix(collection, "s")].(map[string]any)
 			if mask == "" || entry == nil || entry["name"] != prefix+name {
@@ -147,6 +165,12 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request, collection, proje
 			} else {
 				item.body[key] = value
 			}
+		}
+		if async {
+			token := project + "-" + name + "-update"
+			s.operations[token] = operation{body: maps.Clone(item.body)}
+			write(w, map[string]any{"name": "operations/" + token})
+			return
 		}
 		write(w, item.body)
 	case http.MethodDelete:

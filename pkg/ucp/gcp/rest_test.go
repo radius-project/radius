@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,7 @@ func TestRESTPollsLongRunningCreate(t *testing.T) {
 	schema := cloudresource.Schema{TypeName: "GCP.Examples/Example", API: &cloudresource.RESTAPI{
 		CreateMethod: http.MethodPost, CreatePath: "/v1/projects/{project}/examples",
 		GetPath: "/v1/projects/{project}/examples/{name}", DeletePath: "/v1/projects/{project}/examples/{name}",
+		PatchPath: "/v1/projects/{project}/examples/{name}", UpdateMaskQuery: "updateMask",
 		IDQueryParameter: "exampleId", LROStyle: "google.longrunning",
 	}}
 	h, err := gcp.New(schema, server.Client(), server.URL, gcp.Overrides{})
@@ -93,4 +95,44 @@ func TestRESTPollsLongRunningCreate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done.Done)
 	require.Equal(t, "projects/test-project/examples/demo", done.Properties["name"])
+
+	update, err := h.Update(t.Context(), scope, cloudresource.UpdateRequest{
+		Identity: "demo", Properties: map[string]any{"labels": map[string]any{"purpose": "demo"}},
+	})
+	require.NoError(t, err)
+	require.False(t, update.Done)
+	done, err = cloudresource.Wait(t.Context(), fastPolling{h}, scope, cloudresource.PendingOperation{
+		Kind: cloudresource.Update, Identity: "demo", Token: update.Token,
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"purpose": "demo"}, done.Properties["labels"])
+
+	noMask := *schema.API
+	noMask.UpdateMaskQuery = ""
+	h, err = gcp.New(cloudresource.Schema{TypeName: schema.TypeName, API: &noMask}, server.Client(), server.URL, gcp.Overrides{})
+	require.NoError(t, err)
+	_, err = h.Update(t.Context(), scope, cloudresource.UpdateRequest{Identity: "demo", Properties: map[string]any{"labels": nil}})
+	require.Error(t, err)
+}
+
+func TestFakeRejectsWrongUpdateShape(t *testing.T) {
+	server := httptest.NewServer(gcpfake.New())
+	t.Cleanup(server.Close)
+	send := func(method, path, body string) int {
+		req, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+	topic := "/v1/projects/p/topics/t"
+	require.Equal(t, http.StatusOK, send(http.MethodPut, topic, `{}`))
+	require.Equal(t, http.StatusBadRequest, send(http.MethodPatch, topic+"?updateMask=labels", `{"labels":{"a":"b"}}`))
+	require.Equal(t, http.StatusOK, send(http.MethodPatch, topic, `{"topic":{"name":"projects/p/topics/t","labels":{"a":"b"}},"updateMask":"labels"}`))
+
+	example := "/v1/projects/p/examples/e"
+	require.Equal(t, http.StatusOK, send(http.MethodPost, "/v1/projects/p/examples?exampleId=e", `{}`))
+	require.Equal(t, http.StatusBadRequest, send(http.MethodPatch, example, `{"example":{"labels":{"a":"b"}},"updateMask":"labels"}`))
+	require.Equal(t, http.StatusOK, send(http.MethodPatch, example+"?updateMask=labels", `{"labels":{"a":"b"}}`))
 }

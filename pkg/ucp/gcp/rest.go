@@ -22,7 +22,10 @@ const longRunning = "google.longrunning"
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~+%-]*$`)
 var variable = regexp.MustCompile(`\{([a-z]+)\}`)
 
-// Overrides adapts APIs whose create bodies don't follow the standard shape.
+// Overrides adapts services whose request bodies don't follow the AIP defaults.
+// By default, Create sends the resource as the body (with the id query
+// parameter when set) and Update sends the changed fields as the body, with
+// the mask in updateMaskQueryParameter when set (AIP-134).
 type Overrides struct {
 	CreateBody func(identity string, properties map[string]any) map[string]any
 	UpdateBody func(scope cloudresource.Scope, identity string, properties map[string]any) map[string]any
@@ -39,6 +42,9 @@ func ResourceOverrides(typeName string) Overrides {
 			return body
 		}}
 	case "GCP.PubSub/Topic", "GCP.PubSub/Subscription":
+		// Pub/Sub v1 predates AIP-134: patch takes {"<kind>": resource,
+		// "updateMask": "..."} in the body, so these schemas omit
+		// updateMaskQueryParameter.
 		field := strings.ToLower(strings.TrimPrefix(typeName, "GCP.PubSub/"))
 		return Overrides{UpdateBody: func(scope cloudresource.Scope, identity string, properties map[string]any) map[string]any {
 			resource := make(map[string]any, len(properties)+1)
