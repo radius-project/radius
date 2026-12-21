@@ -116,13 +116,15 @@ func rejected(err error, retried bool) error {
 }
 
 // Unapplied returns err, from a call AWS applied none of, such as one the SDK sent once, as a failure with message whose
-// outcome is rejected. It is a client error when AWS rejected the call as a client fault, and throttled, and not a
-// client error, when AWS throttled it, so UCP answers 429 as for any AWS throttle.
+// outcome is rejected. It is a client error when AWS rejected the call as a client fault or answered it with a 4xx, as
+// Rejected decides, because the SDK leaves the fault of an error it doesn't model unknown, such as EC2's
+// UnauthorizedOperation. It is throttled, and not a client error, when AWS throttled it, so UCP answers 429 as for any
+// AWS throttle.
 func Unapplied(message string, err error) error {
 	if throttled(err) {
 		return &native.Failure{Message: "AWS limited the rate of calls, so it changed nothing. Deploy again later: " + message, Throttled: true, Outcome: native.OutcomeRejected}
 	}
-	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err) || isClientStatus(err), Outcome: native.OutcomeRejected}
 }
 
 // StartError returns err, from a native handler's start call (a create, update, or delete) or a resend of a create, as
