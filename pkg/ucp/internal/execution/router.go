@@ -197,15 +197,20 @@ func (r *ConfiguredRouter) ComponentFor(ctx context.Context, resourceType string
 	return r.registeredOwner, nil
 }
 
-// RegisteredType returns resourceType's registered name when it is a top-level
-// type the registered type owner owns through registration, or "" otherwise.
+// RegisteredType returns resourceType's registered name when it is a registered
+// top-level type the registered type owner owns, through registration or through
+// a namespace the startup table gives it, and no exact entry names it. It
+// returns "" otherwise.
 func (r *ConfiguredRouter) RegisteredType(ctx context.Context, resourceType string) (string, error) {
 	if r == nil || !ownedType.MatchString(resourceType) {
 		return "", nil
 	}
 	key := asciiLower(resourceType)
 	namespace, rest, _ := strings.Cut(key, "/")
-	if _, static := r.types[key]; static || r.namespaces[namespace] != "" || strings.Contains(rest, "/") || !r.registrable(namespace) {
+	if owner := r.namespaces[namespace]; owner != "" && owner != r.registeredOwner {
+		return "", nil
+	}
+	if _, static := r.types[key]; static || strings.Contains(rest, "/") || !r.registrable(namespace) {
 		return "", nil
 	}
 	return r.registered.RegisteredType(ctx, resourceType)

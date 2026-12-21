@@ -272,22 +272,31 @@ func Test_NewComponentRouting_RegisteredTypeOwner(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, owner)
 		require.Error(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write"}))
+		require.Error(t, catalog.ValidatePermissions([]string{"Radius.Compute/widgets/write"}))
 
-		provider := "/planes/radius/local/providers/System.Resources/resourceProviders/Contoso.Example"
-		for id, data := range map[string]any{
-			"/planes/radius/local":              &datamodel.RadiusPlane{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: "/planes/radius/local"}}},
-			provider + "/resourceTypes/widgets": &datamodel.ResourceType{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: provider + "/resourceTypes/widgets"}}},
-			provider + "/locations/global": &datamodel.Location{Properties: datamodel.LocationProperties{
-				ResourceTypes: map[string]datamodel.LocationResourceTypeConfiguration{"widgets": {}},
-			}},
-		} {
-			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: id}, Data: data}))
+		require.NoError(t, db.Save(t.Context(), &database.Object{
+			Metadata: database.Metadata{ID: "/planes/radius/local"},
+			Data:     &datamodel.RadiusPlane{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: "/planes/radius/local"}}},
+		}))
+		// Radius.Compute is a namespace the chart gives the registered type owner.
+		for _, namespace := range []string{"Contoso.Example", "Radius.Compute"} {
+			provider := "/planes/radius/local/providers/System.Resources/resourceProviders/" + namespace
+			for id, data := range map[string]any{
+				provider + "/resourceTypes/widgets": &datamodel.ResourceType{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: provider + "/resourceTypes/widgets"}}},
+				provider + "/locations/global": &datamodel.Location{Properties: datamodel.LocationProperties{
+					ResourceTypes: map[string]datamodel.LocationResourceTypeConfiguration{"widgets": {}},
+				}},
+			} {
+				require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: id}, Data: data}))
+			}
 		}
 
-		owner, err = router.ComponentFor(t.Context(), "Contoso.Example/widgets")
-		require.NoError(t, err)
-		require.Equal(t, "dynamic-rp.radius-system.svc", owner)
-		require.NoError(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write"}))
+		for _, typ := range []string{"Contoso.Example/widgets", "Radius.Compute/widgets"} {
+			owner, err = router.ComponentFor(t.Context(), typ)
+			require.NoError(t, err)
+			require.Equal(t, "dynamic-rp.radius-system.svc", owner, typ)
+			require.NoError(t, catalog.ValidatePermissions([]string{typ + "/write"}), typ)
+		}
 	})
 
 	t.Run("the owner must be a verified component other than UCP", func(t *testing.T) {

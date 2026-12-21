@@ -323,13 +323,15 @@ func (f *fakeRegistrations) RegisteredNamespace(_ context.Context, namespace str
 func TestConfiguredRouter_RegisteredTypes(t *testing.T) {
 	t.Parallel()
 
-	ownership := append(defaultOwnership(), ComponentOwnership{Component: routerAppsRP, ResourceTypes: []string{"Partner.Mixed/static"}})
+	ownership := append(defaultOwnership(),
+		ComponentOwnership{Component: routerAppsRP, ResourceTypes: []string{"Partner.Mixed/static"}},
+		ComponentOwnership{Component: routerDynamic, Namespaces: []string{"Radius.Compute"}})
 	static, err := NewConfiguredRouter(routerUCP, ownership)
 	require.NoError(t, err)
 	registered := map[string]string{}
 	for _, typ := range []string{
 		"Contoso.Example/widgets", "Applications.Core/containers", "Radius.Data/mySqlDatabases", "Applications.Core/widgets",
-		"Radius.Core/widgets", "System.Resources/widgets", "Microsoft.Resources/widgets", "AWS.S3/buckets", "Partner.Mixed/widgets",
+		"Radius.Core/widgets", "System.Resources/widgets", "Microsoft.Resources/widgets", "AWS.S3/buckets", "Partner.Mixed/widgets", "Radius.Compute/widgets",
 	} {
 		registered[asciiLower(typ)] = typ
 	}
@@ -378,7 +380,10 @@ func TestConfiguredRouter_RegisteredTypes(t *testing.T) {
 		got, err := router.RegisteredType(t.Context(), "contoso.example/widgets")
 		require.NoError(t, err)
 		require.Equal(t, "Contoso.Example/widgets", got)
-		for _, typ := range []string{"Radius.Data/redisCaches", "Applications.Core/containers", "Partner.Mixed/widgets", "Contoso.Example/widgets/parts", "Contoso.Example"} {
+		got, err = router.RegisteredType(t.Context(), "radius.compute/WIDGETS")
+		require.NoError(t, err)
+		require.Equal(t, "Radius.Compute/widgets", got, "a namespace the registered owner holds")
+		for _, typ := range []string{"Radius.Data/redisCaches", "Applications.Core/containers", "Partner.Mixed/widgets", "Contoso.Example/widgets/parts", "Contoso.Example", "Radius.Compute/gadgets"} {
 			got, err := router.RegisteredType(t.Context(), typ)
 			require.NoError(t, err)
 			require.Empty(t, got, typ)
