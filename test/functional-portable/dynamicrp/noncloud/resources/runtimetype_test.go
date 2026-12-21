@@ -24,11 +24,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/test"
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/step"
 	"github.com/radius-project/radius/test/validation"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,9 +109,11 @@ func Test_DynamicRP_RuntimeRegisteredType(t *testing.T) {
 	})
 
 	// Cleanup deletes the application with `rad app delete`, which must find and delete the widget.
+	// Fast cleanup would ignore deletion errors and skip PostDeleteVerify.
+	test.FastCleanup = false
 	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
-		_, err := cli.ResourceShow(ctx, resourceTypeName, widgetName)
-		require.Error(t, err, "the widget should be deleted with its application")
+		_, err := ct.Options.ManagementClient.GetResource(ctx, resourceTypeName, widgetName)
+		assert.Truef(t, clients.Is404Error(err), "the widget should be deleted with its application, got: %v", err)
 
 		_, err = cli.RunCommand(ctx, []string{"resource-type", "delete", resourceTypeName, "--yes"})
 		require.NoError(t, err)
