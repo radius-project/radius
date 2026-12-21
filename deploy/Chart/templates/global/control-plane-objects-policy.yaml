@@ -6,10 +6,12 @@ audits (dryRun) a create, update, delete or connect by applications-rp or dynami
   system namespaces and global.rbac.admission.protectedNamespaces), or that Namespace itself
   (protected-namespace-write);
 - any object in radius.authz.controlPlaneNamespaces (the release namespace and radius-system), or
-  that Namespace itself, other than Secrets, coordination.k8s.io Leases and ucp.dev objects
-  (control-plane-namespace-write). Terraform state and locks, encryption-key rotation in off and
-  dryRun, and the ucp.dev store and queues keep working; radius-control-plane-secrets limits the
-  Secret writes. Without this a provider could rewrite ucp-config to authorization mode off and
+  that Namespace itself, other than Secrets, coordination.k8s.io Leases, ucp.dev objects and the
+  radius-sha256-migration status ConfigMap (control-plane-namespace-write). Terraform state and
+  locks, encryption-key rotation in off and dryRun, the ucp.dev store and queues, and SHA-256
+  migration status keep working; radius-control-plane-secrets limits the Secret writes.
+A create or update of a workload kind in the release namespace or a Kubernetes system namespace is
+left to radius-control-plane-isolation, which rejects it with a more specific rule. Without this a provider could rewrite ucp-config to authorization mode off and
   delete the UCP pod, patch a control-plane Service, add RoleBindings, or delete the namespace.
 Workloads in application namespaces are not matched by the protected lists, so a provider can still
 run a pod as any ServiceAccount there; add the namespace of every privileged controller that is
@@ -63,19 +65,30 @@ spec:
         !variables.isNamespace && variables.subResource == '' &&
         ((variables.group == '' && request.resource.resource == 'secrets') ||
         (variables.group == 'coordination.k8s.io' && request.resource.resource == 'leases') ||
-        variables.group == 'ucp.dev')
+        variables.group == 'ucp.dev' ||
+        (variables.group == '' && request.resource.resource == 'configmaps' &&
+        variables.name == 'radius-sha256-migration' && request.operation in ['CREATE', 'UPDATE']))
+    # radius-control-plane-isolation already rejects these workload writes with a more specific
+    # rule; deferring to it keeps that rule in the response.
+    - name: isolatedWorkload
+      expression: >-
+        variables.subResource == '' && request.operation in ['CREATE', 'UPDATE'] &&
+        variables.targetNamespace in {{ list .Release.Namespace "kube-system" "kube-public" "kube-node-lease" | toJson }} &&
+        ((variables.group == '' && request.resource.resource in ['pods', 'replicationcontrollers']) ||
+        (variables.group == 'apps' && request.resource.resource in ['deployments', 'statefulsets', 'replicasets', 'daemonsets']) ||
+        (variables.group == 'batch' && request.resource.resource in ['jobs', 'cronjobs']))
     - name: target
       expression: >-
         request.resource.resource + (variables.subResource == '' ? '' : '/' + variables.subResource) +
         ' ' + variables.name + ' in namespace ' + variables.targetNamespace
   validations:
-    - expression: "!(variables.targetNamespace in variables.protectedNamespaces)"
+    - expression: "variables.isolatedWorkload || !(variables.targetNamespace in variables.protectedNamespaces)"
       messageExpression: >-
         'AdmissionPolicyDenied: protected-namespace-write: ' + request.userInfo.username +
         ' may not ' + request.operation + ' ' + variables.target
       message: "AdmissionPolicyDenied: protected-namespace-write: provider identities may not write to protected namespaces"
       reason: Forbidden
-    - expression: "!(variables.targetNamespace in variables.controlPlaneNamespaces) || variables.controlPlaneStateObject"
+    - expression: "variables.isolatedWorkload || !(variables.targetNamespace in variables.controlPlaneNamespaces) || variables.controlPlaneStateObject"
       messageExpression: >-
         'AdmissionPolicyDenied: control-plane-namespace-write: ' + request.userInfo.username +
         ' may not ' + request.operation + ' ' + variables.target
