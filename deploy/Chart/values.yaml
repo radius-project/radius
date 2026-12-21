@@ -194,7 +194,8 @@ global:
       # Namespaces applications-rp and dynamic-rp may not write at all (radius-control-plane-objects
       # policy), in addition to the template namespace, kube-system, kube-public and
       # kube-node-lease. List the namespace of every privileged controller a provider could otherwise
-      # run a pod as, such as flux-system. rad install puts cert-manager in cert-manager.
+      # run a pod as, such as flux-system. rad install puts cert-manager in cert-manager. Setting
+      # this list replaces the default, so keep cert-manager: [cert-manager, flux-system].
       protectedNamespaces:
         - cert-manager
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
