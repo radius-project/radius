@@ -1,0 +1,24 @@
+{
+  "operationId": "GcpPlanes_List",
+  "title": "List GCP planes",
+  "parameters": {
+    "api-version": "2023-10-01-preview"
+  },
+  "responses": {
+    "200": {
+      "body": {
+        "value": [
+          {
+            "id": "/planes/gcp/gcp",
+            "name": "gcp",
+            "type": "System.GCP/planes",
+            "location": "global",
+            "properties": {
+              "provisioningState": "Succeeded"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

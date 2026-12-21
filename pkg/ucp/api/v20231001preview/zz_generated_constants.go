@@ -84,6 +84,25 @@ func PossibleCredentialStorageKindValues() []CredentialStorageKind {
 	}
 }
 
+// GCPCredentialKind - GCP credential kind
+type GCPCredentialKind string
+
+const (
+	// GCPCredentialKindServiceAccountKey - GCP service account key. For more information, please see: https://cloud.google.com/iam/docs/keys-create-delete
+	GCPCredentialKindServiceAccountKey GCPCredentialKind = "ServiceAccountKey"
+	// GCPCredentialKindWorkloadIdentityFederation - GCP Workload Identity Federation. UCP exchanges a projected Kubernetes service
+	// account token for a Google access token. For more information, please see: https://cloud.google.com/iam/docs/workload-identity-federation
+	GCPCredentialKindWorkloadIdentityFederation GCPCredentialKind = "WorkloadIdentityFederation"
+)
+
+// PossibleGCPCredentialKindValues returns the possible values for the GCPCredentialKind const type.
+func PossibleGCPCredentialKindValues() []GCPCredentialKind {
+	return []GCPCredentialKind{
+		GCPCredentialKindServiceAccountKey,
+		GCPCredentialKindWorkloadIdentityFederation,
+	}
+}
+
 // ProvisioningState - Provisioning state of the resource at the time the operation was called
 type ProvisioningState string
 

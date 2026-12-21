@@ -1,0 +1,21 @@
+{
+  "operationId": "GcpPlanes_Get",
+  "title": "Get a GCP plane",
+  "parameters": {
+    "api-version": "2023-10-01-preview",
+    "planeName": "gcp"
+  },
+  "responses": {
+    "200": {
+      "body": {
+        "id": "/planes/gcp/gcp",
+        "name": "gcp",
+        "type": "System.GCP/planes",
+        "location": "global",
+        "properties": {
+          "provisioningState": "Succeeded"
+        }
+      }
+    }
+  }
+}

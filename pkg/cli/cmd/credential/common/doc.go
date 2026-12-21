@@ -20,7 +20,7 @@ package common
 // The newlines are intentional, don't make changes without looking at the formatting.
 const LongDescriptionBlurb = `
 
-Radius cloud providers enable Radius Environments to deploy and integrate with cloud resources (Azure, AWS).
+Radius cloud providers enable Radius Environments to deploy and integrate with cloud resources (Azure, AWS, GCP).
 The Radius control-plane stores credentials for use when accessing cloud resources.
 
 Cloud providers are configured per-Radius-installation. Configuration commands will use the current workspace

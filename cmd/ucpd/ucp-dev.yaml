@@ -43,6 +43,9 @@ initialization:
     - id: "/planes/aws/aws"
       properties:
         kind: "AWS"
+    - id: "/planes/gcp/gcp"
+      properties:
+        kind: "GCP"
     - id: "/planes/radius/local"
       properties:
         resourceProviders:

@@ -94,6 +94,15 @@ func Test_Validate(t *testing.T) {
 				Config:         configWithWorkspace,
 			},
 		},
+		{
+			Name:          "Valid Show GCP Command",
+			Input:         []string{"gcp"},
+			ExpectedValid: true,
+			ConfigHolder: framework.ConfigHolder{
+				ConfigFilePath: "",
+				Config:         configWithWorkspace,
+			},
+		},
 	}
 	radcli.SharedValidateValidation(t, NewCommand, testcases)
 }
@@ -150,6 +159,17 @@ func Test_Command_JSON(t *testing.T) {
 				Enabled: true,
 				AWSCredentials: &cli_credential.AWSCredentialProperties{
 					Kind: new("IRSA"),
+				},
+			},
+		},
+		{
+			name: "gcp workload identity federation",
+			kind: "gcp",
+			provider: cli_credential.ProviderCredentialConfiguration{
+				Name:    "gcp",
+				Enabled: true,
+				GCPCredentials: &cli_credential.GCPCredentialProperties{
+					Kind: new("WorkloadIdentityFederation"),
 				},
 			},
 		},

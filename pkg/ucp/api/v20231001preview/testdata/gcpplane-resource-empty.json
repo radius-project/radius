@@ -1,0 +1,9 @@
+{
+  "id": "/planes/gcp/gcp",
+  "name": "gcp",
+  "type": "System.GCP/planes",
+  "location": "global",
+  "tags": {
+    "env": "dev"
+  }
+}

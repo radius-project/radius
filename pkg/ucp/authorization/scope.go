@@ -37,7 +37,7 @@ func canonicalTarget(value string) (string, error) {
 		scopes := id.ScopeSegments()
 		if !id.IsUCPQualified() || len(scopes) < 1 || len(scopes) > 2 ||
 			scopes[0].Name == "" ||
-			!containsFold([]string{"radius", "azure", "aws"}, scopes[0].Type) ||
+			!containsFold([]string{"radius", "azure", "aws", "gcp"}, scopes[0].Type) ||
 			len(scopes) == 2 && (!strings.EqualFold(scopes[1].Type, "resourcegroups") || scopes[1].Name == "" || !strings.EqualFold(scopes[0].Type, "radius")) {
 			return "", fmt.Errorf("unsupported Radius target %q", value)
 		}

@@ -359,6 +359,153 @@ func (c *CredentialStorageProperties) GetCredentialStorageProperties() *Credenti
 	return c
 }
 
+// GcpCredentialProperties - GCP Credential properties
+type GcpCredentialProperties struct {
+	// REQUIRED; The GCP credential kind
+	Kind *GCPCredentialKind
+
+	// READ-ONLY; The status of the asynchronous operation.
+	ProvisioningState *ProvisioningState
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpCredentialProperties.
+func (g *GcpCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties { return g }
+
+// GcpCredentialResource - Concrete tracked resource types can be created by aliasing this type using a specific property
+// type.
+type GcpCredentialResource struct {
+	// REQUIRED; The geo-location where the resource lives
+	Location *string
+
+	// REQUIRED; The resource-specific properties for this resource.
+	Properties GcpCredentialPropertiesClassification
+
+	// Resource tags.
+	Tags map[string]*string
+
+	// READ-ONLY; Fully qualified resource ID for the resource. Ex - /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProviderNamespace}/{resourceType}/{resourceName}
+	ID *string
+
+	// READ-ONLY; The name of the resource
+	Name *string
+
+	// READ-ONLY; Azure Resource Manager metadata containing createdBy and modifiedBy information.
+	SystemData *SystemData
+
+	// READ-ONLY; The type of the resource. E.g. "Microsoft.Compute/virtualMachines" or "Microsoft.Storage/storageAccounts"
+	Type *string
+}
+
+// GcpCredentialResourceListResult - The response of a GcpCredentialResource list operation.
+type GcpCredentialResourceListResult struct {
+	// REQUIRED; The GcpCredentialResource items on this page
+	Value []*GcpCredentialResource
+
+	// The link to the next page of items
+	NextLink *string
+}
+
+// GcpCredentialResourceTagsUpdate - The type used for updating tags in GcpCredentialResource resources.
+type GcpCredentialResourceTagsUpdate struct {
+	// Resource tags.
+	Tags map[string]*string
+}
+
+// GcpPlaneResource - The GCP plane resource
+type GcpPlaneResource struct {
+	// REQUIRED; The geo-location where the resource lives
+	Location *string
+
+	// REQUIRED; The resource-specific properties for this resource.
+	Properties *GcpPlaneResourceProperties
+
+	// Resource tags.
+	Tags map[string]*string
+
+	// READ-ONLY; Fully qualified resource ID for the resource. Ex - /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProviderNamespace}/{resourceType}/{resourceName}
+	ID *string
+
+	// READ-ONLY; The name of the resource
+	Name *string
+
+	// READ-ONLY; Azure Resource Manager metadata containing createdBy and modifiedBy information.
+	SystemData *SystemData
+
+	// READ-ONLY; The type of the resource. E.g. "Microsoft.Compute/virtualMachines" or "Microsoft.Storage/storageAccounts"
+	Type *string
+}
+
+// GcpPlaneResourceListResult - The response of a GcpPlaneResource list operation.
+type GcpPlaneResourceListResult struct {
+	// REQUIRED; The GcpPlaneResource items on this page
+	Value []*GcpPlaneResource
+
+	// The link to the next page of items
+	NextLink *string
+}
+
+// GcpPlaneResourceProperties - The Plane properties.
+type GcpPlaneResourceProperties struct {
+	// READ-ONLY; The status of the asynchronous operation.
+	ProvisioningState *ProvisioningState
+}
+
+// GcpPlaneResourceTagsUpdate - The type used for updating tags in GcpPlaneResource resources.
+type GcpPlaneResourceTagsUpdate struct {
+	// Resource tags.
+	Tags map[string]*string
+}
+
+// GcpServiceAccountKeyCredentialProperties - GCP credential properties for a service account key
+type GcpServiceAccountKeyCredentialProperties struct {
+	// CONSTANT; Service account key credential kind
+	// Field has constant value GCPCredentialKindServiceAccountKey, any specified value is ignored.
+	Kind *GCPCredentialKind
+
+	// REQUIRED; The service account key JSON
+	ServiceAccountKey *string
+
+	// REQUIRED; The storage properties
+	Storage CredentialStoragePropertiesClassification
+
+	// READ-ONLY; The status of the asynchronous operation.
+	ProvisioningState *ProvisioningState
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpServiceAccountKeyCredentialProperties.
+func (g *GcpServiceAccountKeyCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties {
+	return &GcpCredentialProperties{
+		Kind:              g.Kind,
+		ProvisioningState: g.ProvisioningState,
+	}
+}
+
+// GcpWorkloadIdentityFederationCredentialProperties - GCP credential properties for Workload Identity Federation
+type GcpWorkloadIdentityFederationCredentialProperties struct {
+	// REQUIRED; The external_account credential configuration JSON. It holds no secret: it names the workload identity pool provider
+	// audience, the token URL, an optional service account to impersonate, and the file of the projected Kubernetes service account
+	// token.
+	CredentialConfig *string
+
+	// CONSTANT; Workload Identity Federation credential kind
+	// Field has constant value GCPCredentialKindWorkloadIdentityFederation, any specified value is ignored.
+	Kind *GCPCredentialKind
+
+	// REQUIRED; The storage properties
+	Storage CredentialStoragePropertiesClassification
+
+	// READ-ONLY; The status of the asynchronous operation.
+	ProvisioningState *ProvisioningState
+}
+
+// GetGcpCredentialProperties implements the GcpCredentialPropertiesClassification interface for type GcpWorkloadIdentityFederationCredentialProperties.
+func (g *GcpWorkloadIdentityFederationCredentialProperties) GetGcpCredentialProperties() *GcpCredentialProperties {
+	return &GcpCredentialProperties{
+		Kind:              g.Kind,
+		ProvisioningState: g.ProvisioningState,
+	}
+}
+
 // GenericPlaneResource - The generic representation of a plane resource
 type GenericPlaneResource struct {
 	// REQUIRED; The geo-location where the resource lives

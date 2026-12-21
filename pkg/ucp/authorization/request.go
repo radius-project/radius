@@ -105,6 +105,16 @@ func (c *Catalog) MapRequest(method, path string) (RequestMapping, error) {
 			}
 			return c.mapping(kind, "System.AWS/credentials/use/action", plane)
 		}
+		if strings.EqualFold(parts[1], "gcp") && strings.EqualFold(below[0], "projects") {
+			kind, ok := gcpProxyRoute(below)
+			if !ok {
+				return RequestMapping{}, fmt.Errorf("unsupported GCP resource route")
+			}
+			if kind == OperationStatusRequest {
+				return RequestMapping{Kind: kind}, nil
+			}
+			return c.mapping(kind, "System.GCP/credentials/use/action", plane)
+		}
 	}
 	for _, action := range []string{"checkaccess", "explainaccess", "effectiveaccess"} {
 		suffix := "/providers/radius.core/" + action
@@ -128,7 +138,7 @@ func (c *Catalog) MapRequest(method, path string) (RequestMapping, error) {
 	if method == http.MethodGet && lower == "/planes" {
 		return c.mapping(ListRequest, "System.Resources/planes/read", "/")
 	}
-	if len(parts) >= 2 && strings.EqualFold(parts[0], "planes") && containsFold([]string{"radius", "aws", "azure"}, parts[1]) {
+	if len(parts) >= 2 && strings.EqualFold(parts[0], "planes") && containsFold([]string{"radius", "aws", "azure", "gcp"}, parts[1]) {
 		planeType := parts[1]
 		if len(parts) == 2 {
 			if method != http.MethodGet {
@@ -219,6 +229,19 @@ func (c *Catalog) MapRequest(method, path string) (RequestMapping, error) {
 // and use the plane credential; location operation routes need response context.
 func awsProxyRoute(below []string) (RequestKind, bool) {
 	if len(below) < 7 || below[0] != "accounts" || below[2] != "regions" || below[4] != "providers" {
+		return "", false
+	}
+	if len(below) == 10 && below[6] == "locations" && (below[8] == "operationResults" || below[8] == "operationStatuses") {
+		return OperationStatusRequest, true
+	}
+	return ResourceRequest, true
+}
+
+// gcpProxyRoute classifies a path below /planes/gcp/{plane}. GCP resource
+// routes in frontend/gcp/resourceroutes.go sit under projects/{id}/locations/{location}/providers
+// and use the plane credential; location operation routes need response context.
+func gcpProxyRoute(below []string) (RequestKind, bool) {
+	if len(below) < 7 || below[0] != "projects" || below[2] != "locations" || below[4] != "providers" {
 		return "", false
 	}
 	if len(below) == 10 && below[6] == "locations" && (below[8] == "operationResults" || below[8] == "operationStatuses") {

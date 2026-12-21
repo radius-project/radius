@@ -62,6 +62,11 @@ func TestRequestMapping(t *testing.T) {
 		{"GET", "/planes/aws/local/accounts/123/regions/us-west-2/providers/Radius.Core/effectiveAccess", "System.AWS/credentials/use/action", "/planes/aws/local", ResourceRequest},
 		{"GET", "/planes/aws/local/accounts/123/regions/us-west-2/providers/AWS.S3/locations/global/operationStatuses/token", "", "", OperationStatusRequest},
 		{"GET", "/planes/aws/local/accounts/123/regions/us-west-2/providers/AWS.S3/locations/global/operationResults/token", "", "", OperationStatusRequest},
+		{"GET", "/planes/gcp", "System.GCP/planes/read", "/", ListRequest},
+		{"PUT", "/planes/gcp/gcp", "System.GCP/planes/write", "/planes/gcp/gcp", ResourceRequest},
+		{"PUT", "/planes/gcp/gcp/providers/System.GCP/credentials/default", "System.GCP/credentials/write", "/planes/gcp/gcp/providers/System.GCP/credentials/default", ResourceRequest},
+		{"PUT", "/planes/gcp/gcp/projects/p/locations/us-central1/providers/GCP.Storage/buckets/b", "System.GCP/credentials/use/action", "/planes/gcp/gcp", ResourceRequest},
+		{"GET", "/planes/gcp/gcp/projects/p/locations/us-central1/providers/GCP.Storage/locations/global/operationStatuses/token", "", "", OperationStatusRequest},
 		{"GET", "/planes/azure/local/subscriptions/123/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/test", "System.Azure/credentials/use/action", "/planes/azure/local", ResourceRequest},
 		{"GET", "/planes/azure/local/providers/Microsoft.Authorization/roleAssignments/grant", "System.Azure/credentials/use/action", "/planes/azure/local", ResourceRequest},
 		{"GET", "/planes/azure/local/providers/System.Resources/locations/global/operationStatuses/123", "System.Azure/credentials/use/action", "/planes/azure/local", ResourceRequest},
@@ -83,6 +88,8 @@ func TestRequestMapping(t *testing.T) {
 		{"GET", appA + "%2f"}, {"GET", "https://host" + appA}, {"GET", appA + "?api-version=2025"},
 		{"GET", teamA + "/providers/Unknown.Namespace/types/test"},
 		{"GET", "/planes/aws/local/accounts/123/regions/us-west-2/providers"},
+		{"GET", "/planes/gcp/gcp/projects/p"},
+		{"GET", "/planes/gcp/gcp/projects/p/locations/us-central1/providers"},
 	} {
 		_, err := catalog.MapRequest(tt.method, tt.path)
 		require.Error(t, err, "%s %s", tt.method, tt.path)

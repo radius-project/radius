@@ -35,12 +35,12 @@ type Catalog struct {
 func OwnedPermissions() []string {
 	var result []string
 	for _, typ := range []string{
-		"System.Radius/planes", "System.Azure/planes", "System.AWS/planes",
+		"System.Radius/planes", "System.Azure/planes", "System.AWS/planes", "System.GCP/planes",
 		"System.Resources/resourceGroups", "System.Resources/resourceProviders",
 		"System.Resources/resourceProviders/locations",
 		"System.Resources/resourceProviders/resourceTypes",
 		"System.Resources/resourceProviders/resourceTypes/apiVersions",
-		"System.Azure/credentials", "System.AWS/credentials",
+		"System.Azure/credentials", "System.AWS/credentials", "System.GCP/credentials",
 		"Radius.Core/roleDefinitions", "Radius.Core/roleAssignments",
 	} {
 		for _, op := range []string{"read", "write", "delete"} {
@@ -53,7 +53,7 @@ func OwnedPermissions() []string {
 		"System.Resources/resources/read",
 		"System.Resources/providers/read",
 		"System.Resources/resourceProviders/resourceTypes/joinPermissionSet/action",
-		"System.Azure/credentials/use/action", "System.AWS/credentials/use/action",
+		"System.Azure/credentials/use/action", "System.AWS/credentials/use/action", "System.GCP/credentials/use/action",
 		"Radius.Core/authorizationSettings/read", "Radius.Core/authorizationSettings/write",
 		"Radius.Core/permissions/read", "Radius.Core/accessChanges/read",
 		"Radius.Core/checkAccess/action", "Radius.Core/explainAccess/action",

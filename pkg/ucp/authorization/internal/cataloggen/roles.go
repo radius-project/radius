@@ -75,13 +75,13 @@ func ReleaseRoles() map[string][]string {
 		"Radius.Core/recipePacks/read", "Radius.Core/recipePacks/use/action",
 		"Radius.Core/terraformSettings/use/action", "Radius.Core/bicepSettings/use/action",
 		"Applications.Core/secretStores/use/action",
-		"System.Azure/credentials/use/action", "System.AWS/credentials/use/action")
+		"System.Azure/credentials/use/action", "System.AWS/credentials/use/action", "System.GCP/credentials/use/action")
 	access := typePermissions([]string{"Radius.Core/roleDefinitions", "Radius.Core/roleAssignments"}, "read", "write", "delete")
 	access = append(access, "Radius.Core/permissions/read", "Radius.Core/checkAccess/action",
 		"Radius.Core/explainAccess/action", "System.Resources/resourceGroups/read")
 	readerTypes := slices.Concat(applicationTypes, platformTypes, registrationTypes, []string{
 		"Radius.Core/recipePacks", "Radius.Core/bicepSettings", "Radius.Core/terraformSettings",
-		"System.Radius/planes", "System.Azure/planes", "System.AWS/planes",
+		"System.Radius/planes", "System.Azure/planes", "System.AWS/planes", "System.GCP/planes",
 		"System.Resources/planes", "System.Resources/providers", "System.Resources/resources",
 		// New namespaces do not enter applicationResources without a reviewed change.
 		"Radius.Messaging/kafka", "Radius.Messaging/rabbitMQ", "Radius.AI/search",

@@ -117,6 +117,9 @@ data:
         - id: "/planes/aws/aws"
           properties:
             kind: "AWS"
+        - id: "/planes/gcp/gcp"
+          properties:
+            kind: "GCP"
       manifestDirectory: "/manifest/built-in-providers"
 
     identity:

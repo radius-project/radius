@@ -1,0 +1,12 @@
+{
+  "id": "/planes/gcp/gcp",
+  "type": "System.GCP/planes",
+  "name": "gcp",
+  "location": "global",
+  "tags": {
+    "updated": "yes"
+  },
+  "properties": {
+    "provisioningState": "Succeeded"
+  }
+}

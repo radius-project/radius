@@ -28,10 +28,14 @@ import (
 const (
 	AzureCredentialID = "/planes/azure/azurecloud/providers/System.Azure/credentials/%s"
 	AWSCredentialID   = "/planes/aws/aws/providers/System.AWS/credentials/%s"
+	GCPCredentialID   = "/planes/gcp/gcp/providers/System.GCP/credentials/%s"
 )
 
+// GCPProviderDisplayName is the text used in display for GCP.
+const GCPProviderDisplayName = "GCP"
+
 var (
-	supportedProviders = []string{azure.ProviderDisplayName, aws.ProviderDisplayName}
+	supportedProviders = []string{azure.ProviderDisplayName, aws.ProviderDisplayName, GCPProviderDisplayName}
 )
 
 // ValidateCloudProviderName checks if the given string is a supported cloud provider and returns an error if it is not.

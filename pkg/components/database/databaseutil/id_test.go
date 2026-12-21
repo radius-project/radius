@@ -324,6 +324,11 @@ func Test_ConvertScopeIDToResourceID(t *testing.T) {
 			IsError:  false,
 		},
 		{
+			Input:    "/planes/gcp/my-plane",
+			Expected: "/planes/providers/System.GCP/planes/my-plane",
+			IsError:  false,
+		},
+		{
 			Input:    "/planes/radius/my-plane",
 			Expected: "/planes/providers/System.Radius/planes/my-plane",
 			IsError:  false,
@@ -381,6 +386,11 @@ func Test_ConvertScopeTypeToResourceType(t *testing.T) {
 		{
 			Input:    "azure",
 			Expected: "System.Azure/planes",
+			IsError:  false,
+		},
+		{
+			Input:    "gcp",
+			Expected: "System.GCP/planes",
 			IsError:  false,
 		},
 		{

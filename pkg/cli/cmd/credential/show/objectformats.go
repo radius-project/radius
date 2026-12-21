@@ -97,6 +97,25 @@ func credentialFormatAWSAccessKey() output.FormatterOptions {
 	}
 }
 
+func credentialFormatGCP() output.FormatterOptions {
+	return output.FormatterOptions{
+		Columns: []output.Column{
+			{
+				Heading:  "NAME",
+				JSONPath: "{ .Name }",
+			},
+			{
+				Heading:  "REGISTERED",
+				JSONPath: "{ .Enabled }",
+			},
+			{
+				Heading:  "KIND",
+				JSONPath: "{ .GCPCredentials.Kind }",
+			},
+		},
+	}
+}
+
 func credentialFormatAWSIRSA() output.FormatterOptions {
 	return output.FormatterOptions{
 		Columns: []output.Column{

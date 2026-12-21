@@ -80,3 +80,29 @@ func unmarshalCredentialStoragePropertiesClassification(rawMsg json.RawMessage) 
 	}
 	return b, nil
 }
+
+func unmarshalGcpCredentialPropertiesClassification(rawMsg json.RawMessage) (GcpCredentialPropertiesClassification, error) {
+	if rawMsg == nil || string(rawMsg) == "null" {
+		return nil, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(rawMsg, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, nil
+	}
+	var b GcpCredentialPropertiesClassification
+	switch m["kind"] {
+	case string(GCPCredentialKindServiceAccountKey):
+		b = &GcpServiceAccountKeyCredentialProperties{}
+	case string(GCPCredentialKindWorkloadIdentityFederation):
+		b = &GcpWorkloadIdentityFederationCredentialProperties{}
+	default:
+		b = &GcpCredentialProperties{}
+	}
+	if err := json.Unmarshal(rawMsg, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
