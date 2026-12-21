@@ -398,7 +398,7 @@ Every request from a verified component on the internal port must also match tha
 | `bicep-de`                      | Read metadata and Azure credentials; read and write resources and the Azure proxy; nested records, child operations and leases |
 | `ucp` and unlisted components   | Nothing                                                                                                                        |
 
-The controller has no standing resource or resource-group write: it may mutate only through a resource-group deployment `PUT` with exactly one `X-Radius-Execution-Record`, which the execution runtime then binds to an issued [source record](#controller-deployments). Because the controller mints no records in `dryRun`, its header-less deployment and resource-group `PUT`s are forwarded there. A `PUT` a successful preview covers is logged as previewed, and any other is logged as a would-deny; see [controller-source deployment](controller.md#controller-source-deployment).
+The controller has no standing resource or resource-group write: it may mutate only through a resource-group deployment `PUT` with exactly one `X-Radius-Execution-Record`, which the execution runtime then binds to an issued [source record](#controller-deployments). The controller mints no records in `dryRun`, so UCP forwards its header-less deployment and resource-group `PUT`s there, logging each as previewed if a successful preview covers it and as a would-deny otherwise; see [controller-source deployment](controller.md#controller-source-deployment).
 
 ### Credential broker
 
