@@ -87,6 +87,11 @@ func newContextResolver(ctx *recipecontext.Context) *contextResolver {
 		}
 	}
 
+	if ctx.GCP != nil {
+		values["context.gcp.project"] = ctx.GCP.Project
+		values["context.gcp.region"] = ctx.GCP.Region
+	}
+
 	for name, conn := range ctx.Resource.Connections {
 		prefix := resourceConnectionsPrefix + name
 		values[prefix+".id"] = conn.ID

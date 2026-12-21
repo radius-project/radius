@@ -144,6 +144,36 @@ func Test_GetProviderConfigsWithAWSProvider_SetsOwner(t *testing.T) {
 	}
 }
 
+func Test_GetProviderConfigsWithGCPProvider_SetsOwner(t *testing.T) {
+	const gcpScope = "/planes/gcp/gcp/projects/my-project/locations/us-central1"
+	const envID = "/planes/radius/local/resourceGroups/testrg/providers/Radius.Core/environments/env"
+	const appID = "/planes/radius/local/resourceGroups/testrg/providers/Radius.Core/applications/app"
+
+	resourceDeploymentClient := ResourceDeploymentClient{RadiusResourceGroup: "testrg"}
+	options := clients.DeploymentOptions{
+		Providers: &clients.Providers{
+			GCP:    &clients.GCPProvider{Scope: gcpScope},
+			Radius: &clients.RadiusProvider{EnvironmentID: envID, ApplicationID: appID},
+		},
+	}
+
+	providerConfig := resourceDeploymentClient.GetProviderConfigs(options)
+	require.Equal(t, &sdkclients.GCP{
+		Type:  sdkclients.ProviderTypeGCP,
+		Value: sdkclients.Value{Scope: gcpScope, Owner: "deploy;/planes/radius/local/resourceGroups/testrg;" + appID + ";" + envID},
+	}, providerConfig.GCP)
+	require.Nil(t, providerConfig.AWS)
+}
+
+func Test_GetProviderConfigsWithoutGCPScope_HasNoGCPProvider(t *testing.T) {
+	resourceDeploymentClient := ResourceDeploymentClient{RadiusResourceGroup: "testrg"}
+	options := clients.DeploymentOptions{
+		Providers: &clients.Providers{GCP: &clients.GCPProvider{}},
+	}
+
+	require.Nil(t, resourceDeploymentClient.GetProviderConfigs(options).GCP)
+}
+
 func Test_GetProviderConfigsWithoutAWSScope_HasNoAWSProvider(t *testing.T) {
 	resourceDeploymentClient := ResourceDeploymentClient{RadiusResourceGroup: "testrg"}
 	options := clients.DeploymentOptions{

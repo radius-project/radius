@@ -21,6 +21,8 @@ type Providers struct {
 	Azure *AzureProvider
 	// AWS provider information. This field is optional.
 	AWS *AWSProvider
+	// GCP provider information. This field is optional.
+	GCP *GCPProvider
 	// Radius provider information.
 	Radius *RadiusProvider
 }
@@ -32,6 +34,11 @@ type AzureProvider struct {
 
 type AWSProvider struct {
 	// Scope is the target level for deploying the AWS resources.
+	Scope string
+}
+
+type GCPProvider struct {
+	// Scope is the target level for deploying the Google Cloud resources.
 	Scope string
 }
 

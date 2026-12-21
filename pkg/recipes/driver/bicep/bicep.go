@@ -915,7 +915,8 @@ func createDeploymentID(resourceID string, deploymentName string) (resources.ID,
 	return resources.ParseResource(fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Microsoft.Resources/deployments/%s", resourceGroup, deploymentName))
 }
 
-// awsOwner returns the owner of the AWS resources a recipe deploys.
+// awsOwner returns the owner of the AWS resources a recipe deploys. The format is cloud-neutral, so the GCP provider
+// uses it too.
 func awsOwner(recipe recipes.ResourceMetadata) string {
 	return clients.AWSRecipeOwner(recipe.ApplicationID, recipe.EnvironmentID, recipe.ResourceID)
 }
@@ -937,6 +938,17 @@ func newProviderConfig(resourceGroup string, envProviders coredm.Providers, owne
 			Type: clients.ProviderTypeAWS,
 			Value: clients.Value{
 				Scope: envProviders.AWS.Scope,
+				Owner: owner,
+			},
+		}
+	}
+
+	// Output resources a recipe deploys to Google Cloud are not yet resolved to UCP resource IDs.
+	if envProviders.GCP != nil && envProviders.GCP.Scope != "" {
+		config.GCP = &clients.GCP{
+			Type: clients.ProviderTypeGCP,
+			Value: clients.Value{
+				Scope: envProviders.GCP.Scope,
 				Owner: owner,
 			},
 		}

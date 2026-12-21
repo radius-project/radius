@@ -45,7 +45,7 @@ func (i DeploymentInputs) NamespaceTargets() (authz.NamespaceTargets, error) {
 	if !ok || config.Deployments == nil || i.Scope == "" || i.Scope != config.Deployments.Value.Scope {
 		return authz.NamespaceTargets{}, fmt.Errorf("deployment inputs require the exact decoded deployment scope")
 	}
-	if config.Az != nil || config.AWS != nil {
+	if config.Az != nil || config.AWS != nil || config.GCP != nil {
 		return authz.NamespaceTargets{}, fmt.Errorf("controller cloud provider scopes require trusted reference resolution")
 	}
 	if !strings.EqualFold(config.Deployments.Type, sdkclients.ProviderTypeDeployments) ||

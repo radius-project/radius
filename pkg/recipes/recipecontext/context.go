@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_azure "github.com/radius-project/radius/pkg/ucp/resources/azure"
+	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 )
 
 var (
@@ -139,6 +140,17 @@ func New(metadata *recipes.ResourceMetadata, config *recipes.Configuration) (*Co
 				strings.ToLower(recipeContext.Environment.ID) + "\x00" +
 				strings.ToLower(recipeContext.Resource.ID)
 			recipeContext.AWS.ResourceNameHash = hashutil.Hex([]byte(seed))[:resourceNameHashLength]
+		}
+	}
+
+	if providers.GCP != nil && providers.GCP.Scope != "" {
+		p, err := resources.ParseScope(providers.GCP.Scope)
+		if err != nil {
+			return nil, fmt.Errorf(ErrParseFormat, "GCP scope", providers.GCP.Scope, err)
+		}
+		recipeContext.GCP = &ProviderGCP{
+			Project: p.FindScope(resources_gcp.ScopeProjects),
+			Region:  p.FindScope(resources_gcp.ScopeLocations),
 		}
 	}
 

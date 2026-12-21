@@ -63,7 +63,7 @@ func NewCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 This command updates the configuration of an environment for properties that are able to be changed.
 
 Properties that can be updated include:
-- providers (Azure, AWS)
+- providers (Azure, AWS, GCP)
 
 All other properties require the environment to be deleted and recreated.
 `,
@@ -75,11 +75,20 @@ rad env update myenv --azure-subscription-id **** --azure-resource-group myrg
 ## Add AWS cloud provider for deploying AWS resources
 rad env update myenv --aws-region us-west-2 --aws-account-id *****
 
+## Add GCP cloud provider for deploying GCP resources
+rad env update myenv --gcp-project my-project --gcp-region us-central1
+
+## Set the GCP project number on an environment that already has the GCP provider
+rad env update myenv --gcp-project-number 123456789012
+
 ## Remove Azure cloud provider
 rad env update myenv --clear-azure
 
 ## Remove AWS cloud provider
 rad env update myenv --clear-aws
+
+## Remove GCP cloud provider
+rad env update myenv --clear-gcp
 
 ## Add Kubernetes cloud provider
 ## The namespace can only be set on an environment that does not already have one; it is
@@ -99,6 +108,7 @@ rad env update myenv --recipe-packs pack1 --recipe-pack-group other-group
 	commonflags.AddResourceGroupFlag(cmd)
 	cmd.Flags().Bool(commonflags.ClearEnvAzureFlag, false, "Specify if azure provider needs to be cleared on env")
 	cmd.Flags().Bool(commonflags.ClearEnvAWSFlag, false, "Specify if aws provider needs to be cleared on env")
+	cmd.Flags().Bool(commonflags.ClearEnvGCPFlag, false, "Specify if gcp provider needs to be cleared on env")
 	cmd.Flags().Bool(commonflags.ClearEnvKubernetesFlag, false, "Specify if kubernetes provider needs to be cleared on env")
 
 	// The Kubernetes namespace is immutable once set, so this flag can no longer do anything: it is
@@ -112,6 +122,7 @@ rad env update myenv --recipe-packs pack1 --recipe-pack-group other-group
 	cmd.Flags().StringP("recipe-pack-group", "", "", "Specify the resource group containing the recipe packs named in --recipe-packs, if different from the environment's resource group.")
 	commonflags.AddAzureScopeFlags(cmd)
 	commonflags.AddAWSScopeFlags(cmd)
+	commonflags.AddGCPScopeFlags(cmd)
 	commonflags.AddKubernetesScopeFlags(cmd)
 	commonflags.AddNamespaceFlag(cmd)
 	commonflags.MarkNamespaceFlagDeprecated(cmd)
@@ -133,6 +144,8 @@ type Runner struct {
 	EnvironmentName    string
 	clearEnvAzure      bool
 	clearEnvAws        bool
+	clearEnvGcp        bool
+	gcp                commonflags.GCPFlags
 	clearEnvKubernetes bool
 	providers          *corerpv20250801.Providers
 	noFlagsSet         bool
@@ -209,6 +222,16 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	}
 
 	r.clearEnvAws, err = cmd.Flags().GetBool(commonflags.ClearEnvAWSFlag)
+	if err != nil {
+		return err
+	}
+
+	r.gcp, err = commonflags.GetGCPFlags(cmd)
+	if err != nil {
+		return err
+	}
+
+	r.clearEnvGcp, err = cmd.Flags().GetBool(commonflags.ClearEnvGCPFlag)
 	if err != nil {
 		return err
 	}
@@ -326,6 +349,20 @@ func (r *Runner) Run(ctx context.Context) error {
 		env.Properties.Providers.Aws = r.providers.Aws
 	}
 
+	// only update gcp provider info if user requires it.
+	if r.clearEnvGcp && env.Properties.Providers != nil {
+		env.Properties.Providers.Gcp = nil
+	} else if r.gcp.IsSet() {
+		if env.Properties.Providers == nil {
+			env.Properties.Providers = &corerpv20250801.Providers{}
+		}
+		gcp, err := mergeGCPProvider(env.Properties.Providers.Gcp, r.gcp)
+		if err != nil {
+			return clierrors.Message("Cannot update the GCP provider on environment %q: %s", r.EnvironmentName, err.Error())
+		}
+		env.Properties.Providers.Gcp = gcp
+	}
+
 	// only update kubernetes provider info if user requires it.
 	if r.clearEnvKubernetes && env.Properties.Providers != nil {
 		env.Properties.Providers.Kubernetes = nil
@@ -337,12 +374,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	// Default the Kubernetes namespace only when the env has no other providers
-	// configured (after applying user flags). For envs that target Azure or AWS,
+	// configured (after applying user flags). For envs that target Azure, AWS, or GCP,
 	// the user may intend to deploy containers as ACI or to other compute, and
 	// silently adding a Kubernetes namespace would be incorrect.
 	if !r.clearEnvKubernetes {
 		hasOtherProviders := env.Properties.Providers != nil &&
-			(env.Properties.Providers.Azure != nil || env.Properties.Providers.Aws != nil)
+			(env.Properties.Providers.Azure != nil || env.Properties.Providers.Aws != nil || env.Properties.Providers.Gcp != nil)
 		if !hasOtherProviders {
 			if env.Properties.Providers == nil {
 				env.Properties.Providers = &corerpv20250801.Providers{}
@@ -389,6 +426,40 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.Output.LogInfo("Radius.Core/environments/%s updated", r.EnvironmentName)
 
 	return nil
+}
+
+// mergeGCPProvider applies the GCP flags to the environment's current GCP provider. The project ID and region must be
+// set together, and are required when the environment has no GCP provider yet. The project number is kept when the
+// project ID does not change, and an empty --gcp-project-number removes it.
+func mergeGCPProvider(current *corerpv20250801.ProvidersGcp, flags commonflags.GCPFlags) (*corerpv20250801.ProvidersGcp, error) {
+	result := &corerpv20250801.ProvidersGcp{}
+	if current != nil {
+		*result = *current
+	}
+
+	if flags.ProjectID != nil || flags.Region != nil {
+		if flags.ProjectID == nil || flags.Region == nil {
+			return nil, fmt.Errorf("--%s and --%s must be set together", commonflags.GCPProjectFlag, commonflags.GCPRegionFlag)
+		}
+		if !strings.EqualFold(to.String(result.ProjectID), *flags.ProjectID) {
+			result.ProjectNumber = nil
+		}
+		result.ProjectID = flags.ProjectID
+		result.Region = flags.Region
+	}
+
+	if flags.ProjectNumber != nil {
+		result.ProjectNumber = flags.ProjectNumber
+		if *flags.ProjectNumber == "" {
+			result.ProjectNumber = nil
+		}
+	}
+
+	if to.String(result.ProjectID) == "" || to.String(result.Region) == "" {
+		return nil, fmt.Errorf("--%s and --%s are required to add the GCP provider", commonflags.GCPProjectFlag, commonflags.GCPRegionFlag)
+	}
+
+	return result, nil
 }
 
 // resolveRecipePacks resolves each value passed to --recipe-packs to a full recipe

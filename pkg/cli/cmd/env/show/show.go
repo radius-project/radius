@@ -150,6 +150,14 @@ func (r *Runner) Run(ctx context.Context) error {
 			envProviders = append(envProviders, awsProvider)
 		}
 
+		if resp.EnvironmentResource.Properties.Providers.Gcp != nil {
+			gcpProvider := EnvProvider{
+				Provider:   "gcp",
+				Properties: formatGCPProperties(resp.EnvironmentResource.Properties.Providers.Gcp),
+			}
+			envProviders = append(envProviders, gcpProvider)
+		}
+
 		if resp.EnvironmentResource.Properties.Providers.Kubernetes != nil {
 			k8sProvider := EnvProvider{
 				Provider:   "kubernetes",

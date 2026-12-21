@@ -684,6 +684,9 @@
           "Create or Update an environment with Azure provider and identity": {
             "$ref": "./examples/Environments_CreateOrUpdate_Azure.json"
           },
+          "Create or Update an environment with Google Cloud and Kubernetes providers": {
+            "$ref": "./examples/Environments_CreateOrUpdate_GCP.json"
+          },
           "Create or Update an environment with Kubernetes provider": {
             "$ref": "./examples/Environments_CreateOrUpdate_Kubernetes.json"
           },
@@ -1931,6 +1934,10 @@
         "aws": {
           "$ref": "#/definitions/ProvidersAws",
           "description": "(Optional) Configuration for deploying resources to AWS."
+        },
+        "gcp": {
+          "$ref": "#/definitions/ProvidersGcp",
+          "description": "(Optional) Configuration for deploying resources to Google Cloud."
         }
       }
     },
@@ -1971,6 +1978,28 @@
       },
       "required": [
         "subscriptionId"
+      ]
+    },
+    "ProvidersGcp": {
+      "type": "object",
+      "description": "The Google Cloud provider definition.",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "(Required) ID of the Google Cloud project that resources are deployed into, for example `my-project`."
+        },
+        "projectNumber": {
+          "type": "string",
+          "description": "(Optional) Number of the Google Cloud project that resources are deployed into, for example `123456789012`. Some Google Cloud APIs and IAM bindings identify a project by its number rather than its ID."
+        },
+        "region": {
+          "type": "string",
+          "description": "(Required) Google Cloud region that resources are deployed into, for example `us-central1`."
+        }
+      },
+      "required": [
+        "projectId",
+        "region"
       ]
     },
     "ProvidersKubernetes": {

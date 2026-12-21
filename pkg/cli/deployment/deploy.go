@@ -149,16 +149,28 @@ func (dc *ResourceDeploymentClient) GetProviderConfigs(options clients.Deploymen
 		}
 	}
 
+	applicationID, environmentID := "", ""
+	if options.Providers.Radius != nil {
+		applicationID = options.Providers.Radius.ApplicationID
+		environmentID = options.Providers.Radius.EnvironmentID
+	}
+
 	if options.Providers.AWS != nil && options.Providers.AWS.Scope != "" {
-		applicationID, environmentID := "", ""
-		if options.Providers.Radius != nil {
-			applicationID = options.Providers.Radius.ApplicationID
-			environmentID = options.Providers.Radius.EnvironmentID
-		}
 		providerConfig.AWS = &sdkclients.AWS{
 			Type: sdkclients.ProviderTypeAWS,
 			Value: sdkclients.Value{
 				Scope: options.Providers.AWS.Scope,
+				Owner: sdkclients.AWSDeploymentOwner(dc.RadiusResourceGroup, applicationID, environmentID),
+			},
+		}
+	}
+
+	if options.Providers.GCP != nil && options.Providers.GCP.Scope != "" {
+		providerConfig.GCP = &sdkclients.GCP{
+			Type: sdkclients.ProviderTypeGCP,
+			Value: sdkclients.Value{
+				Scope: options.Providers.GCP.Scope,
+				// The deploy owner format is cloud-neutral, so GCP reuses it.
 				Owner: sdkclients.AWSDeploymentOwner(dc.RadiusResourceGroup, applicationID, environmentID),
 			},
 		}

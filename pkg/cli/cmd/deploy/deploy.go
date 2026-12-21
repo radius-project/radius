@@ -45,6 +45,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	"github.com/spf13/cobra"
 	"golang.org/x/exp/maps"
 )
@@ -675,7 +676,7 @@ func (r *Runner) FetchEnvironment(ctx context.Context, envNameOrID string) (*Env
 	return result, nil
 }
 
-// setupCloudProviders sets up AWS and Azure providers based on environment properties
+// setupCloudProviders sets up AWS, Azure, and GCP providers based on environment properties
 func (r *Runner) setupCloudProviders(properties any) {
 	switch props := properties.(type) {
 	case *v20231001preview.EnvironmentProperties:
@@ -696,6 +697,11 @@ func (r *Runner) setupCloudProviders(properties any) {
 			if props.Providers.Aws != nil {
 				r.Providers.AWS = &clients.AWSProvider{
 					Scope: "/planes/aws/aws/accounts/" + *props.Providers.Aws.AccountID + "/regions/" + *props.Providers.Aws.Region,
+				}
+			}
+			if props.Providers.Gcp != nil {
+				r.Providers.GCP = &clients.GCPProvider{
+					Scope: resources_gcp.Scope(to.String(props.Providers.Gcp.ProjectID), to.String(props.Providers.Gcp.Region)),
 				}
 			}
 			if props.Providers.Azure != nil {

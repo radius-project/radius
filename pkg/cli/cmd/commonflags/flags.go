@@ -37,6 +37,14 @@ const (
 	ClearEnvAzureFlag = "clear-azure"
 	// ClearEnvAWSFlag tells the command to clear aws scope on the environment it is configured.
 	ClearEnvAWSFlag = "clear-aws"
+	// GCPProjectFlag provides the Google Cloud project ID.
+	GCPProjectFlag = "gcp-project"
+	// GCPProjectNumberFlag provides the Google Cloud project number.
+	GCPProjectNumberFlag = "gcp-project-number"
+	// GCPRegionFlag provides the Google Cloud region.
+	GCPRegionFlag = "gcp-region"
+	// ClearEnvGCPFlag tells the command to clear the Google Cloud scope on the environment it is configured.
+	ClearEnvGCPFlag = "clear-gcp"
 	// KubernetesNamespaceFlag provides kubernetes namespace.
 	KubernetesNamespaceFlag = "kubernetes-namespace"
 	// NamespaceFlag is the legacy alias for KubernetesNamespaceFlag.
@@ -168,6 +176,56 @@ func AddAWSRegionFlag(cmd *cobra.Command) {
 // AddAWSAccountFlag adds a flag to the given command that allows the user to specify an AWS account ID.
 func AddAWSAccountFlag(cmd *cobra.Command) {
 	cmd.Flags().String(AWSAccountIdFlag, "", "The account ID where AWS resources will be deployed")
+}
+
+// AddGCPScopeFlags adds flags to a command to set the Google Cloud project ID, project number, and region. The project
+// ID and region are required together, and all three are mutually exclusive with ClearEnvGCPFlag.
+func AddGCPScopeFlags(cmd *cobra.Command) {
+	AddGCPFlags(cmd)
+	cmd.MarkFlagsMutuallyExclusive(GCPProjectFlag, ClearEnvGCPFlag)
+	cmd.MarkFlagsMutuallyExclusive(GCPProjectNumberFlag, ClearEnvGCPFlag)
+	cmd.MarkFlagsMutuallyExclusive(GCPRegionFlag, ClearEnvGCPFlag)
+}
+
+// AddGCPFlags adds flags to a command to set the Google Cloud project ID, project number, and region, and marks the
+// project ID and region as required together.
+func AddGCPFlags(cmd *cobra.Command) {
+	cmd.Flags().String(GCPProjectFlag, "", "The ID of the Google Cloud project where GCP resources will be deployed")
+	cmd.Flags().String(GCPProjectNumberFlag, "", "The number of the Google Cloud project where GCP resources will be deployed (optional)")
+	cmd.Flags().String(GCPRegionFlag, "", "The region where GCP resources will be deployed")
+	cmd.MarkFlagsRequiredTogether(GCPProjectFlag, GCPRegionFlag)
+}
+
+// GCPFlags holds the Google Cloud flag values a user set. A field is nil when its flag was not set.
+type GCPFlags struct {
+	ProjectID     *string
+	ProjectNumber *string
+	Region        *string
+}
+
+// IsSet reports whether any Google Cloud flag was set.
+func (f GCPFlags) IsSet() bool {
+	return f.ProjectID != nil || f.ProjectNumber != nil || f.Region != nil
+}
+
+// GetGCPFlags returns the Google Cloud flags set on the command.
+func GetGCPFlags(cmd *cobra.Command) (GCPFlags, error) {
+	result := GCPFlags{}
+	for flag, value := range map[string]**string{
+		GCPProjectFlag:       &result.ProjectID,
+		GCPProjectNumberFlag: &result.ProjectNumber,
+		GCPRegionFlag:        &result.Region,
+	} {
+		if !cmd.Flags().Changed(flag) {
+			continue
+		}
+		v, err := cmd.Flags().GetString(flag)
+		if err != nil {
+			return GCPFlags{}, err
+		}
+		*value = &v
+	}
+	return result, nil
 }
 
 // AddKubernetesScopeFlags adds flags to a command to specify a Kubernetes namespace, and marks it as mutually

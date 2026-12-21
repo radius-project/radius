@@ -45,6 +45,96 @@ func Test_CommandValidation(t *testing.T) {
 // Test_NamespaceFlagsMutuallyExclusive verifies that the deprecated --namespace alias cannot be
 // combined with --kubernetes-namespace or --clear-kubernetes. Cobra enforces flag groups only
 // during Execute, so this is checked directly rather than through radcli.SharedValidateValidation.
+// Test_GCPFlagGroups verifies the GCP flag groups, which Cobra enforces only during Execute.
+func Test_GCPFlagGroups(t *testing.T) {
+	testcases := []struct {
+		args []string
+		err  string
+	}{
+		{args: []string{"default", "--gcp-project", "p"}, err: "must all be set"},
+		{args: []string{"default", "--gcp-region", "r"}, err: "must all be set"},
+		{args: []string{"default", "--gcp-project", "p", "--gcp-region", "r", "--clear-gcp"}, err: "were all set"},
+		{args: []string{"default", "--gcp-project-number", "1", "--clear-gcp"}, err: "were all set"},
+	}
+	for _, tc := range testcases {
+		t.Run(strings.Join(tc.args[1:], " "), func(t *testing.T) {
+			cmd, _ := NewCommand(&framework.Impl{})
+			require.NoError(t, cmd.ParseFlags(tc.args))
+			require.ErrorContains(t, cmd.ValidateFlagGroups(), tc.err)
+		})
+	}
+}
+
+func Test_mergeGCPProvider(t *testing.T) {
+	existing := &v20250801preview.ProvidersGcp{
+		ProjectID:     to.Ptr("my-project"),
+		ProjectNumber: to.Ptr("123"),
+		Region:        to.Ptr("us-central1"),
+	}
+
+	testcases := []struct {
+		name     string
+		current  *v20250801preview.ProvidersGcp
+		flags    commonflags.GCPFlags
+		expected *v20250801preview.ProvidersGcp
+		err      string
+	}{
+		{
+			name:     "add provider",
+			flags:    commonflags.GCPFlags{ProjectID: to.Ptr("p"), Region: to.Ptr("r")},
+			expected: &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("p"), Region: to.Ptr("r")},
+		},
+		{
+			name:  "add provider with only the project number",
+			flags: commonflags.GCPFlags{ProjectNumber: to.Ptr("1")},
+			err:   "--gcp-project and --gcp-region are required",
+		},
+		{
+			name:  "project without region",
+			flags: commonflags.GCPFlags{ProjectID: to.Ptr("p")},
+			err:   "must be set together",
+		},
+		{
+			name:     "set the project number on an existing provider",
+			current:  existing,
+			flags:    commonflags.GCPFlags{ProjectNumber: to.Ptr("456")},
+			expected: &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("my-project"), ProjectNumber: to.Ptr("456"), Region: to.Ptr("us-central1")},
+		},
+		{
+			name:     "remove the project number",
+			current:  existing,
+			flags:    commonflags.GCPFlags{ProjectNumber: to.Ptr("")},
+			expected: &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("my-project"), Region: to.Ptr("us-central1")},
+		},
+		{
+			name:     "change the region keeps the project number",
+			current:  existing,
+			flags:    commonflags.GCPFlags{ProjectID: to.Ptr("my-project"), Region: to.Ptr("europe-west1")},
+			expected: &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("my-project"), ProjectNumber: to.Ptr("123"), Region: to.Ptr("europe-west1")},
+		},
+		{
+			name:     "change the project drops the project number",
+			current:  existing,
+			flags:    commonflags.GCPFlags{ProjectID: to.Ptr("other-project"), Region: to.Ptr("us-central1")},
+			expected: &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("other-project"), Region: to.Ptr("us-central1")},
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			actual, err := mergeGCPProvider(tc.current, tc.flags)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, actual)
+		})
+	}
+
+	require.Equal(t, to.Ptr("123"), existing.ProjectNumber, "the current provider must not be modified")
+}
+
 func Test_NamespaceFlagsMutuallyExclusive(t *testing.T) {
 	testcases := [][]string{
 		{"default", "--namespace", "a", "--kubernetes-namespace", "b"},
@@ -108,6 +198,37 @@ func Test_Validate(t *testing.T) {
 			ConfigHolder: framework.ConfigHolder{
 				ConfigFilePath: "",
 				Config:         configWithWorkspace,
+			},
+		},
+		{
+			Name:          "Update Env Command with GCP provider set",
+			Input:         []string{"default", "--gcp-project", "my-project", "--gcp-region", "us-central1", "--gcp-project-number", "123456789012"},
+			ExpectedValid: true,
+			ConfigHolder: framework.ConfigHolder{
+				ConfigFilePath: "",
+				Config:         configWithWorkspace,
+			},
+			ValidateCallback: func(t *testing.T, runner framework.Runner) {
+				r := runner.(*Runner)
+				require.Equal(t, commonflags.GCPFlags{
+					ProjectID:     to.Ptr("my-project"),
+					ProjectNumber: to.Ptr("123456789012"),
+					Region:        to.Ptr("us-central1"),
+				}, r.gcp)
+			},
+		},
+		{
+			Name:          "Update Env Command with --clear-gcp",
+			Input:         []string{"default", "--clear-gcp"},
+			ExpectedValid: true,
+			ConfigHolder: framework.ConfigHolder{
+				ConfigFilePath: "",
+				Config:         configWithWorkspace,
+			},
+			ValidateCallback: func(t *testing.T, runner framework.Runner) {
+				r := runner.(*Runner)
+				require.True(t, r.clearEnvGcp)
+				require.False(t, r.gcp.IsSet())
 			},
 		},
 		{
@@ -213,6 +334,7 @@ func Test_ValidateRecipePackParsing(t *testing.T) {
 			commonflags.AddEnvironmentNameFlag(cmd)
 			cmd.Flags().Bool(commonflags.ClearEnvAzureFlag, false, "")
 			cmd.Flags().Bool(commonflags.ClearEnvAWSFlag, false, "")
+			cmd.Flags().Bool(commonflags.ClearEnvGCPFlag, false, "")
 			cmd.Flags().Bool(commonflags.ClearEnvKubernetesFlag, false, "")
 			cmd.Flags().StringSliceP("recipe-packs", "", []string{}, "Specify recipe packs to be added to the environment")
 			cmd.Flags().StringP("recipe-pack-group", "", "", "Specify the resource group containing the recipe packs")
@@ -889,6 +1011,84 @@ func Test_Run_DefaultsKubernetesNamespace(t *testing.T) {
 		err = runner.Run(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "existing-ns", *captured.Properties.Providers.Kubernetes.Namespace)
+	})
+
+	t.Run("adding the GCP provider does not default the namespace", func(t *testing.T) {
+		var captured v20250801preview.EnvironmentResource
+		factory, err := test_client_factory.NewRadiusCoreTestClientFactory(
+			workspace.Scope,
+			makeServer(nil, &captured),
+			nil,
+		)
+		require.NoError(t, err)
+
+		runner := &Runner{
+			ConfigHolder:            &framework.ConfigHolder{},
+			Output:                  &output.MockOutput{},
+			Workspace:               workspace,
+			EnvironmentName:         "test-env",
+			RadiusCoreClientFactory: factory,
+			providers:               &v20250801preview.Providers{},
+			gcp:                     commonflags.GCPFlags{ProjectID: to.Ptr("my-project"), Region: to.Ptr("us-central1")},
+		}
+
+		err = runner.Run(t.Context())
+		require.NoError(t, err)
+
+		require.Equal(t, &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("my-project"), Region: to.Ptr("us-central1")}, captured.Properties.Providers.Gcp)
+		require.Nil(t, captured.Properties.Providers.Kubernetes, "Kubernetes namespace must not be defaulted when GCP is configured")
+	})
+
+	t.Run("--clear-gcp removes the GCP provider", func(t *testing.T) {
+		var captured v20250801preview.EnvironmentResource
+		existing := kubernetesOnly("existing-ns")
+		existing.Gcp = &v20250801preview.ProvidersGcp{ProjectID: to.Ptr("my-project"), Region: to.Ptr("us-central1")}
+		factory, err := test_client_factory.NewRadiusCoreTestClientFactory(
+			workspace.Scope,
+			makeServer(existing, &captured),
+			nil,
+		)
+		require.NoError(t, err)
+
+		runner := &Runner{
+			ConfigHolder:            &framework.ConfigHolder{},
+			Output:                  &output.MockOutput{},
+			Workspace:               workspace,
+			EnvironmentName:         "test-env",
+			RadiusCoreClientFactory: factory,
+			providers:               &v20250801preview.Providers{},
+			clearEnvGcp:             true,
+		}
+
+		err = runner.Run(t.Context())
+		require.NoError(t, err)
+
+		require.Nil(t, captured.Properties.Providers.Gcp)
+		require.Equal(t, "existing-ns", *captured.Properties.Providers.Kubernetes.Namespace)
+	})
+
+	t.Run("adding only the GCP project number is rejected", func(t *testing.T) {
+		var captured v20250801preview.EnvironmentResource
+		factory, err := test_client_factory.NewRadiusCoreTestClientFactory(
+			workspace.Scope,
+			makeServer(nil, &captured),
+			nil,
+		)
+		require.NoError(t, err)
+
+		runner := &Runner{
+			ConfigHolder:            &framework.ConfigHolder{},
+			Output:                  &output.MockOutput{},
+			Workspace:               workspace,
+			EnvironmentName:         "test-env",
+			RadiusCoreClientFactory: factory,
+			providers:               &v20250801preview.Providers{},
+			gcp:                     commonflags.GCPFlags{ProjectNumber: to.Ptr("123")},
+		}
+
+		err = runner.Run(t.Context())
+		require.ErrorContains(t, err, "--gcp-project and --gcp-region are required")
+		require.Nil(t, captured.Properties, "the environment must not be updated")
 	})
 
 	t.Run("env with Azure provider does not get default namespace", func(t *testing.T) {

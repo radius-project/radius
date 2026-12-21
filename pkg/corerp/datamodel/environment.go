@@ -80,6 +80,9 @@ type Providers struct {
 	Azure ProvidersAzure `json:"azure"`
 	// AWS provider information
 	AWS ProvidersAWS `json:"aws"`
+	// GCP provider information. Only Radius.Core environments set it, so it is a pointer to keep the stored
+	// Applications.Core environment unchanged.
+	GCP *ProvidersGCP `json:"gcp,omitempty"`
 }
 
 // ProvidersAzure represents the azure provider configs
@@ -91,5 +94,12 @@ type ProvidersAzure struct {
 // ProvidersAWS represents the aws provider configs
 type ProvidersAWS struct {
 	// Scope is the target level for deploying the aws resources
+	Scope string `json:"scope,omitempty"`
+}
+
+// ProvidersGCP represents the Google Cloud provider configs
+type ProvidersGCP struct {
+	// Scope is the target level for deploying the Google Cloud resources, in the form
+	// /planes/gcp/gcp/projects/{projectId}/locations/{region}.
 	Scope string `json:"scope,omitempty"`
 }

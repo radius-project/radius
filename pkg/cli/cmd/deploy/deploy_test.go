@@ -1613,6 +1613,7 @@ func Test_setupCloudProviders(t *testing.T) {
 		properties    any
 		expectedAWS   *clients.AWSProvider
 		expectedAzure *clients.AzureProvider
+		expectedGCP   *clients.GCPProvider
 	}{
 		{
 			name:          "Nil properties",
@@ -1661,6 +1662,21 @@ func Test_setupCloudProviders(t *testing.T) {
 			},
 		},
 		{
+			name: "v20250801preview with GCP provider",
+			properties: &v20250801preview.EnvironmentProperties{
+				Providers: &v20250801preview.Providers{
+					Gcp: &v20250801preview.ProvidersGcp{
+						ProjectID:     new("my-project"),
+						ProjectNumber: new("123456789012"),
+						Region:        new("us-central1"),
+					},
+				},
+			},
+			expectedGCP: &clients.GCPProvider{
+				Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1",
+			},
+		},
+		{
 			name: "v20250801preview with Azure subscription only (nil ResourceGroupName)",
 			properties: &v20250801preview.EnvironmentProperties{
 				Providers: &v20250801preview.Providers{
@@ -1685,6 +1701,7 @@ func Test_setupCloudProviders(t *testing.T) {
 
 			require.Equal(t, tc.expectedAWS, runner.Providers.AWS)
 			require.Equal(t, tc.expectedAzure, runner.Providers.Azure)
+			require.Equal(t, tc.expectedGCP, runner.Providers.GCP)
 		})
 	}
 }

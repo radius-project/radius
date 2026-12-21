@@ -702,6 +702,21 @@ func Test_createProviderConfig_hasProviders(t *testing.T) {
 	require.Equal(t, expected, actual)
 }
 
+func Test_createProviderConfig_hasGCPProvider(t *testing.T) {
+	gcp := "/planes/gcp/gcp/projects/my-project/locations/us-central1"
+	providers := corerp_datamodel.Providers{
+		GCP: &corerp_datamodel.ProvidersGCP{Scope: gcp},
+	}
+
+	expected := clients.NewDefaultProviderConfig("test-rg")
+	expected.GCP = &clients.GCP{
+		Type:  clients.ProviderTypeGCP,
+		Value: clients.Value{Scope: gcp, Owner: "owner"},
+	}
+	actual := newProviderConfig("test-rg", providers, "owner")
+	require.Equal(t, expected, actual)
+}
+
 const (
 	testAWSOwnerAppID      = "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/applications/app"
 	testAWSOwnerEnvID      = "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/environments/env"

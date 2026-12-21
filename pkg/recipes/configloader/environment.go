@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/rp/kube"
 	"github.com/radius-project/radius/pkg/rp/util"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	"github.com/radius-project/radius/pkg/ucp/resources/radius"
 )
 
@@ -178,6 +179,11 @@ func getConfigurationV20250801(ctx context.Context, environment *v20250801previe
 		if envDatamodel.Properties.Providers.AWS != nil {
 			config.Providers.AWS = datamodel.ProvidersAWS{
 				Scope: "/planes/aws/aws/accounts/" + envDatamodel.Properties.Providers.AWS.AccountID + "/regions/" + envDatamodel.Properties.Providers.AWS.Region,
+			}
+		}
+		if envDatamodel.Properties.Providers.GCP != nil {
+			config.Providers.GCP = &datamodel.ProvidersGCP{
+				Scope: resources_gcp.Scope(envDatamodel.Properties.Providers.GCP.ProjectID, envDatamodel.Properties.Providers.GCP.Region),
 			}
 		}
 	}

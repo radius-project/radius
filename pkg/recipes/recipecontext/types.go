@@ -41,6 +41,8 @@ type Context struct {
 	Azure *ProviderAzure `json:"azure,omitempty"`
 	// AWS represents AWS provider scope.
 	AWS *ProviderAWS `json:"aws,omitempty"`
+	// GCP represents Google Cloud provider scope.
+	GCP *ProviderGCP `json:"gcp,omitempty"`
 }
 
 // Resource contains the information needed to deploy a recipe.
@@ -117,4 +119,12 @@ type ProviderAWS struct {
 	// and point at the same AWS resource. A resource deployed without an application contributes an empty
 	// application segment. It is empty when the AWS scope has no account.
 	ResourceNameHash string `json:"resourceNameHash,omitempty"`
+}
+
+// ProviderGCP contains Google Cloud project provider scope for recipe context.
+type ProviderGCP struct {
+	// Project represents the ID of the Google Cloud project.
+	Project string `json:"project"`
+	// Region represents the Google Cloud region.
+	Region string `json:"region"`
 }

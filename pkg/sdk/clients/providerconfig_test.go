@@ -92,3 +92,19 @@ func Test_ProviderConfig_OwnerRoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &config))
 	require.Equal(t, "deploy;/planes/radius/local/resourceGroups/default;;", config.AWS.Value.Owner)
 }
+
+// Test_ProviderConfig_GCPJSON checks the wire format of the gcp entry, which the Deployment Engine reads by the key of
+// the Bicep extension alias.
+func Test_ProviderConfig_GCPJSON(t *testing.T) {
+	t.Parallel()
+
+	config := ProviderConfig{
+		GCP: &GCP{
+			Type:  ProviderTypeGCP,
+			Value: Value{Scope: "/planes/gcp/gcp/projects/p/locations/l", Owner: "owner"},
+		},
+	}
+	b, err := json.Marshal(config)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"gcp":{"type":"GCP","value":{"scope":"/planes/gcp/gcp/projects/p/locations/l","owner":"owner"}}}`, string(b))
+}

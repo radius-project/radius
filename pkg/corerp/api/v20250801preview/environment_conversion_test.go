@@ -129,3 +129,42 @@ func TestEnvironmentConvertDataModelToVersioned(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, true, containerParams.AdditionalProperties["allowPlatformOptions"])
 }
+
+func TestEnvironmentConvertGCPProvider(t *testing.T) {
+	tests := []struct {
+		name string
+		gcp  *ProvidersGcp
+		dm   *datamodel.ProvidersGCP_v20250801preview
+	}{
+		{
+			name: "with project number",
+			gcp:  &ProvidersGcp{ProjectID: new("my-project"), ProjectNumber: new("123456789012"), Region: new("us-central1")},
+			dm:   &datamodel.ProvidersGCP_v20250801preview{ProjectID: "my-project", ProjectNumber: "123456789012", Region: "us-central1"},
+		},
+		{
+			name: "without project number",
+			gcp:  &ProvidersGcp{ProjectID: new("my-project"), Region: new("us-central1")},
+			dm:   &datamodel.ProvidersGCP_v20250801preview{ProjectID: "my-project", Region: "us-central1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			versioned := &EnvironmentResource{
+				ID:         new("/planes/radius/local/resourceGroups/testGroup/providers/Radius.Core/environments/my-gcp-env"),
+				Name:       new("my-gcp-env"),
+				Type:       new("Radius.Core/environments"),
+				Properties: &EnvironmentProperties{Providers: &Providers{Gcp: tt.gcp}},
+			}
+
+			dm, err := versioned.ConvertTo()
+			require.NoError(t, err)
+			env := dm.(*datamodel.Environment_v20250801preview)
+			require.Equal(t, tt.dm, env.Properties.Providers.GCP)
+
+			roundTrip := &EnvironmentResource{}
+			require.NoError(t, roundTrip.ConvertFrom(env))
+			require.Equal(t, tt.gcp, roundTrip.Properties.Providers.Gcp)
+		})
+	}
+}

@@ -360,6 +360,21 @@ func TestNewContext_failures(t *testing.T) {
 			},
 			err: "failed to parse AWS scope: \"invalid-aws\" while building the recipe context parameter 'invalid-aws' is not a valid resource id",
 		},
+		{
+			name: "invalid gcp scope",
+			metadata: &recipes.ResourceMetadata{
+				ResourceID:    "/planes/radius/local/resourceGroups/testGroup/providers/applications.datastores/mongodatabases/mongo0",
+				EnvironmentID: "/planes/radius/local/resourceGroups/test-group/providers/Applications.Core/environments/env0",
+			},
+			providers: &recipes.Configuration{
+				Providers: coredm.Providers{
+					GCP: &coredm.ProvidersGCP{
+						Scope: "invalid-gcp",
+					},
+				},
+			},
+			err: "failed to parse GCP scope: \"invalid-gcp\" while building the recipe context parameter 'invalid-gcp' is not a valid resource id",
+		},
 	}
 
 	for _, tc := range tests {
@@ -664,6 +679,27 @@ func TestNewContext_ResourceNameHash(t *testing.T) {
 
 		require.Equal(t, first.Azure.ResourceNameHash, second.Azure.ResourceNameHash)
 	})
+}
+
+func TestNewContext_GCP(t *testing.T) {
+	metadata := recipes.ResourceMetadata{
+		ResourceID:    "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Data/mySqlDatabases/db",
+		EnvironmentID: "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Core/environments/env",
+	}
+	config := &recipes.Configuration{
+		Providers: coredm.Providers{
+			GCP: &coredm.ProvidersGCP{Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1"},
+		},
+	}
+
+	ctx, err := New(&metadata, config)
+	require.NoError(t, err)
+	require.Equal(t, &ProviderGCP{Project: "my-project", Region: "us-central1"}, ctx.GCP)
+	require.Nil(t, ctx.AWS)
+
+	b, err := json.Marshal(ctx.GCP)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"project":"my-project","region":"us-central1"}`, string(b))
 }
 
 func TestNewContext_AWSResourceNameHash(t *testing.T) {

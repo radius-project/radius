@@ -66,6 +66,9 @@ type Providers_v20250801preview struct {
 	// AWS provider configuration
 	AWS *ProvidersAWS_v20250801preview `json:"aws,omitempty"`
 
+	// GCP provider configuration
+	GCP *ProvidersGCP_v20250801preview `json:"gcp,omitempty"`
+
 	// Kubernetes provider configuration
 	Kubernetes *ProvidersKubernetes_v20250801preview `json:"kubernetes,omitempty"`
 }
@@ -99,5 +102,17 @@ type ProvidersAWS_v20250801preview struct {
 	AccountID string `json:"accountId"`
 
 	// Region is the AWS region hosting deployed resources.
+	Region string `json:"region"`
+}
+
+// ProvidersGCP_v20250801preview represents the Google Cloud provider configuration.
+type ProvidersGCP_v20250801preview struct {
+	// ProjectID is the Google Cloud project ID hosting deployed resources.
+	ProjectID string `json:"projectId"`
+
+	// ProjectNumber is the optional Google Cloud project number hosting deployed resources.
+	ProjectNumber string `json:"projectNumber,omitempty"`
+
+	// Region is the Google Cloud region hosting deployed resources.
 	Region string `json:"region"`
 }
