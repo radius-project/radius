@@ -1,0 +1,66 @@
+suite: test provider control-plane object policy
+templates:
+  - global/control-plane-objects-policy.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: renders no policy without the ValidatingAdmissionPolicy API
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: renders no policy in off mode
+    capabilities: &vap
+      apiVersions: [admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: denies provider writes outside Terraform state and the ucp.dev store in enforce
+    capabilities: *vap
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value: [{apiGroups: ["*"], apiVersions: ["*"], operations: [CREATE, UPDATE, DELETE, CONNECT], resources: ["*/*"]}]
+        documentIndex: 0
+      - equal:
+          path: "spec.matchConditions[0].expression"
+          value: 'request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]'
+        documentIndex: 0
+      - {equal: {path: "spec.variables[0].expression", value: '["radius-system"]'}, documentIndex: 0}
+      - equal:
+          path: "spec.variables[1].expression"
+          value: '["radius-deployers","kube-system","kube-public","kube-node-lease","cert-manager"]'
+        documentIndex: 0
+      - {matchRegex: {path: "spec.validations[0].messageExpression", pattern: "protected-namespace-write"}, documentIndex: 0}
+      - {matchRegex: {path: "spec.validations[1].messageExpression", pattern: "control-plane-namespace-write"}, documentIndex: 0}
+      - {equal: {path: spec.validationActions, value: [Deny]}, documentIndex: 1}
+
+  - it: warns on and audits provider writes in dryRun
+    capabilities: *vap
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - {equal: {path: spec.validationActions, value: [Warn, Audit]}, documentIndex: 1}
+
+  - it: protects configured namespaces but never the control-plane namespaces
+    capabilities: *vap
+    release:
+      namespace: radius-other
+    set:
+      global.rbac.enabled: true
+      global.rbac.identities.templateNamespace: team-deployers
+      global.rbac.admission.protectedNamespaces: [flux-system, radius-other, radius-system, kube-system]
+    asserts:
+      - {equal: {path: "spec.variables[0].expression", value: '["radius-other","radius-system"]'}, documentIndex: 0}
+      - equal:
+          path: "spec.variables[1].expression"
+          value: '["team-deployers","kube-system","kube-public","kube-node-lease","flux-system"]'
+        documentIndex: 0
+      - matchRegex:
+          path: "spec.matchConditions[0].expression"
+          pattern: 'system:serviceaccount:radius-other:applications-rp.*system:serviceaccount:radius-other:dynamic-rp'
+        documentIndex: 0

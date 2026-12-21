@@ -1,0 +1,101 @@
+{{- /*
+Keeps the provider identities from changing the Radius control plane, or taking over another
+privileged component, through their cluster-wide Kubernetes grants: rejects (enforce) or warns and
+audits (dryRun) a create, update, delete or connect by applications-rp or dynamic-rp of
+- any object in radius.authz.providerProtectedNamespaces (the template namespace, the Kubernetes
+  system namespaces and global.rbac.admission.protectedNamespaces), or that Namespace itself
+  (protected-namespace-write);
+- any object in radius.authz.controlPlaneNamespaces (the release namespace and radius-system), or
+  that Namespace itself, other than Secrets, coordination.k8s.io Leases and ucp.dev objects
+  (control-plane-namespace-write). Terraform state and locks, encryption-key rotation in off and
+  dryRun, and the ucp.dev store and queues keep working; radius-control-plane-secrets limits the
+  Secret writes. Without this a provider could rewrite ucp-config to authorization mode off and
+  delete the UCP pod, patch a control-plane Service, add RoleBindings, or delete the namespace.
+Workloads in application namespaces are not matched by the protected lists, so a provider can still
+run a pod as any ServiceAccount there; add the namespace of every privileged controller that is
+not Radius's own to global.rbac.admission.protectedNamespaces.
+Rendered only when authorization is not off and the cluster serves ValidatingAdmissionPolicy
+(Kubernetes 1.30+).
+*/ -}}
+{{- $mode := include "radius.authz.mode" . -}}
+{{- if and (ne $mode "off") (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- $name := "radius-control-plane-objects" }}
+{{- $providers := list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace) (printf "system:serviceaccount:%s:dynamic-rp" .Release.Namespace) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: radius
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
+        resources: ["*/*"]
+  matchConditions:
+    - name: provider-identity
+      expression: >-
+        request.userInfo.username in {{ $providers | toJson }}
+  variables:
+    - name: controlPlaneNamespaces
+      expression: {{ include "radius.authz.controlPlaneNamespaces" . | squote }}
+    - name: protectedNamespaces
+      expression: {{ include "radius.authz.providerProtectedNamespaces" . | squote }}
+    # Unset request fields (core group, subresource, name of a generateName create, namespace of a
+    # cluster-scoped object) are absent rather than empty in CEL.
+    - name: group
+      expression: "has(request.resource.group) ? request.resource.group : ''"
+    - name: subResource
+      expression: "has(request.subResource) ? request.subResource : ''"
+    - name: name
+      expression: "has(request.name) ? request.name : ''"
+    - name: isNamespace
+      expression: "variables.group == '' && request.resource.resource == 'namespaces'"
+    # A Namespace object is checked against its own name.
+    - name: targetNamespace
+      expression: "variables.isNamespace ? variables.name : (has(request.namespace) ? request.namespace : '')"
+    - name: controlPlaneStateObject
+      expression: >-
+        !variables.isNamespace && variables.subResource == '' &&
+        ((variables.group == '' && request.resource.resource == 'secrets') ||
+        (variables.group == 'coordination.k8s.io' && request.resource.resource == 'leases') ||
+        variables.group == 'ucp.dev')
+    - name: target
+      expression: >-
+        request.resource.resource + (variables.subResource == '' ? '' : '/' + variables.subResource) +
+        ' ' + variables.name + ' in namespace ' + variables.targetNamespace
+  validations:
+    - expression: "!(variables.targetNamespace in variables.protectedNamespaces)"
+      messageExpression: >-
+        'AdmissionPolicyDenied: protected-namespace-write: ' + request.userInfo.username +
+        ' may not ' + request.operation + ' ' + variables.target
+      message: "AdmissionPolicyDenied: protected-namespace-write: provider identities may not write to protected namespaces"
+      reason: Forbidden
+    - expression: "!(variables.targetNamespace in variables.controlPlaneNamespaces) || variables.controlPlaneStateObject"
+      messageExpression: >-
+        'AdmissionPolicyDenied: control-plane-namespace-write: ' + request.userInfo.username +
+        ' may not ' + request.operation + ' ' + variables.target
+      message: "AdmissionPolicyDenied: control-plane-namespace-write: provider identities may only write Secrets, Leases and ucp.dev objects in the control-plane namespaces"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: radius
+spec:
+  policyName: {{ $name }}
+  validationActions:
+  {{- if eq $mode "enforce" }}
+    - Deny
+  {{- else }}
+    - Warn
+    - Audit
+  {{- end }}
+{{- end }}

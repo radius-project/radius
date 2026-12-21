@@ -568,6 +568,26 @@ remoteTarget.provisioning), so the two stay identical.
 {{- end -}}
 
 {{/*
+Namespaces where the providers keep control-plane state, as a JSON list: the release namespace and
+radius-system, where Terraform state (tfstate-* Secrets and lock Leases) always lives.
+*/}}
+{{- define "radius.authz.controlPlaneNamespaces" -}}
+{{- list .Release.Namespace "radius-system" | uniq | toJson -}}
+{{- end -}}
+
+{{/*
+Namespaces the providers may not write at all, as a JSON list: the template namespace, the
+Kubernetes system namespaces and global.rbac.admission.protectedNamespaces. The control-plane
+namespaces are excluded; radius-control-plane-objects limits provider writes there instead.
+*/}}
+{{- define "radius.authz.providerProtectedNamespaces" -}}
+{{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
+{{- $namespaces := concat (list (include "radius.authz.templateNamespace" .) "kube-system" "kube-public" "kube-node-lease") ($admission.protectedNamespaces | default list) -}}
+{{- $namespaces = without (uniq $namespaces) .Release.Namespace "radius-system" -}}
+{{- $namespaces | toJson -}}
+{{- end -}}
+
+{{/*
 Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
 default: the policy always checks the broker-issued template identities by username prefix
 (radius.authz.templateIdentityPrefix), applications-rp and dynamic-rp.
