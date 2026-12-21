@@ -192,12 +192,24 @@ func (f verifySourceErrFunc) VerifyCreationSource(context.Context, model.Provena
 // deleteOnlyHeld derives a delete-only record for a source that owns
 // authorityTarget and binds that output's delete as UCP's output deleter
 // does: a root operation of the record, claimed by applications-rp.
-func deleteOnlyHeld(t *testing.T) (*authorityFixture, *Runtime, *model.Record, CallbackAnchor) {
+//
+// owned maps further resource IDs the source owns to the write that created
+// each, as a provider request under the source's record does.
+func deleteOnlyHeld(t *testing.T, owned ...model.ActionTarget) (*authorityFixture, *Runtime, *model.Record, CallbackAnchor) {
 	t.Helper()
 	f, r, _ := sourceRuntime(t)
 	r.options.Router.(*routerFake).owners["radius.security/secrets"] = secretComponent
 	prov := sourceProvenance()
 	recordOutput(t, f.store, subjectApproval(t, f, prov), ownedResource)
+	deleted := []string{ownedResource}
+	for _, o := range owned {
+		id := strings.ToLower(o.Target)
+		w := claimWrite(t, f.store, subjectApproval(t, f, prov), o.Action, id)
+		w.prepare(t, f.store, id)
+		_, err := w.confirm(f.store, id)
+		require.NoError(t, err)
+		deleted = append(deleted, id)
+	}
 	a, err := r.authority()
 	require.NoError(t, err)
 	records, err := a.DeriveDeleteOnly(t.Context(), prov)
@@ -205,6 +217,7 @@ func deleteOnlyHeld(t *testing.T) (*authorityFixture, *Runtime, *model.Record, C
 	require.Len(t, records, 1)
 	record := records[0]
 	f.bounds = deleteOnlyBounds(f)
+	f.bounds.TemplateDigest = DeleteOnlyDigest(deleted)
 	input := model.Input{Method: http.MethodDelete, Path: authorityTarget, APIVersion: testAPIVersion}
 	work := model.RoutedWork{ResourceID: ownedResource, Action: ownedDelete, Input: input}
 	binding, err := model.BindInput(work.ResourceID, work.Action, testOwner, input)
@@ -253,6 +266,73 @@ func TestProviderRequestDeleteUnderDeleteOnlySource(t *testing.T) {
 			require.Equal(t, parent.ExpiresAt, record.ExpiresAt)
 			bound := []model.ActionTarget{{Action: op.Approval.Action, Target: strings.ToLower(tc.path)}}
 			require.Equal(t, bound, record.Approval.Bounds)
+		})
+	}
+}
+
+// When the source also owns the managed secret or recipe output, as it does
+// once a provider request under its record created it, the owner's delete
+// may remove it before the source's cleanup reaches it. The cascaded delete is
+// then an operation of the source's delete-only record, run by the output's
+// provider, so the cleanup accepts it as that output's receipt rather than
+// waiting for a delete it can no longer derive.
+func TestProviderRequestOwnedCascadeDeleteIsSourceReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, write, executor string
+		path                  func(*testing.T) string
+		recipe                bool
+	}{
+		{name: "managed secret", write: "Radius.Security/secrets/write", executor: secretComponent, path: managedSecretPath},
+		{name: "recipe output", write: ownedWrite, executor: testOwner, recipe: true,
+			path: func(*testing.T) string { return recipeResource }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.path(t)
+			f, r, parent, held := deleteOnlyHeld(t, model.ActionTarget{Action: tc.write, Target: path})
+			if tc.recipe {
+				recordRecipeWrite(t, r, path, authorityTarget)
+			}
+			id := strings.ToLower(path)
+			owned := entryOf(t, f.store, id)
+			require.NotNil(t, owned)
+			require.NotNil(t, owned.Owned)
+			// Cleanup froze the inventory before the source's delete-only record
+			// was derived (see controllerOutputDeleter).
+			frozen := parent.CreatedAt.Add(-time.Second)
+			m := &sourceDeletionMarker{Source: sourceProvenance().Ref(), Phase: SourceDeletionCleanup,
+				Outputs: []model.OwnedOutput{*owned.Owned}, FrozenAt: &frozen}
+			d := NewControllerSourceDeletions(f.store)
+
+			rp := componentContext(t.Context(), "applications-rp")
+			out, response := bindProxy(r, providerPut(t, rp, held, http.MethodDelete, path, "", nil))
+			if response != nil {
+				status, code := denialOf(t, rp, response)
+				t.Fatalf("%d %s", status, code)
+			}
+			op := routedOp(out)
+			require.NotNil(t, op)
+			require.Equal(t, parent.ID, op.RecordID)
+			require.Equal(t, tc.executor, op.Approval.AssignedComponent)
+			require.True(t, model.IsDeleteAction(op.Approval.Action))
+
+			// The output's provider runs the delete under that operation.
+			input, err := model.InputFromRequest(out, "", model.MaxRoutedBodyBytes)
+			require.NoError(t, err)
+			claim, err := f.store.ClaimOperation(t.Context(), op.Envelope(), tc.executor,
+				model.RoutedWork{ResourceID: op.Approval.ResourceID, Action: op.Approval.Action, Input: input}, DefaultLeaseDuration)
+			require.NoError(t, err)
+			require.Equal(t, ClaimAcquired, claim.Outcome)
+			token, err := f.store.PrepareDelete(t.Context(), op.Envelope(), tc.executor, claim.Attempt(), id)
+			require.NoError(t, err)
+			require.NoError(t, f.store.FinishDelete(t.Context(), op.Envelope(), tc.executor, claim.Attempt(), id, token, nil))
+			require.Nil(t, entryOf(t, f.store, id))
+
+			receipt, open, err := d.receipt(t.Context(), m, *owned.Owned)
+			require.NoError(t, err)
+			require.False(t, open)
+			require.NotNil(t, receipt, "the cascaded delete is the source cleanup's receipt for the output")
+			require.Equal(t, parent.ID, receipt.RecordID)
+			require.Equal(t, op.ID, receipt.OperationID)
 		})
 	}
 }

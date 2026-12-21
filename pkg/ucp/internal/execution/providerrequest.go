@@ -535,8 +535,8 @@ func (r *Runtime) managedSecretRequest(req *http.Request, parent *model.Record, 
 // the resource's direct delete (a user's `rad resource delete`). A direct
 // record's executor is that provider, so the delete is not a provider request
 // in the nested-record sense: a direct record has no nested records (see
-// model.ValidateDirect). UCP instead issues the secret's delete its own direct
-// record, run by the secret type's provider (see issueDirectDelete).
+// model.ValidateDirect). UCP instead issues the secret's delete, run by the
+// secret type's provider (see issueCascadeDelete).
 func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAnchor, verifier *model.AssignedCallerVerifier, held *model.OperationRead, input model.Input) (*model.Operation, callbackFinalizer, error) {
 	method, target := req.Method, req.URL.Path
 	parent, op := held.Record, held.Operation
@@ -553,11 +553,59 @@ func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAncho
 	if err != nil {
 		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
-	secretOp, err := r.issueDirectDelete(req, anchor, verifier, parent, check, input)
+	return r.issueCascadeDelete(req, anchor, verifier, parent, check, input)
+}
+
+// issueCascadeDelete issues the delete of a resource the held operation's
+// resource owns. Under a controller source's delete-only record whose scope
+// covers check, the delete is bound as another operation of that record,
+// assigned to the owner of check's target: the source's cleanup then finds
+// its receipt (see ControllerSourceDeletions.receipt), and the delete stays
+// limited to what the source owns. Otherwise the delete gets its own direct
+// record (see issueDirectDelete).
+func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, verifier *model.AssignedCallerVerifier, parent *model.Record, check authorization.Check, input model.Input) (*model.Operation, callbackFinalizer, error) {
+	ctx := req.Context()
+	method, target := req.Method, req.URL.Path
+	p := parent.Approval
+	if !p.DeleteOnly || p.Provenance == nil ||
+		checkDeleteOnly(ctx, r.options.Store, p, []authorization.Check{check}, method, target) != nil {
+		op, err := r.issueDirectDelete(req, anchor, verifier, parent, check, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		return op, r.directFinalizer(op.RecordID, op.ID), nil
+	}
+	executor, err := r.ownerOf(ctx, check.Target)
+	if err != nil || !model.ValidComponentName(executor) || executor == r.options.Submitter {
+		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, executor, input)
 	if err != nil {
+		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
+	}
+	if _, err := verifier.VerifyHeldOperation(ctx, anchor.Envelope, anchor.Attempt, method, target); err != nil {
 		return nil, nil, err
 	}
-	return secretOp, r.directFinalizer(secretOp.RecordID, secretOp.ID), nil
+	_, etag, err := r.options.Store.GetRecord(ctx, parent.ID)
+	if err != nil {
+		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	op, _, err := r.options.Store.CreateBoundOperation(ctx, parent.ID, etag, binding, fields)
+	if err != nil {
+		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	if _, err := verifier.VerifyHeldOperation(ctx, anchor.Envelope, anchor.Attempt, method, target); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+		defer cancel()
+		if cerr := r.options.Store.cancelOperation(cleanup, op.RecordID, op.ID); cerr != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(cerr, "Failed to cancel an unsent cascaded delete; it ends with its record instead",
+				"recordId", op.RecordID, "operationId", op.ID)
+		}
+		return nil, nil, err
+	}
+	return op, r.finalizer(op.RecordID, op.ID, func(_ context.Context, resp *http.Response, err error) (model.OperationStatus, []string) {
+		return directOutcome(resp, err), nil
+	}), nil
 }
 
 // checkDirectDelete checks that held is the operation of a resource's delete
@@ -668,8 +716,8 @@ func (r *Runtime) issueDirectDelete(req *http.Request, anchor CallbackAnchor, ve
 // owner's recipe created, and nothing else. A target with no entry is
 // answered with 404 and not forwarded: no recipe UCP approved wrote it, so
 // there is nothing the owner's delete may remove. An entry of another owner
-// is denied. The delete gets its own direct record (see issueDirectDelete),
-// and its entry is removed once the delete has synchronously finished.
+// is denied. UCP issues the delete (see issueCascadeDelete), and its entry is
+// removed once the delete has synchronously finished.
 func (r *Runtime) bindRecipeOutputDelete(req *http.Request, anchor CallbackAnchor, verifier *model.AssignedCallerVerifier, held *model.OperationRead, input model.Input) (*model.Operation, callbackFinalizer, error) {
 	ctx := req.Context()
 	method, target := req.Method, req.URL.Path
@@ -696,11 +744,10 @@ func (r *Runtime) bindRecipeOutputDelete(req *http.Request, anchor CallbackAncho
 	if !model.SameID(entry.Owner, owner) {
 		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, errors.New("the target is another resource's recipe output"))
 	}
-	outputOp, err := r.issueDirectDelete(req, anchor, verifier, parent, check, input)
+	outputOp, finish, err := r.issueCascadeDelete(req, anchor, verifier, parent, check, input)
 	if err != nil {
 		return nil, nil, err
 	}
-	finish := r.directFinalizer(outputOp.RecordID, outputOp.ID)
 	return outputOp, func(ctx context.Context, resp *http.Response, err error) {
 		finish(ctx, resp, err)
 		if err != nil || resp == nil || (resp.StatusCode != http.StatusNotFound && directOutcome(resp, nil) != model.OperationSucceeded) {
