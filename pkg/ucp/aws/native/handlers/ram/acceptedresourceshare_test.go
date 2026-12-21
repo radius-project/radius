@@ -20,12 +20,15 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsram "github.com/aws/aws-sdk-go-v2/service/ram"
 	"github.com/aws/aws-sdk-go-v2/service/ram/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -333,4 +336,21 @@ func (e *endedOnLeave) DisassociateResourceShare(ctx context.Context, in *awsram
 		e.store.Remove(acceptedShareType, aws.ToString(in.ResourceShareArn))
 	}
 	return nil, shareFault(shareState, "The requested operation isn't valid for the resource share in its current state.")
+}
+
+// Test_DeleteReadRejected checks that a delete whose read before the call fails with a 4xx AWS's model doesn't list,
+// whose fault the SDK leaves unknown, is a client failure that applied nothing, so UCP answers 400 rather than 500.
+func Test_DeleteReadRejected(t *testing.T) {
+	h, api := newShareHandler()
+	api.errs["GetResourceShares"] = &smithy.OperationError{
+		ServiceID:     "RAM",
+		OperationName: "GetResourceShares",
+		Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"},
+		},
+	}
+	err := h.Delete(t.Context(), testRegion, shareTestARN)
+	require.ErrorContains(t, err, "AccessDeniedException")
+	requireOutcome(t, err, native.OutcomeRejected, true)
 }

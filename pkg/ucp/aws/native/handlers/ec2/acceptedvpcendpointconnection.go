@@ -280,7 +280,8 @@ func (h *AcceptedVPCEndpointConnection) Update(ctx context.Context, request nati
 func (h *AcceptedVPCEndpointConnection) Delete(ctx context.Context, region string, identifier string) error {
 	c, err := h.accepted(ctx, region, identifier)
 	if err != nil {
-		return err
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return awsapi.RejectedRead(err)
 	}
 	out, err := h.api.RejectVpcEndpointConnections(ctx, &awsec2.RejectVpcEndpointConnectionsInput{
 		ServiceId:      c.ServiceId,

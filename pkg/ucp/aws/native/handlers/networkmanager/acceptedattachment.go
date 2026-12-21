@@ -277,10 +277,13 @@ func (h *AcceptedAttachment) coreNetworkBusy(ctx context.Context, region string,
 // throttled the read.
 func unreadCoreNetwork(id string, acceptErr error, readErr error) error {
 	throttled := awsapi.Throttled(readErr)
+	// The read changed nothing, so AWS's 4xx is the request's fault even when the SDK leaves its fault unknown.
+	var read *native.Failure
+	client := errors.As(awsapi.RejectedRead(readErr), &read) && read.ClientError
 	return &native.Failure{
 		Message: fmt.Sprintf("AWS rejected the accept of the Cloud WAN attachment %q: %s. Reading its core network to see whether "+
 			"it is busy with a change failed: %s", id, acceptErr.Error(), readErr.Error()),
-		ClientError: !throttled && ucp_aws.IsClientFault(readErr),
+		ClientError: client,
 		Throttled:   throttled,
 		Outcome:     native.OutcomeRejected,
 	}
@@ -338,7 +341,8 @@ func (h *AcceptedAttachment) Update(ctx context.Context, request native.UpdateRe
 // Delete deletes the attachment, which ends it for both accounts.
 func (h *AcceptedAttachment) Delete(ctx context.Context, region string, identifier string) error {
 	if _, err := h.accepted(ctx, region, identifier); err != nil {
-		return err
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return awsapi.RejectedRead(err)
 	}
 	_, err := h.api.DeleteAttachment(ctx, &networkmanagersdk.DeleteAttachmentInput{AttachmentId: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, attachmentInvalid) && !awsapi.Retried(err) {

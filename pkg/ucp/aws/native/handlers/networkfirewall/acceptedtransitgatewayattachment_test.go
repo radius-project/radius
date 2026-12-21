@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"testing"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	networkfirewallsdk "github.com/aws/aws-sdk-go-v2/service/networkfirewall"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -297,4 +300,21 @@ type deletedOnDelete struct {
 func (d *deletedOnDelete) DeleteNetworkFirewallTransitGatewayAttachment(ctx context.Context, in *networkfirewallsdk.DeleteNetworkFirewallTransitGatewayAttachmentInput, opts ...func(*networkfirewallsdk.Options)) (*networkfirewallsdk.DeleteNetworkFirewallTransitGatewayAttachmentOutput, error) {
 	d.store.Remove(acceptedAttachmentType, aws.ToString(in.TransitGatewayAttachmentId))
 	return nil, firewallFault(firewallInvalid, "Transit gateway attachment is not in a state that can be deleted.")
+}
+
+// Test_DeleteReadRejected checks that a delete whose read before the call fails with a 4xx AWS's model doesn't list,
+// whose fault the SDK leaves unknown, is a client failure that applied nothing, so UCP answers 400 rather than 500.
+func Test_DeleteReadRejected(t *testing.T) {
+	h, api := newAttachmentHandler()
+	api.errs["DescribeTransitGatewayAttachments"] = &smithy.OperationError{
+		ServiceID:     "EC2",
+		OperationName: "DescribeTransitGatewayAttachments",
+		Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "not authorized"},
+		},
+	}
+	err := h.Delete(t.Context(), testRegion, attachmentTestID)
+	require.ErrorContains(t, err, "UnauthorizedOperation")
+	requireOutcome(t, err, native.OutcomeRejected, true)
 }

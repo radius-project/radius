@@ -320,7 +320,8 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Update(ctx context.Context, re
 // Delete deletes the peering, which ends it for both accounts.
 func (h *AcceptedTransitGatewayPeeringAttachment) Delete(ctx context.Context, region string, identifier string) error {
 	if _, err := h.accepted(ctx, region, identifier); err != nil {
-		return err
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return awsapi.RejectedRead(err)
 	}
 	_, err := h.api.DeleteTransitGatewayPeeringAttachment(ctx, &awsec2.DeleteTransitGatewayPeeringAttachmentInput{TransitGatewayAttachmentId: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, tgwAttachmentState) && !awsapi.Retried(err) {

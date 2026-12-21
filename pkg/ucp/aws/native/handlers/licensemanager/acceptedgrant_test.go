@@ -26,6 +26,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awslicensemanager "github.com/aws/aws-sdk-go-v2/service/licensemanager"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -404,3 +406,19 @@ func (e *endedOnReject) RejectGrant(ctx context.Context, in *awslicensemanager.R
 	return nil, grantFault(grantInvalid, "Grants can only be rejected in [PENDING_ACCEPT, DISABLED] status.")
 }
 
+// Test_DeleteReadRejected checks that a delete whose read before the call fails with a 4xx AWS's model doesn't list,
+// whose fault the SDK leaves unknown, is a client failure that applied nothing, so UCP answers 400 rather than 500.
+func Test_DeleteReadRejected(t *testing.T) {
+	h, api := newGrantHandler()
+	api.errs["GetGrant"] = &smithy.OperationError{
+		ServiceID:     "License Manager",
+		OperationName: "GetGrant",
+		Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"},
+		},
+	}
+	err := h.Delete(t.Context(), testRegion, grantTestARN)
+	require.ErrorContains(t, err, "AccessDeniedException")
+	requireOutcome(t, err, native.OutcomeRejected, true)
+}

@@ -325,7 +325,8 @@ func (h *AcceptedVPCPeeringConnection) Update(ctx context.Context, request nativ
 // Delete deletes the connection, which ends it for both accounts.
 func (h *AcceptedVPCPeeringConnection) Delete(ctx context.Context, region string, identifier string) error {
 	if _, err := h.accepted(ctx, region, identifier); err != nil {
-		return err
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return awsapi.RejectedRead(err)
 	}
 	_, err := h.api.DeleteVpcPeeringConnection(ctx, &awsec2.DeleteVpcPeeringConnectionInput{VpcPeeringConnectionId: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, peeringState) && !awsapi.Retried(err) {

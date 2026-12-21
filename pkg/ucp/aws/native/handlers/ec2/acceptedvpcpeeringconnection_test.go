@@ -19,6 +19,7 @@ package ec2
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 
@@ -26,6 +27,8 @@ import (
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -354,4 +357,52 @@ func (o *oddPeering) GetCallerIdentity(ctx context.Context, in *sts.GetCallerIde
 		return &sts.GetCallerIdentityOutput{}, nil
 	}
 	return o.peeringFake.GetCallerIdentity(ctx, in, opts...)
+}
+
+// unmodeledClientError returns an AWS 4xx as the SDK returns one whose code the service's model doesn't list, such as
+// EC2's UnauthorizedOperation: its fault is unknown, so only the HTTP status shows it is the request's fault.
+func unmodeledClientError(code string) error {
+	return &smithy.OperationError{
+		ServiceID:     "EC2",
+		OperationName: "Call",
+		Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: code, Message: "You are not authorized to perform this operation."},
+		},
+	}
+}
+
+// Test_Accepted_DeleteReadRejected checks that a delete whose read before the call fails with a 4xx AWS's model doesn't
+// list is a client failure that applied nothing, so UCP answers 400 rather than 500.
+func Test_Accepted_DeleteReadRejected(t *testing.T) {
+	denied := unmodeledClientError("UnauthorizedOperation")
+	for name, tc := range map[string]func() (native.Handler, string){
+		"VPC peering connection": func() (native.Handler, string) {
+			h, api := newPeeringHandler()
+			api.errs["DescribeVpcPeeringConnections"] = denied
+			return h, peeringTestID
+		},
+		"transit gateway peering attachment": func() (native.Handler, string) {
+			h, api := newTgwPeeringHandler()
+			api.errs["DescribeTransitGatewayPeeringAttachments"] = denied
+			return h, tgwPeeringTestID
+		},
+		"transit gateway VPC attachment": func() (native.Handler, string) {
+			h, api := newTgwVpcHandler()
+			api.errs["DescribeTransitGatewayAttachments"] = denied
+			return h, tgwVpcTestID
+		},
+		"VPC endpoint connection": func() (native.Handler, string) {
+			h, api := newEndpointConnHandler()
+			api.errs["DescribeVpcEndpointConnections"] = denied
+			return h, endpointTestIdentifier
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, id := tc()
+			err := h.Delete(t.Context(), testRegion, id)
+			require.ErrorContains(t, err, "UnauthorizedOperation")
+			requireOutcome(t, err, native.OutcomeRejected, true)
+		})
+	}
 }

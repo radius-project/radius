@@ -28,6 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	networkmanagersdk "github.com/aws/aws-sdk-go-v2/service/networkmanager"
 	"github.com/aws/aws-sdk-go-v2/service/networkmanager/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -186,6 +188,11 @@ func Test_AcceptedAttachment_Busy(t *testing.T) {
 	}{
 		{"access denied", attachmentFault(http.StatusForbidden, attachmentAccessDenied, "not authorized to perform: networkmanager:GetCoreNetwork"), true, false},
 		{"throttled", attachmentFault(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded"), false, true},
+		{"a 4xx the model doesn't list", &smithy.OperationError{ServiceID: "NetworkManager", OperationName: "GetCoreNetwork", Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: "UnrecognizedClientException", Message: "not recognized"},
+		}}, true, false},
+		{"server error", attachmentFault(http.StatusInternalServerError, "InternalServerException", "failed"), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api.errs["GetCoreNetwork"] = tc.readErr
@@ -379,4 +386,21 @@ func Test_AcceptedAttachment_Endpoint(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, url.URL{Scheme: "https", Host: "networkmanager.us-west-2.amazonaws.com"}, endpoint.URI, region)
 	}
+}
+
+// Test_DeleteReadRejected checks that a delete whose read before the call fails with a 4xx AWS's model doesn't list,
+// whose fault the SDK leaves unknown, is a client failure that applied nothing, so UCP answers 400 rather than 500.
+func Test_DeleteReadRejected(t *testing.T) {
+	h, api := newAttachmentHandler()
+	api.errs["ListAttachments"] = &smithy.OperationError{
+		ServiceID:     "NetworkManager",
+		OperationName: "ListAttachments",
+		Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"},
+		},
+	}
+	err := h.Delete(t.Context(), testRegion, attachmentTestID)
+	require.ErrorContains(t, err, "AccessDeniedException")
+	requireOutcome(t, err, native.OutcomeRejected, true)
 }

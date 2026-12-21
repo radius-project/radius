@@ -302,11 +302,12 @@ func (h *AcceptedResourceShare) Update(ctx context.Context, request native.Updat
 // a member through its organization, and only the share's owner can then remove the account.
 func (h *AcceptedResourceShare) Delete(ctx context.Context, region string, identifier string) error {
 	if _, err := h.accepted(ctx, region, identifier); err != nil {
-		return err
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return awsapi.RejectedRead(err)
 	}
 	account, err := h.account(ctx, region)
 	if err != nil {
-		return err
+		return awsapi.RejectedRead(err)
 	}
 	_, err = h.api.DisassociateResourceShare(ctx, &awsram.DisassociateResourceShareInput{
 		ResourceShareArn: aws.String(identifier),
