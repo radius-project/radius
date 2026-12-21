@@ -152,13 +152,14 @@ rules:
   # UCP keeps RoleBinding radius-template in environment namespaces and the application
   # namespaces Radius created, and deletes a deleted environment's bindings. It may reference
   # only the radius-template ClusterRole: RBAC rejects any other role UCP does not already hold.
+  # It reads that role's rules to check that a binding is in effect before it returns a token.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["create", "get", "list", "update", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames: ["radius-template"]
-    verbs: ["bind"]
+    verbs: ["bind", "get"]
   # Reads Namespace UIDs: kube-system tells a separate target cluster from an alias, and an
   # application namespace is bound only while its UID matches the one Radius recorded. In
   # enforce UCP also creates environment and application namespaces for Applications RP and

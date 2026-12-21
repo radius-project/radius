@@ -16,12 +16,15 @@ import (
 
 	"github.com/radius-project/radius/pkg/components/database"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 const (
@@ -69,7 +72,27 @@ type templateIdentities struct {
 	// createNamespace creates namespace on first use. The chart creates it on the
 	// control-plane cluster; UCP creates it on a remote target.
 	createNamespace bool
+	// tokenClient returns a client for the same API server that authenticates only with
+	// an issued token. awaitAccess uses it to check the token's own access.
+	tokenClient func(token string) (kubernetes.Interface, error)
 }
+
+// tokenClientFor returns a templateIdentities.tokenClient for the API server config reaches.
+// The client keeps config's server and CA but none of its credentials.
+func tokenClientFor(config *rest.Config) func(token string) (kubernetes.Interface, error) {
+	return func(token string) (kubernetes.Interface, error) {
+		tokenConfig := rest.AnonymousClientConfig(config)
+		tokenConfig.BearerToken = token
+		return kubernetes.NewForConfig(tokenConfig)
+	}
+}
+
+// templateAccessTimeout bounds how long an issuance waits for the API server to enforce the
+// template RoleBindings. A var so tests can shorten it.
+var templateAccessTimeout = 10 * time.Second
+
+// templateAccessInterval is how often an issuance checks whether its RoleBindings are enforced.
+const templateAccessInterval = 50 * time.Millisecond
 
 // templateBindingAttempts bounds how often a reconcile re-reads an object after losing a
 // create or update race with a concurrent request.
@@ -91,10 +114,11 @@ func retryConflicts(reconcile func() error) error {
 // Radius created that namespace for the environment or application and it still has the recorded
 // UID. A namespace Radius did not create, including a pre-existing environment namespace such as
 // default, is never bound; an administrator binds the environment's service account there.
-// protected refuses namespaces the identity must never administer. It returns the service account.
-func (t templateIdentities) prepare(ctx context.Context, request KubernetesIssueRequest, protected func(string) error) (string, error) {
+// protected refuses namespaces the identity must never administer. It returns the service account
+// and the namespaces it bound, for awaitAccess.
+func (t templateIdentities) prepare(ctx context.Context, request KubernetesIssueRequest, protected func(string) error) (string, []string, error) {
 	if request.Environment == "" {
-		return "", errors.New("the template identity requires an environment")
+		return "", nil, errors.New("the template identity requires an environment")
 	}
 	namespaces := []resolvedNamespace{{name: request.Namespace, uid: request.NamespaceUID}}
 	if request.ApplicationNamespace != "" && request.ApplicationNamespace != request.Namespace {
@@ -102,29 +126,109 @@ func (t templateIdentities) prepare(ctx context.Context, request KubernetesIssue
 	}
 	for _, namespace := range namespaces {
 		if err := protectedTemplateNamespace(namespace.name, t.namespace); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := protected(namespace.name); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	serviceAccount, err := t.ensureServiceAccount(ctx, request.Environment)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	var bound []string
 	for _, namespace := range namespaces {
 		owned, err := t.ownedNamespace(ctx, namespace.name, namespace.uid)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if !owned {
 			continue
 		}
 		if err := t.ensureBinding(ctx, namespace.name, serviceAccount); err != nil {
-			return "", err
+			return "", nil, err
+		}
+		bound = append(bound, namespace.name)
+	}
+	return serviceAccount, bound, nil
+}
+
+// awaitAccess waits until the API server authorizes token in each namespace through the
+// RoleBinding prepare keeps there. The RBAC authorizer reads bindings from an informer cache, so
+// it enforces a binding shortly after the binding is written, and a token used at once could be
+// denied. It checks every issuance, not only one that wrote a binding, because a concurrent
+// issuance may have just written it. The check is a SelfSubjectAccessReview made with token for a
+// request the first resource rule of ClusterRole TemplateClusterRole allows, which the identity
+// holds in a namespace only through that namespace's binding. A missing ClusterRole, or one
+// without resource rules, grants nothing to wait for. Each API server has its own cache, so on a
+// cluster with several, one that did not answer the check may still deny for a moment.
+func (t templateIdentities) awaitAccess(ctx context.Context, token string, namespaces []string) error {
+	if len(namespaces) == 0 {
+		return nil
+	}
+	role, err := t.client.RbacV1().ClusterRoles().Get(ctx, TemplateClusterRole, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read ClusterRole %s: %w", TemplateClusterRole, err)
+	}
+	probe, ok := ruleProbe(role.Rules)
+	if !ok {
+		return nil
+	}
+	client, err := t.tokenClient(token)
+	if err != nil {
+		return fmt.Errorf("create a client for the issued template token: %w", err)
+	}
+	for _, namespace := range namespaces {
+		if err := awaitNamespaceAccess(ctx, client, namespace, probe); err != nil {
+			return err
 		}
 	}
-	return serviceAccount, nil
+	return nil
+}
+
+// ruleProbe returns a request that the first resource rule of rules allows. Each field is copied
+// from the rule as written, wildcards included, so that rule matches it.
+func ruleProbe(rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, bool) {
+	for _, rule := range rules {
+		if len(rule.APIGroups) == 0 || len(rule.Resources) == 0 || len(rule.Verbs) == 0 {
+			continue
+		}
+		resource, subresource, _ := strings.Cut(rule.Resources[0], "/")
+		probe := authorizationv1.ResourceAttributes{
+			Group: rule.APIGroups[0], Resource: resource, Subresource: subresource, Verb: rule.Verbs[0],
+		}
+		if len(rule.ResourceNames) > 0 {
+			probe.Name = rule.ResourceNames[0]
+		}
+		return probe, true
+	}
+	return authorizationv1.ResourceAttributes{}, false
+}
+
+// awaitNamespaceAccess waits until client's identity may make probe in namespace, for at most
+// templateAccessTimeout.
+func awaitNamespaceAccess(ctx context.Context, client kubernetes.Interface, namespace string, probe authorizationv1.ResourceAttributes) error {
+	probe.Namespace = namespace
+	err := wait.PollUntilContextTimeout(ctx, templateAccessInterval, templateAccessTimeout, true, func(ctx context.Context) (bool, error) {
+		review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &probe},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return false, err
+		}
+		return review.Status.Allowed, nil
+	})
+	if wait.Interrupted(err) && ctx.Err() == nil {
+		return fmt.Errorf("the API server did not enforce RoleBinding %s/%s for the template identity within %s",
+			namespace, TemplateRoleBinding, templateAccessTimeout)
+	}
+	if err != nil {
+		return fmt.Errorf("check the template identity's access in namespace %s: %w", namespace, err)
+	}
+	return nil
 }
 
 // protectedTemplateNamespace refuses Kubernetes' reserved kube- namespaces, where namespace admin
