@@ -1,0 +1,224 @@
+/*
+Copyright 2023 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package generator
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// The inputs directory holds copies of the pinned protos and Discovery documents, so generating needs no network and
+// the stale-output test runs anywhere. lock.yaml records where each file came from and its hash.
+const (
+	inputsDir         = "inputs"
+	lockFile          = "lock.yaml"
+	googleapisDir     = "googleapis"
+	discoveryDir      = "discovery"
+	googleapisRawURL  = "https://raw.githubusercontent.com/googleapis/googleapis/%s/%s"
+	discoveryRawURL   = "https://raw.githubusercontent.com/googleapis/google-api-go-client/%s/%s/%s/%s-api.json"
+	standardProtoPath = "google/protobuf/"
+)
+
+// Lock is inputs/lock.yaml.
+type Lock struct {
+	Googleapis string     `yaml:"googleapis"`
+	Discovery  string     `yaml:"discovery"`
+	Files      []LockFile `yaml:"files"`
+}
+
+// LockFile is one vendored input.
+type LockFile struct {
+	// Path is relative to the inputs directory, such as discovery/pubsub-v1.json.
+	Path   string `yaml:"path"`
+	URL    string `yaml:"url"`
+	SHA256 string `yaml:"sha256"`
+}
+
+// Fetcher downloads a URL.
+type Fetcher func(ctx context.Context, url string) ([]byte, error)
+
+// HTTPFetcher downloads a URL with the default HTTP client.
+func HTTPFetcher(ctx context.Context, url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s returned %s", url, response.Status)
+	}
+	return io.ReadAll(response.Body)
+}
+
+var importPattern = regexp.MustCompile(`(?m)^import\s+(?:public\s+)?"([^"]+)";`)
+
+// UpdateInputs downloads the inputs the catalog needs at its pinned commits into root/inputs, replacing what is there,
+// and writes the lock file.
+func UpdateInputs(ctx context.Context, root string, fetch Fetcher) error {
+	catalog, err := LoadCatalog(root)
+	if err != nil {
+		return err
+	}
+	lock := Lock{Googleapis: catalog.Googleapis, Discovery: catalog.Discovery}
+	contents := map[string][]byte{}
+	add := func(file, url string) ([]byte, error) {
+		data, err := fetch(ctx, url)
+		if err != nil {
+			return nil, fmt.Errorf("failed to download %s: %w", url, err)
+		}
+		sum := sha256.Sum256(data)
+		lock.Files = append(lock.Files, LockFile{Path: file, URL: url, SHA256: hex.EncodeToString(sum[:])})
+		contents[file] = data
+		return data, nil
+	}
+
+	documents := map[string]bool{}
+	protos := []string{}
+	for _, t := range catalog.Types {
+		documents[t.Discovery] = true
+		if t.Proto != "" && !slices.Contains(protos, t.Proto) {
+			protos = append(protos, t.Proto)
+		}
+	}
+	for _, document := range sortedKeys(documents) {
+		api, version, _ := strings.Cut(document, "/")
+		if _, err := add(discoveryPath(document), fmt.Sprintf(discoveryRawURL, catalog.Discovery, api, version, api)); err != nil {
+			return err
+		}
+	}
+	// Follow imports so every proto the catalog's protos need is vendored. The standard google/protobuf files come
+	// with the proto compiler.
+	seen := map[string]bool{}
+	for len(protos) > 0 {
+		file := protos[0]
+		protos = protos[1:]
+		if seen[file] || strings.HasPrefix(file, standardProtoPath) {
+			continue
+		}
+		seen[file] = true
+		data, err := add(path.Join(googleapisDir, file), fmt.Sprintf(googleapisRawURL, catalog.Googleapis, file))
+		if err != nil {
+			return err
+		}
+		for _, match := range importPattern.FindAllSubmatch(data, -1) {
+			protos = append(protos, string(match[1]))
+		}
+	}
+	slices.SortFunc(lock.Files, func(a, b LockFile) int { return strings.Compare(a.Path, b.Path) })
+
+	dir := filepath.Join(root, inputsDir)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to remove the old inputs: %w", err)
+	}
+	for file, data := range contents {
+		target := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			return err
+		}
+	}
+	var data bytes.Buffer
+	data.WriteString("# Generated by `make update-gcp-types-inputs`. Do not edit.\n")
+	encoder := yaml.NewEncoder(&data)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(lock); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, lockFile), data.Bytes(), 0o644)
+}
+
+// discoveryPath returns where a Discovery document is vendored, relative to the inputs directory.
+func discoveryPath(document string) string {
+	return path.Join(discoveryDir, strings.ReplaceAll(document, "/", "-")+".json")
+}
+
+// readInputs checks the vendored inputs against the lock file and the catalog's pins, and returns the inputs
+// directory as a file system.
+func readInputs(root string, catalog *Catalog) (fs.FS, error) {
+	dir := filepath.Join(root, inputsDir)
+	data, err := os.ReadFile(filepath.Join(dir, lockFile))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the inputs lock file. Run make update-gcp-types-inputs: %w", err)
+	}
+	lock := Lock{}
+	if err := decodeStrict(data, &lock); err != nil {
+		return nil, fmt.Errorf("the inputs lock file is not valid: %w", err)
+	}
+	if lock.Googleapis != catalog.Googleapis || lock.Discovery != catalog.Discovery {
+		return nil, fmt.Errorf("the inputs were downloaded at other commits than the catalog pins. Run make update-gcp-types-inputs")
+	}
+	inputs := os.DirFS(dir)
+	locked := map[string]bool{lockFile: true}
+	for _, file := range lock.Files {
+		locked[file.Path] = true
+		content, err := fs.ReadFile(inputs, file.Path)
+		if err != nil {
+			return nil, fmt.Errorf("the input %s is missing. Run make update-gcp-types-inputs: %w", file.Path, err)
+		}
+		sum := sha256.Sum256(content)
+		if hex.EncodeToString(sum[:]) != file.SHA256 {
+			return nil, fmt.Errorf("the input %s doesn't match its hash in the lock file. Inputs are copies of the pinned sources and must not be edited. Run make update-gcp-types-inputs", file.Path)
+		}
+	}
+	for _, t := range catalog.Types {
+		needed := []string{discoveryPath(t.Discovery)}
+		if t.Proto != "" {
+			needed = append(needed, path.Join(googleapisDir, t.Proto))
+		}
+		for _, file := range needed {
+			if !locked[file] {
+				return nil, fmt.Errorf("type %s needs the input %s, which isn't vendored. Run make update-gcp-types-inputs", t.Type, file)
+			}
+		}
+	}
+	err = fs.WalkDir(inputs, ".", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if !locked[file] {
+			return fmt.Errorf("the input %s isn't in the lock file. Run make update-gcp-types-inputs", file)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return inputs, nil
+}

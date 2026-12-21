@@ -1,0 +1,12 @@
+# Overrides for GCP.PubSub/Topic. The proto gives the field behaviors and the API calls.
+
+# Topic names are unique in a project, with no location in the name (pubsub.proto: pattern
+# "projects/{project}/topics/{topic}").
+metadata:
+  identityScope: project
+
+# Pub/Sub returns no operation, but a new topic can be missing from reads for a while. Magic Modules polls GET after
+# create for this reason (GoogleCloudPlatform/magic-modules f86a3009b8f0, mmv1/products/pubsub/Topic.yaml:41-53:
+# "PubSub resources don't have operations but are negatively cached and eventually consistent"). Google documents no
+# bound; 60s is Radius's choice.
+waitAfterCreate: 60s

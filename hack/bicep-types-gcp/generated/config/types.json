@@ -1,0 +1,18 @@
+[
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "configuration",
+    "properties": {
+      "scope": {
+        "description": "The UCP scope to deploy to, such as /planes/gcp/gcp/projects/{project}/locations/{location}. rad deploy sets it from the environment.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/0"
+        }
+      }
+    }
+  }
+]

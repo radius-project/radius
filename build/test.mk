@@ -55,7 +55,7 @@ GOTESTSUM_JSONFILE_DIR ?=
 # We need the double dash here to separate the 'gotestsum' options from the 'go test' options
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
-UNIT_TEST_PACKAGES := ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/...
+UNIT_TEST_PACKAGES := ./pkg/... ./hack/bicep-types-gcp/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/...
 # go list patterns of packages to leave out of make test, such as ./pkg/cli/helm or ./pkg/ucp/.... CI sets it for the
 # packages it tests in other jobs. A pattern without /... leaves out only that package.
 UNIT_TEST_EXCLUDE ?=
