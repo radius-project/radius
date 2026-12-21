@@ -229,7 +229,8 @@ func (h *CustomRoutingListener) Delete(ctx context.Context, region string, ident
 	if err != nil {
 		return readError(awsapi.NotFound(err, codeListenerNotFound))
 	}
-	if len(groups.EndpointGroups) > 0 {
+	// A page can be empty and still have a NextToken, so either one means the listener may have endpoint groups.
+	if len(groups.EndpointGroups) > 0 || aws.ToString(groups.NextToken) != "" {
 		return &native.NotReady{Reason: fmt.Sprintf("the custom routing listener %q has endpoint groups, and AWS deletes a listener only once its endpoint groups are deleted", identifier)}
 	}
 	_, err = h.api.DeleteCustomRoutingListener(ctx, &globalaccelerator.DeleteCustomRoutingListenerInput{ListenerArn: aws.String(identifier)}, inAPIRegion)

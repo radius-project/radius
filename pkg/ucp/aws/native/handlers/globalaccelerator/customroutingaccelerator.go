@@ -663,7 +663,8 @@ func (h *CustomRoutingAccelerator) Delete(ctx context.Context, region string, id
 	if err != nil {
 		return readError(awsapi.NotFound(err, codeAcceleratorNotFound))
 	}
-	if len(listeners.Listeners) > 0 {
+	// A page can be empty and still have a NextToken, so either one means the accelerator may have listeners.
+	if len(listeners.Listeners) > 0 || aws.ToString(listeners.NextToken) != "" {
 		return &native.NotReady{Reason: fmt.Sprintf("the custom routing accelerator %q has listeners, and AWS deletes an accelerator only once its listeners are deleted", identifier)}
 	}
 	if aws.ToBool(a.Enabled) {

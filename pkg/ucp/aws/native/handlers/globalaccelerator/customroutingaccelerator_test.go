@@ -732,3 +732,31 @@ func Test_CustomRoutingAccelerator_DeleteAtTagLimit(t *testing.T) {
 	require.NoError(t, h.Delete(t.Context(), testRegion, arn))
 	require.Nil(t, api.store.Resource(acceleratorType, arn))
 }
+
+// emptyFirstPage is the fake answering a list of listeners or endpoint groups with an empty page that still has a
+// NextToken, which AWS's paginated lists may do.
+type emptyFirstPage struct {
+	*fake
+}
+
+func (e emptyFirstPage) ListCustomRoutingListeners(ctx context.Context, in *globalaccelerator.ListCustomRoutingListenersInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.ListCustomRoutingListenersOutput, error) {
+	return &globalaccelerator.ListCustomRoutingListenersOutput{NextToken: aws.String("more")}, nil
+}
+
+func (e emptyFirstPage) ListCustomRoutingEndpointGroups(ctx context.Context, in *globalaccelerator.ListCustomRoutingEndpointGroupsInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.ListCustomRoutingEndpointGroupsOutput, error) {
+	return &globalaccelerator.ListCustomRoutingEndpointGroupsOutput{NextToken: aws.String("more")}, nil
+}
+
+// Test_Delete_EmptyPageWithNextToken checks that a delete takes an empty page with a NextToken as children that may
+// exist: the accelerator delete waits without disabling the accelerator, and the listener delete waits without
+// deleting the listener.
+func Test_Delete_EmptyPageWithNextToken(t *testing.T) {
+	api := newSeeded()
+	paged := emptyFirstPage{fake: api}
+	require.Contains(t, requireNotReady(t, NewCustomRoutingAccelerator(paged).Delete(t.Context(), testRegion, testAcceleratorArn)), "has listeners")
+	require.True(t, api.store.Resource(acceleratorType, testAcceleratorArn)["Enabled"].(bool), "the accelerator isn't disabled")
+	require.Zero(t, api.calls["UpdateCustomRoutingAccelerator"]+api.calls["TagResource"])
+
+	require.Contains(t, requireNotReady(t, NewCustomRoutingListener(paged).Delete(t.Context(), testRegion, testListenerArn)), "has endpoint groups")
+	require.Zero(t, api.calls["DeleteCustomRoutingListener"])
+}
