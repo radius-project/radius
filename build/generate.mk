@@ -24,7 +24,7 @@ endif
 
 # generate-rad-corerp-client-2025-08-01-preview is a new target, which will replace generate-rad-corerp-client in future, once all resources of Radius.Core are ready and Applications.Core is deprecated.
 .PHONY: generate
-generate: generate-cleanup generate-rad-corerp-client generate-rad-corerp-client-2025-08-01-preview generate-rad-datastoresrp-client generate-rad-messagingrp-client generate-rad-daprrp-client generate-rad-ucp-client generate-rad-authorization-client generate-genericcliclient generate-go generate-bicep-types generate-ucp-crd generate-controller generate-rbac-catalog ## Generates all targets.
+generate: generate-cleanup generate-rad-corerp-client generate-rad-corerp-client-2025-08-01-preview generate-rad-datastoresrp-client generate-rad-messagingrp-client generate-rad-daprrp-client generate-rad-ucp-client generate-rad-authorization-client generate-genericcliclient generate-go generate-bicep-types generate-gcp-types generate-ucp-crd generate-controller generate-rbac-catalog ## Generates all targets.
 
 .PHONY: generate-rbac-catalog
 generate-rbac-catalog: generate-openapi-spec ## Generates the user-facing RBAC permission catalog.
@@ -152,6 +152,19 @@ generate-rad-authorization-client: generate-tsp-installed ## Generates UCP autho
 	cd typespec/Radius.Core/authorization && pnpm exec tsp compile .
 	@mkdir -p pkg/ucp/api/authorization/v20250801preview/fake
 	$(call generate-typespec-go-client,typespec/Radius.Core/authorization,pkg/ucp/api/authorization/v20250801preview,true)
+
+# The GCP generator reads the pinned protos and Discovery documents vendored in hack/bicep-types-gcp/inputs, so
+# generate-gcp-types needs no network. update-gcp-types-inputs downloads them again at the pins in
+# hack/bicep-types-gcp/catalog.yaml.
+.PHONY: generate-gcp-types
+generate-gcp-types: ## Generates the GCP Radius schemas (pkg/gcp/schemas/types) and Bicep types (hack/bicep-types-gcp/generated).
+	@echo "$(ARROW) Generating GCP schemas and Bicep types..."
+	go run ./hack/bicep-types-gcp/cmd/gcp-types generate
+
+.PHONY: update-gcp-types-inputs
+update-gcp-types-inputs: ## Downloads the GCP generator's inputs at the pins in hack/bicep-types-gcp/catalog.yaml (needs network).
+	@echo "$(ARROW) Downloading GCP generator inputs..."
+	go run ./hack/bicep-types-gcp/cmd/gcp-types update-inputs
 
 .PHONY: generate-go
 generate-go: ## Generates go with 'go generate' (Mocks).

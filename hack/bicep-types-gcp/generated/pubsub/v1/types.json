@@ -1,0 +1,1966 @@
+[
+  {
+    "$type": "ObjectType",
+    "name": "GCP.PubSub/SubscriptionProperties",
+    "properties": {
+      "ackDeadlineSeconds": {
+        "description": "Optional. The approximate amount of time (on a best-effort basis) Pub/Sub waits for the subscriber to acknowledge receipt before resending the message. In the interval after the message is delivered and before it is acknowledged, it is considered to be _outstanding_. During that time period, the message will not be redelivered (on a best-effort basis). For pull subscriptions, this value is used as the initial value for the ack deadline. To override this value for a given message, call `ModifyAckDeadline` with the corresponding `ack_id` if using non-streaming pull or send the `ack_id` in a `StreamingModifyAckDeadlineRequest` if using streaming pull. The minimum custom deadline you can specify is 10 seconds. The maximum custom deadline you can specify is 600 seconds (10 minutes). If this parameter is 0, a default value of 10 seconds is used. For push delivery, this value is also used to set the request timeout for the call to the push endpoint. If the subscriber never acknowledges the message, the Pub/Sub system will eventually redeliver the message.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/1"
+        }
+      },
+      "analyticsHubSubscriptionInfo": {
+        "description": "Output only. Information about the associated Analytics Hub subscription. Only set if the subscription is created by Analytics Hub.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/2"
+        }
+      },
+      "bigqueryConfig": {
+        "description": "Optional. If delivery to BigQuery is used with this subscription, this field is used to configure it.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/4"
+        }
+      },
+      "bigtableConfig": {
+        "description": "Optional. If delivery to Bigtable is used with this subscription, this field is used to configure it.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/14"
+        }
+      },
+      "cloudStorageConfig": {
+        "description": "Optional. If delivery to Google Cloud Storage is used with this subscription, this field is used to configure it.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/28"
+        }
+      },
+      "deadLetterPolicy": {
+        "description": "Optional. A policy that specifies the conditions for dead lettering messages in this subscription. If dead_letter_policy is not set, dead lettering is disabled. The Pub/Sub service account associated with this subscriptions's parent project (i.e., service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have permission to Acknowledge() messages on this subscription.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/39"
+        }
+      },
+      "detached": {
+        "description": "Optional. Indicates whether the subscription is detached from its topic. Detached subscriptions don't receive messages from their topic and don't retain any backlog. `Pull` and `StreamingPull` requests will return FAILED_PRECONDITION. If the subscription is a push subscription, pushes to the endpoint will not be made.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "enableExactlyOnceDelivery": {
+        "description": "Optional. If true, Pub/Sub provides the following guarantees for the delivery of a message with a given value of `message_id` on this subscription: * The message sent to a subscriber is guaranteed not to be resent before the message's acknowledgment deadline expires. * An acknowledged message will not be resent to a subscriber. Note that subscribers may still receive multiple copies of a message when `enable_exactly_once_delivery` is true if the message was published multiple times by a publisher client. These copies are considered distinct by Pub/Sub and have distinct `message_id` values.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "enableMessageOrdering": {
+        "description": "Optional. If true, messages published with the same `ordering_key` in `PubsubMessage` will be delivered to the subscribers in the order in which they are received by the Pub/Sub system. Otherwise, they may be delivered in any order.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "expirationPolicy": {
+        "description": "Optional. A policy that specifies the conditions for this subscription's expiration. A subscription is considered active as long as any connected subscriber is successfully consuming messages from the subscription or is issuing operations on the subscription. If `expiration_policy` is not set, a *default policy* with `ttl` of 31 days will be used. The minimum allowed value for `expiration_policy.ttl` is 1 day. If `expiration_policy` is set, but `expiration_policy.ttl` is not set, the subscription never expires.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/40"
+        }
+      },
+      "filter": {
+        "description": "Optional. An expression written in the Pub/Sub [filter language](https://cloud.google.com/pubsub/docs/filtering). If non-empty, then only `PubsubMessage`s whose `attributes` field matches the filter are delivered on this subscription. If empty, then no messages are filtered out.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "id": {
+        "description": "The subscription's full name, projects/{project}/subscriptions/{name}. Reference it from another resource that takes the full name.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "labels": {
+        "description": "Optional. See [Creating and managing labels](https://cloud.google.com/pubsub/docs/labels).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/41"
+        }
+      },
+      "messageRetentionDuration": {
+        "description": "Optional. How long to retain unacknowledged messages in the subscription's backlog, from the moment a message is published. If `retain_acked_messages` is true, then this also configures the retention of acknowledged messages, and thus configures how far back in time a `Seek` can be done. Defaults to 7 days. Cannot be more than 31 days or less than 10 minutes.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "messageTransforms": {
+        "description": "Optional. Transforms to be applied to messages before they are delivered to subscribers. Transforms are applied in the order specified.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/57"
+        }
+      },
+      "name": {
+        "description": "The subscription's ID, {name} in its full name projects/{project}/subscriptions/{name}. Radius sends the full name to GCP.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "pushConfig": {
+        "description": "Optional. If push delivery is used with this subscription, this field is used to configure it.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/58"
+        }
+      },
+      "retainAckedMessages": {
+        "description": "Optional. Indicates whether to retain acknowledged messages. If true, then messages are not expunged from the subscription's backlog, even if they are acknowledged, until they fall out of the `message_retention_duration` window. This must be true if you would like to [`Seek` to a timestamp]( https://cloud.google.com/pubsub/docs/replay-overview#seek_to_a_time) in the past to replay previously-acknowledged messages.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "retryPolicy": {
+        "description": "Optional. A policy that specifies how Pub/Sub retries message delivery for this subscription. If not set, the default retry policy is applied. This generally implies that messages will be retried as soon as possible for healthy subscribers. RetryPolicy will be triggered on NACKs or acknowledgment deadline exceeded events for a given message.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/63"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field indicating whether or not the subscription can receive messages.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/67"
+        }
+      },
+      "tags": {
+        "description": "Optional. Input only. Immutable. Tag keys/values directly bound to this resource. For example: \"123/environment\": \"production\", \"123/costCenter\": \"marketing\" See https://{$universe.dns_names.final_documentation_domain}/pubsub/docs/tags for more information on using tags with Pub/Sub resources.",
+        "flags": 4,
+        "type": {
+          "$ref": "#/68"
+        }
+      },
+      "topic": {
+        "description": "Required. The name of the topic from which this subscription is receiving messages. Format is `projects/{project}/topics/{topic}`. The value of this field will be `_deleted-topic_` if the topic has been deleted.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "topicMessageRetentionDuration": {
+        "description": "Output only. Indicates the minimum duration for which a message is retained after it is published to the subscription's topic. If this field is set, messages published to the subscription's topic in the last `topic_message_retention_duration` are always available to subscribers. See the `message_retention_duration` field in `Topic`. This field is set only in responses from the server; it is ignored if it is set in any requests.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "IntegerType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AnalyticsHubSubscriptionInfo",
+    "properties": {
+      "listing": {
+        "description": "Optional. The name of the associated Analytics Hub listing resource. Pattern: \"projects/{project}/locations/{location}/dataExchanges/{data_exchange}/listings/{listing}\"",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "subscription": {
+        "description": "Optional. The name of the associated Analytics Hub subscription resource. Pattern: \"projects/{project}/locations/{location}/subscriptions/{subscription}\"",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "BigQueryConfig",
+    "properties": {
+      "dropUnknownFields": {
+        "description": "Optional. If true and `use_topic_schema` is true, drops any fields that are part of the topic schema that are not part of the BigQuery table schema when writing to BigQuery. Otherwise, the schemas must be kept in sync and any messages with extra fields are not written and remain in the subscription's backlog. If true and `use_table_schema` is true, drops any fields in the message that are not part of the BigQuery table schema when writing to BigQuery. Otherwise, the write to BigQuery will fail.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "serviceAccountEmail": {
+        "description": "Optional. The service account to use to write to BigQuery. The subscription creator or updater that specifies this field must have `iam.serviceAccounts.actAs` permission on the service account. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates whether or not the subscription can receive messages.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/13"
+        }
+      },
+      "table": {
+        "description": "Optional. The name of the table to which to write data, of the form {projectId}.{datasetId}.{tableId}",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "useTableSchema": {
+        "description": "Optional. When true, use the BigQuery table's schema as the columns to write to in BigQuery. `use_table_schema` and `use_topic_schema` cannot be enabled at the same time.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "useTopicSchema": {
+        "description": "Optional. When true, use the topic's schema as the columns to write to in BigQuery, if it exists. `use_topic_schema` and `use_table_schema` cannot be enabled at the same time.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "writeMetadata": {
+        "description": "Optional. When true, write the subscription name, message_id, publish_time, attributes, and ordering_key to additional columns in the table. The subscription name, message_id, and publish_time fields are put in their own columns while all other message properties (other than data) are written to a JSON object in the attributes column.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      }
+    }
+  },
+  {
+    "$type": "BooleanType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "SCHEMA_MISMATCH"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "IN_TRANSIT_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "VERTEX_AI_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/6"
+      },
+      {
+        "$ref": "#/7"
+      },
+      {
+        "$ref": "#/8"
+      },
+      {
+        "$ref": "#/9"
+      },
+      {
+        "$ref": "#/10"
+      },
+      {
+        "$ref": "#/11"
+      },
+      {
+        "$ref": "#/12"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "BigtableConfig",
+    "properties": {
+      "appProfileId": {
+        "description": "Optional. The app profile to use for the Bigtable writes. If not specified, the \"default\" application profile will be used. The app profile must use single-cluster routing.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "columnFamilyMapping": {
+        "description": "Optional. Configuration that allows writing row keys and/or columns based on fields in the input message. The input message format must be JSON if this field is set.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/15"
+        }
+      },
+      "serviceAccountEmail": {
+        "description": "Optional. The service account to use to write to Bigtable. The subscription creator or updater that specifies this field must have `iam.serviceAccounts.actAs` permission on the service account. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates whether or not the subscription can receive messages.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/27"
+        }
+      },
+      "table": {
+        "description": "Optional. The unique name of the table to write messages to. Values are of the form `projects//instances//tables/`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "writeMetadata": {
+        "description": "Optional. When true, write the subscription name, message_id, publish_time, attributes, and ordering_key to additional columns in the table under the pubsub_metadata column family. The subscription name, message_id, and publish_time fields are put in their own columns while all other message properties (other than data) are written to a JSON object in the attributes column.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "ColumnFamilyMapping",
+    "properties": {
+      "delimitedKey": {
+        "description": "Optional. If set, the row key is constructed from the given key fields and delimiter. All key fields must be present in the message; otherwise, the message remains in the subscription backlog.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/16"
+        }
+      },
+      "rowKeySchema": {
+        "description": "Optional. If set, the row key is constructed from the field names of the table's structured row key ({$universe.dns_names.final_documentation_domain}/bigtable/docs/manage-row-key-schemas). Note that if the field is nullable in the structured row key, then it need not be present in the message; null will be used instead.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/18"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "DelimitedKey",
+    "properties": {
+      "delimiter": {
+        "description": "Optional. Byte sequence used to delimit concatenated fields. Must be specified if multiple key fields are used. The delimiter must contain at least 1 character and at most 50 characters.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "keyFields": {
+        "description": "Required. The key fields to construct from the row key. The fields must be present in the message as a top-level field, i.e. JSON path expressions will not traverse into nested objects.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/17"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/3"
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "RowKeySchema",
+    "properties": {}
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "APP_PROFILE_MISCONFIGURED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "SCHEMA_MISMATCH"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "IN_TRANSIT_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "VERTEX_AI_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/19"
+      },
+      {
+        "$ref": "#/20"
+      },
+      {
+        "$ref": "#/21"
+      },
+      {
+        "$ref": "#/22"
+      },
+      {
+        "$ref": "#/23"
+      },
+      {
+        "$ref": "#/24"
+      },
+      {
+        "$ref": "#/25"
+      },
+      {
+        "$ref": "#/26"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "CloudStorageConfig",
+    "properties": {
+      "avroConfig": {
+        "description": "Optional. If set, message data will be written to Cloud Storage in Avro format.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/29"
+        }
+      },
+      "bucket": {
+        "description": "Required. User-provided name for the Cloud Storage bucket. The bucket must be created by the user. The bucket name must be without any prefix like \"gs://\". See the [bucket naming requirements] (https://cloud.google.com/storage/docs/buckets#naming).",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "filenameDatetimeFormat": {
+        "description": "Optional. User-provided format string specifying how to represent datetimes in Cloud Storage filenames. See the [datetime format guidance](https://cloud.google.com/pubsub/docs/create-cloudstorage-subscription#file_names).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "filenamePrefix": {
+        "description": "Optional. User-provided prefix for Cloud Storage filename. See the [object naming requirements](https://cloud.google.com/storage/docs/objects#naming).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "filenameSuffix": {
+        "description": "Optional. User-provided suffix for Cloud Storage filename. See the [object naming requirements](https://cloud.google.com/storage/docs/objects#naming). Must not end in \"/\".",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "maxBytes": {
+        "description": "Optional. The maximum bytes that can be written to a Cloud Storage file before a new file is created. Min 1 KB, max 10 GiB. The max_bytes limit may be exceeded in cases where messages are larger than the limit.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "maxDuration": {
+        "description": "Optional. The maximum duration that can elapse before a new Cloud Storage file is created. Min 1 minute, max 10 minutes, default 5 minutes. May not exceed the subscription's acknowledgment deadline.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "maxMessages": {
+        "description": "Optional. The maximum number of messages that can be written to a Cloud Storage file before a new file is created. Min 1000 messages.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "serviceAccountEmail": {
+        "description": "Optional. The service account to use to write to Cloud Storage. The subscription creator or updater that specifies this field must have `iam.serviceAccounts.actAs` permission on the service account. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates whether or not the subscription can receive messages.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/37"
+        }
+      },
+      "textConfig": {
+        "description": "Optional. If set, message data will be written to Cloud Storage in text format.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/38"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AvroConfig",
+    "properties": {
+      "useTopicSchema": {
+        "description": "Optional. When true, the output Cloud Storage file will be serialized using the topic schema, if it exists.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "writeMetadata": {
+        "description": "Optional. When true, write the subscription name, message_id, publish_time, attributes, and ordering_key as additional fields in the output. The subscription name, message_id, and publish_time fields are put in their own fields while all other message properties other than data (for example, an ordering_key, if present) are added as entries in the attributes map.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "IN_TRANSIT_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "SCHEMA_MISMATCH"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "VERTEX_AI_LOCATION_RESTRICTION"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/30"
+      },
+      {
+        "$ref": "#/31"
+      },
+      {
+        "$ref": "#/32"
+      },
+      {
+        "$ref": "#/33"
+      },
+      {
+        "$ref": "#/34"
+      },
+      {
+        "$ref": "#/35"
+      },
+      {
+        "$ref": "#/36"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "TextConfig",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "DeadLetterPolicy",
+    "properties": {
+      "deadLetterTopic": {
+        "description": "Optional. The name of the topic to which dead letter messages should be published. Format is `projects/{project}/topics/{topic}`.The Pub/Sub service account associated with the enclosing subscription's parent project (i.e., service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com) must have permission to Publish() to this topic. The operation will fail if the topic does not exist. Users should ensure that there is a subscription attached to this topic since messages published to a topic with no subscriptions are lost.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "maxDeliveryAttempts": {
+        "description": "Optional. The maximum number of delivery attempts for any message. The value must be between 5 and 100. The number of delivery attempts is defined as 1 + (the sum of number of NACKs and number of times the acknowledgment deadline has been exceeded for the message). A NACK is any call to ModifyAckDeadline with a 0 deadline. Note that client libraries may automatically extend ack_deadlines. This field will be honored on a best effort basis. If this parameter is 0, a default value of 5 is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/1"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "ExpirationPolicy",
+    "properties": {
+      "ttl": {
+        "description": "Optional. Specifies the \"time-to-live\" duration for an associated resource. The resource expires if it is not active for a period of `ttl`. The definition of \"activity\" depends on the type of the associated resource. The minimum and maximum allowed values for `ttl` depend on the type of the associated resource, as well. If `ttl` is not set, the associated resource never expires.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/3"
+    },
+    "name": "GCP.PubSub/SubscriptionPropertiesLabels",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "MessageTransform",
+    "properties": {
+      "aiInference": {
+        "description": "Optional. AI Inference. Specifies the Vertex AI endpoint that inference requests built from the Pub/Sub message data and provided parameters will be sent to.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/43"
+        }
+      },
+      "compression": {
+        "description": "Optional. Compression/Decompression.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/47"
+        }
+      },
+      "disabled": {
+        "description": "Optional. If true, the transform is disabled and will not be applied to messages. Defaults to `false`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "enabled": {
+        "description": "Optional. This field is deprecated, use the `disabled` field to disable transforms.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "javascriptUdf": {
+        "description": "Optional. JavaScript User Defined Function. If multiple JavaScriptUDF's are specified on a resource, each must have a unique `function_name`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/56"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AIInference",
+    "properties": {
+      "endpoint": {
+        "description": "Required. An endpoint to a Vertex AI model of the form `projects/{project}/locations/{location}/endpoints/{endpoint}` or `projects/{project}/locations/{location}/publishers/{publisher}/models/{model}`. Vertex AI API requests will be sent to this endpoint.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "serviceAccountEmail": {
+        "description": "Optional. The service account to use to make prediction requests against endpoints. The resource creator or updater that specifies this field must have `iam.serviceAccounts.actAs` permission on the service account. If not specified, the Pub/Sub [service agent](https://cloud.google.com/iam/docs/service-agents), service-{project_number}@gcp-sa-pubsub.iam.gserviceaccount.com, is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "unstructuredInference": {
+        "description": "Optional. Requests and responses can be any arbitrary JSON object.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/44"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "UnstructuredInference",
+    "properties": {
+      "parameters": {
+        "description": "Optional. A parameters object to be included in each inference request. The parameters object is combined with the data field of the Pub/Sub message to form the inference request.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/45"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/46"
+    },
+    "name": "UnstructuredInferenceParameters",
+    "properties": {}
+  },
+  {
+    "$type": "AnyType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "Compression",
+    "properties": {
+      "compressionAlgorithm": {
+        "description": "Required. Specifies the compression algorithm to use.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/51"
+        }
+      },
+      "compressionMode": {
+        "description": "Required. Specifies whether to compress or decompress the message.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/55"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "COMPRESSION_ALGORITHM_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ZLIB"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ZSTD"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/48"
+      },
+      {
+        "$ref": "#/49"
+      },
+      {
+        "$ref": "#/50"
+      }
+    ]
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "COMPRESSION_MODE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "COMPRESS"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "DECOMPRESS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/52"
+      },
+      {
+        "$ref": "#/53"
+      },
+      {
+        "$ref": "#/54"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "JavaScriptUDF",
+    "properties": {
+      "code": {
+        "description": "Required. JavaScript code that contains a function `function_name` with the below signature: ``` /** * Transforms a Pub/Sub message. * @return {(Object)\u003e|null)} - To * filter a message, return `null`. To transform a message return a map * with the following keys: * - (required) 'data' : {string} * - (optional) 'attributes' : {Object} * Returning empty `attributes` will remove all attributes from the * message. * * @param {(Object)\u003e} Pub/Sub * message. Keys: * - (required) 'data' : {string} * - (required) 'attributes' : {Object} * * @param {Object} metadata - Pub/Sub message metadata. * Keys: * - (optional) 'message_id' : {string} * - (optional) 'publish_time': {string} YYYY-MM-DDTHH:MM:SSZ format * - (optional) 'ordering_key': {string} */ function (message, metadata) { } ```",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "functionName": {
+        "description": "Required. Name of the JavasScript function that should applied to Pub/Sub messages.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/42"
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "PushConfig",
+    "properties": {
+      "attributes": {
+        "description": "Optional. Endpoint configuration attributes that can be used to control different aspects of the message delivery. The only currently supported attribute is `x-goog-version`, which you can use to change the format of the pushed message. This attribute indicates the version of the data expected by the endpoint. This controls the shape of the pushed message (i.e., its fields and metadata). If not present during the `CreateSubscription` call, it will default to the version of the Pub/Sub API used to make such call. If not present in a `ModifyPushConfig` call, its value will not be changed. `GetSubscription` calls will always return a valid version, even if the subscription was created without this attribute. The only supported values for the `x-goog-version` attribute are: * `v1beta1`: uses the push format defined in the v1beta1 Pub/Sub API. * `v1` or `v1beta2`: uses the push format defined in the v1 Pub/Sub API. For example: `attributes { \"x-goog-version\": \"v1\" }`",
+        "flags": 0,
+        "type": {
+          "$ref": "#/59"
+        }
+      },
+      "noWrapper": {
+        "description": "Optional. When set, the payload to the push endpoint is not wrapped.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/60"
+        }
+      },
+      "oidcToken": {
+        "description": "Optional. If specified, Pub/Sub will generate and attach an OIDC JWT token as an `Authorization` header in the HTTP request for every pushed message.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/61"
+        }
+      },
+      "pubsubWrapper": {
+        "description": "Optional. When set, the payload to the push endpoint is in the form of the JSON representation of a [PubsubMessage]( https://cloud.google.com/pubsub/docs/reference/rpc/google.pubsub.v1#pubsubmessage).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/62"
+        }
+      },
+      "pushEndpoint": {
+        "description": "Optional. A URL locating the endpoint to which messages should be pushed. For example, a Webhook endpoint might use `https://example.com/push`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/3"
+    },
+    "name": "PushConfigAttributes",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "NoWrapper",
+    "properties": {
+      "writeMetadata": {
+        "description": "Optional. When true, writes the Pub/Sub message metadata to `x-goog-pubsub-:` headers of the HTTP request. Writes the Pub/Sub message attributes to `:` headers of the HTTP request.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "OidcToken",
+    "properties": {
+      "audience": {
+        "description": "Optional. Audience to be used when generating OIDC token. The audience claim identifies the recipients that the JWT is intended for. The audience value is a single case-sensitive string. Having multiple values (array) for the audience field is not supported. More info about the OIDC JWT token audience here: https://tools.ietf.org/html/rfc7519#section-4.1.3 Note: if not specified, the Push endpoint URL will be used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "serviceAccountEmail": {
+        "description": "Optional. [Service account email](https://cloud.google.com/iam/docs/service-accounts) used for generating the OIDC token. For more information on setting up authentication, see [Push subscriptions](https://cloud.google.com/pubsub/docs/push).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "PubsubWrapper",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "RetryPolicy",
+    "properties": {
+      "maximumBackoff": {
+        "description": "Optional. The maximum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 600 seconds.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "minimumBackoff": {
+        "description": "Optional. The minimum delay between consecutive deliveries of a given message. Value should be between 0 and 600 seconds. Defaults to 10 seconds.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "RESOURCE_ERROR"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/64"
+      },
+      {
+        "$ref": "#/65"
+      },
+      {
+        "$ref": "#/66"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/3"
+    },
+    "name": "GCP.PubSub/SubscriptionPropertiesTags",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "GCP.PubSub/Subscription",
+    "properties": {
+      "alias": {
+        "description": "the resource alias, which Radius keys the resource by. The GCP name is properties.name.",
+        "flags": 25,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "name": {
+        "description": "the resource name",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "properties": {
+        "description": "properties of the resource",
+        "flags": 17,
+        "type": {
+          "$ref": "#/0"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/69"
+    },
+    "name": "GCP.PubSub/Subscription@v1",
+    "readableScopes": 0,
+    "writableScopes": 0
+  },
+  {
+    "$type": "ObjectType",
+    "name": "GCP.PubSub/TopicProperties",
+    "properties": {
+      "id": {
+        "description": "The topic's full name, projects/{project}/topics/{name}. Reference it from another resource that takes the full name.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "ingestionDataSourceSettings": {
+        "description": "Optional. Settings for ingestion from a data source into this topic.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/72"
+        }
+      },
+      "kmsKeyName": {
+        "description": "Optional. The resource name of the Cloud KMS CryptoKey to be used to protect access to messages published on this topic. The expected format is `projects/*/locations/*/keyRings/*/cryptoKeys/*`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "labels": {
+        "description": "Optional. See [Creating and managing labels]( https://cloud.google.com/pubsub/docs/labels).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/132"
+        }
+      },
+      "messageRetentionDuration": {
+        "description": "Optional. Indicates the minimum duration to retain a message after it is published to the topic. If this field is set, messages published to the topic in the last `message_retention_duration` are always available to subscribers. For instance, it allows any attached subscription to [seek to a timestamp](https://cloud.google.com/pubsub/docs/replay-overview#seek_to_a_time) that is up to `message_retention_duration` in the past. If this field is not set, message retention is controlled by settings on individual subscriptions. Cannot be more than 31 days or less than 10 minutes.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "messageStoragePolicy": {
+        "description": "Optional. Policy constraining the set of Google Cloud Platform regions where messages published to the topic may be stored. If not present, then no constraints are in effect.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/133"
+        }
+      },
+      "messageTransforms": {
+        "description": "Optional. Transforms to be applied to messages published to the topic. Transforms are applied in the order specified.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/135"
+        }
+      },
+      "name": {
+        "description": "The topic's ID, {name} in its full name projects/{project}/topics/{name}. Radius sends the full name to GCP.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "satisfiesPzs": {
+        "description": "Optional. Reserved for future use. This field is set only in responses from the server; it is ignored if it is set in any requests.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "schemaSettings": {
+        "description": "Optional. Settings for validating messages published against a schema.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/136"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field indicating the state of the topic.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/144"
+        }
+      },
+      "tags": {
+        "description": "Optional. Input only. Immutable. Tag keys/values directly bound to this resource. For example: \"123/environment\": \"production\", \"123/costCenter\": \"marketing\" See https://{$universe.dns_names.final_documentation_domain}/pubsub/docs/tags for more information on using tags with Pub/Sub resources.",
+        "flags": 4,
+        "type": {
+          "$ref": "#/145"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "IngestionDataSourceSettings",
+    "properties": {
+      "awsKinesis": {
+        "description": "Optional. Amazon Kinesis Data Streams.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/73"
+        }
+      },
+      "awsMsk": {
+        "description": "Optional. Amazon MSK.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/82"
+        }
+      },
+      "azureEventHubs": {
+        "description": "Optional. Azure Event Hubs.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/91"
+        }
+      },
+      "cloudStorage": {
+        "description": "Optional. Cloud Storage.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/102"
+        }
+      },
+      "confluentCloud": {
+        "description": "Optional. Confluent Cloud.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/114"
+        }
+      },
+      "platformLogsSettings": {
+        "description": "Optional. Platform Logs settings. If unset, no Platform Logs will be generated.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/124"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AwsKinesis",
+    "properties": {
+      "awsRoleArn": {
+        "description": "Required. AWS role ARN to be used for Federated Identity authentication with Kinesis. Check the Pub/Sub docs for how to set up this role and the required permissions that need to be attached to it.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "consumerArn": {
+        "description": "Required. The Kinesis consumer ARN to used for ingestion in Enhanced Fan-Out mode. The consumer must be already created and ready to be used.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "gcpServiceAccount": {
+        "description": "Required. The GCP service account to be used for Federated Identity authentication with Kinesis (via a `AssumeRoleWithWebIdentity` call for the provided role). The `aws_role_arn` must be set up with `accounts.google.com:sub` equals to this service account number.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates the state of the Kinesis ingestion source.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/81"
+        }
+      },
+      "streamArn": {
+        "description": "Required. The Kinesis stream ARN to ingest data from.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "KINESIS_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PUBLISH_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STREAM_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONSUMER_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLICTING_REGION_CONSTRAINTS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/74"
+      },
+      {
+        "$ref": "#/75"
+      },
+      {
+        "$ref": "#/76"
+      },
+      {
+        "$ref": "#/77"
+      },
+      {
+        "$ref": "#/78"
+      },
+      {
+        "$ref": "#/79"
+      },
+      {
+        "$ref": "#/80"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AwsMsk",
+    "properties": {
+      "awsRoleArn": {
+        "description": "Required. AWS role ARN to be used for Federated Identity authentication with Amazon MSK. Check the Pub/Sub docs for how to set up this role and the required permissions that need to be attached to it.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "clusterArn": {
+        "description": "Required. The Amazon Resource Name (ARN) that uniquely identifies the cluster.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "gcpServiceAccount": {
+        "description": "Required. The GCP service account to be used for Federated Identity authentication with Amazon MSK (via a `AssumeRoleWithWebIdentity` call for the provided role). The `aws_role_arn` must be set up with `accounts.google.com:sub` equals to this service account number.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates the state of the Amazon MSK ingestion source.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/90"
+        }
+      },
+      "topic": {
+        "description": "Required. The name of the topic in the Amazon MSK cluster that Pub/Sub will import from.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "MSK_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PUBLISH_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CLUSTER_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "TOPIC_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLICTING_REGION_CONSTRAINTS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/83"
+      },
+      {
+        "$ref": "#/84"
+      },
+      {
+        "$ref": "#/85"
+      },
+      {
+        "$ref": "#/86"
+      },
+      {
+        "$ref": "#/87"
+      },
+      {
+        "$ref": "#/88"
+      },
+      {
+        "$ref": "#/89"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AzureEventHubs",
+    "properties": {
+      "clientId": {
+        "description": "Optional. The client id of the Azure application that is being used to authenticate Pub/Sub.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "eventHub": {
+        "description": "Optional. The name of the Event Hub.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "gcpServiceAccount": {
+        "description": "Optional. The GCP service account to be used for Federated Identity authentication.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "namespace": {
+        "description": "Optional. The name of the Event Hubs namespace.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "resourceGroup": {
+        "description": "Optional. Name of the resource group within the azure subscription.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates the state of the Event Hubs ingestion source.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/101"
+        }
+      },
+      "subscriptionId": {
+        "description": "Optional. The Azure subscription id.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "tenantId": {
+        "description": "Optional. The tenant id of the Azure application that is being used to authenticate Pub/Sub.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "EVENT_HUBS_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PUBLISH_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "NAMESPACE_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "EVENT_HUB_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "SUBSCRIPTION_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "RESOURCE_GROUP_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLICTING_REGION_CONSTRAINTS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/92"
+      },
+      {
+        "$ref": "#/93"
+      },
+      {
+        "$ref": "#/94"
+      },
+      {
+        "$ref": "#/95"
+      },
+      {
+        "$ref": "#/96"
+      },
+      {
+        "$ref": "#/97"
+      },
+      {
+        "$ref": "#/98"
+      },
+      {
+        "$ref": "#/99"
+      },
+      {
+        "$ref": "#/100"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "CloudStorage",
+    "properties": {
+      "avroFormat": {
+        "description": "Optional. Data from Cloud Storage will be interpreted in Avro format.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/103"
+        }
+      },
+      "bucket": {
+        "description": "Optional. Cloud Storage bucket. The bucket name must be without any prefix like \"gs://\". See the [bucket naming requirements]( https://cloud.google.com/storage/docs/buckets#naming).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "matchGlob": {
+        "description": "Optional. Glob pattern used to match objects that will be ingested. If unset, all objects will be ingested. See the [supported patterns](https://cloud.google.com/storage/docs/json_api/v1/objects/list#list-objects-and-prefixes-using-glob).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "minimumObjectCreateTime": {
+        "description": "Optional. Only objects with a larger or equal creation timestamp will be ingested.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "pubsubAvroFormat": {
+        "description": "Optional. It will be assumed data from Cloud Storage was written via [Cloud Storage subscriptions](https://cloud.google.com/pubsub/docs/cloudstorage).",
+        "flags": 0,
+        "type": {
+          "$ref": "#/104"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates the state of the Cloud Storage ingestion source.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/112"
+        }
+      },
+      "textFormat": {
+        "description": "Optional. Data from Cloud Storage will be interpreted as text.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/113"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "AvroFormat",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "PubSubAvroFormat",
+    "properties": {}
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CLOUD_STORAGE_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PUBLISH_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "BUCKET_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "TOO_MANY_OBJECTS"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLICTING_REGION_CONSTRAINTS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/105"
+      },
+      {
+        "$ref": "#/106"
+      },
+      {
+        "$ref": "#/107"
+      },
+      {
+        "$ref": "#/108"
+      },
+      {
+        "$ref": "#/109"
+      },
+      {
+        "$ref": "#/110"
+      },
+      {
+        "$ref": "#/111"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "TextFormat",
+    "properties": {
+      "delimiter": {
+        "description": "Optional. When unset, '\\n' is used.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "ConfluentCloud",
+    "properties": {
+      "bootstrapServer": {
+        "description": "Required. The address of the bootstrap server. The format is url:port.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "clusterId": {
+        "description": "Required. The id of the cluster.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "gcpServiceAccount": {
+        "description": "Required. The GCP service account to be used for Federated Identity authentication with `identity_pool_id`.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "identityPoolId": {
+        "description": "Required. The id of the identity pool to be used for Federated Identity authentication with Confluent Cloud. See https://docs.confluent.io/cloud/current/security/authenticate/workload-identities/identity-providers/oauth/identity-pools.html#add-oauth-identity-pools.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "state": {
+        "description": "Output only. An output-only field that indicates the state of the Confluent Cloud ingestion source.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/123"
+        }
+      },
+      "topic": {
+        "description": "Required. The name of the topic in the Confluent Cloud cluster that Pub/Sub will import from.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLUENT_CLOUD_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "PUBLISH_PERMISSION_DENIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "UNREACHABLE_BOOTSTRAP_SERVER"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CLUSTER_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "TOPIC_NOT_FOUND"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "CONFLICTING_REGION_CONSTRAINTS"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/115"
+      },
+      {
+        "$ref": "#/116"
+      },
+      {
+        "$ref": "#/117"
+      },
+      {
+        "$ref": "#/118"
+      },
+      {
+        "$ref": "#/119"
+      },
+      {
+        "$ref": "#/120"
+      },
+      {
+        "$ref": "#/121"
+      },
+      {
+        "$ref": "#/122"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "name": "PlatformLogsSettings",
+    "properties": {
+      "severity": {
+        "description": "Optional. The minimum severity level of Platform Logs that will be written.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/131"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "SEVERITY_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "DISABLED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "DEBUG"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "INFO"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "WARNING"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ERROR"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/125"
+      },
+      {
+        "$ref": "#/126"
+      },
+      {
+        "$ref": "#/127"
+      },
+      {
+        "$ref": "#/128"
+      },
+      {
+        "$ref": "#/129"
+      },
+      {
+        "$ref": "#/130"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/3"
+    },
+    "name": "GCP.PubSub/TopicPropertiesLabels",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "MessageStoragePolicy",
+    "properties": {
+      "allowedPersistenceRegions": {
+        "description": "Optional. A list of IDs of Google Cloud regions where messages that are published to the topic may be persisted in storage. Messages published by publishers running in non-allowed Google Cloud regions (or running outside of Google Cloud altogether) are routed for storage in one of the allowed regions. An empty list means that no regions are allowed, and is not a valid configuration.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/134"
+        }
+      },
+      "enforceInTransit": {
+        "description": "Optional. If true, `allowed_persistence_regions` is also used to enforce in-transit guarantees for messages. That is, Pub/Sub will fail Publish operations on this topic and subscribe operations on any subscription attached to this topic in any region that is not in `allowed_persistence_regions`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/3"
+    }
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/42"
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "name": "SchemaSettings",
+    "properties": {
+      "encoding": {
+        "description": "Optional. The encoding of messages validated against `schema`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/140"
+        }
+      },
+      "firstRevisionId": {
+        "description": "Optional. The minimum (inclusive) revision allowed for validating messages. If empty or not present, allow any revision to be validated against last_revision or any revision created before.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "lastRevisionId": {
+        "description": "Optional. The maximum (inclusive) revision allowed for validating messages. If empty or not present, allow any revision to be validated against first_revision or any revision created after.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "schema": {
+        "description": "Required. The name of the schema that messages published should be validated against. Format is `projects/{project}/schemas/{schema}`. The value of this field will be `_deleted-schema_` if the schema has been deleted.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/3"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ENCODING_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "JSON"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "BINARY"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/137"
+      },
+      {
+        "$ref": "#/138"
+      },
+      {
+        "$ref": "#/139"
+      }
+    ]
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "STATE_UNSPECIFIED"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "ACTIVE"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "INGESTION_RESOURCE_ERROR"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/141"
+      },
+      {
+        "$ref": "#/142"
+      },
+      {
+        "$ref": "#/143"
+      }
+    ]
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/3"
+    },
+    "name": "GCP.PubSub/TopicPropertiesTags",
+    "properties": {}
+  },
+  {
+    "$type": "ObjectType",
+    "name": "GCP.PubSub/Topic",
+    "properties": {
+      "alias": {
+        "description": "the resource alias, which Radius keys the resource by. The GCP name is properties.name.",
+        "flags": 25,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "name": {
+        "description": "the resource name",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "properties": {
+        "description": "properties of the resource",
+        "flags": 17,
+        "type": {
+          "$ref": "#/71"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/146"
+    },
+    "name": "GCP.PubSub/Topic@v1",
+    "readableScopes": 0,
+    "writableScopes": 0
+  }
+]

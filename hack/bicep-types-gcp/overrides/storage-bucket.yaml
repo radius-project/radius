@@ -1,0 +1,76 @@
+# Overrides for GCP.Storage/Bucket.
+#
+# The Cloud Storage JSON API has no proto with field behaviors, and its Discovery document marks no field read-only
+# or immutable. The bucket resource reference marks each writable field in its Notes column: "writable", or
+# "writable for insert requests". Every other field is read-only.
+#   [buckets] https://docs.cloud.google.com/storage/docs/json_api/v1/buckets
+#   [acl] https://docs.cloud.google.com/storage/docs/json_api/v1/bucketAccessControls
+#   [objectacl] https://docs.cloud.google.com/storage/docs/json_api/v1/objectAccessControls
+
+description: A Cloud Storage bucket.
+
+# Bucket names are globally unique, so a name can't be in two locations of a project.
+# https://docs.cloud.google.com/storage/docs/buckets ("Every bucket name must be globally unique.")
+metadata:
+  identityScope: project
+
+# [buckets]: "writable for insert requests".
+createOnly:
+  - /properties/customPlacementConfig
+  - /properties/hierarchicalNamespace
+  - /properties/location
+
+# [buckets]: no "writable" note.
+readOnly:
+  - /properties/autoclass/terminalStorageClassUpdateTime
+  - /properties/autoclass/toggleTime
+  - /properties/encryption/customerManagedEncryptionEnforcementConfig/effectiveTime
+  - /properties/encryption/customerSuppliedEncryptionEnforcementConfig/effectiveTime
+  - /properties/encryption/googleManagedEncryptionEnforcementConfig/effectiveTime
+  - /properties/etag
+  - /properties/generation
+  - /properties/hardDeleteTime
+  - /properties/iamConfiguration/uniformBucketLevelAccess/lockedTime
+  - /properties/id
+  - /properties/kind
+  - /properties/locationType
+  - /properties/metageneration
+  # Set with the enableObjectRetention query parameter of insert, not in the body.
+  - /properties/objectRetention
+  - /properties/owner
+  - /properties/projectNumber
+  - /properties/retentionPolicy/effectiveTime
+  - /properties/retentionPolicy/isLocked
+  - /properties/satisfiesPZI
+  - /properties/satisfiesPZS
+  - /properties/selfLink
+  - /properties/softDeletePolicy/effectiveTime
+  - /properties/softDeletePolicy/hardDeletePause/effectiveTime
+  - /properties/softDeleteTime
+  - /properties/timeCreated
+  - /properties/updated
+  # Not in [buckets]. Discovery describes bucketPolicyOnly as the deprecated name of uniformBucketLevelAccess, whose
+  # lockedTime is read-only.
+  - /properties/iamConfiguration/bucketPolicyOnly/lockedTime
+  # [acl]: only entity and role are writable.
+  - /properties/acl/*/bucket
+  - /properties/acl/*/domain
+  - /properties/acl/*/email
+  - /properties/acl/*/entityId
+  - /properties/acl/*/etag
+  - /properties/acl/*/id
+  - /properties/acl/*/kind
+  - /properties/acl/*/projectTeam
+  - /properties/acl/*/selfLink
+  # [objectacl]: only entity and role are writable.
+  - /properties/defaultObjectAcl/*/bucket
+  - /properties/defaultObjectAcl/*/domain
+  - /properties/defaultObjectAcl/*/email
+  - /properties/defaultObjectAcl/*/entityId
+  - /properties/defaultObjectAcl/*/etag
+  - /properties/defaultObjectAcl/*/generation
+  - /properties/defaultObjectAcl/*/id
+  - /properties/defaultObjectAcl/*/kind
+  - /properties/defaultObjectAcl/*/object
+  - /properties/defaultObjectAcl/*/projectTeam
+  - /properties/defaultObjectAcl/*/selfLink

@@ -1,0 +1,28 @@
+# The GCP types the generator builds, and the pinned inputs it reads.
+#
+# To add a type, add one line under types and run `make generate-gcp-types`. Add an override file under overrides/
+# only when the sources don't say something, and cite the source for each entry. If the type needs a proto or a
+# Discovery document that inputs/ doesn't have yet, run `make update-gcp-types-inputs` first.
+#
+# Each type entry has:
+#   type:      the Radius type name, GCP.<Service>/<Kind>. Kind is also the Discovery schema and proto message name.
+#   discovery: the Discovery document, <api>/<version>, read from google-api-go-client at the pinned commit.
+#   proto:     optional, the googleapis proto file that defines the message, read at the pinned commit. Leave it out
+#              for an API whose proto has no field behaviors, such as the Cloud Storage JSON API.
+
+# The extension's settings in index.json.
+extension:
+  name: gcp
+  version: 0.1.0
+
+# googleapis/googleapis commit the protos are read at.
+googleapis: 37c1b22822d27cfc3fe13f2332128bbc9febfe5d
+
+# googleapis/google-api-go-client commit the Discovery documents are read at. Discovery serves only the latest
+# revision, so this repository's copies are what pins a revision.
+discovery: 9fc99c238bc917934bf634c5543cf646d94a9f01
+
+types:
+  - { type: GCP.PubSub/Subscription, discovery: pubsub/v1, proto: google/pubsub/v1/pubsub.proto }
+  - { type: GCP.PubSub/Topic, discovery: pubsub/v1, proto: google/pubsub/v1/pubsub.proto }
+  - { type: GCP.Storage/Bucket, discovery: storage/v1 }

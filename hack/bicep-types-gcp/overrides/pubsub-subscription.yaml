@@ -1,0 +1,21 @@
+# Overrides for GCP.PubSub/Subscription. The proto gives the field behaviors and the API calls.
+
+# Subscription names are unique in a project, with no location in the name (pubsub.proto: pattern
+# "projects/{project}/subscriptions/{subscription}").
+metadata:
+  identityScope: project
+
+# Same as topics: eventually consistent after create (GoogleCloudPlatform/magic-modules f86a3009b8f0,
+# mmv1/products/pubsub/Subscription.yaml:34-42). 60s is Radius's choice.
+waitAfterCreate: 60s
+
+# Not marked IMMUTABLE in the proto.
+createOnly:
+  # pubsub.proto UpdateSubscription: "certain properties of a subscription, such as its topic, are not modifiable."
+  - /properties/topic
+  # "You can't change the message ordering property after you create a subscription."
+  # https://docs.cloud.google.com/pubsub/docs/ordering
+  - /properties/enableMessageOrdering
+  # "The filter is an immutable property of a subscription."
+  # https://docs.cloud.google.com/pubsub/docs/subscription-message-filter
+  - /properties/filter
