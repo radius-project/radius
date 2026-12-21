@@ -1180,8 +1180,9 @@ func (amc *UCPApplicationsManagementClient) ListResourcesInEnvironment(ctx conte
 
 // listResourcesOfAllTypes lists all resources in the configured scope for which include returns true.
 //
-// A 404 still ends the listing and is returned as is: callers read it as "the scope does not
-// exist". Any other per-type failure does not stop the remaining types. The resources that were
+// A 404 before any other failure still ends the listing and is returned as is: callers read it as
+// "the scope does not exist". Any other per-type failure does not stop the remaining types, and
+// after one, a 404 is recorded as another failure so it cannot hide the earlier ones. The resources that were
 // listed are returned together with a ResourceEnumerationError for each failed type, joined into
 // one error. That error is never a 404, so callers that delete what they list still stop instead
 // of acting on an incomplete listing, while callers that only display can show the partial result.
@@ -1195,7 +1196,7 @@ func (amc *UCPApplicationsManagementClient) listResourcesOfAllTypes(ctx context.
 	var failures []error
 	for _, resourceType := range sortedResourceTypes(apiVersions) {
 		resources, err := amc.listResourcesOfTypeAtAPIVersion(ctx, resourceType, apiVersions[resourceType])
-		if Is404Error(err) {
+		if Is404Error(err) && len(failures) == 0 {
 			return nil, err
 		} else if err != nil {
 			failures = append(failures, NewResourceEnumerationError(resourceType, "failed to list resources of type %q: %v", resourceType, err))

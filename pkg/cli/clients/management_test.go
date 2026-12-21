@@ -1205,7 +1205,7 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 				{
 					Name: new("Applications.Test"),
 					ResourceTypes: map[string]*ucp.ResourceProviderSummaryResourceType{
-						"aaa": {}, "denied": {}, "zzz": {},
+						"aaa": {}, "denied": {}, "missing": {}, "zzz": {},
 					},
 				},
 			},
@@ -1213,7 +1213,8 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 		},
 	}
 
-	newClient := func(t *testing.T, failure int, deletes *int) *UCPApplicationsManagementClient {
+	// failures maps a type name under Applications.Test to the status its listing returns.
+	newClient := func(t *testing.T, failures map[string]int, deletes *int) *UCPApplicationsManagementClient {
 		transport := &mockTransport{
 			do: func(req *http.Request) (*http.Response, error) {
 				header := http.Header{}
@@ -1223,11 +1224,15 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 				}
 				_, resourceType, _ := strings.Cut(req.URL.Path, "/providers/")
-				if resourceType == "Applications.Test/denied" {
-					body := `{"error": {"code": "Forbidden", "message": "no owner"}}`
-					return &http.Response{StatusCode: failure, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-				}
 				name := strings.TrimPrefix(resourceType, "Applications.Test/")
+				if status, ok := failures[name]; ok {
+					code := "Forbidden"
+					if status == http.StatusNotFound {
+						code = v1.CodeNotFound
+					}
+					body := fmt.Sprintf(`{"error": {"code": %q, "message": "no owner"}}`, code)
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				}
 				body := fmt.Sprintf(`{"value": [{"id": "%s/providers/%s/%s", "name": "%s", "type": "%s", "properties": {"application": "%s"}}]}`,
 					testScope, resourceType, name, name, resourceType, appID)
 				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
@@ -1253,7 +1258,7 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 		t.Parallel()
 
 		deletes := 0
-		resources, err := newClient(t, http.StatusForbidden, &deletes).ListResourcesInApplication(t.Context(), "test-application")
+		resources, err := newClient(t, map[string]int{"denied": http.StatusForbidden}, &deletes).ListResourcesInApplication(t.Context(), "test-application")
 		require.Error(t, err)
 		require.True(t, IsResourceEnumerationError(err))
 		require.False(t, Is404Error(err))
@@ -1264,16 +1269,33 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 		for _, resource := range resources {
 			names = append(names, *resource.Name)
 		}
-		require.Equal(t, []string{"aaa", "zzz"}, names)
+		require.Equal(t, []string{"aaa", "missing", "zzz"}, names)
 	})
 
 	t.Run("application delete stops when a type cannot be listed", func(t *testing.T) {
 		t.Parallel()
 
 		deletes := 0
-		_, err := newClient(t, http.StatusForbidden, &deletes).DeleteApplication(t.Context(), "test-application", false)
+		_, err := newClient(t, map[string]int{"denied": http.StatusForbidden}, &deletes).DeleteApplication(t.Context(), "test-application", false)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "Applications.Test/denied")
+		require.Zero(t, deletes)
+	})
+
+	t.Run("a 404 after another failure does not hide it", func(t *testing.T) {
+		t.Parallel()
+
+		failures := map[string]int{"denied": http.StatusForbidden, "missing": http.StatusNotFound}
+		deletes := 0
+		resources, err := newClient(t, failures, &deletes).ListResourcesInApplication(t.Context(), "test-application")
+		require.True(t, IsResourceEnumerationError(err))
+		require.False(t, Is404Error(err))
+		require.Contains(t, err.Error(), "Applications.Test/denied")
+		require.Contains(t, err.Error(), "Applications.Test/missing")
+		require.Len(t, resources, 2)
+
+		_, err = newClient(t, failures, &deletes).DeleteApplication(t.Context(), "test-application", false)
+		require.Error(t, err)
 		require.Zero(t, deletes)
 	})
 
@@ -1281,7 +1303,7 @@ func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
 		t.Parallel()
 
 		deletes := 0
-		resources, err := newClient(t, http.StatusNotFound, &deletes).ListResourcesInApplication(t.Context(), "test-application")
+		resources, err := newClient(t, map[string]int{"denied": http.StatusNotFound}, &deletes).ListResourcesInApplication(t.Context(), "test-application")
 		require.True(t, Is404Error(err))
 		require.Empty(t, resources)
 	})
