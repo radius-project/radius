@@ -87,8 +87,8 @@ func tokenClientFor(config *rest.Config) func(token string) (kubernetes.Interfac
 	}
 }
 
-// templateAccessTimeout bounds how long an issuance waits for the API server to enforce the
-// template RoleBindings. A var so tests can shorten it.
+// templateAccessTimeout bounds how long an issuance waits for the API server to enforce all of
+// its template RoleBindings. A var so tests can shorten it.
 var templateAccessTimeout = 10 * time.Second
 
 // templateAccessInterval is how often an issuance checks whether its RoleBindings are enforced.
@@ -158,11 +158,11 @@ func (t templateIdentities) prepare(ctx context.Context, request KubernetesIssue
 // it enforces a binding shortly after the binding is written, and a token used at once could be
 // denied. It checks every issuance, not only one that wrote a binding, because a concurrent
 // issuance may have just written it. The check is a SelfSubjectAccessReview made with token for a
-// request that a resource rule of ClusterRole TemplateClusterRole allows and that the identity
-// cannot already make without that binding; see bindingProbe. A missing ClusterRole, or one that
-// grants nothing beyond what the identity already holds, leaves nothing to wait for. Each API
-// server has its own cache, so on a cluster with several, one that did not answer the check may
-// still deny for a moment.
+// request that ClusterRole TemplateClusterRole allows and that the identity cannot already make
+// without that binding; see bindingProbe. A missing ClusterRole, or one that grants nothing beyond
+// what the identity already holds, leaves nothing to wait for. The whole wait, across every
+// namespace, is bounded by templateAccessTimeout. Each API server has its own cache, so on a
+// cluster with several, one that did not answer the check may still deny for a moment.
 func (t templateIdentities) awaitAccess(ctx context.Context, token string, namespaces []string) error {
 	if len(namespaces) == 0 {
 		return nil
@@ -178,12 +178,14 @@ func (t templateIdentities) awaitAccess(ctx context.Context, token string, names
 	if err != nil {
 		return fmt.Errorf("create a client for the issued template token: %w", err)
 	}
-	probe, ok, err := t.bindingProbe(ctx, client, role.Rules)
+	waitCtx, cancel := context.WithTimeout(ctx, templateAccessTimeout)
+	defer cancel()
+	probe, ok, err := t.bindingProbe(waitCtx, client, role.Rules)
 	if err != nil || !ok {
 		return err
 	}
 	for _, namespace := range namespaces {
-		if err := awaitNamespaceAccess(ctx, client, namespace, probe); err != nil {
+		if err := awaitNamespaceAccess(ctx, waitCtx, client, namespace, probe); err != nil {
 			return err
 		}
 	}
@@ -193,7 +195,8 @@ func (t templateIdentities) awaitAccess(ctx context.Context, token string, names
 // bindingProbe returns the first request from ruleProbes(rules) that client's identity may not
 // make in the template namespace. UCP never binds the identity there, so a request it may make
 // there, such as one every authenticated user may make, would not show that a binding is in
-// effect. It returns false when there is no such request.
+// effect. It returns false when there is no such request: the role then grants the identity
+// nothing it lacks, so there is no first write a late binding could deny.
 func (t templateIdentities) bindingProbe(ctx context.Context, client kubernetes.Interface, rules []rbacv1.PolicyRule) (authorizationv1.ResourceAttributes, bool, error) {
 	for _, probe := range ruleProbes(rules) {
 		probe.Namespace = t.namespace
@@ -208,34 +211,40 @@ func (t templateIdentities) bindingProbe(ctx context.Context, client kubernetes.
 	return authorizationv1.ResourceAttributes{}, false, nil
 }
 
-// ruleProbes returns, for each resource rule of rules, a request that rule allows. Each field is
-// copied from the rule as written, wildcards included, so the rule matches it.
+// ruleProbes returns every request the resource rules of rules allow, one per combination of a
+// rule's API group, resource, verb and resource name. RBAC matches each of these independently, so
+// each combination is allowed by its rule. Values are copied as written, wildcards included.
 func ruleProbes(rules []rbacv1.PolicyRule) []authorizationv1.ResourceAttributes {
 	var probes []authorizationv1.ResourceAttributes
 	for _, rule := range rules {
-		if len(rule.APIGroups) == 0 || len(rule.Resources) == 0 || len(rule.Verbs) == 0 {
-			continue
+		names := rule.ResourceNames
+		if len(names) == 0 {
+			names = []string{""}
 		}
-		resource, subresource, _ := strings.Cut(rule.Resources[0], "/")
-		probe := authorizationv1.ResourceAttributes{
-			Group: rule.APIGroups[0], Resource: resource, Subresource: subresource, Verb: rule.Verbs[0],
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				resource, subresource, _ := strings.Cut(resource, "/")
+				for _, verb := range rule.Verbs {
+					for _, name := range names {
+						probes = append(probes, authorizationv1.ResourceAttributes{
+							Group: group, Resource: resource, Subresource: subresource, Verb: verb, Name: name,
+						})
+					}
+				}
+			}
 		}
-		if len(rule.ResourceNames) > 0 {
-			probe.Name = rule.ResourceNames[0]
-		}
-		probes = append(probes, probe)
 	}
 	return probes
 }
 
-// awaitNamespaceAccess waits until client's identity may make probe in namespace, for at most
-// templateAccessTimeout.
-func awaitNamespaceAccess(ctx context.Context, client kubernetes.Interface, namespace string, probe authorizationv1.ResourceAttributes) error {
+// awaitNamespaceAccess waits until client's identity may make probe in namespace, until waitCtx,
+// the deadline of the whole wait, ends. ctx is the issuance's own context.
+func awaitNamespaceAccess(ctx, waitCtx context.Context, client kubernetes.Interface, namespace string, probe authorizationv1.ResourceAttributes) error {
 	probe.Namespace = namespace
-	err := wait.PollUntilContextTimeout(ctx, templateAccessInterval, templateAccessTimeout, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextCancel(waitCtx, templateAccessInterval, true, func(ctx context.Context) (bool, error) {
 		return accessAllowed(ctx, client, probe)
 	})
-	if wait.Interrupted(err) && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("the API server did not enforce RoleBinding %s/%s for the template identity within %s",
 			namespace, TemplateRoleBinding, templateAccessTimeout)
 	}
