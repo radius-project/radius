@@ -227,6 +227,16 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 // PrepareProxyRequest constructs and initializes the proxy request.
 func (p *ProxyController) PrepareProxyRequest(ctx context.Context, originalReq *http.Request, downstream string, relativePath string) (*http.Request, error) {
 	proxyReq := originalReq.Clone(ctx)
+
+	// Request.Clone deep-copies Trailer, and a trailer's values only exist once the body reaches
+	// EOF, so the clone carries the announced keys with empty values. Point the clone at the
+	// inbound request's live map, and carry that map on the context for the RoundTripper that
+	// sends the request, since the proxy clones it again on the way out.
+	if originalReq.Trailer != nil {
+		proxyReq.Trailer = originalReq.Trailer
+		ctx = proxy.WithLiveTrailer(ctx, originalReq.Trailer)
+	}
+
 	requestURL, err := url.Parse(downstream)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse downstream URL: %w", err)

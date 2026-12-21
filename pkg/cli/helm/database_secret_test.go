@@ -28,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v4/pkg/chart/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -72,6 +73,36 @@ func TestDatabasePasswordAcrossEngineRollout(t *testing.T) {
 	require.Len(t, initialPassword, 32)
 	_, err = rad.RunHelmUpgrade(configuration, chart, map[string]any{
 		"de": map[string]any{"tag": "test-fixture", "internalAuth": map[string]any{"enabled": true}},
+	}, "radius", namespace, false, true, time.Minute)
+	require.NoError(t, err)
+	compatibleChecksum, compatiblePassword := startupConfig()
+	require.Equal(t, initialChecksum, compatibleChecksum, "an explicit true override must not change mode-derived engine authentication")
+	require.True(t, bytes.Equal(initialPassword, compatiblePassword), "reapplying engine authentication must preserve the database password")
+
+	// Model an older release that stored the opt-out alongside its certificate settings.
+	recorded, err := configuration.Releases.Last("radius")
+	require.NoError(t, err)
+	stored, ok := recorded.(*releasev1.Release)
+	require.True(t, ok)
+	stored.Config["de"].(map[string]any)["internalAuth"] = map[string]any{"enabled": false}
+	stored.Config["global"].(map[string]any)["rbac"].(map[string]any)["certificates"] = map[string]any{"mode": "selfSigned"}
+	require.NoError(t, configuration.Releases.Update(stored))
+	overrides, err := parseUserValuesFromCLI(&RadiusChartOptions{SetArgs: []string{"de.internalAuth.enabled=null"}})
+	require.NoError(t, err)
+	recovered, err := rad.RunHelmUpgrade(configuration, chart, overrides, "radius", namespace, false, true, time.Minute)
+	require.NoError(t, err)
+	require.NotContains(t, recovered.Config["de"].(map[string]any)["internalAuth"], "enabled")
+	require.Equal(t, "test-fixture", recovered.Config["de"].(map[string]any)["tag"])
+	require.Equal(t, "selfSigned", certificateMode(recovered.Config), "null recovery must preserve stored certificate settings")
+	recoveredChecksum, recoveredPassword := startupConfig()
+	require.Equal(t, initialChecksum, recoveredChecksum)
+	require.Equal(t, initialPassword, recoveredPassword)
+
+	// The engine already follows Enforce. Change startup trust configuration to exercise an actual UCP rollout.
+	_, err = rad.RunHelmUpgrade(configuration, chart, map[string]any{
+		"global": map[string]any{"rbac": map[string]any{
+			"spiffe": map[string]any{"trustDomain": "rollout.radius.internal"},
+		}},
 	}, "radius", namespace, false, true, time.Minute)
 	require.NoError(t, err)
 	upgradedChecksum, upgradedPassword := startupConfig()

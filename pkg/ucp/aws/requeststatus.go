@@ -37,6 +37,13 @@ var (
 	MaxPollInterval = 15 * time.Second
 )
 
+// The wait before UCP sends a call again after AWS failed it for a temporary reason (see RequestStatus.IsTemporary)
+// starts at MinResendInterval and doubles up to MaxResendInterval. Tests shorten them.
+var (
+	MinResendInterval = 30 * time.Second
+	MaxResendInterval = 5 * time.Minute
+)
+
 // RequestStatus is the state of a Cloud Control request.
 type RequestStatus struct {
 	// Done is true when the request reached a terminal state.
@@ -65,7 +72,27 @@ func (s *RequestStatus) IsClientError() bool {
 	switch types.HandlerErrorCode(s.Code) {
 	case types.HandlerErrorCodeInvalidRequest, types.HandlerErrorCodeAlreadyExists, types.HandlerErrorCodeNotUpdatable,
 		types.HandlerErrorCodeNotFound, types.HandlerErrorCodeAccessDenied, types.HandlerErrorCodeInvalidCredentials,
-		types.HandlerErrorCodeResourceConflict, types.HandlerErrorCodeServiceLimitExceeded:
+		types.HandlerErrorCodeResourceConflict, types.HandlerErrorCodeServiceLimitExceeded,
+		types.HandlerErrorCodeUnauthorizedTaggingOperation:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsThrottled reports whether a failed request failed because AWS limited the rate of calls, which isn't the
+// request's fault. The caller can deploy again later.
+func (s *RequestStatus) IsThrottled() bool {
+	return types.HandlerErrorCode(s.Code) == types.HandlerErrorCodeThrottling
+}
+
+// IsTemporary reports whether a failed request failed because AWS had a temporary problem, such as a network failure
+// or an internal error of the service or of the resource handler, or limited the rate of calls, so the same call may
+// succeed later.
+func (s *RequestStatus) IsTemporary() bool {
+	switch types.HandlerErrorCode(s.Code) {
+	case types.HandlerErrorCodeThrottling, types.HandlerErrorCodeNetworkFailure, types.HandlerErrorCodeServiceInternalError,
+		types.HandlerErrorCodeGeneralServiceException, types.HandlerErrorCodeInternalFailure:
 		return true
 	default:
 		return false

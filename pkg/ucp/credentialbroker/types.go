@@ -64,6 +64,7 @@ type Input struct {
 	Body             []byte                     `json:"body,omitempty"`
 	Recipe           *execution.RecipeReference `json:"recipe,omitempty"`
 	RecipeParameters []byte                     `json:"recipeParameters,omitempty"`
+	Force            bool                       `json:"force,omitempty"`
 }
 
 // NewGrant builds a grant from the holder's claim of an operation.
@@ -85,6 +86,7 @@ func NewGrant(envelope execution.Envelope, attempt execution.Attempt, work execu
 				Body:             work.Input.Body,
 				Recipe:           work.Input.Recipe,
 				RecipeParameters: work.Input.RecipeParameters,
+				Force:            work.Input.Force,
 			},
 		},
 	}
@@ -106,6 +108,7 @@ func (g Grant) RoutedWork() execution.RoutedWork {
 			Body:             g.Work.Input.Body,
 			Recipe:           g.Work.Input.Recipe,
 			RecipeParameters: g.Work.Input.RecipeParameters,
+			Force:            g.Work.Input.Force,
 		},
 	}
 }

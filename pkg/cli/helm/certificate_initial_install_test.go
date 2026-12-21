@@ -49,6 +49,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -98,7 +99,7 @@ func TestFailedOffInstallRetry(t *testing.T) {
 				require.ErrorContains(t, err, "requires its published journal")
 				return
 			case "provider change":
-				require.ErrorIs(t, err, errProviderObservationUnavailable)
+				require.ErrorIs(t, err, errProviderOutageConsent)
 				return
 			}
 			require.NoError(t, err)
@@ -271,18 +272,8 @@ func initialControllerFixture(t *testing.T, mode, provider string) (*initialCert
 			return false, nil, nil
 		}
 		require.NoError(t, err)
-		ca, key, _ := testSigningCA(t, nil, func(c *x509.Certificate) {
-			c.Subject.CommonName = name
-			c.NotBefore, c.NotAfter = store.now().Add(-time.Hour), store.now().Add(365*24*time.Hour)
-		}, nil, nil)
-		secret := caTLSSecret(name, ca, key)
-		secret.Data[caCertificateKey] = ca
-		secret.Annotations = map[string]string{"cert-manager.io/certificate-name": name,
-			"cert-manager.io/issuer-name": "radius-selfsigned-bootstrap", "cert-manager.io/issuer-kind": "Issuer",
-			"cert-manager.io/issuer-group": "cert-manager.io"}
-		secret.Namespace = store.namespace
 		// Reactors cannot recursively acquire the fake client's lock.
-		secret.UID, secret.ResourceVersion = "fixture-"+certificate.GetUID(), "1"
+		secret := issuedTestCASecret(t, store, name, "fixture-"+certificate.GetUID())
 		require.NoError(t, kube.Tracker().Create(corev1.SchemeGroupVersion.WithResource("secrets"), secret, store.namespace))
 		certificate.Object["status"] = map[string]any{"conditions": []any{map[string]any{
 			"type": "Ready", "status": "True", "observedGeneration": certificate.GetGeneration(),
@@ -1610,4 +1601,20 @@ func TestBootstrapPurgeWaitsForRemovedPods(t *testing.T) {
 			require.True(t, apierrors.IsNotFound(err), "got %v", err)
 		})
 	}
+}
+
+// issuedTestCASecret is the CA Secret the bootstrap issuer gives Certificate name.
+func issuedTestCASecret(t *testing.T, store *rotationStore, name string, uid types.UID) *corev1.Secret {
+	t.Helper()
+	ca, key, _ := testSigningCA(t, nil, func(c *x509.Certificate) {
+		c.Subject.CommonName = name
+		c.NotBefore, c.NotAfter = store.now().Add(-time.Hour), store.now().Add(365*24*time.Hour)
+	}, nil, nil)
+	secret := caTLSSecret(name, ca, key)
+	secret.Data[caCertificateKey] = ca
+	secret.Annotations = map[string]string{"cert-manager.io/certificate-name": name,
+		"cert-manager.io/issuer-name": radiusBootstrapIssuerName, "cert-manager.io/issuer-kind": "Issuer",
+		"cert-manager.io/issuer-group": "cert-manager.io"}
+	secret.Namespace, secret.UID, secret.ResourceVersion = store.namespace, uid, "1"
+	return secret
 }

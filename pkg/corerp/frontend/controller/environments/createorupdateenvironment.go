@@ -124,7 +124,7 @@ func (e *CreateOrUpdateEnvironment) Run(ctx context.Context, w http.ResponseWrit
 		newResource.Properties.Compute.KubernetesCompute.NamespaceUID = util.OwnedNamespaceUID(ensured.Created, ensured.UID, previousUID)
 	} else if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind {
 		// Create environment namespace if it doesn't exist.
-		created, added, err := kubeutil.CreateNamespace(ctx, e.Options().KubeClient, namespace, e.Options().Authorization)
+		created, added, err := kubeutil.CreateNamespace(ctx, e.Options().KubeClient, namespace, e.Options().Authorization, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create namespace for the environment: %w", err)
 		} else if created {

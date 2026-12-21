@@ -248,6 +248,12 @@ test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every
 
 test-scripts: test-needed-jobs
 
+.PHONY: test-verify-commit-signatures
+test-verify-commit-signatures: ## Tests the pull request commit signature check (requires Node.js)
+	@node --test ./.github/scripts/verify-commit-signatures_test.mjs
+
+test-scripts: test-verify-commit-signatures
+
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
@@ -328,7 +334,7 @@ test-scripts: test-long-running-azure
 
 .PHONY: test-dapr-helpers
 test-dapr-helpers: ## Runs Dapr test helper unit tests without a cluster
-	CGO_ENABLED=1 $(GOTEST_TOOL) ./test/functional-portable/daprrp/noncloud/resources -run '^TestWaitForRedis' -timeout ${TEST_TIMEOUT} $(GOTEST_OPTS)
+	CGO_ENABLED=1 $(GOTEST_TOOL) ./test/functional-portable/daprrp/noncloud/resources -run '^(TestWaitForRedis|TestCollectDaprStartupDiagnostics)' -timeout ${TEST_TIMEOUT} $(GOTEST_OPTS)
 
 .PHONY: test-docker-push
 test-docker-push: ## Tests image push recovery without Docker or a registry
@@ -405,6 +411,10 @@ AUTHZ_WOULD_DENY_ARGS ?=
 .PHONY: authz-would-deny-check
 authz-would-deny-check: ## Fails if a Radius pod in the current kube context logged an authorization dry-run would-deny line
 	@bash ./.github/scripts/authz-would-deny-check.sh --require-dry-run --namespace "$(AUTHZ_NAMESPACE)" $(AUTHZ_WOULD_DENY_ARGS)
+
+.PHONY: authz-denied-check
+authz-denied-check: ## Fails if a Radius pod in the current kube context logged an authorization enforce denial
+	@bash ./.github/scripts/authz-would-deny-check.sh --mode enforce --require-startup --namespace "$(AUTHZ_NAMESPACE)" $(AUTHZ_WOULD_DENY_ARGS)
 
 .PHONY: test-functional-ucp-cloud
 test-functional-ucp-cloud: ## Runs UCP functional tests that require cloud resources

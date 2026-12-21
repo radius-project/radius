@@ -211,6 +211,32 @@ func TestC9FluxPreflightRequiresSourceGrant(t *testing.T) {
 	}
 }
 
+func TestC9FluxPreflightReportsAdmissionRule(t *testing.T) {
+	tests := []struct {
+		namespace string
+		rule      string
+	}{
+		{namespace: "radius-system", rule: authz.RuleControlPlaneNamespace},
+		{namespace: "kube-system", rule: authz.RuleSystemNamespace},
+	}
+	for _, tt := range tests {
+		t.Run(tt.namespace, func(t *testing.T) {
+			authorization := c9Authorization(t, authz.ModeEnforce)
+			grant, decision := authorization.GitOpsSources.Source(fluxAction, c9SourceNamespace, "platform", c9SourceURL)
+			require.True(t, decision.Allowed)
+			recorder := record.NewFakeRecorder(10)
+			r := &FluxController{Authorization: authorization, EventRecorder: recorder}
+
+			err := r.preflightFluxConfig(t.Context(), c9Repo(), grant, c9NamespaceUID, "", []ConfigEntry{{Name: "main.bicep", Namespace: tt.namespace, ResourceGroup: "rg-a"}})
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			require.True(t, ok, "expected a denial, got %v", err)
+			require.Equal(t, v1.CodeAdmissionPolicyDenied, denied.Code)
+			require.Equal(t, tt.rule, denied.Rule)
+			require.Contains(t, <-recorder.Events, tt.namespace)
+		})
+	}
+}
+
 func TestC3FluxLiveSourceContinuity(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		for _, tc := range []string{"unchanged", "replaced", "ownership", "spec", "namespace missing", "unavailable"} {
@@ -541,10 +567,12 @@ func TestC9FluxTrustedSources(t *testing.T) {
 		enforceFetch  int
 		enforceWrites int
 		enforceKept   []client.ObjectKey
+		// enforceRetained expects an allowed Enforce reconcile to report its kept stale template with one TemplateRetained event.
+		enforceRetained bool
 	}{
 		{
 			name: "registered source never prunes in Enforce", objects: staleTemplate, legacyWrites: 3,
-			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey, stale},
+			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey, stale}, enforceRetained: true,
 		},
 		{
 			name:         "normalized URL equivalent",
@@ -745,9 +773,14 @@ func TestC9FluxTrustedSources(t *testing.T) {
 				}
 				require.Equal(t, tc.enforceFetch, fetcher.fetches)
 				require.Equal(t, tc.enforceWrites, writer.writes)
-				if tc.enforceEvent == "" {
+				switch {
+				case tc.enforceRetained:
+					require.Len(t, events, 1)
+					require.Equal(t, corev1.EventTypeWarning+" "+EventTemplateRetained+" GitRepository "+client.ObjectKeyFromObject(repo).String()+
+						" no longer declares this template. Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed.", events[0])
+				case tc.enforceEvent == "":
 					require.Empty(t, events)
-				} else {
+				default:
 					require.Len(t, events, 1)
 					require.True(t, strings.HasPrefix(events[0], corev1.EventTypeWarning+" "+tc.enforceCode+" "), events[0])
 					require.Contains(t, events[0], tc.enforceEvent)

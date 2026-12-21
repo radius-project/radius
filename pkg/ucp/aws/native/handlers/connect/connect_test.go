@@ -375,12 +375,6 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch})
 		requireUnknown(t, err, false, "no read showed it")
 	})
-
-	t.Run("sleep returns when the context ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(ctx)
-		cancel()
-		sleep(ctx, time.Hour)
-	})
 }
 
 func Test_PhoneNumberContactFlowAssociation_CreateProgress(t *testing.T) {

@@ -61,6 +61,7 @@ func (c *Client) StartHeldAsync(ctx context.Context, object Object, etag string,
 	if !ok {
 		return etag, errors.New("asynchronous frontend requires a current claimed operation")
 	}
+	markHandoff(ctx)
 	savedETag = etag
 	defer func() {
 		if releaseErr := c.Release(ctx, held); releaseErr != nil {

@@ -35,6 +35,8 @@ import (
 	"github.com/go-logr/logr"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/aws/arnproperties"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	"github.com/radius-project/radius/pkg/components/metrics"
@@ -52,6 +54,7 @@ import (
 	"github.com/radius-project/radius/pkg/rp/util/authclient"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
@@ -90,6 +93,10 @@ type BicepOptions struct {
 	// ClusterAccessResolver reaches the recipe's target cluster to delete Kubernetes outputs and
 	// read registry Secrets. Nil uses clusteraccess.NewResolver, which is correct only outside enforce mode.
 	ClusterAccessResolver clusteraccess.ClusterAccessResolver
+	// AuthorizationMode selects the registry authentication types available. Enforce rejects types
+	// that need the pod's workload identity, which resource provider pods do not have in that mode.
+	// It must be the effective mode: the zero value fails registry authentication closed.
+	AuthorizationMode authz.Mode
 }
 
 type bicepDriver struct {
@@ -117,7 +124,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +132,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		registryClient = authClient
 	}
 
-	err = util.ReadFromRegistry(ctx, opts.Definition, &recipeData, registryClient)
+	manifestDigest, err := util.ReadFromRegistryWithDigest(ctx, opts.Definition, &recipeData, registryClient)
 	if err != nil {
 		metrics.DefaultRecipeEngineMetrics.RecordRecipeDownloadDuration(ctx, downloadStartTime,
 			metrics.NewRecipeAttributes(metrics.RecipeEngineOperationDownloadRecipe, opts.Recipe.Name, &opts.Definition, recipes.RecipeDownloadFailed))
@@ -247,8 +254,17 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		output.PendingDeploymentID = ""
 	}()
 
+	// In component-authorization enforce mode the deployment is a request the
+	// provider makes under the operation it holds, so UCP can approve it for
+	// the environment's registered recipe.
+	submitCtx, err := recipeRequestContext(ctx, opts, manifestDigest)
+	if err != nil {
+		submissionRejected = true
+		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
+	}
+
 	poller, err := d.DeploymentClient.CreateOrUpdate(
-		ctx,
+		submitCtx,
 		clients.Deployment{
 			Properties: &clients.DeploymentProperties{
 				Mode:           armdeployments.DeploymentModeIncremental,
@@ -518,6 +534,9 @@ func (d *bicepDriver) deleteOutputResources(ctx context.Context, opts driver.Del
 
 	// UCP deletes an AWS resource only for the owner that deployed it.
 	ctx = processors.WithAWSOwner(ctx, awsOwner(opts.Recipe))
+	// UCP admits a Radius-plane output's delete under the owner's delete only for an output it recorded the
+	// owner's recipe writing, and answers 404 for any other.
+	ctx = processors.WithRecipeOutputDelete(ctx)
 
 	// Each output resource gets its own delete attempts, so one failure does not stop the others.
 	var wg sync.WaitGroup
@@ -780,7 +799,7 @@ func (d *bicepDriver) GetRecipeMetadata(ctx context.Context, opts driver.BaseOpt
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -861,6 +880,29 @@ func createRecipeParameters(devParams, operatorParams map[string]any, isCxtSet b
 		}
 	}
 	return parameters
+}
+
+// recipeRequestContext returns ctx carrying, when ctx holds a claimed
+// operation, the headers that make the recipe deployment PUT a provider
+// request under that operation (see dataaccess.ProviderRequestContext) and
+// the recipe the provider resolved from the environment, with the digest of
+// the manifest its template was read from. Only the PUT carries them; UCP
+// removes them before forwarding.
+func recipeRequestContext(ctx context.Context, opts driver.ExecuteOptions, manifestDigest string) (context.Context, error) {
+	return dataaccess.ProviderRequestContext(ctx, func(header http.Header) error {
+		declaration, err := execution.RecipeDeclaration{
+			Environment:  opts.Recipe.EnvironmentID,
+			ResourceType: opts.Definition.ResourceType,
+			Name:         opts.Definition.Name,
+			TemplatePath: opts.Definition.TemplatePath,
+			Digest:       manifestDigest,
+		}.MarshalHeader()
+		if err != nil {
+			return fmt.Errorf("failed to declare the recipe deployment's recipe: %w", err)
+		}
+		header.Set(execution.RecipeHeader, declaration)
+		return nil
+	})
 }
 
 func createDeploymentID(resourceID string, deploymentName string) (resources.ID, error) {
@@ -1137,19 +1179,33 @@ func (d *bicepDriver) getGCOutputResources(current []string, previous []string) 
 	return diff, nil
 }
 
+// FindSecretIDs returns the secret that backs the registry this recipe pulls from, and nothing else.
+// The lookup mirrors util.GetRegistrySecrets, which consumes the loaded secrets: both key the Bicep
+// registry authentication by the registry name parsed from the recipe's template path. Gathering every
+// secret named by the environment's authentication map instead would make a recipe from an unrelated
+// registry fail when any one of those secrets cannot be read yet - including the recipe that
+// materializes the registry secret in the first place. A template path that does not parse yields no
+// secret, as in GetRegistrySecrets; ReadFromRegistry rejects such a path with BadRequest.
 func (d *bicepDriver) FindSecretIDs(ctx context.Context, envConfig recipes.Configuration, definition recipes.EnvironmentDefinition) (secretStoreIDResourceKeys map[string][]string, err error) {
 	secretStoreIDResourceKeys = make(map[string][]string)
-	if envConfig.RecipeConfig.Bicep.Authentication != nil {
-		for _, v := range envConfig.RecipeConfig.Bicep.Authentication {
-			secretStoreIDResourceKeys[v.Secret] = []string{}
-		}
+	if len(envConfig.RecipeConfig.Bicep.Authentication) == 0 {
+		return secretStoreIDResourceKeys, nil
 	}
 
-	return secretStoreIDResourceKeys, err
+	registryName, err := util.RegistryName(definition.TemplatePath)
+	if err != nil {
+		return secretStoreIDResourceKeys, nil
+	}
+
+	if authConfig, ok := envConfig.RecipeConfig.Bicep.Authentication[registryName]; ok && authConfig.Secret != "" {
+		secretStoreIDResourceKeys[authConfig.Secret] = []string{}
+	}
+
+	return secretStoreIDResourceKeys, nil
 }
 
-func getRegistryAuthClient(ctx context.Context, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
-	newRegistryClient, err := authclient.GetNewRegistryAuthClient(secrets)
+func getRegistryAuthClient(ctx context.Context, mode authz.Mode, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
+	newRegistryClient, err := authclient.GetNewRegistryAuthClientForMode(mode, secrets)
 	if err != nil {
 		return nil, err
 	}

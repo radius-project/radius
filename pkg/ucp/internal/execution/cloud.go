@@ -454,11 +454,32 @@ type EnvironmentScopes interface {
 	// record names, or ErrApplicationNotFound when application does not
 	// exist.
 	ApplicationEnvironment(ctx context.Context, application string) (string, error)
+	// ApplicationNamespace returns the Kubernetes namespace application's
+	// stored record resolved (see ApplicationKubernetesNamespace), or
+	// ErrApplicationNotFound when application does not exist.
+	ApplicationNamespace(ctx context.Context, application string) (string, error)
 	// KubernetesNamespace returns the Kubernetes namespace environment's
 	// stored record names (see EnvironmentKubernetesNamespace), or
 	// ErrEnvironmentNotFound when environment does not exist.
 	KubernetesNamespace(ctx context.Context, environment string) (string, error)
+	// RecipeRegistration returns the recipe environment registers for
+	// resourceType under name, or ErrEnvironmentNotFound when environment does
+	// not exist and ErrRecipeNotRegistered when it registers none. A
+	// Radius.Core environment registers one recipe per type in its recipe
+	// packs, so name is not compared there.
+	RecipeRegistration(ctx context.Context, environment, resourceType, name string) (RecipeRegistration, error)
 }
+
+// RecipeRegistration is a recipe an environment registers for a resource
+// type: its template kind, such as bicep or terraform, and template path.
+type RecipeRegistration struct {
+	Kind         string
+	TemplatePath string
+}
+
+// ErrRecipeNotRegistered means an environment registers no recipe for a
+// resource type and name.
+var ErrRecipeNotRegistered = errors.New("the environment registers no recipe for this resource type and name")
 
 // ErrEnvironmentNotFound means a deployment's environment does not exist, so
 // it declares no cloud scope.
@@ -590,6 +611,64 @@ func ApplicationRecordEnvironment(body []byte) (string, error) {
 		found = true
 	}
 	return result, nil
+}
+
+// ApplicationKubernetesNamespace returns the Kubernetes namespace an
+// application resolved, which is empty when it has none. body is the
+// application's API representation, so the namespace is the Kubernetes
+// compute's properties.status.compute.namespace, not the datamodel's
+// status.compute.kubernetes.namespace. Every case variant must agree, and the
+// namespace must be a namespace name.
+func ApplicationKubernetesNamespace(body []byte) (string, error) {
+	compute := jsonMembers(jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "status"), "compute")
+	kind, err := kubernetesString(compute, "kind")
+	if err != nil || kind != "kubernetes" {
+		return "", err
+	}
+	namespace, err := kubernetesString(compute, "namespace")
+	if err != nil {
+		return "", err
+	}
+	if namespace != "" && len(validation.IsDNS1123Label(namespace)) > 0 {
+		return "", fmt.Errorf("application Kubernetes namespace %q is not a namespace name", namespace)
+	}
+	return namespace, nil
+}
+
+// ApplicationNamespaceExtension returns the namespace an Applications.Core
+// application body's kubernetesNamespace extension names, which is empty when
+// it has none. Applications RP uses the first such extension; every one the
+// body carries, and every case variant of its members, must agree, and the
+// namespace must be a namespace name.
+func ApplicationNamespaceExtension(body []byte) (string, error) {
+	namespace := ""
+	for _, raw := range jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "extensions") {
+		var extensions []json.RawMessage
+		if json.Unmarshal(raw, &extensions) != nil {
+			continue
+		}
+		for _, extension := range extensions {
+			kind, err := kubernetesString([]json.RawMessage{extension}, "kind")
+			if err != nil {
+				return "", err
+			}
+			if kind != "kubernetesNamespace" {
+				continue
+			}
+			value, err := kubernetesString([]json.RawMessage{extension}, "namespace")
+			if err != nil {
+				return "", err
+			}
+			if namespace != "" && value != namespace {
+				return "", errKubernetesNamespaceConflict
+			}
+			namespace = value
+		}
+	}
+	if namespace != "" && len(validation.IsDNS1123Label(namespace)) > 0 {
+		return "", fmt.Errorf("application Kubernetes namespace %q is not a namespace name", namespace)
+	}
+	return namespace, nil
 }
 
 // foldString returns the normalized string value of every variant of member

@@ -56,6 +56,7 @@ func Test_MultiCluster_TerraformRecipe(t *testing.T) {
 		"/planes/radius/local/resourcegroups/kind-radius/providers/Applications.Core/extenders/"+name,
 		envName, appName)
 	require.NoError(t, err)
+	deleteExternalNamespacesOnCleanup(t, external, appName, envName)
 
 	test := rp.NewRPTest(t, name, []rp.TestStep{
 		{

@@ -36,12 +36,16 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	azruntime "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	corerp_datamodel "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/portableresources/processors"
@@ -50,9 +54,11 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/recipes/recipecontext"
 	recipes_util "github.com/radius-project/radius/pkg/recipes/util"
+	"github.com/radius-project/radius/pkg/rp/util"
 	"github.com/radius-project/radius/pkg/rp/util/registrytest"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	clients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_kubernetes "github.com/radius-project/radius/pkg/ucp/resources/kubernetes"
 	"k8s.io/client-go/rest"
@@ -73,6 +79,7 @@ type deploymentClientSpy struct {
 	getCalls            int
 	deploymentID        string
 	createErr           error
+	createCtx           context.Context
 	// earlier holds the GET results of earlier deployments, keyed by deployment ID.
 	earlier map[string]deploymentGet
 }
@@ -109,8 +116,9 @@ func (s *clusterAccessResolverStub) ResolveKubeconfigSource(context.Context, *re
 	return clusteraccess.KubeconfigSource{}, errors.New("unexpected ResolveKubeconfigSource call")
 }
 
-func (s *deploymentClientSpy) CreateOrUpdate(_ context.Context, deployment clients.Deployment, deploymentID, _ string) (clients.Poller[clients.ClientCreateOrUpdateResponse], error) {
+func (s *deploymentClientSpy) CreateOrUpdate(ctx context.Context, deployment clients.Deployment, deploymentID, _ string) (clients.Poller[clients.ClientCreateOrUpdateResponse], error) {
 	s.createOrUpdateCalls++
+	s.createCtx = ctx
 	s.deployment = deployment
 	s.deploymentID = deploymentID
 	if s.createErr != nil {
@@ -714,6 +722,83 @@ func Test_awsOwner(t *testing.T) {
 	require.Equal(t, testAWSOwner, awsOwner(testAWSOwnerRecipe()))
 }
 
+// sentHeaders sends one request through an azcore pipeline with ctx and
+// returns its headers and how many times the transport was called. Each
+// attempt gets status, so a retryable status shows whether ctx retries.
+// policyHeader returns the headers an SDK request sent with ctx carries.
+func policyHeader(t *testing.T, ctx context.Context) http.Header {
+	t.Helper()
+	var header http.Header
+	transport := transportFunc(func(req *http.Request) (*http.Response, error) {
+		header = req.Header.Clone()
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
+	})
+	pipeline := azruntime.NewPipeline("test", "v1", azruntime.PipelineOptions{}, &policy.ClientOptions{Transport: transport})
+	req, err := azruntime.NewRequest(ctx, http.MethodPut, "http://ucp.invalid/deployments/recipe")
+	require.NoError(t, err)
+	_, err = pipeline.Do(req)
+	require.NoError(t, err)
+	return header
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// Test_Bicep_Execute_ProviderRequestHeaders checks that the recipe deployment
+// PUT carries the held operation's headers and the resolved recipe's
+// declaration; dataaccess.ProviderRequestContext's own test covers the rest.
+func Test_Bicep_Execute_ProviderRequestHeaders(t *testing.T) {
+	op := dataaccess.Operation{
+		Envelope: execution.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 2, Proof: strings.Repeat("A", 43)},
+	}
+	wantEnvelope, err := op.Envelope.MarshalHeader()
+	require.NoError(t, err)
+
+	for _, held := range []bool{true, false} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			ts := registrytest.NewFakeRegistryServer(t)
+			t.Cleanup(ts.CloseServer)
+			definition := recipes.EnvironmentDefinition{
+				Name:         "redis",
+				Driver:       recipes.TemplateKindBicep,
+				ResourceType: "Applications.Datastores/redisCaches",
+				TemplatePath: ts.TestImageURL,
+			}
+			wantDigest, err := util.ReadFromRegistryWithDigest(t.Context(), definition, &map[string]any{}, ts.TestServer.Client())
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if held {
+				ctx = dataaccess.WithOperation(ctx, op)
+			}
+			deploymentClient := &deploymentClientSpy{}
+			d := &bicepDriver{DeploymentClient: deploymentClient, RegistryClient: ts.TestServer.Client()}
+			_, err = d.Execute(ctx, driver.ExecuteOptions{BaseOptions: driver.BaseOptions{Recipe: testAWSOwnerRecipe(), Definition: definition}})
+			require.Error(t, err)
+			require.Equal(t, 1, deploymentClient.createOrUpdateCalls)
+
+			header := policyHeader(t, deploymentClient.createCtx)
+			if !held {
+				require.Empty(t, header.Get(execution.EnvelopeHeader))
+				require.Empty(t, header.Get(execution.RecipeHeader))
+				return
+			}
+			require.Equal(t, wantEnvelope, header.Get(execution.EnvelopeHeader))
+			declaration, err := execution.ParseRecipeHeader(header.Get(execution.RecipeHeader))
+			require.NoError(t, err)
+			require.Equal(t, execution.RecipeDeclaration{
+				Environment:  testAWSOwnerEnvID,
+				ResourceType: definition.ResourceType,
+				Name:         definition.Name,
+				TemplatePath: definition.TemplatePath,
+				Digest:       wantDigest,
+			}, declaration)
+		})
+	}
+}
+
 func Test_Bicep_Execute_SetsAWSOwnerInProviderConfig(t *testing.T) {
 	const awsScope = "/planes/aws/aws/accounts/123456789012/regions/us-west-2"
 	ts := registrytest.NewFakeRegistryServer(t)
@@ -918,7 +1003,10 @@ func Test_Bicep_Delete_Success(t *testing.T) {
 		},
 	}
 	client.EXPECT().Delete(gomock.Any(), "/planes/kubernetes/local/namespaces/recipe-app/providers/apps/Deployment/redis").Times(1).Return(nil)
-	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).Return(nil)
+	client.EXPECT().Delete(gomock.Any(), azureResourceID).Times(1).DoAndReturn(func(ctx context.Context, _ string) error {
+		require.True(t, processors.RecipeOutputDeleteFromContext(ctx), "an output's delete is marked as a recipe output delete")
+		return nil
+	})
 	configuration := recipes.Configuration{
 		Runtime: recipes.RuntimeConfiguration{
 			Kubernetes: &recipes.KubernetesRuntime{Namespace: "recipe-app"},
@@ -2509,6 +2597,9 @@ func runRegistryAuthCase(t *testing.T, f *fakeRegistries, tc registryAuthCase, c
 	})
 }
 
+// offDriver is a bicep driver in authorization mode off.
+var offDriver = &bicepDriver{options: BicepOptions{AuthorizationMode: authz.ModeOff}}
+
 // Test_Bicep_GetRecipeMetadata_RegistryAuthentication replaces http.DefaultTransport,
 // so it must not run in parallel.
 func Test_Bicep_GetRecipeMetadata_RegistryAuthentication(t *testing.T) {
@@ -2573,7 +2664,7 @@ func Test_Bicep_GetRecipeMetadata_RegistryAuthentication(t *testing.T) {
 	}
 	for _, tc := range testset {
 		runRegistryAuthCase(t, f, tc, func(opts driver.BaseOptions) (map[string]any, error) {
-			return (&bicepDriver{}).GetRecipeMetadata(t.Context(), opts)
+			return (offDriver).GetRecipeMetadata(t.Context(), opts)
 		})
 	}
 }
@@ -2593,8 +2684,55 @@ func Test_Bicep_Execute_RegistryAuthenticationErrors(t *testing.T) {
 	}
 	for _, tc := range testset {
 		runRegistryAuthCase(t, f, tc, func(opts driver.BaseOptions) (map[string]any, error) {
-			_, err := (&bicepDriver{}).Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
+			_, err := (offDriver).Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
 			return nil, err
+		})
+	}
+}
+
+// Test_Bicep_RegistryAuthentication_Enforce checks that authorization mode enforce rejects
+// pod-identity registry authentication before any registry request, and still accepts basic
+// authentication. It replaces http.DefaultTransport, so it must not run in parallel.
+func Test_Bicep_RegistryAuthentication_Enforce(t *testing.T) {
+	f := newFakeRegistries(t)
+	private := "registry.example.com:5000"
+	enforce := &bicepDriver{options: BicepOptions{AuthorizationMode: authz.ModeEnforce}}
+	calls := map[string]func(driver.BaseOptions) (map[string]any, error){
+		"GetRecipeMetadata": func(opts driver.BaseOptions) (map[string]any, error) {
+			return enforce.GetRecipeMetadata(t.Context(), opts)
+		},
+		"Execute": func(opts driver.BaseOptions) (map[string]any, error) {
+			_, err := enforce.Execute(t.Context(), driver.ExecuteOptions{BaseOptions: opts})
+			return nil, err
+		},
+	}
+	for name, call := range calls {
+		for _, secretType := range []string{"azureWorkloadIdentity", "awsIRSA"} {
+			runRegistryAuthCase(t, f, registryAuthCase{
+				name: name + " " + secretType, path: private + "/recipes/redis:1.0", keys: []string{private},
+				secret:   &registrySecret{secretType, fakeRegistryUser, fakeRegistryPassword},
+				wantCode: v1.CodeInvalid, wantErr: `registry authentication type "` + secretType + `" is not available in authorization mode "enforce"`, noRequests: true,
+			}, call)
+		}
+	}
+	runRegistryAuthCase(t, f, registryAuthCase{
+		name: "GetRecipeMetadata basicAuthentication", path: private + "/recipes/redis:1.0", keys: []string{private}, wantCreds: []string{private},
+	}, calls["GetRecipeMetadata"])
+}
+
+// Test_Bicep_RegistryAuthentication_ZeroMode checks that a driver without an authorization mode
+// fails registry authentication closed, before any registry request. It replaces
+// http.DefaultTransport, so it must not run in parallel.
+func Test_Bicep_RegistryAuthentication_ZeroMode(t *testing.T) {
+	f := newFakeRegistries(t)
+	private := "registry.example.com:5000"
+	for _, secretType := range []string{"azureWorkloadIdentity", "awsIRSA", "basicAuthentication"} {
+		runRegistryAuthCase(t, f, registryAuthCase{
+			name: secretType, path: private + "/recipes/redis:1.0", keys: []string{private},
+			secret:  &registrySecret{secretType, fakeRegistryUser, fakeRegistryPassword},
+			wantErr: `registry authentication requires an effective authorization mode, got ""`, noRequests: true,
+		}, func(opts driver.BaseOptions) (map[string]any, error) {
+			return (&bicepDriver{}).GetRecipeMetadata(t.Context(), opts)
 		})
 	}
 }
@@ -2819,4 +2957,76 @@ func TestNewBicepDriverUsesConfiguredClusterAccessResolver(t *testing.T) {
 
 	d = NewBicepDriver(nil, nil, nil, BicepOptions{}).(*bicepDriver)
 	require.NotNil(t, d.clusterAccessResolver)
+}
+
+func Test_Bicep_FindSecretIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		acrSecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+		ecrSecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/ecr"
+	)
+	authentication := func(entries map[string]corerp_datamodel.RegistrySecretConfig) recipes.Configuration {
+		return recipes.Configuration{
+			RecipeConfig: corerp_datamodel.RecipeConfigProperties{
+				Bicep: corerp_datamodel.BicepConfigProperties{Authentication: entries},
+			},
+		}
+	}
+
+	testset := []struct {
+		name         string
+		envConfig    recipes.Configuration
+		templatePath string
+		expected     map[string][]string
+	}{
+		{
+			name: "recipe from a registry with no entry reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID, AuthenticationMethod: "BasicAuth"},
+			}),
+			templatePath: "ghcr.io/radius-project/recipes/local-dev/secrets:latest",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "recipe from the configured registry reads its secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID, AuthenticationMethod: "BasicAuth"},
+				"123456789012.dkr.ecr.us-west-2.amazonaws.com": {Secret: ecrSecretID},
+			}),
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{acrSecretID: {}},
+		},
+		{
+			name:         "no authentication configured",
+			envConfig:    recipes.Configuration{},
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "entry without a secret reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {AuthenticationMethod: "AzureWI"},
+			}),
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "unparseable template path reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID},
+			}),
+			templatePath: "test.azu recr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+	}
+
+	for _, tc := range testset {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := &bicepDriver{}
+			secretIDs, err := d.FindSecretIDs(t.Context(), tc.envConfig, recipes.EnvironmentDefinition{TemplatePath: tc.templatePath})
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, secretIDs)
+		})
+	}
 }

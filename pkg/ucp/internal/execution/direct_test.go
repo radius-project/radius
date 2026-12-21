@@ -124,14 +124,41 @@ func TestDirectWriteBound(t *testing.T) {
 			hash, err := input.Hash()
 			require.NoError(t, err)
 			require.Equal(t, op.Approval.InputHash, hash, "the provider re-derives the bound input")
+			requireInputFields(t, f.store, op, next.req)
 		})
 	}
+}
+
+// A user's forced delete (rad resource delete --force) is bound with force,
+// and the provider re-derives the same input from the delivered request, so
+// the forced delete is admitted rather than refused as noncanonical input.
+func TestDirectForceDeleteBound(t *testing.T) {
+	f, r := directRuntime(t)
+	req := directRequest(aliceContext(t), http.MethodDelete, authorityTarget, "")
+	req.URL.RawQuery += "&force=true"
+	out, response := bindProxy(r, req)
+	require.Nil(t, response)
+	op := routedOp(out)
+	require.NotNil(t, op)
+	require.Equal(t, "Applications.Core/containers/delete", op.Approval.Action)
+
+	next, transport := deploymentTransport(t)
+	_, err := transport.RoundTrip(out)
+	require.NoError(t, err)
+	input, err := model.InputFromRequest(next.req, "", model.MaxRoutedBodyBytes)
+	require.NoError(t, err)
+	require.True(t, input.Force, "the provider receives the forced delete it was approved for")
+	hash, err := input.Hash()
+	require.NoError(t, err)
+	require.Equal(t, op.Approval.InputHash, hash)
+	requireInputFields(t, f.store, op, next.req)
 }
 
 // The credential broker scopes a direct record's tokens by the environment
 // and application its body names, so a direct write is denied, and issues no
 // record, unless the user may use every reference it names. A malformed
-// reference is refused before the policy is asked.
+// reference is the caller's error, answered with 400 before the policy is
+// asked.
 func TestDirectWriteReferencesChecked(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, body string
@@ -142,7 +169,7 @@ func TestDirectWriteReferencesChecked(t *testing.T) {
 		{"put names an unusable environment", http.MethodPut, `{"properties":{"environment":"` + directEnvironment + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"patch names an unwritable application", http.MethodPatch, `{"properties":{"application":"` + directApplication + `"}}`, directApplication, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"case variant of properties", http.MethodPut, `{"Properties":{"environment":"` + directEnvironment + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
-		{"malformed reference", http.MethodPut, `{"properties":{"application":"/app"}}`, "", http.StatusForbidden, v1.CodeGrantScopeExceeded},
+		{"malformed reference", http.MethodPut, `{"properties":{"application":"/app"}}`, "", http.StatusBadRequest, v1.CodeInvalid},
 		{"put names only an application in an unusable environment", http.MethodPut, `{"properties":{"application":"` + directApplication + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 		{"patch names only an application in an unusable environment", http.MethodPatch, `{"properties":{"application":"` + directApplication + `"}}`, directEnvironment, http.StatusForbidden, v1.CodeAuthorizationFailed},
 	} {

@@ -168,14 +168,14 @@ func ensureApplicationNamespace(ctx context.Context, opt *controller.Options, ac
 	if err != nil {
 		return "", false, err
 	}
-	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, namespace)
+	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, action, application, namespace)
 	if err != nil {
 		return "", false, err
 	}
 	if err := authorization.AdmitNamespace(ctx, action, application, namespace); err != nil {
 		return "", false, err
 	}
-	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, namespace, authorization)
+	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, namespace, authorization, action, application)
 	if err != nil {
 		return "", false, err
 	}

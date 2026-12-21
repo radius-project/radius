@@ -635,7 +635,7 @@ func (o helmUpgradeObserver) RunHelmUpgrade(helmConf *helm.Configuration, helmCh
 	return o.HelmClient.RunHelmUpgrade(helmConf, helmChart, vals, releaseName, namespace, wait, reuseValues, timeout)
 }
 
-func Test_ensureCertManager_RBACWarning(t *testing.T) {
+func Test_ensureCertManager_RBACGating_NoWarning(t *testing.T) {
 	t.Parallel()
 
 	storedDryRun := map[string]any{"global": map[string]any{"rbac": map[string]any{"dryRun": true}}}
@@ -648,16 +648,16 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 		setFileArgs []string
 		stored      map[string]any
 		upgrade     bool
-		wantWarning bool
+		wantManage  bool
 	}{
 		{name: "off by default"},
 		{name: "explicitly off", setArgs: []string{"global.rbac.enabled=false,global.rbac.dryRun=false"}},
 		{name: "unrelated setting", setArgs: []string{"global.imageTag=edge"}},
-		{name: "dry run", setArgs: []string{"global.rbac.dryRun=true"}, wantWarning: true},
-		{name: "enforce", setArgs: []string{"global.rbac.enabled=true"}, wantWarning: true},
-		{name: "file override", setFileArgs: []string{"global.rbac.enabled=" + enabledFile}, wantWarning: true},
-		{name: "stored on reinstall", stored: storedDryRun, wantWarning: true},
-		{name: "stored on upgrade", stored: storedDryRun, upgrade: true, wantWarning: true},
+		{name: "dry run", setArgs: []string{"global.rbac.dryRun=true"}, wantManage: true},
+		{name: "enforce", setArgs: []string{"global.rbac.enabled=true"}, wantManage: true},
+		{name: "file override", setFileArgs: []string{"global.rbac.enabled=" + enabledFile}, wantManage: true},
+		{name: "stored on reinstall", stored: storedDryRun, wantManage: true},
+		{name: "stored on upgrade", stored: storedDryRun, upgrade: true, wantManage: true},
 		{name: "disable stored dry run", stored: storedDryRun, setArgs: []string{"global.rbac.dryRun=false"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -666,10 +666,10 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 			client := NewMockHelmClient(gomock.NewController(t))
 			stop := errors.New("stop before managing cert-manager")
 			var logs []string
-			if tt.wantWarning {
+			if tt.wantManage {
 				client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
 					DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
-						require.Len(t, logs, 1, "warn before contacting cert-manager")
+						require.Empty(t, logs, "no RBAC warning before contacting cert-manager")
 						return nil, stop
 					})
 			}
@@ -683,15 +683,12 @@ func Test_ensureCertManager_RBACWarning(t *testing.T) {
 			options.Radius.SetArgs = tt.setArgs
 			options.Radius.SetFileArgs = tt.setFileArgs
 			err := impl.ensureCertManager(t.Context(), options, "test-context", nil, tt.stored, cliUserValues(t, options), tt.upgrade)
-			if !tt.wantWarning {
+			if tt.wantManage {
+				require.ErrorIs(t, err, stop)
+			} else {
 				require.NoError(t, err)
-				require.Empty(t, logs)
-				return
 			}
-			require.ErrorIs(t, err, stop)
-			require.Equal(t, []string{
-				"Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed. Do not rely on it for production access control.",
-			}, logs)
+			require.Empty(t, logs)
 		})
 	}
 }
@@ -780,7 +777,7 @@ func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
 						require.ErrorContains(t, err, `context "prod west"`)
 						require.ErrorContains(t, err, "HELM_DRIVER=secret "+helmPrefix+" -n security status shared-cert-manager")
 						require.ErrorContains(t, err, "run the helm commands with HELM_DRIVER=secret")
-						require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+						require.ErrorContains(t, err, `retry the same rad command with --context "prod west"`)
 						require.ErrorContains(t, err, helmPrefix+" -n security history shared-cert-manager")
 						require.ErrorContains(t, err, kubectlPrefix+" -n security get deployments,jobs,pods")
 						require.ErrorContains(t, err, kubectlPrefix+" get certificates,certificaterequests,issuers,clusterissuers,orders.acme.cert-manager.io,challenges.acme.cert-manager.io -A")
@@ -828,7 +825,7 @@ func Test_CertManagerPendingRelease_PinsImplicitContext(t *testing.T) {
 	options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
 	err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
 	require.ErrorContains(t, err, `HELM_KUBEAPISERVER= HELM_DRIVER=secret helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west" (for rad init, rerun rad init --full and select context "prod west")`)
+	require.ErrorContains(t, err, `retry the same rad command with --context "prod west" (for rad init, rerun rad init --full and select context "prod west")`)
 	require.ErrorContains(t, err, `In PowerShell, first run $env:HELM_DRIVER="secret" and Remove-Item Env:HELM_KUBEAPISERVER -ErrorAction SilentlyContinue; in cmd.exe, first run set HELM_DRIVER=secret and set HELM_KUBEAPISERVER=.`)
 	require.ErrorContains(t, err, `kubectl --context "prod west"`)
 	require.NotContains(t, err.Error(), "decoy")
@@ -864,7 +861,7 @@ func Test_CertManagerPendingRelease_HelmCommandIgnoresKubeAPIServer(t *testing.T
 }
 
 // The suggested commands use POSIX quoting, which other shells read differently, and rad init selects the context with
-// a prompt rather than --kubecontext.
+// a prompt rather than --context.
 func Test_CertManagerPendingRelease_ShellAndRetryGuidance(t *testing.T) {
 	t.Parallel()
 	rel := &releasev1.Release{Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}
@@ -905,7 +902,7 @@ func Test_CertManagerPendingRelease_ContextResolution(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "No named kubeconfig context was selected")
 				require.ErrorContains(t, err, "retry the same rad command.")
-				require.NotContains(t, err.Error(), "--kubecontext")
+				require.NotContains(t, err.Error(), "--context")
 				require.ErrorContains(t, err, "explicitly select and verify the cluster that rad inspected")
 			}
 		})
@@ -1062,6 +1059,26 @@ func Test_ensureCertManager_NewerOwnedRelease(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Turning authorization on again after Off reuses the cert-manager that Off kept: the strict mock fails on any chart
+// pull or Helm upgrade.
+func Test_ensureCertManager_ReenableFromOffReusesRetainedRelease(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+		Name: certManagerReleaseName, Labels: radManagedByLabels(),
+		Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "v1.20.0"}},
+		Info:  &releasev1.Info{Status: releasecommon.StatusDeployed},
+	}, nil)
+	impl := &Impl{Helm: client, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
+		k, a := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, "v1.20.0", "")}).clients()
+		return k, a, nil
+	}}
+	options := NewDefaultClusterOptions()
+	options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+	ctx := context.WithValue(t.Context(), reenableFromOffOperationKey{}, &reenableFromOffOperation{})
+	require.NoError(t, impl.ensureCertManager(ctx, options, "test-context", nil, nil, cliUserValues(t, options), true))
 }
 
 func Test_ensureCertManager_DetectionFailureDoesNotRepair(t *testing.T) {
@@ -1700,7 +1717,7 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 			})
 		_, err := (&Impl{Helm: client}).CertManagerInstalledByRad("")
 		require.ErrorAs(t, err, new(*PendingCertManagerReleaseError))
-		require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+		require.ErrorContains(t, err, `retry the same rad command with --context "prod west"`)
 		require.NotContains(t, err.Error(), "decoy")
 	})
 	t.Run("UninstallCertManager", func(t *testing.T) {
@@ -1920,7 +1937,7 @@ func Test_UninstallRadius_CertManagerRevisionChanged(t *testing.T) {
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
 	require.ErrorContains(t, err, "changed from revision 1 to 2 while rad checked it")
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
+	require.ErrorContains(t, err, `retry the same rad command with --context "test-context"`)
 }
 
 // The user confirms the cert-manager revision that the uninstall plan reported. A revision that settles, or an owned
@@ -1940,7 +1957,7 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 		wantLog string
 	}{
 		{name: "revision settled during the prompt", planned: owned(1), current: owned(2), wantErr: "changed from revision 1 to 2 while rad checked it"},
-		{name: "owned release omitted from the plan", current: owned(1), wantLog: `Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, retry the same rad command with --kubecontext "test-context".`},
+		{name: "owned release omitted from the plan", current: owned(1), wantLog: `Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, retry the same rad command with --context "test-context".`},
 		{name: "owned release omitted from the plan, unnamed context", unnamed: true, current: owned(1),
 			wantLog: "to remove it, retry the same rad command. " + unnamedContextWarning},
 	}

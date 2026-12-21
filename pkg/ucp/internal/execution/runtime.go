@@ -8,11 +8,8 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
@@ -23,6 +20,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
 
 const (
@@ -31,16 +29,10 @@ const (
 	// callback's envelope. UCP removes it before forwarding in every mode.
 	RecordHeader = "X-Radius-Execution-Record"
 
-	// AttemptHeader carries the lease attempt under which a submitter makes a
-	// callback: the attempt it holds on the root operation its envelope
-	// names, with the proof UCP returned only to that claim's winner. Its
-	// single canonical value is
-	// "v=2;attemptId=<lowercase UUID>;generation=<decimal>;proof=<base64url>".
-	// The proofless v=1 form is rejected. UCP removes it, and the callback's
-	// envelope, before forwarding in every mode, so a child provider never
-	// receives its parent's proof. The proof is kept only in memory, and header
-	// logs redact it through ucplog.HeaderLogValue.
-	AttemptHeader = "X-Radius-Execution-Attempt"
+	// AttemptHeader carries the lease attempt under which a component makes a
+	// callback. See model.AttemptHeader. Header logs redact its proof through
+	// ucplog.HeaderLogValue.
+	AttemptHeader = model.AttemptHeader
 
 	// CodeExecutionEnforcementRequired is returned by every execution API
 	// outside component-authorization enforce mode.
@@ -159,6 +151,12 @@ type RuntimeOptions struct {
 	// that read secret outputs; see slotMAC. Without a key of at least
 	// MinSlotKeyBytes, every such slot is denied; other slots are unaffected.
 	SlotKey []byte
+	// ReleaseGate is closed while a UCP pod of another release runs. Provider
+	// requests (see bindProviderRequest) wait for it: their records carry
+	// model.Approval.ProviderRequest, which an earlier UCP does not know, so it
+	// would derive the wrong broker identity for them and reject their bounds.
+	// Nil leaves provider requests ungated, as outside a Kubernetes cluster.
+	ReleaseGate hashmigration.Gate
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -310,7 +308,8 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // previewed and forwarded unbound; any other request, and
 // every request outside enforce and dryRun, is returned unbound.
 // Verified submitter mutations without any callback header are denied before
-// root or callback dispatch in enforce, and reported in dryRun.
+// root or callback dispatch in enforce. DryRun creates no records, so its
+// authenticated engine callbacks are expected to arrive without an anchor.
 //
 // req must be the outgoing request, with UCP's path base already removed.
 // escapedPath is the caller's escaped path with the same base removed. A named
@@ -328,19 +327,22 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 	anchor, named, anchorErr := callbackAnchor(req.Header)
 	removeHeader(req.Header, RecordHeader)
 	removeHeader(req.Header, AttemptHeader)
+	recipeValues := headerValues(req.Header, model.RecipeHeader)
+	removeHeader(req.Header, model.RecipeHeader)
 	model.RemoveEnvelopeHeader(req.Header)
-	if !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
+	mode := r.Mode()
+	if mode == authz.ModeEnforce && !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		caller, verified := (model.ContextIdentity{}).VerifiedComponent(req.Context())
 		if verified && caller == r.options.Submitter {
-			err := authz.Apply(req.Context(), r.Mode(), authz.Decision{
+			err := authz.Apply(req.Context(), mode, authz.Decision{
 				Code: v1.CodeExecutionRecordNotActive, Action: req.Method, Target: req.URL.Path,
+				Caller: caller, Reason: ReasonCallbackHeaderMissing,
 			})
 			if err != nil {
 				return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 			}
 		}
 	}
-	mode := r.Mode()
 	if mode == authz.ModeDryRun && !named && deploymentCandidate(req, escapedPath) {
 		r.previewDeployment(req, escapedPath)
 		return req, nil
@@ -358,7 +360,7 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 	var err error
 	switch {
 	case named:
-		op, finish, reader, err = r.bindCallback(req, anchor, anchorErr, escapedPath)
+		op, finish, reader, err = r.bindCallback(req, anchor, anchorErr, escapedPath, recipeValues)
 	case deploymentCandidate(req, escapedPath):
 		op, err = r.bindDeployment(req, escapedPath)
 	case directCandidate(req, escapedPath):
@@ -398,7 +400,11 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 func bindErrorResponse(req *http.Request, err error) rest.Response {
 	var invalid *invalidRequestError
 	if errors.As(err, &invalid) {
-		return rest.NewBadRequestResponse(invalid.Error())
+		return invalid.response()
+	}
+	var notFound *notFoundError
+	if errors.As(err, &notFound) {
+		return notFound.response()
 	}
 	return ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 }
@@ -419,7 +425,7 @@ func callbackAnchor(header http.Header) (anchor CallbackAnchor, named bool, err 
 	if len(attempts) != 1 {
 		return CallbackAnchor{}, true, errors.New("callback must carry exactly one attempt header")
 	}
-	attempt, err := ParseAttemptHeader(attempts[0])
+	attempt, err := model.ParseAttemptHeader(attempts[0])
 	if err != nil {
 		return CallbackAnchor{}, true, err
 	}
@@ -427,52 +433,6 @@ func callbackAnchor(header http.Header) (anchor CallbackAnchor, named bool, err 
 		return CallbackAnchor{}, true, errors.New("callback record header does not match its envelope")
 	}
 	return CallbackAnchor{Envelope: envelope, Attempt: attempt}, true, nil
-}
-
-// FormatAttemptHeader encodes attempt as an AttemptHeader value. The attempt
-// must carry a canonical proof.
-func FormatAttemptHeader(attempt model.Attempt) (string, error) {
-	if _, err := uuid.Parse(attempt.ID); err != nil || strings.ToLower(attempt.ID) != attempt.ID || len(attempt.ID) != 36 {
-		return "", errors.New("attempt ID must be a canonical lowercase UUID")
-	}
-	if attempt.Generation == 0 {
-		return "", errors.New("attempt generation must be positive")
-	}
-	if attempt.ProofDigest() == "" {
-		return "", errors.New("attempt proof must be a canonical base64url 256-bit value")
-	}
-	return fmt.Sprintf("v=2;attemptId=%s;generation=%d;proof=%s", attempt.ID, attempt.Generation, attempt.Proof), nil
-}
-
-// ParseAttemptHeader decodes an AttemptHeader value. Only the canonical
-// encoding is accepted.
-func ParseAttemptHeader(value string) (model.Attempt, error) {
-	var attempt model.Attempt
-	for _, field := range strings.Split(value, ";") {
-		key, val, ok := strings.Cut(field, "=")
-		switch {
-		case !ok:
-			return model.Attempt{}, errors.New("malformed attempt header")
-		case key == "attemptId":
-			attempt.ID = val
-		case key == "generation":
-			n, err := strconv.ParseUint(val, 10, 64)
-			if err != nil {
-				return model.Attempt{}, errors.New("malformed attempt generation")
-			}
-			attempt.Generation = n
-		case key == "proof":
-			attempt.Proof = val
-		}
-	}
-	canonical, err := FormatAttemptHeader(attempt)
-	if err != nil {
-		return model.Attempt{}, err
-	}
-	if canonical != value {
-		return model.Attempt{}, errors.New("attempt header is not in canonical form")
-	}
-	return attempt, nil
 }
 
 func headerValues(header http.Header, name string) []string {
@@ -508,7 +468,7 @@ func StripInboundHeaders(next http.Handler) http.Handler {
 // a finalizer that records its outcome. A read gets no operation: bindCallback
 // returns the component the read must reach, the owner of its target or, for
 // a status read, the component the polled operation was assigned to.
-func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorErr error, escapedPath string) (*model.Operation, callbackFinalizer, string, error) {
+func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorErr error, escapedPath string, recipe []string) (*model.Operation, callbackFinalizer, string, error) {
 	ctx := req.Context()
 	if err := r.Missing(APICallback); err != nil {
 		return nil, nil, "", err
@@ -539,6 +499,15 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err := r.flushPending(ctx, recordID); err != nil {
 		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
+	// A provider's write under the operation it holds is a provider
+	// request, never a callback of the record's executor.
+	if method != http.MethodGet && method != http.MethodHead && r.providerRequest(req, anchor, recipe) {
+		op, finish, err := r.bindProviderRequest(req, anchor, recipe, input)
+		return op, finish, "", err
+	}
+	if len(recipe) > 0 {
+		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, errors.New("only a provider's recipe deployment PUT declares a recipe"))
+	}
 	if method == http.MethodGet {
 		// A status read is admitted only for a status resource a provider
 		// returned for one of the record's callback operations.
@@ -552,7 +521,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 			}
 			// A poll is a non-write callback, so like any other its body
 			// may carry no resource ID.
-			if err := checkBodyReferences(method, target, input.Body, nil, true); err != nil {
+			if _, err := checkBodyReferences(method, target, input.Body, nil, true, nil); err != nil {
 				return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, err)
 			}
 			return nil, r.finalizer(recordID, op.ID, pollOutcomeFor(target, op.StatusPaths)), op.Approval.AssignedComponent, nil
@@ -599,7 +568,11 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		// A read of a write's resource that slots read outputs of records
 		// them once the write has succeeded, and so does a nested
 		// deployment's listOutputsWithSecureValues that slots read secret
-		// outputs of, on the deployment's callback operation.
+		// outputs of, on the deployment's callback operation. A read of an
+		// existing resource that slots read outputs of records them once.
+		if outputs := readSlotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
+			return nil, r.readSourceOutputs(recordID, target, outputs), component, nil
+		}
 		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
 			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
 				return nil, r.readOutputs(recordID, binding, outputs, false), component, nil
@@ -618,7 +591,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if component == record.Approval.Submitter || component == r.options.Submitter {
 		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, nil)
 	}
-	binding, err := model.BindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
+	binding, fields, err := bindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
 	if err != nil {
 		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -626,7 +599,17 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err != nil {
 		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, "", method, target)
+	// A recipe's write is recorded for the recipe's owner before it is
+	// forwarded, so that owner's delete can remove it (see
+	// bindRecipeOutputDelete).
+	if pr := record.Approval.ProviderRequest; pr != nil && pr.Kind == model.ProviderRequestRecipe &&
+		(method == http.MethodPut || method == http.MethodPatch) {
+		out := recipeOutput{ResourceID: checks[0].Target, Owner: pr.Resource, RecordID: record.ID, RecordedAt: r.options.Now()}
+		if err := r.options.Store.recordRecipeOutput(ctx, out); err != nil {
+			return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
+		}
+	}
+	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchor.Envelope.OperationID, "", method, target)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -640,8 +623,8 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 // operation is final, which UCP records from the provider's response. A step
 // that succeeded, or that later work on the route followed, is not forwarded
 // again.
-func (r *Runtime) createCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, digest, anchorID, nestedRecordID, method, target string) (*model.Operation, error) {
-	op, err := r.options.Store.reserveCallbackOperation(ctx, recordID, etag, binding, digest, anchorID, nestedRecordID)
+func (r *Runtime) createCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, fields model.InputFieldDigests, digest, anchorID, nestedRecordID, method, target string) (*model.Operation, error) {
+	op, err := r.options.Store.reserveCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchorID, nestedRecordID)
 	switch {
 	case err == nil:
 		return op, nil
@@ -724,7 +707,7 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	if err != nil || component != executor {
 		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, component, input)
 	if err != nil {
 		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -767,13 +750,13 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	}
 	// Like a root record, the nested record must plan its own deployment.
 	if _, ok := plannedRoute(r.options.Catalog, nested.Approval, check); !ok {
-		return cleanup(deny(v1.CodeGrantScopeExceeded, method, target, nil))
+		return cleanup(denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil))
 	}
 	_, etag, err := r.options.Store.GetRecord(ctx, recordID)
 	if err != nil {
 		return cleanup(deny(recordReadCode(err), method, target, err))
 	}
-	if parentOp, err = r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, nested.ID, method, target); err != nil {
+	if parentOp, err = r.createCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchor.Envelope.OperationID, nested.ID, method, target); err != nil {
 		return cleanup(err)
 	}
 	_, nestedETag, err := r.options.Store.GetRecord(ctx, nested.ID)
@@ -784,9 +767,9 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	// source root, so the deployment engine can anchor its callbacks.
 	var op *model.Operation
 	if executor != record.Approval.Submitter {
-		op, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding)
+		op, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding, fields)
 	} else {
-		op, _, err = r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+		op, _, err = r.options.Store.CreateBoundOperation(ctx, nested.ID, nestedETag, binding, fields)
 	}
 	if err != nil {
 		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
@@ -841,10 +824,12 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 		return errorResponse(http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable, ErrIsolationUnavailable.Error(), target)
 	}
 	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
-		return rest.NewBadRequestResponse(invalid.Error())
+		return invalid.response()
 	}
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {
+		denied = withDenialDetail(denied, err)
+		logDenial(ctx, denied, err)
 		if response, rerr := denied.Response(); rerr == nil {
 			if slot, ok := errors.AsType[*slotEvidenceError](err); ok {
 				if r, ok := response.(*authz.DeniedResponse); ok && r.Body.Error != nil {
@@ -867,9 +852,13 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	for _, mapping := range leaseCodes {
 		if errors.Is(err, mapping.err) {
 			if mapping.code == v1.CodeConflict {
+				values := []any{"action", method, "target", target, authz.LogFieldCaller, callerForLog(ctx)}
+				ucplog.FromContextOrDiscard(ctx).Info("Execution API request conflicted", append(values, causeLogFields(err)...)...)
 				return errorResponse(http.StatusConflict, v1.CodeConflict, mapping.err.Error(), target)
 			}
-			response, _ := (&authz.DeniedError{Code: mapping.code, Action: method, Target: target}).Response()
+			denied := withDenialDetail(&authz.DeniedError{Code: mapping.code, Action: method, Target: target}, err)
+			logDenial(ctx, denied, err)
+			response, _ := denied.Response()
 			return response
 		}
 	}

@@ -980,7 +980,7 @@ func Test_Native_EquivalentAfterFailedCloudControlUpdate(t *testing.T) {
 	h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
 	h.deploy(nativePath, without)
 
-	h.cc.FailNext = "GeneralServiceException"
+	h.cc.FailNext = "NotStabilized"
 	require.Equal(t, http.StatusCreated, h.put(nativePath, with).status)
 	require.NoError(t, h.cc.Patch(nativeType, "app-native", []map[string]any{{"op": "replace", "path": "/Videos", "value": with["Videos"]}}))
 	require.NotNil(t, h.finish()[0].Error)
@@ -1115,7 +1115,7 @@ func Test_Native_FailedCloudControlUpdateOwnership(t *testing.T) {
 
 	with := nativeProperties(1)
 	with["Mode"] = "new"
-	h.cc.FailNext = "GeneralServiceException"
+	h.cc.FailNext = "NotStabilized"
 	require.Equal(t, http.StatusCreated, h.put(nativePath, with).status)
 	require.NoError(t, h.cc.Patch(nativeType, "app-native", []map[string]any{{"op": "add", "path": "/Mode", "value": "new"}}))
 	require.NotNil(t, h.finish()[0].Error)

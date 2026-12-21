@@ -57,7 +57,7 @@ const (
 )
 
 // ucpOffLeftoverSecret is a Secret that only authorization on uses. certificate names the cert-manager Certificate
-// that issues it, or is empty for radius-apiserver-trust, which rad writes. With authorization off, Helm removes
+// that issues it, or is empty for radius-apiserver-trust and radius-apiserver-transition, which rad writes. With authorization off, Helm removes
 // those Certificates, but cert-manager keeps their Secrets.
 type ucpOffLeftoverSecret struct {
 	secret, certificate string
@@ -68,6 +68,7 @@ type ucpOffLeftoverSecret struct {
 
 var ucpOffLeftoverSecrets = []ucpOffLeftoverSecret{
 	{secret: ucpAPIServerTrustSecretName},
+	{secret: ucpAPIServerTransitionSecretName},
 	{secret: ucpAPIServerCASecretName, certificate: ucpAPIServerCASecretName},
 	{secret: ucpAPIServerTLSSecretName, certificate: ucpAPIServerCertificateName},
 	{secret: "radius-ca", certificate: "radius-ca"},

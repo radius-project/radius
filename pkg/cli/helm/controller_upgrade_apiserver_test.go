@@ -121,7 +121,7 @@ func TestControllerStrategyMigration(t *testing.T) {
 	kubeconfig, client := startTestAPIServer(t)
 	shipping, err := loader.Load("../../../deploy/Chart")
 	require.NoError(t, err)
-	path, desired := shippingTemplatesChart(t, "_helpers.tpl", "controller/deployment.yaml")
+	path, desired := shippingTemplatesChart(t, "_helpers.tpl", "_provider-transition.tpl", "controller/deployment.yaml")
 	desired.Values, desired.Metadata = shipping.Values, shipping.Metadata
 	previous, err := loader.Load(path)
 	require.NoError(t, err)
@@ -292,7 +292,7 @@ func TestControllerStrategyStandaloneHelmUpgrade(t *testing.T) {
 	kubeconfig, client := startTestAPIServer(t)
 	shipping, err := loader.Load("../../../deploy/Chart")
 	require.NoError(t, err)
-	_, desired := shippingTemplatesChart(t, "_helpers.tpl", "controller/deployment.yaml")
+	_, desired := shippingTemplatesChart(t, "_helpers.tpl", "_provider-transition.tpl", "controller/deployment.yaml")
 	desired.Values, desired.Metadata = shipping.Values, shipping.Metadata
 
 	namespace := "controller-standalone-upgrade"

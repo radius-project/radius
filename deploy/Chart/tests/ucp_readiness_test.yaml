@@ -6,7 +6,10 @@ release:
   name: radius
   namespace: radius-system
 tests:
-  - it: gates readiness on the aggregated API discovery document
+  - it: gates off readiness on the aggregated API discovery document
+    set:
+      global.rbac.enabled: false
+      global.rbac.dryRun: false
     # The kube-apiserver aggregation layer routes api.ucp.dev traffic to this pod
     # through the ucp Service. The probe must target the discovery document over
     # HTTPS so the pod stays out of the Service endpoints until UCP actually serves,
@@ -25,6 +28,48 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.port
           value: ucp
         template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.tcpSocket
+        template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.exec
+        template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.grpc
+        template: ucp/deployment.yaml
+
+  - it: probes listener acceptance without credentials in dryRun
+    set:
+      global.rbac.enabled: false
+      global.rbac.dryRun: true
+    asserts: &authenticatedProbe
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.tcpSocket
+          value:
+            port: ucp
+        template: ucp/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].ports[0]
+          value:
+            name: ucp
+            containerPort: 9443
+            protocol: TCP
+        template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+        template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.exec
+        template: ucp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.grpc
+        template: ucp/deployment.yaml
+
+  - it: probes listener acceptance without credentials in enforce
+    set:
+      global.rbac.enabled: true
+      global.rbac.dryRun: false
+    asserts: *authenticatedProbe
 
   - it: probes the named port the UCP container serves on
     asserts:

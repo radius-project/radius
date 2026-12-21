@@ -51,7 +51,7 @@ func (dp *deploymentProcessor) admitOutputResources(ctx context.Context, id reso
 			continue
 		}
 		var err error
-		opts, err = kubeutil.DeploymentTargetAuthorization(ctx, opts, dp.controlPlaneClient, dp.k8sClient, namespace)
+		opts, err = kubeutil.DeploymentTargetAuthorization(ctx, opts, dp.controlPlaneClient, dp.k8sClient, id.Type()+"/write", id.String(), namespace)
 		if err != nil {
 			return err
 		}
@@ -73,13 +73,15 @@ func protectedNamespace(obj metav1.Object, opts authz.Options) (string, bool) {
 	return "", false
 }
 
-// admitOutputResources applies the control-plane admission rules to the Kubernetes output
-// resources of id before any of them is applied. An object in the control-plane namespace, the
-// Namespace object itself, or an object that references a Secret in the control-plane namespace
-// (such as a Contour HTTPProxy TLS secretName of the form "namespace/name") is checked: one that
-// is or references a control-plane Secret violates control-plane-secret, and any other violates
-// control-plane-namespace. In-namespace objects mirror the chart's radius-control-plane-isolation
-// admission policy; cross-namespace references match authz.Options.AdmitSecretReference.
+// admitOutputResources applies the control-plane and system-namespace admission rules to the
+// Kubernetes output resources of id before any of them is applied. An object in the control-plane
+// namespace, the Namespace object itself, or an object that references a Secret in the
+// control-plane namespace (such as a Contour HTTPProxy TLS secretName of the form
+// "namespace/name") is checked: one that is or references a control-plane Secret violates
+// control-plane-secret, and any other violates control-plane-namespace. An object in, or
+// referencing a Secret in, a Kubernetes system namespace violates system-namespace on any cluster.
+// In-namespace objects mirror the chart's radius-control-plane-isolation admission policy;
+// cross-namespace references match authz.Options.AdmitSecretReference.
 func admitOutputResources(ctx context.Context, opts authz.Options, id resources.ID, outputs []rpv1.OutputResource) error {
 	mode := opts.EffectiveMode()
 	if mode == authz.ModeOff {
@@ -96,7 +98,7 @@ func admitOutputResources(ctx context.Context, opts authz.Options, id resources.
 		if !ok {
 			continue
 		}
-		if r := outputRule(obj, opts); r != "" {
+		if r := outputRule(obj, opts); ruleRank(r) > ruleRank(rule) {
 			rule = r
 			if r == authz.RuleControlPlaneSecret {
 				break
@@ -122,23 +124,48 @@ func admissionNamespace(obj metav1.Object) string {
 	return obj.GetNamespace()
 }
 
-// outputRule returns the admission rule obj violates, or "" if it is allowed.
+// ruleRank orders admission rules from least to most specific, so a resource that violates several
+// reports the same rule whatever the order of its outputs.
+func ruleRank(rule string) int {
+	switch rule {
+	case authz.RuleSystemNamespace:
+		return 1
+	case authz.RuleControlPlaneNamespace:
+		return 2
+	case authz.RuleControlPlaneSecret:
+		return 3
+	default:
+		return 0
+	}
+}
+
+// outputRule returns the most specific admission rule obj violates, or "" if it is allowed.
 func outputRule(obj metav1.Object, opts authz.Options) string {
 	rule := ""
-	if opts.IsControlPlaneNamespace(admissionNamespace(obj)) {
+	raise := func(r string) {
+		if ruleRank(r) > ruleRank(rule) {
+			rule = r
+		}
+	}
+	switch ns := admissionNamespace(obj); {
+	case opts.IsControlPlaneNamespace(ns):
 		if secret, ok := obj.(*corev1.Secret); ok && opts.IsControlPlaneSecret(secret.Name) {
 			return authz.RuleControlPlaneSecret
 		}
-		rule = authz.RuleControlPlaneNamespace
+		raise(authz.RuleControlPlaneNamespace)
+	case authz.IsSystemNamespace(ns):
+		raise(authz.RuleSystemNamespace)
 	}
 	for _, ref := range secretReferences(obj) {
-		if !opts.IsControlPlaneNamespace(ref.Namespace) {
-			continue
+		switch {
+		case opts.IsControlPlaneNamespace(ref.Namespace):
+			if opts.IsControlPlaneSecret(ref.Name) {
+				return authz.RuleControlPlaneSecret
+			}
+			raise(authz.RuleControlPlaneNamespace)
+		case authz.IsSystemNamespace(ref.Namespace):
+			raise(authz.RuleSystemNamespace)
 		}
-		if opts.IsControlPlaneSecret(ref.Name) {
-			return authz.RuleControlPlaneSecret
-		}
-		rule = authz.RuleControlPlaneNamespace
 	}
 	return rule
 }

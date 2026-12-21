@@ -53,12 +53,12 @@ var (
 // it. Names that start with $, such as $LATEST, are AWS's own and can't be managed.
 type TemplateAlias struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewTemplateAlias returns the handler for Quick Sight template aliases.
 func NewTemplateAlias(api API) *TemplateAlias {
-	return &TemplateAlias{api: api, wait: sleep}
+	return &TemplateAlias{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::QuickSight::TemplateAlias.

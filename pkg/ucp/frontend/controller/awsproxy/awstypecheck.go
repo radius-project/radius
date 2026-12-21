@@ -140,6 +140,16 @@ type typeSchema struct {
 	Handlers             map[string]json.RawMessage `json:"handlers"`
 	CreateOnlyProperties []string                   `json:"createOnlyProperties"`
 	WriteOnlyProperties  []string                   `json:"writeOnlyProperties"`
+
+	// alwaysSet are the write-only properties, relative to the properties object, that every resource the template
+	// describes was created with, and that AWS can't change after create, such as the users of a RabbitMQ broker (see
+	// createTimeOnly). A record with fingerprints but none for one of them lost it: an older UCP dropped it after an
+	// update that sent the value failed.
+	alwaysSet []string
+
+	// optional are the write-only properties a createTimeOnly rule marks always set, that this resource could have
+	// been created without, such as the users of a RabbitMQ broker that uses OAuth 2.0. They are never always set.
+	optional []string
 }
 
 func parseTypeSchema(typeInfo *cloudformation.DescribeTypeOutput) (*typeSchema, error) {

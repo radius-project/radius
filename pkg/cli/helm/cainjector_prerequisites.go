@@ -271,10 +271,7 @@ func inspectCAInjectorDeployment(ctx context.Context, client kubernetes.Interfac
 			}
 		}
 	}
-	replicas := int32(1)
-	if d.Spec.Replicas != nil {
-		replicas = *d.Spec.Replicas
-	}
+	replicas := deploymentReplicas(d)
 	if replicas < 1 || d.Status.ObservedGeneration != d.Generation || d.Status.Replicas != replicas || d.Status.UpdatedReplicas != replicas || d.Status.ReadyReplicas != replicas || d.Status.AvailableReplicas != replicas {
 		return result, fmt.Errorf("Deployment must have a complete current Ready rollout")
 	}

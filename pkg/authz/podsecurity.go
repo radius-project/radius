@@ -34,6 +34,10 @@ const (
 	PodSecurityLevelRestricted PodSecurityLevel = "restricted"
 )
 
+// RulePodSecurityLabels names the Pod Security labels Radius adds to an environment or application
+// namespace. Failing to add them is logged as a would-deny in dryRun and fails the request in enforce.
+const RulePodSecurityLabels = "pod-security-labels"
+
 // Pod Security Admission namespace labels. Radius does not set the matching "-version" labels, so the
 // cluster applies the latest policy version, which is the Kubernetes default.
 const (

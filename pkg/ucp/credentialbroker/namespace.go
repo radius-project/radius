@@ -33,6 +33,11 @@ type KubernetesNamespaceRequest struct {
 	// PodSecurityLevel selects the Pod Security labels the broker adds, without
 	// changing labels already set.
 	PodSecurityLevel string `json:"podSecurityLevel,omitempty"`
+	// RequireTemplateBinding asks the broker to report whether an existing
+	// namespace that Radius did not create for the environment has a RoleBinding
+	// that grants ClusterRole radius-template to the environment's template
+	// service account. The broker only reads the bindings and never creates one.
+	RequireTemplateBinding bool `json:"requireTemplateBinding,omitempty"`
 }
 
 // KubernetesNamespace is the ensured namespace on the deployment target.
@@ -47,6 +52,13 @@ type KubernetesNamespace struct {
 	// application, or for its environment when it names none: by this request,
 	// or by an earlier one whose owner was not saved.
 	Created bool `json:"created,omitempty"`
+	// TemplateServiceAccount is the environment's template service account, as
+	// <namespace>/<name>, when the request set RequireTemplateBinding.
+	TemplateServiceAccount string `json:"templateServiceAccount,omitempty"`
+	// TemplateUnbound reports that the request set RequireTemplateBinding and the
+	// existing namespace has no RoleBinding that grants ClusterRole
+	// radius-template to TemplateServiceAccount.
+	TemplateUnbound bool `json:"templateUnbound,omitempty"`
 }
 
 // KubernetesNamespaceEnsurer ensures namespaces on the deployment target.

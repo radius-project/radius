@@ -61,6 +61,13 @@ func Test_CommandValidation(t *testing.T) {
 	radcli.SharedCommandValidation(t, NewCommand)
 }
 
+// Provider transitions change an installed release, so only rad upgrade kubernetes offers them.
+func TestNoProviderTransitionFlags(t *testing.T) {
+	cmd, _ := NewCommand(&framework.Impl{Output: &output.MockOutput{}})
+	require.Nil(t, cmd.Flags().Lookup("confirm-tls-provider-outage"))
+	require.Nil(t, cmd.Flags().Lookup("recover-tls-provider-transition"))
+}
+
 func Test_Validate(t *testing.T) {
 	t.Parallel()
 	testcases := []radcli.ValidateInput{
@@ -136,7 +143,7 @@ func Test_Run_PendingBootstrapIsNotInstalledSuccess(t *testing.T) {
 	runner := &Runner{Helm: mock, Output: &output.MockOutput{}, KubeContext: "test-context"}
 	err := runner.Run(t.Context())
 	require.ErrorIs(t, err, helm.ErrBootstrapPending)
-	require.ErrorContains(t, err, `--reinstall and --kubecontext "test-context"`)
+	require.ErrorContains(t, err, `--reinstall and --context "test-context"`)
 	require.ErrorContains(t, err, `HELM_DRIVER=secret helm --kube-context "test-context" -n radius-system status radius`)
 	require.ErrorContains(t, err, `kubectl --context "test-context" -n radius-system get lease radius-identity-operation`)
 	require.ErrorContains(t, err, "pending Helm operation or abandoned lock")
@@ -384,7 +391,7 @@ func Test_Run_RadiusInstalledWithoutContour(t *testing.T) {
 				ContourSetFile: []string{"envoy.service.annotations.example=/path/to/value.txt"},
 			},
 			wantHint: "Contour is not installed. To install Contour, run:",
-			wantCommand: `rad install kubernetes --reinstall --kubecontext "k3d-demo" --contour-chart "/charts/contour" ` +
+			wantCommand: `rad install kubernetes --reinstall --context "k3d-demo" --contour-chart "/charts/contour" ` +
 				`--contour-set "contour.extraArgs={--disable-feature=tlsroutes,--disable-feature=tcproutes}" ` +
 				`--contour-set-file "envoy.service.annotations.example=/path/to/value.txt"`,
 		},
@@ -425,7 +432,7 @@ func Test_Run_RadiusInstalledWithoutContour(t *testing.T) {
 			require.Len(t, logs, 2)
 			require.Contains(t, logs[1], tt.wantHint+"\n    "+tt.wantCommand+"\n")
 			require.Contains(t, logs[1], "suggests the --contour-set values to add.")
-			// A command without --kubecontext runs against whatever the kubeconfig selects later.
+			// A command without --context runs against whatever the kubeconfig selects later.
 			const verify = "explicitly select and verify the cluster that rad inspected"
 			if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 				require.Contains(t, logs[1], verify)

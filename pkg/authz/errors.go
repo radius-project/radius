@@ -53,6 +53,7 @@ var statusForCode = map[string]int{
 	v1.CodeAdmissionPolicyDenied:     http.StatusForbidden,
 	v1.CodeSourceDeleting:            http.StatusConflict,
 	v1.CodeAuthorizationUnavailable:  http.StatusServiceUnavailable,
+	v1.CodeTargetClusterNotReady:     http.StatusServiceUnavailable,
 }
 
 // StatusForCode returns the HTTP status for an authorization error code. It returns
@@ -92,7 +93,11 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 		if !ruleIdentifierPattern.MatchString(e.Rule) {
 			return v1.ErrorResponse{}, fmt.Errorf("admission policy response requires a valid rule identifier")
 		}
-		message += fmt.Sprintf(" by admission rule '%s'", e.Rule)
+		message += fmt.Sprintf(" by admission rule %q", e.Rule)
+	}
+	message += e.publicDetail()
+	if e.code() == v1.CodeTargetClusterNotReady && e.Detail != "" {
+		message += " " + e.Detail
 	}
 
 	return v1.ErrorResponse{
@@ -104,14 +109,50 @@ func (e *DeniedError) ErrorResponse() (v1.ErrorResponse, error) {
 	}, nil
 }
 
+// inputFieldPattern limits public input field names to short identifiers.
+var inputFieldPattern = regexp.MustCompile(`^[a-z][A-Za-z]{0,31}$`)
+
+// maxPublicFields bounds the input field names a response lists.
+const maxPublicFields = 16
+
+// publicDetail returns the reason and mismatched field names for the response
+// message. Only GrantScopeExceeded and OperationInputMismatch, which reach only
+// authenticated callers, carry it. An invalid reason or field name omits that
+// part.
+func (e *DeniedError) publicDetail() string {
+	code := e.code()
+	if code != v1.CodeGrantScopeExceeded && code != v1.CodeOperationInputMismatch {
+		return ""
+	}
+	var parts []string
+	if ruleIdentifierPattern.MatchString(e.Reason) {
+		parts = append(parts, "reason "+e.Reason)
+	}
+	if code == v1.CodeOperationInputMismatch && len(e.Fields) > 0 && len(e.Fields) <= maxPublicFields {
+		valid := true
+		for _, field := range e.Fields {
+			valid = valid && inputFieldPattern.MatchString(field)
+		}
+		if valid {
+			parts = append(parts, fmt.Sprintf("mismatched input fields: %s", strings.Join(e.Fields, ", ")))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
+}
+
 func messageForCode(code, action, target string) string {
 	switch code {
 	case v1.CodeAuthorizationUnavailable:
-		return fmt.Sprintf("Authorization could not be checked for action '%s' on target '%s'. Try again later.", action, target)
+		return fmt.Sprintf("Authorization could not be checked for action %q on target %q. Try again later.", action, target)
 	case v1.CodeInvalidAuthenticationInfo:
-		return fmt.Sprintf("Authentication failed for action '%s' on target '%s'", action, target)
+		return fmt.Sprintf("Authentication failed for action %q on target %q", action, target)
+	case v1.CodeTargetClusterNotReady:
+		return fmt.Sprintf("The deployment target cluster is not ready for action %q on target %q.", action, target)
 	default:
-		return fmt.Sprintf("Authorization denied for action '%s' on target '%s'", action, target)
+		return fmt.Sprintf("Authorization denied for action %q on target %q", action, target)
 	}
 }
 
@@ -123,6 +164,8 @@ func GenericMessageForCode(code string) string {
 		return "Authorization could not be checked. Try again later."
 	case v1.CodeInvalidAuthenticationInfo:
 		return "Authentication failed"
+	case v1.CodeTargetClusterNotReady:
+		return "The deployment target cluster is not ready."
 	default:
 		return "Authorization denied"
 	}

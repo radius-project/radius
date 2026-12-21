@@ -35,6 +35,13 @@ overwrite overlap. The CLI must validate DER sets and observation barriers.
 {{- if not (regexMatch `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` ($state.id | default "")) -}}
 {{- fail "CA lifecycle transaction identity is invalid." -}}
 {{- end -}}
+{{/* rad's provider transition is the only writer that moves the internal plane
+     into history; an external journal must carry that record (#14047). */}}
+{{- $history := $state.providerHistory | default dict -}}
+{{- if or (and (eq $state.provider "external") (not $history) (hasKey $state.planes "internal"))
+  (and $history (or (ne $state.provider "external") (ne (toString $history.priorProvider) "radius") (not (hasKey ($history.priorPlanes | default dict) "internal")))) -}}
+{{- fail "CA lifecycle provider history is inconsistent with its provider." -}}
+{{- end -}}
 {{- $planes := list "aggregation" -}}
 {{- if eq $state.provider "radius" -}}{{- $planes = append $planes "internal" -}}{{- end -}}
 {{- if ne (len $state.planes) (len $planes) -}}{{- fail "CA lifecycle must preserve every enabled trust plane." -}}{{- end -}}

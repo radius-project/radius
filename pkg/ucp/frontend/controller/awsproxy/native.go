@@ -260,6 +260,16 @@ func patchTouchesSecret(patch jsondiff.Patch, secrets []string) bool {
 	return false
 }
 
+// resendable returns what the worker needs to send a Cloud Control call of r again (see datamodel.AWSResend), when
+// Cloud Control serves r and the call carries nothing UCP doesn't store, which ok reports, and nil otherwise.
+func resendable(r *request, ok bool) *datamodel.AWSResend {
+	if r.handler != nil || !ok {
+		return nil
+	}
+	since := records.Now().UTC()
+	return &datamodel.AWSResend{Since: &since}
+}
+
 // patchMaps returns patch as the record stores it. A patch of JSON values always converts.
 func patchMaps(patch jsondiff.Patch) []map[string]any {
 	out := []map[string]any{}
@@ -1105,26 +1115,42 @@ func identifierError(ctx context.Context, r *request, err error) (armrpc_rest.Re
 	return handleError(ctx, r.id, err)
 }
 
-// failureResponse returns the response for an operation on the resource id that AWS finished with failure.
+// failureResponse returns the response for an operation on the resource id that AWS finished with failure: 409 for a
+// resource that is busy with another change, 429 with the code Throttled when AWS limited the rate of calls, which
+// isn't the request's fault, 400 when the request caused the failure, and 500 only when AWS itself failed.
 func failureResponse(id resources.ID, failure interface {
 	error
 	IsClientError() bool
+	IsThrottled() bool
 }) armrpc_rest.Response {
 	var handlerFailure *native.Failure
-	isFailure := errors.As(failure, &handlerFailure)
-	if isFailure && handlerFailure.Conflict {
+	if errors.As(failure, &handlerFailure) && handlerFailure.Conflict {
 		return conflict("%s", failure.Error())
 	}
-	details := v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}}
-	if isFailure && handlerFailure.Throttled {
-		details.Error.Code = v1.CodeThrottled
+	details := v1.ErrorResponse{Error: failureDetails(id, failure)}
+	switch details.Error.Code {
+	case v1.CodeThrottled:
 		return armrpc_rest.NewTooManyRequestsARMResponse(details)
-	}
-	if failure.IsClientError() {
-		details.Error.Code = v1.CodeInvalid
+	case v1.CodeInvalid:
 		return armrpc_rest.NewBadRequestARMResponse(details)
 	}
 	return armrpc_rest.NewInternalServerErrorARMResponse(details)
+}
+
+// failureDetails returns the error details of failure, as failureResponse answers them.
+func failureDetails(id resources.ID, failure interface {
+	error
+	IsClientError() bool
+	IsThrottled() bool
+}) *v1.ErrorDetails {
+	details := &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}
+	switch {
+	case failure.IsThrottled():
+		details.Code = v1.CodeThrottled
+	case failure.IsClientError():
+		details.Code = v1.CodeInvalid
+	}
+	return details
 }
 
 // onDelete returns what deleting a resource of r's type does, from its metadata.

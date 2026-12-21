@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -505,6 +506,7 @@ func Test_Update(t *testing.T) {
 		h, identifier := setup(t)
 		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: read(identifier, testVC, "ana"), Desired: creds(testVC, "ana", "x"), Patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/Missing/0"}}})
 		requireFailure(t, err, native.OutcomeRejected, false)
+		require.True(t, strings.HasPrefix(err.Error(), "UCP's update doesn't apply to the credentials AWS has: "), err.Error())
 		require.Empty(t, h.api.calls)
 	})
 }
@@ -635,13 +637,6 @@ func Test_Settle(t *testing.T) {
 		message := requireFailure(t, h.settle(ctx, region, testVC, never), native.OutcomeUnknown, false)
 		require.Contains(t, message, context.Canceled.Error())
 		require.Len(t, h.api.calls, 1)
-	})
-
-	t.Run("sleep waits, or returns when the context ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		sleep(ctx, time.Hour)
-		sleep(t.Context(), time.Millisecond)
 	})
 }
 

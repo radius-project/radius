@@ -137,22 +137,12 @@ func unconfirmed(err error, readErr error) error {
 	}
 }
 
-// invalid is the failure of a template value the handler can't send, so it is never sent as an empty value or left
-// out. It names the property and what it must be, never the value.
-func invalid(typeName string, name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // checkStrings checks that each named property the template sets is a string.
 func checkStrings(typeName string, properties map[string]any, names ...string) error {
 	for _, name := range names {
 		if value, ok := properties[name]; ok && value != nil {
 			if _, ok := value.(string); !ok {
-				return invalid(typeName, name, "a string")
+				return awsapi.Invalid(typeName, name, "a string")
 			}
 		}
 	}
@@ -168,13 +158,13 @@ func stringList(typeName string, properties map[string]any, name string) ([]stri
 	}
 	list, ok := value.([]any)
 	if !ok {
-		return nil, invalid(typeName, name, "a list of strings")
+		return nil, awsapi.Invalid(typeName, name, "a list of strings")
 	}
 	out := []string{}
 	for _, v := range list {
 		s, ok := v.(string)
 		if !ok {
-			return nil, invalid(typeName, name, "a list of strings")
+			return nil, awsapi.Invalid(typeName, name, "a list of strings")
 		}
 		out = append(out, s)
 	}

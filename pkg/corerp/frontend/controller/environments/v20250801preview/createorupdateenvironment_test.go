@@ -38,7 +38,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // testRecipePackID is the recipe pack referenced by the shared environment test
@@ -1101,6 +1104,9 @@ func TestCreateOrUpdateEnvironment_PodSecurityLabels(t *testing.T) {
 		opts       authz.Options
 		existing   map[string]string
 		wantLabels map[string]string
+		// patchForbidden denies the namespace label patch, as for a target identity without namespace patch.
+		patchForbidden bool
+		wantErr        string
 	}{
 		{desc: "off leaves the namespace unlabeled", opts: authz.Options{}, existing: map[string]string{"team": "a"}, wantLabels: map[string]string{"team": "a"}},
 		{
@@ -1111,6 +1117,14 @@ func TestCreateOrUpdateEnvironment_PodSecurityLabels(t *testing.T) {
 			desc: "enforce keeps operator labels", opts: authz.Options{Mode: authz.ModeEnforce, PodSecurityLevel: authz.PodSecurityLevelRestricted},
 			existing:   map[string]string{authz.PodSecurityLabelEnforce: "privileged"},
 			wantLabels: map[string]string{authz.PodSecurityLabelEnforce: "privileged", authz.PodSecurityLabelWarn: "restricted", authz.PodSecurityLabelAudit: "restricted"},
+		},
+		{
+			desc: "dryRun continues when the label patch is forbidden", opts: authz.Options{Mode: authz.ModeDryRun},
+			existing: map[string]string{"team": "a"}, wantLabels: map[string]string{"team": "a"}, patchForbidden: true,
+		},
+		{
+			desc: "enforce fails when the label patch is forbidden", opts: authz.Options{Mode: authz.ModeEnforce},
+			patchForbidden: true, wantErr: "failed to add Pod Security labels",
 		},
 	}
 
@@ -1138,17 +1152,29 @@ func TestCreateOrUpdateEnvironment_PodSecurityLabels(t *testing.T) {
 					obj.ETag = "new-resource-etag"
 					obj.Data = envDataModel
 					return nil
-				}).Times(1)
+				}).MaxTimes(1)
 
 			kubeClient := k8sutil.NewFakeKubeClient(nil, &corev1.Namespace{Name: "default", Labels: tt.existing})
+			var ctlClient client.Client = kubeClient
+			if tt.patchForbidden {
+				ctlClient = interceptor.NewClient(kubeClient, interceptor.Funcs{
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, obj.GetName(), errors.New("no patch"))
+					},
+				})
+			}
 			ctl, err := NewCreateOrUpdateEnvironmentv20250801preview(ctrl.Options{
 				DatabaseClient: databaseClient,
-				KubeClient:     kubeClient,
+				KubeClient:     ctlClient,
 				Authorization:  tt.opts,
 			})
 			require.NoError(t, err)
 
 			resp, err := ctl.Run(ctx, w, req)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			require.NoError(t, resp.Apply(ctx, w, req))
 			require.Equal(t, http.StatusOK, w.Result().StatusCode)

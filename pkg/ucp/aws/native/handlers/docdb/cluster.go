@@ -321,7 +321,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 		if err := awsapi.Decode(awsapi.Without(values, "EnableCloudwatchLogsExports"), input); err != nil {
 			return err
 		}
-		if status := aws.ToString(cluster.Status); busy(status) {
+		if status := aws.ToString(cluster.Status); busyStates.Busy(status) {
 			return notReady("cluster", request.Identifier, status)
 		}
 		input.DBClusterIdentifier = aws.String(request.Identifier)
@@ -355,7 +355,7 @@ func (h *Cluster) busyCluster(ctx context.Context, region string, identifier str
 	if describeErr != nil {
 		return err
 	}
-	if status := aws.ToString(cluster.Status); busy(status) {
+	if status := aws.ToString(cluster.Status); busyStates.Busy(status) {
 		return notReady("cluster", identifier, status)
 	}
 	return err
@@ -454,7 +454,7 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 	if err != nil {
 		return err
 	}
-	if status := aws.ToString(cluster.Status); busy(status) {
+	if status := aws.ToString(cluster.Status); busyStates.Busy(status) {
 		return notReady("cluster", identifier, status)
 	}
 	_, err = h.api.DeleteDBCluster(ctx, &docdb.DeleteDBClusterInput{
@@ -476,7 +476,7 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 		}
 		// An accepted delete reads as backing-up while it takes the final snapshot, so after a retry the busy cluster
 		// may be an earlier attempt's delete.
-		if busy(status) && !awsapi.Retried(err) {
+		if busyStates.Busy(status) && !awsapi.Retried(err) {
 			return notReady("cluster", identifier, status)
 		}
 	}

@@ -1,4 +1,4 @@
-suite: test deployment engine token and server TLS opt-in
+suite: test deployment engine authentication follows the global mode
 templates:
   - de/deployment.yaml
   - de/service.yaml
@@ -38,14 +38,58 @@ tests:
           value: "true"
         template: de/deployment.yaml
 
-  - it: keeps the compatible-image gate off in dryRun
+  - it: authenticates the default engine automatically in dryRun
     set:
       global.rbac.dryRun: true
-    asserts: *legacy
+    asserts: &automatic
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: token-ucp
+          any: true
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUSBACKENDURL
+            value: https://ucp.radius-test.svc:9444/apis/api.ucp.dev/v1alpha3
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: token-bicep-de
+          any: true
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'authenticateDeploymentEngine: true'
+        template: ucp/configmaps.yaml
 
-  - it: keeps the compatible-image gate off in enforce
+  - it: authenticates the default engine automatically in enforce
     set:
       global.rbac.enabled: true
+    asserts: *automatic
+
+  - it: selects the released protocol-capable engine tag without an image override
+    chart:
+      appVersion: 0.63.0
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/radius-project/deployment-engine:0.63.0
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_INTERNAL_AUTH_MODE
+            value: dryRun
+        template: de/deployment.yaml
+
+  - it: preserves off with an explicit false compatibility value
+    set:
+      de.internalAuth.enabled: false
     asserts: *legacy
 
   - it: rejects the obsolete enabled client-certificate contract even when mode is off
@@ -82,23 +126,27 @@ tests:
           errorMessage: de.internalAuth.enabled must be a boolean
         template: ucp/deployment.yaml
 
-  - it: rejects a Radius engine opt-in with the default image
+  - it: rejects explicit false in enforce with migration guidance
     set:
       global.rbac.enabled: true
-      de.internalAuth.enabled: true
-    asserts: &missingImage
+      de.internalAuth.enabled: false
+    asserts: &disabled
       - failedTemplate:
-          errorMessage: de.internalAuth.enabled requires an explicitly selected compatible engine image via de.image or de.tag
+          errorMessage: de.internalAuth.enabled=false is incompatible with a non-Off global authorization mode; remove the stored value with rad upgrade kubernetes --set de.internalAuth.enabled=null
         template: ucp/deployment.yaml
 
-  - it: rejects an external engine opt-in with only global image overrides
+  - it: rejects explicit false in external dryRun
+    set:
+      global.rbac.dryRun: true
+      global.rbac.tls.provider: external
+      de.internalAuth.enabled: false
+    asserts: *disabled
+
+  - it: accepts the default engine image with an explicit true compatibility value
     set:
       global.rbac.enabled: true
-      global.rbac.tls.provider: external
-      global.imageRegistry: localhost:5000
-      global.imageTag: source-test-only
       de.internalAuth.enabled: true
-    asserts: *missingImage
+    asserts: *automatic
 
   - it: rejects a numeric switch
     set:
@@ -294,7 +342,7 @@ tests:
       - failedTemplate:
           errorMessage: de.internalAuth.apiServer must be an https URL with only a host and optional port
 
-  - it: retains reciprocal tokens and the version gate in managed dryRun
+  - it: retains reciprocal tokens with a custom engine in managed dryRun
     set:
       global.rbac.dryRun: true
       de.internalAuth.enabled: true
@@ -402,8 +450,6 @@ tests:
     set:
       global.rbac.dryRun: true
       global.rbac.tls.provider: external
-      de.internalAuth.enabled: true
-      de.tag: source-test-only
     asserts: &external
       - equal:
           path: spec.template.spec.volumes
@@ -449,6 +495,4 @@ tests:
     set:
       global.rbac.enabled: true
       global.rbac.tls.provider: external
-      de.internalAuth.enabled: true
-      de.tag: source-test-only
     asserts: *external

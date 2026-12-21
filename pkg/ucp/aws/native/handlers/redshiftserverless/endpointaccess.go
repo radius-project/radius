@@ -104,10 +104,10 @@ func validateEndpoint(properties map[string]any) error {
 	}
 	if name := awsapi.String(properties, "EndpointName"); name != "" &&
 		(len(name) > maxEndpointName || !endpointName.MatchString(name) || strings.Contains(name, "--") || strings.HasSuffix(name, "-")) {
-		return invalid(endpointAccessType, "EndpointName", "1 to 30 lowercase letters, digits, and hyphens, starting with a letter, without two hyphens in a row or a hyphen at the end")
+		return awsapi.Invalid(endpointAccessType, "EndpointName", "1 to 30 lowercase letters, digits, and hyphens, starting with a letter, without two hyphens in a row or a hyphen at the end")
 	}
 	if owner := awsapi.String(properties, "OwnerAccount"); owner != "" && !ownerAccount.MatchString(owner) {
-		return invalid(endpointAccessType, "OwnerAccount", "a 12-digit account ID")
+		return awsapi.Invalid(endpointAccessType, "OwnerAccount", "a 12-digit account ID")
 	}
 	for _, name := range []string{"SubnetIds", "VpcSecurityGroupIds"} {
 		if _, err := stringList(endpointAccessType, properties, name); err != nil {
@@ -260,7 +260,7 @@ func (h *EndpointAccess) Update(ctx context.Context, request native.UpdateReques
 	}
 	groups, _ := stringList(endpointAccessType, request.Desired, "VpcSecurityGroupIds")
 	if len(groups) == 0 {
-		return invalid(endpointAccessType, "VpcSecurityGroupIds", "at least one security group, because AWS can't remove the last one")
+		return awsapi.Invalid(endpointAccessType, "VpcSecurityGroupIds", "at least one security group, because AWS can't remove the last one")
 	}
 	e, err := h.get(ctx, request.Region, request.Identifier)
 	if err != nil {

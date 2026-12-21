@@ -33,6 +33,10 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+
+	armrest "github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/pkg/validator"
 )
 
 func TestGetPodLogsDrainsResponse(t *testing.T) {
@@ -222,4 +226,23 @@ func TestFindReadyPod(t *testing.T) {
 			require.Equal(t, tc.want, pod.Name)
 		})
 	}
+}
+
+func TestCheckDispatchedNotFound(t *testing.T) {
+	const id = "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/missing"
+	parsed, err := resources.ParseResource(id)
+	require.NoError(t, err)
+	serve := func(handler http.HandlerFunc) []byte {
+		recorder := httptest.NewRecorder()
+		handler(recorder, httptest.NewRequest(http.MethodGet, id, nil))
+		require.Equal(t, http.StatusNotFound, recorder.Code)
+		return recorder.Body.Bytes()
+	}
+
+	dispatched := serve(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, armrest.NewNotFoundResponse(parsed).Apply(r.Context(), w, r))
+	})
+	require.NoError(t, CheckDispatchedNotFound(dispatched, strings.ToLower(id)))
+	require.Error(t, CheckDispatchedNotFound(dispatched, id+"-other"))
+	require.Error(t, CheckDispatchedNotFound(serve(validator.APINotFoundHandler()), id))
 }

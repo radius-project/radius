@@ -141,11 +141,12 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 			if resp, err := e.validateNamespace(ctx, serviceCtx, namespace, old, ucpAuthorization); resp != nil || err != nil {
 				return resp, err
 			}
-			// Unlike the frontend's own path, UCP creates a missing namespace, so that it can record
-			// the namespace as one Radius created for this environment and bind the environment's
-			// template identity there. It still refuses protected, control-plane and claimed namespaces.
+			// As on the frontend's own path, the namespace must already exist. UCP never creates it
+			// and never binds the environment's template identity there: an administrator creates
+			// the namespace and its radius-template RoleBinding first. UCP still refuses protected,
+			// control-plane and claimed namespaces.
 			ensured, err := util.EnsureNamespaceThroughUCP(ctx, ensurer, credentialbroker.KubernetesNamespaceRequest{
-				Environment: serviceCtx.ResourceID.String(), Namespace: namespace, Create: true,
+				Environment: serviceCtx.ResourceID.String(), Namespace: namespace, RequireTemplateBinding: true,
 				PodSecurityLevel: string(authorization.EffectivePodSecurityLevel()),
 			}, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
 			if err != nil {
@@ -153,6 +154,9 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 			}
 			if ensured.UID == "" {
 				return rest.NewBadRequestResponse(namespaceMissingMessage(namespace)), nil
+			}
+			if ensured.TemplateUnbound {
+				return rest.NewBadRequestResponse(templateBindingMissingMessage(namespace, ensured.TemplateServiceAccount)), nil
 			}
 			previousUID := ""
 			if old != nil && old.Properties.Providers != nil && old.Properties.Providers.Kubernetes != nil {
@@ -164,7 +168,7 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 			if err != nil {
 				return nil, err
 			}
-			authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, namespace)
+			authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String(), namespace)
 			if err != nil {
 				return nil, err
 			}
@@ -195,8 +199,7 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 	// Radius.Core environments use a namespace the user created, so Radius adds only the Pod Security
 	// labels that are not already set and never changes labels an operator set.
 	if podSecurityNamespace != nil {
-		labels := authorization.PodSecurityLabels(podSecurityNamespace.Name)
-		added, err := kubeutil.AddMissingNamespaceLabels(ctx, podSecurityClient, podSecurityNamespace, labels)
+		added, err := kubeutil.AddPodSecurityLabels(ctx, podSecurityClient, podSecurityNamespace, authorization, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
 		if err != nil {
 			return nil, err
 		}
@@ -216,6 +219,11 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 
 func namespaceMissingMessage(namespace string) string {
 	return fmt.Sprintf("Namespace '%s' does not exist in the Kubernetes cluster. Please create it before proceeding.", namespace)
+}
+
+func templateBindingMissingMessage(namespace, serviceAccount string) string {
+	return fmt.Sprintf("Namespace '%s' has no RoleBinding that grants ClusterRole 'radius-template' to service account '%s'. "+
+		"Please create it before proceeding.", namespace, serviceAccount)
 }
 
 // resolveAndValidateRecipePacks resolves each recipe pack reference to a canonical

@@ -23,25 +23,45 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/spf13/pflag"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
-	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var errResetDiscardsStoredProvider = errors.New("--reset-values cannot discard stored TLS provider settings")
+var errResetDiscardsStoredProvider = errors.New("--reset-values cannot discard stored TLS provider settings; restate the stored provider with --tls-provider or --set global.rbac.tls.provider to reset other values")
 
-var errProviderObservationUnavailable = errors.New("TLS provider transition blocked before mutation: production loaded-trust reporting and authorized observation are unavailable for Radius callers (including the trust-only controller), engine UCP trust, UCP downstream authorities and every aggregation cache; receiver readiness also lacks approved CLI credentials; do not mint component tokens, extract credentials, forward API bearer tokens or bypass the gate")
+var errLegacyProviderValues = errors.New("provider protocol v1 values are unsupported; rad records TLS provider transitions in its journal, not in Helm values")
+
+const (
+	// providerTransitionExecutionProtocol marks charts that render the steps of a provider transition journal.
+	providerTransitionExecutionProtocol = "3"
+
+	confirmProviderOutageFlag     = "confirm-tls-provider-outage"
+	recoverProviderTransitionFlag = "recover-tls-provider-transition"
+)
 
 // TLSProviderOptions selects transport independently of caller authentication and certificate mode.
 type TLSProviderOptions struct {
 	Provider string
-	legacy   string
+	// ConfirmOutage consents to stopping every Radius workload during a provider
+	// transition. --yes never implies it.
+	ConfirmOutage bool
+	// Recover restores an unfinished transition that has not reached applying.
+	Recover bool
+	legacy  string
+	// transition is the provider selection an upgrade must run as a transition.
+	transition *providerTransitionRequest
 }
 
 // AddFlags registers the selector and an explicit diagnostic for the former flag.
 func (o *TLSProviderOptions) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&o.Provider, "tls-provider", "", "Internal encryption provider: radius (default) or external (operator protects every connection, including storage and queues)")
 	flags.StringVar(&o.legacy, "mtls-provider", "", "Unsupported legacy provider selector; use --tls-provider on a token-authenticated installation")
+}
+
+// AddTransitionFlags registers the provider transition flags of rad upgrade kubernetes.
+func (o *TLSProviderOptions) AddTransitionFlags(flags *pflag.FlagSet) {
+	flags.BoolVar(&o.ConfirmOutage, confirmProviderOutageFlag, false, "Consent to stopping all Radius workloads while the TLS provider changes; Radius is unavailable until the transition completes (--yes does not imply this)")
+	flags.BoolVar(&o.Recover, recoverProviderTransitionFlag, false, "Restore the source TLS provider for a transition interrupted before its point of no return")
 }
 
 // ValidateFlags never aliases legacy certificate-client identity to token identity.
@@ -51,6 +71,9 @@ func (o TLSProviderOptions) ValidateFlags(flags *pflag.FlagSet) error {
 	}
 	if flags != nil && flags.Changed("tls-provider") && o.Provider == "" {
 		return errors.New("--tls-provider must not be empty")
+	}
+	if o.Recover && (o.Provider != "" || o.ConfirmOutage) {
+		return fmt.Errorf("--%s cannot be combined with --tls-provider or --%s", recoverProviderTransitionFlag, confirmProviderOutageFlag)
 	}
 	return (authz.Options{TLSProvider: authz.TLSProvider(o.Provider)}).ValidateTLSProvider()
 }
@@ -79,7 +102,7 @@ func providerValue(values map[string]any) (string, bool, error) {
 	}
 	for _, name := range []string{"providerGeneration", "providerReplicas"} {
 		if _, found, err := unstructured.NestedFieldNoCopy(values, "global", "rbac", name); err != nil || found {
-			return "", false, fmt.Errorf("global.rbac.%s belongs to deferred provider execution; preserve saved values for investigation: %w", name, errProviderObservationUnavailable)
+			return "", false, fmt.Errorf("global.rbac.%s: preserve saved values for investigation: %w", name, errLegacyProviderValues)
 		}
 	}
 	value, found, err := unstructured.NestedString(values, "global", "rbac", "tls", "provider")
@@ -109,11 +132,11 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if err := options.TLS.ValidateFlags(nil); err != nil {
 		return nil, chartAuthSettings{}, err
 	}
-	_, stored, err := providerValue(options.RadiusReleaseValues)
+	storedProvider, stored, err := providerValue(options.RadiusReleaseValues)
 	if err != nil {
 		return nil, chartAuthSettings{}, err
 	}
-	_, explicit, err := providerValue(current)
+	explicitProvider, explicit, err := providerValue(current)
 	if err != nil {
 		return nil, chartAuthSettings{}, err
 	}
@@ -126,7 +149,9 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if options.TLS.Provider != "" && explicit {
 		return nil, chartAuthSettings{}, errors.New("--tls-provider cannot be combined with global.rbac.tls.provider overrides")
 	}
-	if options.ResetValues && stored && storedProviderHonored(options.RadiusReleaseChart) {
+	// Resetting values discards nothing when the same command restates the stored provider.
+	restated := explicit && explicitProvider == storedProvider || options.TLS.Provider != "" && options.TLS.Provider == storedProvider
+	if options.ResetValues && stored && !restated && storedProviderHonored(options.RadiusReleaseChart) {
 		return nil, chartAuthSettings{}, errResetDiscardsStoredProvider
 	}
 	overrides := current
@@ -146,9 +171,19 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 		return nil, chartAuthSettings{}, err
 	}
 	if baseline != nil && baseline.provider != target.provider {
-		return nil, chartAuthSettings{}, errProviderObservationUnavailable
+		if err := checkProviderTransitionRequest(providerTransitionRequest{Source: baseline.provider, Target: target.provider,
+			Mode: target.mode, ConfirmOutage: options.TLS.ConfirmOutage, CertificateMode: certificateMode(merged)}); err != nil {
+			return nil, chartAuthSettings{}, err
+		}
+		if baseline.mode != target.mode {
+			return nil, chartAuthSettings{}, errors.New("a TLS provider transition cannot also change the authorization mode; change them in separate upgrades")
+		}
+		// Protocol v2 charts select a provider but refuse every transition journal, so they would fail after the drain.
+		if providerTransitionProtocol(selected) != providerTransitionExecutionProtocol {
+			return nil, chartAuthSettings{}, fmt.Errorf("selected chart cannot execute a TLS provider transition; use a chart that supports provider transition protocol v%s", providerTransitionExecutionProtocol)
+		}
 	}
-	if (explicit || stored && !options.ResetValues || options.TLS.Provider != "") && (selected.Metadata == nil || selected.Metadata.Annotations["radius.io/provider-transition-protocol"] != "2") {
+	if protocol := providerTransitionProtocol(selected); (explicit || stored && !options.ResetValues || options.TLS.Provider != "") && protocol != "2" && protocol != providerTransitionExecutionProtocol {
 		return nil, chartAuthSettings{}, errors.New("selected chart does not support TLS provider protocol v2")
 	}
 	if target.mode == authz.ModeOff && (options.TLS.Provider != "" || explicit && target.provider == authz.TLSProviderExternal) {
@@ -169,18 +204,27 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if target.provider == authz.TLSProviderExternal && target.mode != authz.ModeOff {
 		i.logInfo("Warning: external TLS requires operator encryption and integrity for EVERY connection, including storage and queues. Radius cannot verify this protection.")
 	}
+	deployedMode := authz.ModeOff
+	if baseline != nil {
+		deployedMode = baseline.mode
+	}
+	unverifiedEngine, err := checkInternalAuthProtocol(deployedMode, target.mode, selected, merged)
+	if err != nil {
+		return nil, chartAuthSettings{}, err
+	}
+	if unverifiedEngine {
+		i.logInfo("Warning: de.image/de.tag select a deployment engine image this chart cannot verify for internal authentication protocol v%s. The engine must support it, or internal requests to and from it fail.", internalAuthProtocolVersion)
+	}
 	return merged, target, nil
 }
 
 // rollbackProviderMode compares the deployed and requested revisions before any operation lease.
-func rollbackProviderMode(history []*releasev1.Release, revision int) (authz.Mode, error) {
-	var deployed, target *releasev1.Release
+func rollbackProviderMode(history []*releasev1.Release, revision int, kubeContext string) (authz.Mode, error) {
+	deployed := lastDeployedRevision(history)
+	var target *releasev1.Release
 	for _, rel := range history {
 		if rel == nil {
 			continue
-		}
-		if revisionStatus(rel) == releasecommon.StatusDeployed && (deployed == nil || rel.Version > deployed.Version) {
-			deployed = rel
 		}
 		if rel.Version == revision {
 			target = rel
@@ -201,7 +245,23 @@ func rollbackProviderMode(history []*releasev1.Release, revision int) (authz.Mod
 		return "", err
 	}
 	if old.provider != next.provider {
-		return "", errProviderObservationUnavailable
+		return "", fmt.Errorf("rollback cannot change the TLS provider from %s to %s; run %s, which stops Radius while the provider changes.%s",
+			old.provider, next.provider, radUpgradeCommand(&kubeContext, fmt.Sprintf("--tls-provider %s --%s", next.provider, confirmProviderOutageFlag)),
+			UnnamedContextGuidance(kubeContext))
+	}
+	if latest := latestRevision(history); revisionStatus(latest).IsPending() {
+		pending, err := historicalProviderSettings(latest)
+		if err != nil {
+			return "", fmt.Errorf("cannot determine pending internal authentication mode while another operation is in progress on the Radius release: %w", err)
+		}
+		if old.mode != authz.ModeOff || next.mode != authz.ModeOff || pending.mode != authz.ModeOff {
+			return "", errors.New("cannot roll back while internal authentication is active: another operation is in progress on the Radius release")
+		}
+	}
+	if old.mode != authz.ModeOff || next.mode != authz.ModeOff {
+		if _, err := checkInternalAuthProtocol(old.mode, next.mode, target.Chart, resolveEffectiveChartValues(target.Chart.Values, nil, target.Config)); err != nil {
+			return "", err
+		}
 	}
 	return next.mode, nil
 }
@@ -228,4 +288,11 @@ func validateProviderRevision(rel *releasev1.Release) error {
 	}
 	_, _, err := providerValue(rel.Config)
 	return err
+}
+
+func providerTransitionProtocol(selected *chart.Chart) string {
+	if selected == nil || selected.Metadata == nil {
+		return ""
+	}
+	return selected.Metadata.Annotations["radius.io/provider-transition-protocol"]
 }

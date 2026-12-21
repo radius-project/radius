@@ -1,6 +1,7 @@
 {{- /*
-Keeps application workloads away from the Radius control plane: rejects (enforce) or warns and
-audits (dryRun) workloads in the control-plane namespace, naming the rule in the message.
+Keeps application workloads away from the Radius control plane and the Kubernetes system
+namespaces: rejects (enforce) or warns and audits (dryRun) workloads in the control-plane
+namespace, kube-system, kube-public or kube-node-lease, naming the rule in the message.
 Rendered only when authorization is not off and the cluster serves ValidatingAdmissionPolicy
 (Kubernetes 1.30+).
 The broker-issued template identity cannot change this policy. bicep-de keeps its cluster-admin
@@ -23,22 +24,27 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["pods"]
+        resources: ["pods", "replicationcontrollers"]
       - apiGroups: ["apps"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["deployments"]
-  # Every workload a broker-issued template identity, an additional application identity or
-  # applications-rp writes, labeled or not: applications-rp renders Applications.Core containers
-  # with its own identity, and object labels are caller-controlled. The recipe identity and
-  # Radius's own install are not matched.
-  {{- $applicationsRP := printf "system:serviceaccount:%s:applications-rp" .Release.Namespace | toJson }}
+        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  # Every workload a broker-issued template identity, an additional application identity,
+  # applications-rp or dynamic-rp writes, labeled or not: applications-rp renders
+  # Applications.Core containers and dynamic-rp runs recipes for user-defined types with their own
+  # identities, and object labels are caller-controlled. The recipe identity and Radius's own
+  # install are not matched.
+  {{- $resourceProviders := list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace) (printf "system:serviceaccount:%s:dynamic-rp" .Release.Namespace) | toJson }}
   matchConditions:
     - name: application-identity
       expression: >-
         request.userInfo.username.startsWith({{ include "radius.authz.templateIdentityPrefix" . | toJson }}) ||
         request.userInfo.username in {{ include "radius.authz.applicationIdentities" . }} ||
-        request.userInfo.username == {{ $applicationsRP }}
+        request.userInfo.username in {{ $resourceProviders }}
   variables:
     - name: controlPlaneNamespace
       expression: {{ .Release.Namespace | toJson | squote }}
@@ -48,8 +54,13 @@ spec:
       expression: {{ include "radius.authz.controlPlaneSecrets" . | squote }}
     - name: inControlPlaneNamespace
       expression: "request.namespace == variables.controlPlaneNamespace"
+    - name: inSystemNamespace
+      expression: "request.namespace in ['kube-system', 'kube-public', 'kube-node-lease']"
     - name: podSpec
-      expression: "object.kind == 'Pod' ? object.spec : dyn(object.spec).template.spec"
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? dyn(object.spec).jobTemplate.spec.template.spec :
+        dyn(object.spec).template.spec
     - name: containers
       expression: >-
         (has(variables.podSpec.containers) ? variables.podSpec.containers : []) +
@@ -81,6 +92,10 @@ spec:
     - expression: "!variables.inControlPlaneNamespace || variables.usesControlPlaneServiceAccount || variables.referencesControlPlaneSecret"
       reason: Forbidden
       message: "AdmissionPolicyDenied: control-plane-namespace: application workloads must not run in the Radius control-plane namespace {{ .Release.Namespace }}"
+    # The control-plane rules take precedence when Radius is installed in a system namespace.
+    - expression: "!variables.inSystemNamespace || variables.inControlPlaneNamespace"
+      reason: Forbidden
+      messageExpression: "'AdmissionPolicyDenied: system-namespace: application workloads must not run in the Kubernetes system namespace ' + request.namespace"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

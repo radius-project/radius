@@ -53,6 +53,14 @@ func TestGrantRoundTrip(t *testing.T) {
 	got, err := decoded.RoutedWork().Input.Hash()
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+
+	forced := execution.RoutedWork{ResourceID: "/target", Action: "Contoso.Test/widgets/delete",
+		Input: execution.Input{Method: "DELETE", Path: "/target", APIVersion: "2023-10-01-preview", Force: true}}
+	data, err = json.Marshal(NewGrant(grant.Envelope, grant.Attempt, forced))
+	require.NoError(t, err)
+	decoded = Grant{}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Equal(t, forced, decoded.RoutedWork(), "a forced delete's grant keeps force")
 }
 
 // externalOptions returns external token transport options with the receiver
@@ -187,4 +195,19 @@ func TestResponseErrorUnwrapsToDownstreamErrorWithoutMessage(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, status)
 	require.Equal(t, v1.CodeGrantScopeExceeded, details.Code)
 	require.NotContains(t, details.Message, "secret")
+}
+
+func TestResponseErrorKeepsTargetClusterNotReadyMessage(t *testing.T) {
+	err := fmt.Errorf("retrieve Kubernetes token: %w", &ResponseError{StatusCode: http.StatusServiceUnavailable, Code: v1.CodeTargetClusterNotReady, Message: "Create ServiceAccount radius-system/radius-recipe."})
+
+	downstream, ok := errors.AsType[*v1.DownstreamError](err)
+	require.True(t, ok)
+	status, details := downstream.Public()
+	require.Equal(t, http.StatusServiceUnavailable, status)
+	require.Equal(t, v1.CodeTargetClusterNotReady, details.Code)
+	require.Equal(t, "Create ServiceAccount radius-system/radius-recipe.", details.Message)
+
+	long := &ResponseError{StatusCode: http.StatusServiceUnavailable, Code: v1.CodeTargetClusterNotReady, Message: strings.Repeat("x", 4096)}
+	_, details = long.Unwrap().(*v1.DownstreamError).Public()
+	require.Len(t, details.Message, 2048)
 }

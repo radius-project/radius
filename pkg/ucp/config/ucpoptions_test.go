@@ -17,6 +17,7 @@ limitations under the License.
 package config
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -176,6 +177,78 @@ func TestExternalSDKRedirectStaysAtConfiguredOrigin(t *testing.T) {
 	require.ErrorContains(t, err, "external token transport refuses unconfigured destination")
 }
 
+func TestUCPClientAsyncPollingAuthentication(t *testing.T) {
+	for _, provider := range []authz.TLSProvider{authz.TLSProviderRadius, authz.TLSProviderExternal} {
+		t.Run(string(provider), func(t *testing.T) {
+			certDir, tokenDir, cert := writeCertificate(t, "ucp")
+			var calls []string
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				require.Equal(t, "Bearer "+testToken, r.Header.Get("Authorization"))
+				if r.URL.Path == "/start" {
+					w.Header().Set("Location", "https://ucp.radius-system.svc:443/result?api-version=test")
+					w.Header().Set("Azure-AsyncOperation", "https://ucp.radius-system.svc:9443/status?api-version=test")
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			if provider == authz.TLSProviderRadius {
+				server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			t.Cleanup(server.Close)
+			connection, err := NewConnectionFromUCPConfig(
+				&UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: server.URL}},
+				nil, authz.Options{Mode: authz.ModeEnforce, TLSProvider: provider, CertificateDirectory: certDir, TokenDirectory: tokenDir, Namespace: "radius-system"})
+			require.NoError(t, err)
+			client := connection.Client()
+			t.Cleanup(client.CloseIdleConnections)
+			response, err := client.Get(server.URL + "/start")
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.Equal(t, http.StatusAccepted, response.StatusCode)
+			for _, header := range []struct{ name, path string }{
+				{"Location", "/result"}, {"Azure-AsyncOperation", "/status"},
+			} {
+				target := response.Header.Get(header.name)
+				require.Equal(t, server.URL+header.path+"?api-version=test", target)
+				poll, err := client.Get(target)
+				require.NoError(t, err)
+				require.NoError(t, poll.Body.Close())
+				require.Equal(t, http.StatusNoContent, poll.StatusCode)
+			}
+			require.Equal(t, []string{"/start", "/result", "/status"}, calls)
+		})
+	}
+}
+
+func TestUCPKubernetesConnectionUsesAPIServerCredentials(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer api-server-token", r.Header.Get("Authorization"))
+		require.Equal(t, "/apis/api.ucp.dev/v1alpha3/planes", r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("api-server-token"), 0o600))
+	kube := &rest.Config{
+		Host: server.URL, BearerTokenFile: tokenFile,
+		TLSClientConfig: rest.TLSClientConfig{CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})},
+	}
+	connection, err := NewConnectionFromUCPConfig(&UCPOptions{Kind: UCPConnectionKindKubernetes}, kube, authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal})
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"/apis/api.ucp.dev/v1alpha3", connection.Endpoint())
+	client := connection.Client()
+	defer client.CloseIdleConnections()
+	response, err := client.Get(connection.Endpoint() + "/planes")
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Equal(t, http.StatusNoContent, response.StatusCode)
+}
+
 // writeCertificate writes a self-signed certificate, key, and CA to a new directory, and a
 // projected token for UCP to a new token directory. The certificate carries the SPIFFE ID
 // of serviceAccount as its URI SAN, as the chart issues it, plus ips as IP SANs.
@@ -314,4 +387,27 @@ func Test_NewConnectionFromUCPConfig_Transport(t *testing.T) {
 			require.Equal(t, []string{tt.wantAuth}, gotAuth)
 		})
 	}
+}
+
+func TestStartLoadedTrustReporting(t *testing.T) {
+	const endpoint = "http://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3"
+	conn, err := sdk.NewDirectConnection(endpoint)
+	require.NoError(t, err)
+	external := authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-system", TLSProvider: authz.TLSProviderExternal}
+	direct := UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: endpoint}}
+	podUID := "0b6f4b3e-7c55-4a8e-9a43-2f1c3d4e5f60"
+
+	// Off reports nothing, and components without a direct connection read as missing.
+	require.NoError(t, direct.StartLoadedTrustReporting(t.Context(), authz.Options{Mode: authz.ModeOff}, "controller", "", nil))
+	require.NoError(t, UCPOptions{Kind: UCPConnectionKindKubernetes}.StartLoadedTrustReporting(t.Context(), external, "controller", "", conn))
+	require.NoError(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", "", nil))
+
+	require.ErrorContains(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", "not-a-uid", conn), "RADIUS_POD_UID")
+	other, err := sdk.NewDirectConnection("http://other.example:9444/apis/api.ucp.dev/v1alpha3")
+	require.NoError(t, err)
+	require.ErrorContains(t, direct.StartLoadedTrustReporting(t.Context(), external, "controller", podUID, other), "loaded-trust")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, direct.StartLoadedTrustReporting(ctx, external, "controller", podUID, conn))
 }

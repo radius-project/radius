@@ -38,6 +38,7 @@ import (
 	"github.com/radius-project/radius/pkg/to"
 	ucp "github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/spf13/cobra"
+	k8sclient "k8s.io/client-go/kubernetes"
 )
 
 // NewCommand creates an instance of the command and runner for the `rad init` command.
@@ -123,6 +124,10 @@ type Runner struct {
 	// KubernetesInterface is the interface for the kubernetes client.
 	KubernetesInterface kubernetes.Interface
 
+	// KubernetesClientset returns a clientset for a kube context. rad init uses it to prepare
+	// the environment namespace when Radius enforces component authorization. Nil skips that step.
+	KubernetesClientset func(kubeContext string) (k8sclient.Interface, error)
+
 	// Output is the interface for console output.
 	Output output.Interface
 
@@ -162,9 +167,13 @@ func NewRunner(factory framework.Factory) *Runner {
 		Prompter:            factory.GetPrompter(),
 		ConfigFileInterface: factory.GetConfigFileInterface(),
 		KubernetesInterface: factory.GetKubernetesInterface(),
-		HelmInterface:       factory.GetHelmInterface(),
-		awsClient:           factory.GetAWSClient(),
-		azureClient:         factory.GetAzureClient(),
+		KubernetesClientset: func(kubeContext string) (k8sclient.Interface, error) {
+			client, _, err := kubernetes.NewClientset(kubeContext)
+			return client, err
+		},
+		HelmInterface: factory.GetHelmInterface(),
+		awsClient:     factory.GetAWSClient(),
+		azureClient:   factory.GetAzureClient(),
 	}
 }
 

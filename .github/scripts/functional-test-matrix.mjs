@@ -24,16 +24,42 @@ const legacySuites = new Set([
   "msgrp-noncloud"
 ]);
 
-const dryRunSuites = [
-  "corerp-noncloud",
-  "dynamicrp-noncloud",
-  "kubernetes-noncloud",
-  "ucp-noncloud"
-];
+// A dryRun leg of these suites then moves the same install to enforce and reruns these tests,
+// which covers the switch path; rad moves an install to enforce only from dryRun. The authz
+// leg checks that every component restarted in enforce and the engine still deploys, and the
+// multicluster leg that UCP provisioned the target-cluster identities.
+const enforceTests = {
+  "authz-noncloud": "Test_AuthzMode_LoggedByEveryComponent|Test_EngineDeploy",
+  "multicluster-noncloud":
+    "Test_MultiCluster_(TargetProvisioning|TargetIdentity|LegacyContainer|TerraformRecipe)"
+};
 
-// Suites that only exercise non-default authorization execution modes. PR-profile runs
-// skip them unless authorization-related paths changed; full runs always include them.
+// Suites that exercise authorization. PR-profile runs skip them unless authorization-related
+// paths changed; full runs always include them, in every mode.
 const authzModeSuites = new Set(["authz-noncloud"]);
+
+// When authorization modes are selected, every suite also runs on its own cluster with
+// authorization in enforce, as independent parallel legs, so the extra coverage does not
+// lengthen the run. Full runs (scheduled and dispatched) also run every suite in dryRun;
+// authorization PRs run dryRun only for the suites that assert its behavior. The authz
+// suite also runs once with the external TLS provider in enforce, which
+// Test_Boundary_ExternalModeTokenReplay requires.
+const prDryRunSuites = new Set([
+  "authz-noncloud",
+  "corerp-noncloud",
+  "multicluster-noncloud"
+]);
+
+function leg(name, authzMode, tlsProvider = "") {
+  const tests = authzMode === "dryRun" ? (enforceTests[name] ?? "") : "";
+  return {
+    os: "ubuntu-24.04",
+    name,
+    authzMode,
+    tlsProvider,
+    enforceTests: tests
+  };
+}
 
 export function selectNonCloudTests({
   eventName,
@@ -75,17 +101,15 @@ export function selectNonCloudTests({
       includeAuthzModes ||
       (!legacySuites.has(name) && !authzModeSuites.has(name))
   );
-  const include = [
-    ...selected.map((name) => ({
-      os: "ubuntu-24.04",
-      name,
-      authzDryRun: false
-    })),
-    ...(includeAuthzModes ? dryRunSuites : []).map((name) => ({
-      os: "ubuntu-24.04",
-      name,
-      authzDryRun: true
-    }))
-  ];
+  const include = selected.map((name) => leg(name, "off"));
+  if (includeAuthzModes) {
+    const dryRun =
+      profile === "full" ? suites : (
+        suites.filter((name) => prDryRunSuites.has(name))
+      );
+    include.push(...dryRun.map((name) => leg(name, "dryRun", "radius")));
+    include.push(...suites.map((name) => leg(name, "enforce", "radius")));
+    include.push(leg("authz-noncloud", "enforce", "external"));
+  }
   return { profile, authzModes: includeAuthzModes, matrix: { include } };
 }

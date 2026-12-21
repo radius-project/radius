@@ -15,6 +15,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -135,6 +136,76 @@ func TestEnsureKubernetesNamespaceRetryKeepsOwnership(t *testing.T) {
 	require.Equal(t, &credentialbroker.KubernetesNamespace{UID: "outside-uid"}, outside)
 }
 
+// A Radius.Core environment requires an existing namespace that an administrator has
+// bound for the environment's template identity. UCP only reads the bindings: it
+// accepts any RoleBinding that grants ClusterRole radius-template to the environment's
+// service account, reports a namespace without one as unbound, and never creates a
+// namespace or a binding.
+func TestEnsureKubernetesNamespaceRequiresTemplateBinding(t *testing.T) {
+	serviceAccount := TemplateServiceAccountName(environmentID)
+	qualified := DefaultTemplateNamespace + "/" + serviceAccount
+	templateRole := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: TemplateClusterRole}
+	subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: serviceAccount, Namespace: DefaultTemplateNamespace}
+	binding := func(namespace, name string, roleRef rbacv1.RoleRef, subjects ...rbacv1.Subject) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, RoleRef: roleRef, Subjects: subjects}
+	}
+	namespace := func(name string, annotations map[string]string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Annotations: annotations}}
+	}
+	f, client := newNamespaceFixture(t,
+		namespace("bound", nil), binding("bound", "admin-chosen-name", templateRole,
+			rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "someone", Namespace: "elsewhere"}, subject),
+		namespace("unbound", nil),
+		namespace("other-role", nil), binding("other-role", TemplateRoleBinding, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "admin"}, subject),
+		namespace("other-identity", nil), binding("other-identity", TemplateRoleBinding, templateRole,
+			rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: TemplateServiceAccountName(otherEnvironmentID), Namespace: DefaultTemplateNamespace}),
+		namespace("other-sa-namespace", nil), binding("other-sa-namespace", TemplateRoleBinding, templateRole,
+			rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: serviceAccount, Namespace: "default"}),
+		namespace("created-by-radius", map[string]string{NamespaceOwnerAnnotation: strings.ToLower(environmentID)}),
+	)
+	require.Equal(t, "radius-template-", serviceAccount[:len(TemplateServiceAccountPrefix)])
+	require.Len(t, serviceAccount, len(TemplateServiceAccountPrefix)+20)
+
+	for name, want := range map[string]*credentialbroker.KubernetesNamespace{
+		"bound":              {UID: "bound-uid", TemplateServiceAccount: qualified},
+		"unbound":            {UID: "unbound-uid", TemplateServiceAccount: qualified, TemplateUnbound: true},
+		"other-role":         {UID: "other-role-uid", TemplateServiceAccount: qualified, TemplateUnbound: true},
+		"other-identity":     {UID: "other-identity-uid", TemplateServiceAccount: qualified, TemplateUnbound: true},
+		"other-sa-namespace": {UID: "other-sa-namespace-uid", TemplateServiceAccount: qualified, TemplateUnbound: true},
+		// UCP binds a namespace it created for the environment when it issues a token.
+		"created-by-radius": {UID: "created-by-radius-uid", Created: true},
+		"missing":           {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ensured, err := f.broker.EnsureKubernetesNamespace(f.ctx, credentialbroker.KubernetesNamespaceRequest{
+				Environment: environmentID, Namespace: name, RequireTemplateBinding: true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, ensured)
+		})
+	}
+
+	_, err := client.CoreV1().Namespaces().Get(t.Context(), "missing", metav1.GetOptions{})
+	require.Error(t, err, "a missing namespace is not created")
+	for name, labeled := range map[string]bool{
+		"bound": true, "created-by-radius": true,
+		"unbound": false, "other-role": false, "other-identity": false, "other-sa-namespace": false,
+	} {
+		live, err := client.CoreV1().Namespaces().Get(t.Context(), name, metav1.GetOptions{})
+		require.NoError(t, err)
+		if labeled {
+			require.NotEmpty(t, live.Labels, "%s gets its Pod Security labels", name)
+		} else {
+			require.Empty(t, live.Labels, "a rejected request leaves %s unchanged", name)
+		}
+	}
+	for _, action := range client.Actions() {
+		if action.GetResource().Resource == "rolebindings" {
+			require.Equal(t, "list", action.GetVerb(), "UCP only reads RoleBindings")
+		}
+	}
+}
+
 func TestEnsureKubernetesNamespaceAllowsTheEnvironmentsOwnClaims(t *testing.T) {
 	f, _ := newNamespaceFixture(t)
 	require.NoError(t, f.db.Save(t.Context(), &database.Object{
@@ -247,6 +318,24 @@ func TestEnsureKubernetesNamespaceRemoteTarget(t *testing.T) {
 		_, err = f.tokens.client.CoreV1().Namespaces().Get(t.Context(), name, metav1.GetOptions{})
 		require.NoError(t, err, "the namespace is created on the target")
 	}
+
+	// The template binding is read on the target, in its template identity namespace.
+	_, err := f.tokens.client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workloads"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	request := credentialbroker.KubernetesNamespaceRequest{Environment: environmentID, Namespace: "workloads", RequireTemplateBinding: true}
+	unbound, err := f.broker.EnsureKubernetesNamespace(ctx, request)
+	require.NoError(t, err)
+	qualified := f.broker.remoteTarget.templates.namespace + "/" + TemplateServiceAccountName(environmentID)
+	require.Equal(t, &credentialbroker.KubernetesNamespace{UID: "uid-workloads", TemplateServiceAccount: qualified, TemplateUnbound: true}, unbound)
+	_, err = f.tokens.client.RbacV1().RoleBindings("workloads").Create(t.Context(), &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: TemplateRoleBinding},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: TemplateClusterRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: TemplateServiceAccountName(environmentID), Namespace: f.broker.remoteTarget.templates.namespace}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	bound, err := f.broker.EnsureKubernetesNamespace(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, &credentialbroker.KubernetesNamespace{UID: "uid-workloads", TemplateServiceAccount: qualified}, bound)
 
 	for _, name := range []string{testIdentities.Namespace, DefaultTemplateNamespace} {
 		namespace, err := f.broker.EnsureKubernetesNamespace(ctx, namespaceRequest(name))

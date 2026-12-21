@@ -28,11 +28,15 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-logr/logr"
+	"github.com/go-logr/zapr"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type fakeDeleter struct {
@@ -165,6 +169,18 @@ func TestControllerDeleteRoute(t *testing.T) {
 			})
 		}
 	}
+	t.Run("refusal cause is logged", func(t *testing.T) {
+		core, logs := observer.New(zap.InfoLevel)
+		ctx := logr.NewContext(controllerCtx(t.Context()), zapr.NewLogger(zap.New(core)))
+		cause := fmt.Errorf("%w: record rec-1 is still active", errSourceDeletionPending)
+		deleter := &fakeDeleter{err: deny(v1.CodeAuthorizationUnavailable, http.MethodPost, ControllerDeletePath, cause)}
+		recorder, _ := serveDelete(t, enforce, deleter, controllerDeleteRequest(ctx, deleteBody(t, ControllerDeleteRequest{Source: c8Source})))
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+		require.NotContains(t, recorder.Body.String(), "rec-1", "the cause stays out of the response")
+		refusals := logs.FilterMessage("Controller execution request refused").All()
+		require.Len(t, refusals, 1)
+		require.Contains(t, refusals[0].ContextMap()["reason"], "record rec-1 is still active")
+	})
 	t.Run("vanished source", func(t *testing.T) {
 		vanished := func(t *testing.T) string {
 			return deleteBody(t, ControllerDeleteRequest{Source: c8Source, Vanished: true})

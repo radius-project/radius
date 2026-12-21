@@ -138,16 +138,6 @@ type registration struct {
 	Consumer  string
 }
 
-// invalidRegistration is the failure of a template value the handler can't send. It names the property and what it
-// must be, never the value.
-func invalidRegistration(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, registrationType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns the
 // identifier: NamespaceIdentifier|WorkgroupIdentifier|consumer for a serverless namespace, and
 // ClusterIdentifier|consumer for a cluster.
@@ -194,11 +184,11 @@ func parseRegistration(properties map[string]any) (registration, bool, error) {
 	if value, ok := properties["ConsumerIdentifiers"]; ok && value != nil {
 		list, ok := value.([]any)
 		if !ok || len(list) != 1 {
-			return r, false, invalidRegistration("ConsumerIdentifiers", "a list of one AWS account ID")
+			return r, false, awsapi.Invalid(registrationType, "ConsumerIdentifiers", "a list of one AWS account ID")
 		}
 		consumer, ok := list[0].(string)
 		if !ok || !registrationAccount.MatchString(consumer) {
-			return r, false, invalidRegistration("ConsumerIdentifiers", "a list of one AWS account ID of 12 digits")
+			return r, false, awsapi.Invalid(registrationType, "ConsumerIdentifiers", "a list of one AWS account ID of 12 digits")
 		}
 		r.Consumer = consumer
 	} else {
@@ -212,7 +202,7 @@ func parseRegistration(properties map[string]any) (registration, bool, error) {
 	namespace, ok := value.(map[string]any)
 	oneOf := "an object with either ServerlessIdentifier or ProvisionedIdentifier"
 	if !ok || len(namespace) != 1 {
-		return r, false, invalidRegistration("NamespaceIdentifier", oneOf)
+		return r, false, awsapi.Invalid(registrationType, "NamespaceIdentifier", oneOf)
 	}
 	if serverless, ok := namespace["ServerlessIdentifier"]; ok {
 		fields, err := registrationFields(serverless, "NamespaceIdentifier/ServerlessIdentifier", "NamespaceIdentifier", "WorkgroupIdentifier")
@@ -222,7 +212,7 @@ func parseRegistration(properties map[string]any) (registration, bool, error) {
 		r.Namespace, r.Workgroup = fields[0], fields[1]
 		for name, v := range map[string]string{"NamespaceIdentifier": r.Namespace, "WorkgroupIdentifier": r.Workgroup} {
 			if !registrationServerlessName.MatchString(v) {
-				return r, false, invalidRegistration("NamespaceIdentifier/ServerlessIdentifier/"+name, "3 to 64 lowercase letters, digits, and hyphens")
+				return r, false, awsapi.Invalid(registrationType, "NamespaceIdentifier/ServerlessIdentifier/"+name, "3 to 64 lowercase letters, digits, and hyphens")
 			}
 		}
 	} else if provisioned, ok := namespace["ProvisionedIdentifier"]; ok {
@@ -232,10 +222,10 @@ func parseRegistration(properties map[string]any) (registration, bool, error) {
 		}
 		r.Cluster = fields[0]
 		if !registrationClusterName.MatchString(r.Cluster) {
-			return r, false, invalidRegistration("NamespaceIdentifier/ProvisionedIdentifier/ClusterIdentifier", "a lowercase letter, then up to 62 lowercase letters, digits, and hyphens")
+			return r, false, awsapi.Invalid(registrationType, "NamespaceIdentifier/ProvisionedIdentifier/ClusterIdentifier", "a lowercase letter, then up to 62 lowercase letters, digits, and hyphens")
 		}
 	} else {
-		return r, false, invalidRegistration("NamespaceIdentifier", oneOf)
+		return r, false, awsapi.Invalid(registrationType, "NamespaceIdentifier", oneOf)
 	}
 	return r, complete, nil
 }
@@ -245,13 +235,13 @@ func registrationFields(value any, path string, names ...string) ([]string, erro
 	object, ok := value.(map[string]any)
 	want := "an object with " + strings.Join(names, " and ")
 	if !ok || len(object) != len(names) {
-		return nil, invalidRegistration(path, want)
+		return nil, awsapi.Invalid(registrationType, path, want)
 	}
 	out := []string{}
 	for _, name := range names {
 		s, ok := object[name].(string)
 		if !ok {
-			return nil, invalidRegistration(path, want)
+			return nil, awsapi.Invalid(registrationType, path, want)
 		}
 		out = append(out, s)
 	}
@@ -412,7 +402,7 @@ func (h *NamespaceRegistration) Create(ctx context.Context, request native.Creat
 		return "", err
 	}
 	if !complete {
-		return "", invalidRegistration("NamespaceIdentifier and ConsumerIdentifiers", "set")
+		return "", awsapi.Invalid(registrationType, "NamespaceIdentifier and ConsumerIdentifiers", "set")
 	}
 	if r.Cluster == "" {
 		if err := h.checkWorkgroup(ctx, request.Region, r); err != nil {

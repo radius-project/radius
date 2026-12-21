@@ -24,6 +24,10 @@
 # functional tests on an installation with global.rbac.dryRun=true to catch
 # false positives before enforcement is turned on.
 #
+# With --mode enforce it instead fails on requests that enforce rejected (the
+# authzDenied log field), which catches background denials that no test
+# observes, and startup verification requires enforce.
+#
 # By default it reads current and previous container logs from every Radius
 # pod (labeled app.kubernetes.io/part-of=radius) in the radius-system namespace.
 # Other pods, such as Contour, log no authorization decisions and are skipped.
@@ -46,6 +50,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 readonly WOULD_DENY_PATTERN='authzWouldDeny"?[[:space:]]*[:=][[:space:]]*"?true'
+readonly DENIED_PATTERN='authzDenied"?[[:space:]]*[:=][[:space:]]*"?true'
 readonly ISSUE_PATTERN='^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)$'
 # One line per pod: "<pod>\t<uid>\tpart-of=<label>\tspec=<container> ...\t<container>=<restartCount> ...".
 # The label and spec fields have prefixes so an empty value does not produce an empty field.
@@ -56,7 +61,9 @@ NAMESPACE="${AUTHZ_NAMESPACE:-radius-system}"
 ALLOWLIST="${AUTHZ_WOULD_DENY_ALLOWLIST:-${SCRIPT_DIR}/authz-would-deny-allowlist.txt}"
 ALLOWLIST_REQUIRED=false
 SCAN_CLUSTER=false
-REQUIRE_DRY_RUN=false
+REQUIRE_STARTUP=false
+REQUIRE_DRY_RUN_FLAG=false
+MODE=dryRun
 COLLECTOR_DIR=""
 readonly RADIUS_COMPONENTS=(ucp applications-rp dynamic-rp controller)
 LOG_DIRS=()
@@ -65,14 +72,17 @@ ALLOW_PATTERNS=()
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--namespace NAME] [--allowlist FILE] [--logs-dir DIR]... [--collector-dir DIR] [--cluster] [--require-dry-run]
+Usage: $(basename "$0") [--mode dryRun|enforce] [--namespace NAME] [--allowlist FILE] [--logs-dir DIR]... [--collector-dir DIR] [--cluster] [--require-startup | --require-dry-run]
+
+  --mode MODE       dryRun (default) scans for would-deny lines; enforce scans for denied lines.
 
   --namespace NAME  Namespace to read pod logs from (default: radius-system, env: AUTHZ_NAMESPACE).
   --allowlist FILE  Allowlist of tracked would-deny lines (env: AUTHZ_WOULD_DENY_ALLOWLIST).
   --logs-dir DIR    Scan log files under DIR instead of the cluster. Repeatable.
   --collector-dir DIR  Scan completed collector logs; use matching current container files for startup evidence.
   --cluster         Also scan cluster pod logs when --logs-dir is set.
-  --require-dry-run  Verify all four Radius components' current startup logs. Implies --cluster.
+  --require-startup  Verify all four Radius components' current startup logs report MODE. Implies --cluster.
+  --require-dry-run  --require-startup for --mode dryRun.
 EOF
 }
 
@@ -142,8 +152,8 @@ verify_dry_run() {
     [[ -s "${WORK_DIR}/startup.log" ]] \
         || die "missing authz startup log for ${pod}/${container}"
     while IFS= read -r line; do
-        [[ "${line}" =~ authz\ mode=dryRun([^[:alnum:]_]|$) ]] \
-            || die "${pod}/${container} did not start in dryRun: ${line}"
+        [[ "${line}" =~ authz\ mode=${MODE}([^[:alnum:]_]|$) ]] \
+            || die "${pod}/${container} did not start in ${MODE}: ${line}"
     done <"${WORK_DIR}/startup.log"
 }
 
@@ -178,7 +188,7 @@ collect_cluster_logs() {
         for entry in ${containers}; do
             container="${entry%%=*}"
             restarts="${entry#*=}"
-            if [[ "${REQUIRE_DRY_RUN}" == true ]]; then
+            if [[ "${REQUIRE_STARTUP}" == true ]]; then
                 for component in "${RADIUS_COMPONENTS[@]}"; do
                     if [[ "${container}" == "${component}" ]]; then
                         verify_dry_run "${pod}" "${uid}" "${container}" "${restarts}"
@@ -194,12 +204,12 @@ collect_cluster_logs() {
     done <<<"${pods}"
 
     ((total > 0)) || die "no Radius pods found in namespace ${NAMESPACE}"
-    if [[ "${REQUIRE_DRY_RUN}" == true ]]; then
+    if [[ "${REQUIRE_STARTUP}" == true ]]; then
         for component in "${RADIUS_COMPONENTS[@]}"; do
             [[ "${verified}" == *" ${component} "* ]] \
                 || die "missing Radius component: ${component}"
         done
-        echo "Verified dryRun startup for all four Radius components."
+        echo "Verified ${MODE} startup for all four Radius components."
     fi
     echo "Read logs from ${total} pod(s) in namespace ${NAMESPACE}."
 }
@@ -236,13 +246,13 @@ scan_dir() {
         || die "no log files found in ${dir}"
     while IFS= read -r -d '' file; do
         label="$(source_label "${file}" "${dir}")"
-        match_lines "${WOULD_DENY_PATTERN}" "${file}" "${WORK_DIR}/matches"
+        match_lines "${SCAN_PATTERN}" "${file}" "${WORK_DIR}/matches"
         while IFS= read -r line; do
             if issue="$(allowlisted_issue "${line}")"; then
                 echo "allowed (${issue}): ${label}: ${line}"
                 ((++ALLOWED))
             else
-                echo "would-deny: ${label}: ${line}"
+                echo "${FINDING}: ${label}: ${line}"
                 ((++FOUND))
             fi
         done <"${WORK_DIR}/matches"
@@ -276,12 +286,24 @@ while [[ $# -gt 0 ]]; do
             LOG_DIRS+=("${COLLECTOR_DIR}")
             shift 2
             ;;
+        --mode)
+            [[ $# -ge 2 ]] || die "--mode requires a value"
+            [[ "$2" == dryRun || "$2" == enforce ]] || die "--mode must be dryRun or enforce: $2"
+            MODE="$2"
+            shift 2
+            ;;
         --cluster)
             SCAN_CLUSTER=true
             shift
             ;;
+        --require-startup)
+            REQUIRE_STARTUP=true
+            SCAN_CLUSTER=true
+            shift
+            ;;
         --require-dry-run)
-            REQUIRE_DRY_RUN=true
+            REQUIRE_STARTUP=true
+            REQUIRE_DRY_RUN_FLAG=true
             SCAN_CLUSTER=true
             shift
             ;;
@@ -295,6 +317,21 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+[[ "${REQUIRE_DRY_RUN_FLAG}" != true || "${MODE}" == dryRun ]] \
+    || die "--require-dry-run requires --mode dryRun; use --require-startup"
+if [[ "${MODE}" == enforce ]]; then
+    SCAN_PATTERN="${DENIED_PATTERN}"
+    FINDING=denied
+    FINDING_TEXT="authorization denied"
+    FINDING_HINT="Enforce rejected these requests."
+else
+    SCAN_PATTERN="${WOULD_DENY_PATTERN}"
+    FINDING=would-deny
+    FINDING_TEXT="authorization would-deny"
+    FINDING_HINT="In dry-run mode these requests would be rejected under enforcement."
+fi
+readonly SCAN_PATTERN FINDING FINDING_TEXT FINDING_HINT
 
 [[ "${#LOG_DIRS[@]}" -gt 0 ]] || SCAN_CLUSTER=true
 for dir in "${LOG_DIRS[@]+"${LOG_DIRS[@]}"}"; do
@@ -322,13 +359,13 @@ done
 
 if [[ "${FOUND}" -gt 0 ]]; then
     echo ""
-    echo "Found ${FOUND} authorization would-deny log line(s). In dry-run mode these requests would be rejected under enforcement."
-    echo "Fix the check or the caller, or add an allowlist entry that references a tracking issue to ${ALLOWLIST}."
+    echo "Found ${FOUND} ${FINDING_TEXT} log line(s). ${FINDING_HINT}"
+    echo "Each line is a bug: fix the check or the caller. ${ALLOWLIST} is only for tracked diagnostics that no fix removes."
     exit 1
 fi
 
 if [[ "${ALLOWED}" -gt 0 ]]; then
-    echo "No authorization would-deny log lines found (${ALLOWED} allowlisted)."
+    echo "No ${FINDING_TEXT} log lines found (${ALLOWED} allowlisted)."
 else
-    echo "No authorization would-deny log lines found."
+    echo "No ${FINDING_TEXT} log lines found."
 fi

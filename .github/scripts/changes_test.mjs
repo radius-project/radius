@@ -237,6 +237,24 @@ for (const [files, expected] of [
     ],
     true
   ],
+  [["pkg/server/apiservice.go"], true],
+  [["pkg/server/asyncworker.go"], true],
+  [["pkg/corerp/frontend/controller/gateways/validator.go"], true],
+  [["pkg/corerp/frontend/controller/containers/validator.go"], true],
+  [["pkg/corerp/frontend/controller/volumes/validator.go"], true],
+  [["pkg/corerp/frontend/controller/extenders/listsecretsextender.go"], true],
+  [["pkg/corerp/frontend/controller/bicepsettings/validator.go"], true],
+  [["pkg/corerp/frontend/controller/terraformsettings/validator.go"], true],
+  [
+    ["pkg/corerp/frontend/controller/recipepacks/createorupdaterecipepack.go"],
+    true
+  ],
+  [["pkg/corerp/handlers/kubernetes.go"], true],
+  [["pkg/corerp/renderers/container/rbac.go"], true],
+  [["pkg/dynamicrp/frontend/service.go"], true],
+  [["pkg/recipes/engine/engine.go"], true],
+  [["pkg/recipes/driver/bicep/bicep.go"], true],
+  [["pkg/controller/reconciler/authorization.go"], true],
   [["pkg/kubeutil/namespace.go"], true],
   [["pkg/kubeutil/namespace_test.go"], true],
   [["pkg/cli/helm/cert_manager.go"], true],
@@ -245,6 +263,36 @@ for (const [files, expected] of [
   [["cmd/ucpd/cmd/root.go"], true],
   [["deploy/Chart/templates/ucp/deployment.yaml"], true],
   [["test/functional-portable/authz/noncloud/mode_test.go"], true],
+  [["test/testutil/authz.go"], true],
+  [["test/rp/rptest.go"], true],
+  [["build/test.mk"], true],
+  [
+    ["deploy/manifest/built-in-providers/self-hosted/applications_core.yaml"],
+    true
+  ],
+  [["pkg/ucp/frontend/api/server.go"], true],
+  [["pkg/ucp/authorization/requestheader.go"], true],
+  [["pkg/ucp/internal/execution/authority.go"], true],
+  [["pkg/ucp/config/ucpoptions.go"], true],
+  [["pkg/cli/helm/internal_auth_protocol.go"], true],
+  [["pkg/cli/helm/tls_provider.go"], true],
+  [["pkg/cli/helm/cluster.go"], true],
+  [["pkg/cli/helm/certificate_bootstrap.go"], true],
+  [["pkg/cli/helm/certificates.go"], true],
+  [["pkg/cli/helm/provider_transition.go"], true],
+  [["pkg/cli/helm/provider_history.go"], true],
+  [["pkg/cli/helm/loaded_trust.go"], true],
+  [["pkg/cli/helm/cainjector_prerequisites.go"], true],
+  [["pkg/cli/helm/ucp_apiserver_stage.go"], true],
+  [["pkg/cli/cmd/install/kubernetes/kubernetes.go"], true],
+  [["pkg/cli/cmd/upgrade/kubernetes/kubernetes.go"], true],
+  [["pkg/cli/helm/helmaction.go"], false],
+  [["pkg/cli/helm/contour_crds.go"], false],
+  [["pkg/ucp/frontend/controller/radius/proxy.go"], false],
+  [["pkg/cli/cmd/install/install.go"], false],
+  [["deploy/manifest/built-in-providers/dev/applications_core.yaml"], false],
+  [["test/testutil/testutil.go"], false],
+  [["deploy/manifest/built-in-providers/self-hosted/containers.svg"], false],
   [[".github/scripts/functional-test-matrix.mjs"], true],
   [[".github/workflows/functional-test-noncloud.yaml"], true],
   [
@@ -284,18 +332,22 @@ for (const [files, expected] of [
       ...context,
       authzChanged: authzChanged !== "false"
     });
-    assert.equal(matrix.include.length, expected ? 18 : 10);
-    assert.equal(
-      matrix.include.some(({ authzDryRun }) => authzDryRun),
-      expected
-    );
+    assert.equal(matrix.include.length, expected ? 32 : 10);
+    for (const mode of ["dryRun", "enforce"]) {
+      assert.equal(
+        matrix.include.some(({ authzMode }) => authzMode === mode),
+        expected
+      );
+    }
     for (const name of [
       "daprrp-noncloud",
       "datastoresrp-noncloud",
       "msgrp-noncloud"
     ]) {
       assert.equal(
-        matrix.include.some((leg) => leg.name === name && !leg.authzDryRun),
+        matrix.include.some(
+          (leg) => leg.name === name && leg.authzMode === "off"
+        ),
         expected
       );
     }

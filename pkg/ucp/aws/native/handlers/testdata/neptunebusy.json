@@ -53,7 +53,7 @@
       "headers": {
         "Content-Type": "text/xml"
       },
-      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>backing-up</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0005</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
+      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>maintenance</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0005</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
     },
     {
       "service": "Neptune",
@@ -113,7 +113,7 @@
       "headers": {
         "Content-Type": "text/xml"
       },
-      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>backing-up</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0011</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
+      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>maintenance</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0011</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
     },
     {
       "service": "Neptune",
@@ -143,7 +143,7 @@
       "headers": {
         "Content-Type": "text/xml"
       },
-      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>backing-up</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0014</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
+      "body": "<DescribeDBClustersResponse xmlns=\"http://rds.amazonaws.com/doc/2014-10-31/\">\n  <DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>radius-rec-graph</DBClusterIdentifier><Engine>neptune</Engine><Status>maintenance</Status><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:radius-rec-graph</DBClusterArn></DBCluster></DBClusters></DescribeDBClustersResult>\n  <ResponseMetadata><RequestId>9b1f3c2d-5e6a-4b7c-8d9e-0f1a2b3c-0014</RequestId></ResponseMetadata>\n</DescribeDBClustersResponse>\n"
     }
   ]
 }

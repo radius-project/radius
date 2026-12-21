@@ -145,7 +145,7 @@ users:
 			}
 			require.Equal(t, tc.wantContext, selected)
 
-			// rad install kubernetes passes the --kubecontext value, which can be empty, to Helm.
+			// rad install kubernetes passes the --context value, which can be empty, to Helm.
 			for _, kubeContext := range []string{selected, tc.contextOverride} {
 				radConfig, err := clikubernetes.NewCLIClientConfig(kubeContext)
 				require.NoError(t, err)

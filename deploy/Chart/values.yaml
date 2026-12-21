@@ -54,12 +54,15 @@ global:
   #
 
   # Configure global.azureWorkloadIdentity.enabled=true to enable Azure Workload Identity.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp,
+  # dynamic-rp and the deployment engine don't get workload identity: they use tokens from UCP's
+  # credential broker, so only the ucp service account needs a federated credential.
   azureWorkloadIdentity:
     enabled: false
 
   # Configure global.aws.irsa.enabled=true to enable AWS IRSA.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp and
+  # dynamic-rp don't get the IRSA token: they use tokens from UCP's credential broker.
   aws:
     irsa:
       enabled: false
@@ -111,21 +114,18 @@ global:
   # global.rbac.identities.templateNamespace there, binding it only in
   # namespaces Radius created for that environment.
   #
-  # Prerequisite on the target cluster before enabling enforcement; Radius
-  # does not create these objects there:
-  #   - ServiceAccount radius-recipe in identityNamespace, with a
-  #     ClusterRoleBinding to global.rbac.identities.recipeClusterRole.
-  #   - ClusterRole radius-template (the chart's in-cluster rules).
-  #   - RBAC for the kubeconfig identity: "create" serviceaccounts/token for
-  #     radius-recipe; ServiceAccounts get/list/create/delete and
-  #     serviceaccounts/token create in the template namespace; Namespaces
-  #     get/create; RoleBindings get/list/create/update/delete; and "bind" on
-  #     ClusterRole radius-template.
-  #   - A RoleBinding radius-template to the environment's ServiceAccount in any
-  #     pre-existing namespace Radius did not create.
-  # The manifest to apply is in the chart README, "Target cluster prerequisites
-  # under component authorization". Migration for existing installs:
-  # https://github.com/radius-project/radius/issues/14118
+  # Under enforcement UCP prepares the target cluster through the kubeconfig
+  # once it proves the target is not the control-plane cluster. When the
+  # kubeconfig may, it creates ServiceAccount radius-recipe in identityNamespace,
+  # ClusterRoleBinding radius-recipe-<global.rbac.identities.recipeClusterRole>
+  # and ClusterRole radius-template (the chart's in-cluster rules). It checks
+  # the kubeconfig's permissions with SelfSubjectAccessReview, and until the
+  # target is ready token and namespace requests fail with HTTP 503
+  # TargetClusterNotReady, naming each missing object and permission. A
+  # pre-existing namespace Radius did not create still needs a RoleBinding
+  # radius-template to the environment's ServiceAccount. The required
+  # permissions and a manifest for a narrower kubeconfig are in the chart
+  # README, "Target cluster prerequisites under component authorization".
   targetCluster:
     enabled: false
     # With authorization on, must not be a Secret that holds an authorization private key (see global.rootCA.secretName).
@@ -182,9 +182,10 @@ global:
     podSecurityLevel: baseline
     admission:
       # Additional usernames whose requests the admission policy checks. The broker-issued
-      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*)
-      # and applications-rp are always checked. Every Pod and Deployment these identities create
-      # or update is checked, whatever its labels.
+      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*),
+      # applications-rp and dynamic-rp are always checked. Every Pod, ReplicationController,
+      # Deployment, StatefulSet, ReplicaSet, DaemonSet, Job and CronJob these identities create or
+      # update is checked, whatever its labels.
       applicationIdentities: []
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
     # unlisted namespaces get none. Raise an entry's revision on every change, and withdraw by
@@ -281,9 +282,9 @@ global:
     # the receiver's SPIFFE ID before sending a token. ucp, applications-rp, dynamic-rp, and
     # controller project only ca.crt to /var/run/radius/ca with the radius TLS provider:
     # Secret "radius-ca" in selfSigned mode, ConfigMap "radius-mtls-ca" in either BYO mode.
-    # With de.internalAuth.enabled, bicep-de mounts its ucp-audience token and, for the radius
-    # TLS provider, its serving Secret and the public CA. With the engine gate off, bicep-de
-    # mounts none of these credentials. The external provider mounts neither TLS volume.
+    # In either non-Off mode, bicep-de mounts its ucp-audience token and, for the radius
+    # TLS provider, its serving Secret and the public CA. In Off, bicep-de mounts none
+    # of these credentials. The external provider mounts neither TLS volume.
     spiffe:
       # SPIFFE trust domain of the Radius server certificates: lowercase letters, digits, '.', '-'
       # and '_', at most 255 characters. Rendering fails for any other value when the mode is not off.
@@ -302,13 +303,17 @@ controller:
 de:
   image: deployment-engine
   # Default tag uses Chart AppVersion.
+  # Engine token protocol is present in v0.63.0 source; CI uses edge. See the chart README
+  # for the reviewed revision and the separate full-Enforce compatibility requirements.
+  # Custom or older image overrides must support the internal-auth protocol in non-Off modes.
   # tag: latest
-  # Requires an explicitly selected engine image supporting RADIUS_INTERNAL_AUTH_*.
-  # No compatible published default image is claimed. Requires a non-off global mode.
-  # Uses receiver tokens in both providers; radius also mounts server-only TLS
-  # and public trust. The legacy de.ucpMTLS.enabled=true setting fails migration.
+  # Internal auth follows the global mode automatically, including with the default image.
+  # Custom images must support RADIUS_INTERNAL_AUTH_*. Both non-Off modes use receiver
+  # tokens; radius also mounts server-only TLS and public trust. Off mounts no credentials.
+  # The deprecated de.internalAuth.enabled override must match the global mode. Remove
+  # stored false values with rad upgrade kubernetes --set de.internalAuth.enabled=null.
+  # Enabled legacy de.ucpMTLS/externalIdentity settings fail migration.
   internalAuth:
-    enabled: false
     # Kubernetes API endpoint the engine reads signing keys from, verified against the
     # in-cluster CA. Override when the API server certificate does not cover
     # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
@@ -385,7 +390,7 @@ dynamicrp:
     # Default install (this disabled) is PSA-baseline-compatible.
     enabled: false
     # Pinned rootless BuildKit image.
-    image: moby/buildkit:v0.35.1-rootless
+    image: moby/buildkit:v0.35.2-rootless
     # Limit concurrent OCI worker steps across all builds sharing the
     # BuildKit sidecar. Increase only after profiling representative cold
     # builds and sizing the resources below with sufficient headroom.

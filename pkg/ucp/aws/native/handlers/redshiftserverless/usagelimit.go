@@ -95,12 +95,12 @@ func validateUsageLimit(properties map[string]any) error {
 		"BreachAction": enumValues(types.UsageLimitBreachAction("").Values()),
 	} {
 		if v, ok := properties[name].(string); ok && !slices.Contains(values, v) {
-			return invalid(usageLimitType, name, "one of "+joinValues(values))
+			return awsapi.Invalid(usageLimitType, name, "one of "+joinValues(values))
 		}
 	}
 	if value, ok := properties["Amount"]; ok && value != nil {
 		if _, ok := amount(value); !ok {
-			return invalid(usageLimitType, "Amount", "a whole number from 1")
+			return awsapi.Invalid(usageLimitType, "Amount", "a whole number from 1")
 		}
 	}
 	return nil
@@ -202,7 +202,7 @@ func (h *UsageLimit) Create(ctx context.Context, request native.CreateRequest) (
 	}
 	n, ok := amount(p["Amount"])
 	if !ok {
-		return "", invalid(usageLimitType, "Amount", "a whole number from 1")
+		return "", awsapi.Invalid(usageLimitType, "Amount", "a whole number from 1")
 	}
 	input := &redshiftserverless.CreateUsageLimitInput{
 		ResourceArn: aws.String(awsapi.String(p, "ResourceArn")),
@@ -236,7 +236,7 @@ func (h *UsageLimit) Find(ctx context.Context, request native.CreateRequest) (st
 	p := request.Properties
 	want, ok := amount(p["Amount"])
 	if !ok {
-		return "", invalid(usageLimitType, "Amount", "a whole number from 1")
+		return "", awsapi.Invalid(usageLimitType, "Amount", "a whole number from 1")
 	}
 	period, action := awsapi.String(p, "Period"), awsapi.String(p, "BreachAction")
 	if period == "" {
@@ -301,7 +301,7 @@ func (h *UsageLimit) Update(ctx context.Context, request native.UpdateRequest) e
 	if slices.Contains(changed, "Amount") {
 		n, ok := amount(request.Desired["Amount"])
 		if !ok {
-			return invalid(usageLimitType, "Amount", "a whole number from 1")
+			return awsapi.Invalid(usageLimitType, "Amount", "a whole number from 1")
 		}
 		if current, ok := amount(request.Current["Amount"]); !ok || current != n {
 			input.Amount = aws.Int64(n)

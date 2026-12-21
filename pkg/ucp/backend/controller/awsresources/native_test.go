@@ -24,6 +24,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
@@ -43,5 +44,19 @@ func Test_failureOf(t *testing.T) {
 	} {
 		got := failureOf(tt.failure, request)
 		require.Equal(t, v1.ErrorDetails{Code: tt.code, Message: tt.failure.Message, Target: request.ResourceID}, got)
+	}
+
+	// Cloud Control reports the same faults as handler error codes.
+	for _, tt := range []struct {
+		status *ucp_aws.RequestStatus
+		code   string
+	}{
+		{&ucp_aws.RequestStatus{Code: "Throttling", Message: "Rate exceeded"}, v1.CodeThrottled},
+		{&ucp_aws.RequestStatus{Code: "InvalidRequest", Message: "bad RedriveAllowPolicy"}, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "UnauthorizedTaggingOperation", Message: "no tag permission"}, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "InternalFailure", Message: "AWS failed"}, v1.CodeInternal},
+	} {
+		got := failureOf(tt.status, request)
+		require.Equal(t, v1.ErrorDetails{Code: tt.code, Message: tt.status.Error(), Target: request.ResourceID}, got)
 	}
 }

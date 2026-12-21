@@ -21,16 +21,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd/radinit"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/statearchive/factory"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -222,24 +229,39 @@ func Test_Execute_ErrorsUseStderr(t *testing.T) {
 	})
 	ConfigHolder.ConfigFilePath = configPath
 
-	for _, expected := range []error{clierrors.Message("Expected failure."), errors.New("unexpected failure")} {
-		t.Run(expected.Error(), func(t *testing.T) {
+	tests := map[string]struct {
+		err  error
+		hint string
+	}{
+		"friendly":                              {err: clierrors.Message("Expected failure.")},
+		"unexpected":                            {err: errors.New("unexpected failure")},
+		"friendly 503 without code":             {err: clierrors.MessageWithCause(&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable}, "Friendly failure.")},
+		"friendly AuthorizationUnavailable":     {err: clierrors.MessageWithCause(&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "AuthorizationUnavailable"}, "Friendly failure."), hint: authorizationUnavailableHint},
+		"health check AuthorizationUnavailable": {err: healthCheckErr(t, authorizationUnavailableBody), hint: authorizationUnavailableHint},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			RootCmd = &cobra.Command{
 				Use:           "rad",
 				SilenceErrors: true,
 				SilenceUsage:  true,
 				RunE: func(cmd *cobra.Command, args []string) error {
-					return expected
+					return tt.err
 				},
 			}
 			RootCmd.SetArgs([]string{})
 			RootCmd.SetOut(&stdout)
 			RootCmd.SetErr(&stderr)
 
-			require.ErrorIs(t, Execute(), expected)
+			require.ErrorIs(t, Execute(), tt.err)
 			require.Empty(t, stdout.String())
-			require.Contains(t, stderr.String(), expected.Error())
+			require.Contains(t, stderr.String(), tt.err.Error())
+			if tt.hint != "" {
+				require.Contains(t, stderr.String(), tt.hint)
+			} else {
+				require.NotContains(t, stderr.String(), "Hint:")
+			}
 		})
 	}
 }
@@ -272,7 +294,71 @@ func Test_Execute_ConfigErrorUsesStderr(t *testing.T) {
 func Test_prettyPrintRPError(t *testing.T) {
 	err := fmt.Errorf("test error message")
 	result := prettyPrintRPError(err)
-	require.Contains(t, result, "test error")
+	require.Equal(t, err.Error(), result)
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "kubernetes-status",
+			body: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"access to the Radius API is forbidden","reason":"Forbidden","code":403}`,
+		},
+		{
+			name: "empty-arm-error",
+			body: `{"error":{"code":"","message":""}}`,
+		},
+		{
+			name: "invalid-json",
+			body: `not JSON`,
+		},
+		{
+			name: "arm-error",
+			body: `{"error":{"code":"Forbidden","message":"access denied","details":[{"code":"AuthorizationFailed","message":"missing permission"}]}}`,
+			want: "{\n  \"code\": \"Forbidden\",\n  \"message\": \"access denied\",\n  \"details\": [\n    {\n      \"code\": \"AuthorizationFailed\",\n      \"message\": \"missing permission\"\n    }\n  ]\n}",
+		},
+		{
+			name: "code-only",
+			body: `{"error":{"code":"Forbidden"}}`,
+			want: "{\n  \"code\": \"Forbidden\",\n  \"message\": \"\"\n}",
+		},
+		{
+			name: "message-only",
+			body: `{"error":{"message":"access denied"}}`,
+			want: "{\n  \"code\": \"\",\n  \"message\": \"access denied\"\n}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requestURL, err := url.Parse("https://localhost/apis/api.ucp.dev/v1alpha3/planes/radius/local/resourcegroups?api-version=2023-10-01-preview")
+			require.NoError(t, err)
+			responseErr := runtime.NewResponseError(&http.Response{
+				Status:     "403 Forbidden",
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+				Request:    &http.Request{Method: http.MethodGet, URL: requestURL},
+			})
+
+			// Format before calling Error() so the fallback must preserve the body itself.
+			actual := prettyPrintRPError(responseErr)
+			if tt.want != "" {
+				require.Equal(t, tt.want, actual)
+				return
+			}
+
+			require.Equal(t, responseErr.Error(), actual)
+			require.Contains(t, actual, "RESPONSE 403: 403 Forbidden")
+			expectedBody := tt.body
+			if json.Valid([]byte(tt.body)) {
+				var formatted bytes.Buffer
+				require.NoError(t, json.Indent(&formatted, []byte(tt.body), "", "  "))
+				expectedBody = formatted.String()
+			}
+			require.Contains(t, actual, expectedBody)
+		})
+	}
 }
 
 func Test_prettyPrintJSON(t *testing.T) {
@@ -430,5 +516,63 @@ func Test_Deploy_RegisteredWithoutPreview(t *testing.T) {
 	require.Nil(t, deployCmd.Flags().Lookup("preview"), "rad deploy must not expose --preview")
 	for _, flag := range []string{"workspace", "group", "environment", "application", "parameters"} {
 		require.NotNilf(t, deployCmd.Flags().Lookup(flag), "rad deploy must expose --%s", flag)
+	}
+}
+
+// authorizationUnavailableBody is the ARM error UCP returns while it cannot
+// authorize a request.
+const authorizationUnavailableBody = `{"error":{"code":"AuthorizationUnavailable","message":"execution isolation readiness is unavailable"}}`
+
+// healthCheckErr returns the error sdk.TestConnection reports, which
+// workspace.Connect returns unwrapped, for a server answering 503 with body.
+func healthCheckErr(t *testing.T, body string) error {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	connection, err := sdk.NewDirectConnection(server.URL)
+	require.NoError(t, err)
+	return sdk.TestConnection(t.Context(), connection)
+}
+
+// Test_HealthCheckErrorText covers the text rad prints for a failed health
+// check: an ARM error names its code and message, and only a code-less
+// response keeps the generic description.
+func Test_HealthCheckErrorText(t *testing.T) {
+	t.Parallel()
+
+	armErr := healthCheckErr(t, authorizationUnavailableBody)
+	require.Equal(t, "The Radius API status check failed with status code 503 and error code AuthorizationUnavailable: execution isolation readiness is unavailable", prettyPrintRPError(armErr))
+
+	codeless := prettyPrintRPError(healthCheckErr(t, `{"kind":"Status","code":503}`))
+	require.True(t, strings.HasPrefix(codeless, "An unknown error was returned while testing Radius API status:\nStatus Code: 503\n"), codeless)
+	require.True(t, strings.HasSuffix(codeless, "Response Body:\n{\"kind\":\"Status\",\"code\":503}\n"), codeless)
+}
+
+func Test_ErrorHint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "aggregator 503 without code", err: fmt.Errorf("delete: %w", &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable})},
+		{name: "health check 503 without code", err: healthCheckErr(t, `{"kind":"Status","code":503}`)},
+		{name: "health check 503 AuthorizationUnavailable", err: healthCheckErr(t, authorizationUnavailableBody), want: authorizationUnavailableHint},
+		{name: "wrapped 503 AuthorizationUnavailable", err: fmt.Errorf("deploy: %w", &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "AuthorizationUnavailable"}), want: authorizationUnavailableHint},
+		{name: "health check 503 with other ARM code", err: healthCheckErr(t, `{"error":{"code":"ServiceUnavailable","message":"busy"}}`)},
+		{name: "AuthorizationUnavailable with other status", err: &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "AuthorizationUnavailable"}},
+		{name: "other status", err: &azcore.ResponseError{StatusCode: http.StatusInternalServerError}},
+		{name: "not a response error", err: errors.New("boom")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, errorHint(tt.err))
+		})
 	}
 }

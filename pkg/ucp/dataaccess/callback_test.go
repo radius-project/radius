@@ -126,7 +126,7 @@ func TestRoutedCallbackReachesProviderIngress(t *testing.T) {
 	callback := httptest.NewRequestWithContext(submitter, http.MethodPut,
 		"http://"+applicationsRP+".radius-system.svc"+ingressPath+"?api-version="+ingressVersion, strings.NewReader(ingressBody))
 	anchor := h.rootAnchor(t, record.ID)
-	attemptHeader, err := executionstore.FormatAttemptHeader(anchor.Attempt)
+	attemptHeader, err := model.FormatAttemptHeader(anchor.Attempt)
 	require.NoError(t, err)
 	callback.Header.Set(model.EnvelopeHeader, header(t, anchor.Envelope))
 	callback.Header.Set(executionstore.AttemptHeader, attemptHeader)
@@ -142,6 +142,7 @@ func TestRoutedCallbackReachesProviderIngress(t *testing.T) {
 	require.Equal(t, record.ID, seen.held.Envelope.RecordID)
 	require.Empty(t, seen.header, "the envelope header is not passed to the controller")
 	// The provider claimed the operation UCP bound. A leased operation belongs to its holder, so UCP
-	// never terminalizes it from the provider's HTTP response; it stays running until the holder finishes.
-	require.Equal(t, model.OperationRunning, h.status(t, seen.held.Envelope))
+	// never terminalizes it from the provider's HTTP response; the provider's ingress completed its
+	// synchronous success before answering.
+	require.Equal(t, model.OperationSucceeded, h.status(t, seen.held.Envelope))
 }

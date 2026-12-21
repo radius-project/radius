@@ -70,10 +70,10 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 	var err error
 	switch {
 	case len(records) == 0 && extra == 0:
-		err = deny(v1.CodeAuthorizationFailed, req.Method, req.URL.Path,
+		err = denyReason(v1.CodeAuthorizationFailed, ReasonSourceRecordMissing, req.Method, req.URL.Path,
 			errors.New("a controller mutation requires a source record issued for it"))
 	case len(records) != 1 || extra != 0 || !deploymentCandidate(req, escapedPath):
-		err = deny(v1.CodeAuthorizationFailed, req.Method, req.URL.Path,
+		err = denyReason(v1.CodeAuthorizationFailed, ReasonSourceRecordInvalid, req.Method, req.URL.Path,
 			errors.New("a controller may only name one source record for a deployment PUT"))
 	}
 	if mode == authz.ModeDryRun {
@@ -84,6 +84,7 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 			// DryRun's Apply logs the standard would-deny entry and allows.
 			_ = authz.Apply(req.Context(), authz.ModeDryRun, authz.Decision{
 				Code: previewCode(err), Action: req.Method, Target: req.URL.Path, Rule: "controllerSourceRecord",
+				Caller: callerForLog(req.Context()), Reason: reasonOf(err),
 			})
 			return req, nil
 		}
@@ -177,7 +178,8 @@ func (r *Runtime) bindLoadedSource(ctx context.Context, record *model.Record, et
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.options.Store.createSourceRoot(ctx, record.ID, etag, binding)
+	fields, _ := route.input.FieldDigests()
+	op, err := r.options.Store.createSourceRoot(ctx, record.ID, etag, binding, fields)
 	if err != nil {
 		code := v1.CodeAuthorizationUnavailable
 		if errors.Is(err, ErrNotActive) || errors.Is(err, &database.ErrConcurrency{}) || errors.Is(err, &database.ErrNotFound{}) {
@@ -248,14 +250,14 @@ func (r *Runtime) checkSourceRecord(ctx context.Context, record *model.Record, r
 		return model.OperationApproval{}, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	if _, ok := plannedRoute(r.options.Catalog, approval, route.check); !ok {
-		return model.OperationApproval{}, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return model.OperationApproval{}, denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil)
 	}
 	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)
 	if err != nil {
 		return model.OperationApproval{}, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
 	if binding.InputHash != approval.RootInputHash {
-		return model.OperationApproval{}, deny(v1.CodeOperationInputMismatch, method, target,
+		return model.OperationApproval{}, denyReason(v1.CodeOperationInputMismatch, ReasonInputDiffers, method, target,
 			errors.New("the deployment input differs from the one the source record approved"))
 	}
 	return binding, nil

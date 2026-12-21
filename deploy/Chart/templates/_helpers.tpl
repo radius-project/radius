@@ -287,11 +287,27 @@ Fails rendering when dry run is combined with enforcement.
 {{- if and $rbac.enabled $rbac.dryRun -}}
 {{- fail "global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. global.rbac.dryRun=true may be stored from an earlier install or upgrade. To enforce, also set global.rbac.dryRun=false; to keep the dry run, set global.rbac.enabled=false." -}}
 {{- else if $rbac.dryRun -}}
+{{- include "radius.internalAuth.protocolImages" . -}}
 dryRun
 {{- else if $rbac.enabled -}}
+{{- include "radius.internalAuth.protocolImages" . -}}
 enforce
 {{- else -}}
 off
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails in dryRun or enforce when an internal authentication participant overrides this chart's
+own images, the only images Chart.yaml radius.io/internal-auth-protocol vouches for.
+*/}}
+{{- define "radius.internalAuth.protocolImages" -}}
+{{- range $component := list (list "ucp" "ucpd") (list "rp" "applications-rp") (list "dynamicrp" "dynamic-rp") (list "controller" "controller") -}}
+{{- $key := index $component 0 -}}
+{{- $settings := index $.Values $key | default dict -}}
+{{- if or (ne (toString (get $settings "image")) (index $component 1)) (ne (toString (get $settings "tag" | default "")) "") -}}
+{{- fail (printf "%s.image/%s.tag override the chart's internal authentication protocol v1 images, which global.rbac.dryRun or global.rbac.enabled requires; remove them and use global.imageRegistry/global.imageTag to select this chart's images from another registry" $key $key) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -315,7 +331,14 @@ off
 {{- $provider -}}
 {{- end -}}
 
-{{/* Explicit compatible-engine gate; retired enabled settings must never become Off. */}}
+{{/* Precondition for user-facing RBAC; callers opt in without changing defaults. */}}
+{{- define "radius.authz.requireInternalAuth" -}}
+{{- if eq (include "radius.authz.mode" .) "off" -}}
+{{- fail "user RBAC requires internal authentication for Radius and the deployment engine; set global.rbac.dryRun=true or global.rbac.enabled=true" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* DE follows the global mode; validate saved opt-in values during migration. */}}
 {{- define "radius.de.internalAuth.enabled" -}}
 {{- range $gate := list "ucpMTLS" "externalIdentity" -}}
 {{- $legacy := index $.Values.de $gate | default dict -}}
@@ -324,18 +347,17 @@ off
 {{- end -}}
 {{- end -}}
 {{- $settings := .Values.de.internalAuth | default dict -}}
-{{- $enabled := false -}}
+{{- $enabled := ne (include "radius.authz.mode" .) "off" -}}
 {{- if hasKey $settings "enabled" -}}
-{{- $enabled = $settings.enabled -}}
-{{- end -}}
-{{- if not (kindIs "bool" $enabled) -}}
+{{- if not (kindIs "bool" $settings.enabled) -}}
 {{- fail "de.internalAuth.enabled must be a boolean" -}}
 {{- end -}}
-{{- if and $enabled (eq (include "radius.authz.mode" .) "off") -}}
+{{- if and $settings.enabled (not $enabled) -}}
 {{- fail "de.internalAuth.enabled requires global.rbac.dryRun=true or global.rbac.enabled=true" -}}
 {{- end -}}
-{{- if and $enabled (eq (.Values.de.image | default "deployment-engine") "deployment-engine") (empty .Values.de.tag) -}}
-{{- fail "de.internalAuth.enabled requires an explicitly selected compatible engine image via de.image or de.tag" -}}
+{{- if and (not $settings.enabled) $enabled -}}
+{{- fail "de.internalAuth.enabled=false is incompatible with a non-Off global authorization mode; remove the stored value with rad upgrade kubernetes --set de.internalAuth.enabled=null" -}}
+{{- end -}}
 {{- end -}}
 {{- $enabled -}}
 {{- end -}}
@@ -468,9 +490,87 @@ Namespace of the per-environment template ServiceAccounts UCP creates (global/de
 {{- end -}}
 
 {{/*
+Rules of ClusterRole radius-template, as a YAML list. The chart renders it on the control-plane
+cluster, and UCP creates it from the same rules on a target cluster (credentialBroker.kubernetes.
+remoteTarget.provisioning), so the two stay identical.
+*/}}
+{{- define "radius.authz.templateRules" -}}
+{{- $identities := (.Values.global.rbac | default dict).identities | default dict }}
+{{- $verbs := list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection" }}
+# Explicit namespaced core resources: a wildcard would include the namespace object itself,
+# which RBAC treats as belonging to its own namespace.
+- apiGroups: [""]
+  resources:
+    - configmaps
+    - endpoints
+    - events
+    - persistentvolumeclaims
+    - pods
+    - pods/attach
+    - pods/eviction
+    - pods/exec
+    - pods/log
+    - pods/portforward
+    - podtemplates
+    - replicationcontrollers
+    - replicationcontrollers/scale
+    - secrets
+    - serviceaccounts
+    - serviceaccounts/token
+    - services
+  verbs: {{ $verbs | toJson }}
+# Read-only access to the namespace object. Bound by a RoleBinding, it reaches only the bound
+# namespace itself; the Kubernetes provider reads it before a namespaced save.
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get"]
+# Applications RP applies a Role and RoleBinding for each container's service account. RBAC
+# escalation checks still apply: without escalate or bind, a Role or RoleBinding may grant
+# only permissions the template already holds in the same namespace.
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings"]
+  verbs: ["create", "get", "update", "patch", "delete"]
+- apiGroups:
+    - apps
+    - autoscaling
+    - batch
+    - coordination.k8s.io
+    - discovery.k8s.io
+    - events.k8s.io
+    - networking.k8s.io
+    - policy
+  resources: ["*"]
+  verbs: {{ $verbs | toJson }}
+# Custom resources the resource providers render and deploy with this identity: gateways render a
+# Contour HTTPProxy, Azure Key Vault volumes render a CSI SecretProviderClass, Dapr resources
+# and their default recipes render a Dapr Component, and the default Radius.Compute/routes recipe
+# renders a Gateway API route.
+- apiGroups: ["projectcontour.io"]
+  resources: ["httpproxies"]
+  verbs: {{ $verbs | toJson }}
+- apiGroups: ["secrets-store.csi.x-k8s.io"]
+  resources: ["secretproviderclasses"]
+  verbs: {{ $verbs | toJson }}
+- apiGroups: ["dapr.io"]
+  resources: ["components"]
+  verbs: {{ $verbs | toJson }}
+# The Kubernetes extension saves a route with a server-side apply patch, which Kubernetes also
+# authorizes as create when the route does not exist yet, and reads it first when it checks a
+# configuration ID; the Bicep driver deletes it as a recipe output. Neither lists, watches or
+# updates routes. The recipe attaches the route to a Gateway it does not create, so the role gets
+# no Gateway or ReferenceGrant.
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["httproutes", "tlsroutes", "tcproutes", "udproutes"]
+  verbs: ["get", "create", "patch", "delete"]
+{{- with $identities.templateAdditionalRules }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
 default: the policy always checks the broker-issued template identities by username prefix
-(radius.authz.templateIdentityPrefix) and applications-rp.
+(radius.authz.templateIdentityPrefix), applications-rp and dynamic-rp.
 */}}
 {{- define "radius.authz.applicationIdentities" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}

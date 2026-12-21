@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/trackedresource"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -671,6 +672,42 @@ func Test_ProxyController_PrepareProxyRequest(t *testing.T) {
 		require.Equal(t, "yes", proxyReq.Header.Get("Copied"))
 	})
 
+	t.Run("preserves the live trailer map", func(t *testing.T) {
+		// A trailer's values only exist once the request body reaches EOF, and Request.Clone
+		// deep-copies Trailer, so the clone would carry the announced key with an empty value.
+		// The clone has to point back at the inbound request's own map, and carry it on the
+		// context for the RoundTripper that finally sends the request.
+		originalURL, err := url.Parse("http://localhost:9443/path/base/planes/radius/local/resourceGroups/test-group/providers/System.TestRP")
+		require.NoError(t, err)
+		originalReq := &http.Request{
+			Host:    originalURL.Host,
+			Header:  http.Header{},
+			Trailer: http.Header{"X-Safe": nil},
+			URL:     originalURL}
+
+		p, _, _, _, _ := createController(t)
+		proxyReq, err := p.PrepareProxyRequest(t.Context(), originalReq, downstream, relativePath)
+		require.NoError(t, err)
+		require.NotNil(t, proxyReq)
+
+		// The server fills the inbound map in when the body hits EOF, which is after this call.
+		originalReq.Trailer.Set("X-Safe", "v1")
+		require.Equal(t, "v1", proxyReq.Trailer.Get("X-Safe"), "the clone must share the inbound trailer map")
+		require.Equal(t, "v1", proxy.LiveTrailer(proxyReq.Context()).Get("X-Safe"), "the live map must reach the transport through the context")
+	})
+
+	t.Run("no trailer announced", func(t *testing.T) {
+		originalURL, err := url.Parse("http://localhost:9443/path/base/planes/radius/local/resourceGroups/test-group/providers/System.TestRP")
+		require.NoError(t, err)
+		originalReq := &http.Request{Host: originalURL.Host, Header: http.Header{}, URL: originalURL}
+
+		p, _, _, _, _ := createController(t)
+		proxyReq, err := p.PrepareProxyRequest(t.Context(), originalReq, downstream, relativePath)
+		require.NoError(t, err)
+		require.Nil(t, proxyReq.Trailer)
+		require.Nil(t, proxy.LiveTrailer(proxyReq.Context()))
+	})
+
 	t.Run("invalid downstream URL", func(t *testing.T) {
 		originalReq := &http.Request{Header: http.Header{}, URL: &url.URL{}}
 
@@ -680,6 +717,47 @@ func Test_ProxyController_PrepareProxyRequest(t *testing.T) {
 		require.Equal(t, "failed to parse downstream URL: parse \"\\ninvalid\": net/url: invalid control character in URL", err.Error())
 		require.Nil(t, proxyReq)
 	})
+}
+
+func TestProxyController_InternalAsyncOperationOrigin(t *testing.T) {
+	const pathBase = "/apis/api.ucp.dev/v1alpha3"
+	const namespace = "Microsoft.Resources"
+	for _, scheme := range []string{"https", "http"} {
+		t.Run(scheme, func(t *testing.T) {
+			id := resources.MustParse("/planes/radius/local/resourceGroups/app/providers/" + namespace + "/deployments/nested")
+			original := httptest.NewRequest(http.MethodPut, pathBase+id.String()+"?api-version="+apiVersion, nil)
+			original.Host = "ucp.radius-system.svc:9444"
+			if scheme == "https" {
+				original.TLS = &tls.ConnectionState{}
+			}
+			p, _, _, _, _ := createController(t)
+			downstream, err := p.PrepareProxyRequest(t.Context(), original, "http://downstream:6443", id.String())
+			require.NoError(t, err)
+			require.Equal(t, scheme+"://"+original.Host+original.URL.String(), downstream.Header.Get("Referer"))
+
+			for _, request := range []*http.Request{original, downstream} {
+				response := rest.NewAsyncOperationResponse(nil, location, http.StatusAccepted, id, uuid.Nil(), apiVersion, "", "")
+				recorder := httptest.NewRecorder()
+				require.NoError(t, response.Apply(t.Context(), recorder, request))
+				for _, header := range []struct{ name, segment string }{
+					{"Location", "operationResults"}, {"Azure-AsyncOperation", "operationStatuses"},
+				} {
+					expected := fmt.Sprintf("%s://%s%s/planes/radius/local/providers/%s/locations/%s/%s/%s?api-version=%s",
+						scheme, original.Host, pathBase, namespace, location, header.segment, uuid.Nil(), apiVersion)
+					require.Equal(t, expected, recorder.Header().Get(header.name))
+				}
+			}
+
+			// External RPs and DE can return their own origin; the proxy must restore the incoming internal origin.
+			response := &http.Response{StatusCode: http.StatusAccepted, Request: downstream, Header: http.Header{
+				"Location":             {"https://ucp.radius-system.svc:443" + id.String() + "/result?api-version=" + apiVersion},
+				"Azure-Asyncoperation": {"http://bicep-de:6443" + id.String() + "/status?api-version=" + apiVersion},
+			}}
+			require.NoError(t, proxy.ProcessAsyncOperationHeaders(response))
+			require.Equal(t, scheme+"://"+original.Host+pathBase+id.String()+"/result?api-version="+apiVersion, response.Header.Get("Location"))
+			require.Equal(t, scheme+"://"+original.Host+pathBase+id.String()+"/status?api-version="+apiVersion, response.Header.Get("Azure-AsyncOperation"))
+		})
+	}
 }
 
 type mockUpdater struct {

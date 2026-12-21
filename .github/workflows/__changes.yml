@@ -150,18 +150,31 @@ jobs:
               - pkg/armrpc/asyncoperation/worker/**
               - pkg/armrpc/frontend/**
               - pkg/armrpc/hostoptions/**
-              - pkg/corerp/backend/deployment/**
-              - pkg/corerp/frontend/controller/applications/**
-              - pkg/corerp/frontend/controller/environments/**
-              - pkg/corerp/frontend/controller/secretstores/**
-              - pkg/corerp/api/*/*secretstore*
-              - pkg/corerp/datamodel/secretstore.go
+              - pkg/server/**
+              - pkg/corerp/**
+              - pkg/dynamicrp/**
+              - pkg/recipes/**
+              - pkg/controller/**
               - typespec/Applications.Core/secretStores.tsp
               - pkg/kubeutil/namespace*.go
               - pkg/cli/helm/cert_manager*.go
+              - pkg/cli/helm/internal_auth_protocol*.go
+              - pkg/cli/helm/tls_provider*.go
+              - pkg/cli/helm/cluster*.go
+              - pkg/cli/helm/certificate*.go
+              - pkg/cli/helm/provider_transition*.go
+              - pkg/cli/helm/provider_history*.go
+              - pkg/cli/helm/loaded_trust*.go
+              - pkg/cli/helm/cainjector*.go
+              - pkg/cli/helm/ucp_apiserver*.go
+              - pkg/cli/cmd/install/kubernetes/**
+              - pkg/cli/cmd/upgrade/kubernetes/**
+              - pkg/ucp/frontend/api/**
+              - pkg/ucp/authorization/**
+              - pkg/ucp/internal/execution/**
+              - pkg/ucp/config/**
               - pkg/ucp/proxy/**
               - pkg/ucp/config.go
-              - pkg/dynamicrp/config.go
               - cmd/*/cmd/**
               - deploy/Chart/**
               - test/functional-portable/authz/**
@@ -169,6 +182,10 @@ jobs:
               - test/functional-portable/corerp/noncloud/regression_test.go
               - test/functional-portable/upgrade/secretstores_test.go
               - test/secretstore/**
+              - test/testutil/authz.go
+              - test/rp/rptest.go
+              - build/test.mk
+              - deploy/manifest/built-in-providers/self-hosted/*.yaml
               - hack/authz/**
               - .github/scripts/authz-*
               - .github/scripts/run-with-authz-logs*
