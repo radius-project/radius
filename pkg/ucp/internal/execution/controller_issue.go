@@ -351,18 +351,23 @@ func (a *ControllerAuthority) PreviewSource(ctx context.Context, req *http.Reque
 	if err := bindControllerDeployment(req, inputs); err != nil {
 		return badRequest(err)
 	}
+	rootInput, err := rootInputHash(req)
+	if err != nil {
+		return denial(v1.CodeOperationInputMismatch, req, err)
+	}
 	ctx = context.WithValue(ctx, controllerSourceKey{}, prov)
 	approval, expires, _, err := a.authority.plan(ctx, req, a.component, &prov)
 	if err != nil {
 		return err
 	}
+	approval.RootInputHash = rootInput
 	if err := a.checkApprovalSource(approval); err != nil {
 		return err
 	}
 	if err := checkApprovalTargets(policy, approval); err != nil {
 		return err
 	}
-	a.coverage.add(previewEntry{approval: approval, expires: expires, deployment: req.URL.Path, group: inputs.Scope})
+	a.coverage.add(previewEntry{approval: approval, expires: expires, deployment: req.URL.Path, group: inputs.Scope, source: prov.Source.UID})
 	return nil
 }
 

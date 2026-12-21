@@ -785,8 +785,13 @@ func TestControllerHostPreview(t *testing.T) {
 			if tt.status == 0 {
 				require.NoError(t, err)
 				require.Equal(t, 1, f.evaluations, "a preview evaluates user policy for the plan")
+				entries := h.Coverage().entries
+				require.Len(t, entries, 1)
+				require.Equal(t, source.UID, entries[0].source)
+				require.NotEmpty(t, entries[0].approval.RootInputHash, "coverage pins the previewed input")
 				return
 			}
+			require.Empty(t, h.Coverage().entries, "a failed preview covers nothing")
 			require.Error(t, err)
 			if _, ok := errors.AsType[*invalidRequestError](err); ok {
 				require.Equal(t, http.StatusBadRequest, tt.status)

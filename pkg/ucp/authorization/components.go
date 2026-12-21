@@ -124,7 +124,7 @@ func ComponentAllowList(mode authz.Mode, pathBase string, previewed PreviewedReq
 				family = classifyComponentRoute(path)
 			}
 			allowed := standingPermission(identity.Component, family, r)
-			if !allowed && mode == authz.ModeDryRun && previewed != nil && previewed(identity.Component, r.Method, path) {
+			if !allowed && mode == authz.ModeDryRun && mounted && previewed != nil && previewed(identity.Component, r, path) {
 				ucplog.FromContextOrDiscard(r.Context()).Info("Execution preview covers request",
 					"component", identity.Component, "method", r.Method, "target", path)
 				next.ServeHTTP(w, r)
@@ -160,8 +160,9 @@ func ComponentAllowList(mode authz.Mode, pathBase string, previewed PreviewedReq
 
 // PreviewedRequest reports whether a successful DryRun execution preview
 // covers a verified component's request that lacks an execution record. path
-// is the mounted request path, without the server's path base.
-type PreviewedRequest func(component, method, path string) bool
+// is the request's escaped path without the server's path base. It may read
+// req's body but must leave it forwardable.
+type PreviewedRequest func(component string, req *http.Request, path string) bool
 
 // classifyComponentRoute maps an escaped, mounted path to a route family.
 // Ambiguous paths (bad escapes, empty, dot, or encoded-slash segments) are unknown.

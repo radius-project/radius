@@ -17,7 +17,6 @@ limitations under the License.
 package execution
 
 import (
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -35,10 +34,10 @@ const (
 )
 
 // PreviewCoverage remembers, in memory and for a bounded time, the work that
-// successful component dryRun previews approved. In dryRun no record is
+// successful controller dryRun previews approved. In dryRun no record is
 // issued, so the controller requests that enforce would make under a record
-// (its deployment PUT, the source's resource-group PUT and output DELETEs)
-// arrive without one. A request covered by a
+// (its deployment PUT, the source's resource-group PUT and, once the source is
+// terminating, its output DELETEs) arrive without one. A request covered by a
 // preview is the work enforce would have admitted, so dryRun logs it as
 // previewed instead of a would-deny.
 //
@@ -52,13 +51,19 @@ type PreviewCoverage struct {
 	entries []previewEntry
 }
 
+// previewEntry is one successful preview. A source preview sets approval,
+// deployment, group and source; a source deletion preview sets only deleting.
 type previewEntry struct {
 	approval model.Approval
 	expires  time.Time
-	// deployment and group are set for a controller source preview: the
-	// deployment PUT it previewed and the source's mapped resource group.
+	// deployment is the deployment PUT the source preview approved and group
+	// the source's mapped resource group, which issuance would create.
 	deployment string
 	group      string
+	// source is the UID of the previewed source.
+	source string
+	// deleting is the UID of a source whose deletion preview succeeded.
+	deleting string
 }
 
 // NewPreviewCoverage returns an empty PreviewCoverage. A nil now uses time.Now.
@@ -103,23 +108,43 @@ func (c *PreviewCoverage) covers(match func(previewEntry) bool) bool {
 	return slices.ContainsFunc(c.live(), match)
 }
 
-// coversController reports whether a controller request without a record is
-// work a controller source preview approved: the previewed deployment PUT, a
-// PUT of the source's mapped resource group, which issuance would create, or
-// a DELETE of a resource the previewed deployment writes, which the source
-// deletion lifecycle would delete.
-func (c *PreviewCoverage) coversController(method, path string) bool {
-	return c.covers(func(e previewEntry) bool {
-		switch {
-		case e.deployment == "":
-			return false
-		case method == http.MethodPut:
-			return model.SameID(e.deployment, path) || model.SameID(e.group, path)
-		case method == http.MethodDelete:
-			return slices.ContainsFunc(e.approval.Routes, func(r model.ActionTarget) bool {
-				return model.SameID(r.Target, path) && !strings.HasSuffix(strings.ToLower(r.Action), "/read")
-			})
+// coversPut reports whether a PUT of path is the previewed deployment PUT
+// with the input it approved, or a PUT of a previewed source's resource
+// group. inputHash is computed, outside the lock, only for a previewed
+// deployment path; enforce binds the same hash to the record's RootInputHash.
+func (c *PreviewCoverage) coversPut(path string, inputHash func() (string, bool)) bool {
+	var hashes []string
+	if c.covers(func(e previewEntry) bool {
+		if e.deployment != "" && model.SameID(e.deployment, path) && e.approval.RootInputHash != "" {
+			hashes = append(hashes, e.approval.RootInputHash)
 		}
+		return e.group != "" && model.SameID(e.group, path)
+	}) {
+		return true
+	}
+	if len(hashes) == 0 {
 		return false
+	}
+	hash, ok := inputHash()
+	return ok && slices.Contains(hashes, hash)
+}
+
+// coversDelete reports whether a DELETE of path removes a resource a source
+// preview approved writing, after a deletion preview of that same source
+// succeeded. Enforce deletes a source's outputs only while it terminates; a
+// live source's stale outputs are retained (ControllerSourceDeletions.PruneSource).
+func (c *PreviewCoverage) coversDelete(path string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries := c.live()
+	return slices.ContainsFunc(entries, func(e previewEntry) bool {
+		return e.source != "" &&
+			slices.ContainsFunc(entries, func(d previewEntry) bool { return d.deleting == e.source }) &&
+			slices.ContainsFunc(e.approval.Routes, func(r model.ActionTarget) bool {
+				return model.SameID(r.Target, path) && strings.HasSuffix(strings.ToLower(r.Action), "/write")
+			})
 	})
 }

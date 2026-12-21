@@ -298,8 +298,8 @@ func Test_ComponentAllowList_PreviewedRequest(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, allowListPathBase+group, nil)
 			request = withComponent(request.WithContext(logr.NewContext(request.Context(), zapr.NewLogger(zap.New(core)))), "controller")
 			var asked []string
-			previewed := func(component, method, path string) bool {
-				asked = append(asked, component+" "+method+" "+path)
+			previewed := func(component string, req *http.Request, path string) bool {
+				asked = append(asked, component+" "+req.Method+" "+path)
 				return tt.covered
 			}
 			response := httptest.NewRecorder()

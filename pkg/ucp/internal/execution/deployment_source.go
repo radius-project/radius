@@ -81,7 +81,7 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 		if err == nil {
 			err = r.previewSourceRecord(req, records[0], escapedPath)
 		}
-		if err != nil && len(records) == 0 && extra == 0 && r.options.Coverage.coversController(req.Method, req.URL.Path) {
+		if err != nil && len(records) == 0 && extra == 0 && r.coversController(req, req.URL.Path, escapedPath) {
 			// No record is issued in dryRun; a previewed source covers the
 			// request it would have issued one for.
 			ucplog.FromContextOrDiscard(req.Context()).Info("Execution preview covers request",
@@ -111,6 +111,41 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 		return nil, bindErrorResponse(req, err)
 	}
 	return withRoutedPath(req, op), nil
+}
+
+// coversController reports whether a controller request without a record is
+// work a controller preview approved (see PreviewCoverage). path and
+// escapedPath are the request path without UCP's path base.
+func (r *Runtime) coversController(req *http.Request, path, escapedPath string) bool {
+	switch req.Method {
+	case http.MethodPut:
+		return r.options.Coverage.coversPut(path, func() (string, bool) { return r.previewInputHash(req, path, escapedPath) })
+	case http.MethodDelete:
+		return r.options.Coverage.coversDelete(path)
+	}
+	return false
+}
+
+// previewInputHash is the input hash enforce would compare with a source
+// record's RootInputHash for req sent as a deployment PUT of path (see
+// checkSourceRecord). req's body stays forwardable.
+func (r *Runtime) previewInputHash(req *http.Request, path, escapedPath string) (string, bool) {
+	body, ok := peekBody(req, model.MaxRoutedBodyBytes)
+	if !ok {
+		return "", false
+	}
+	check := req.Clone(req.Context())
+	check.Body = io.NopCloser(bytes.NewReader(body))
+	check.URL.Path, check.URL.RawPath = path, escapedPath
+	route, err := r.deploymentRoute(check, escapedPath)
+	if err != nil {
+		return "", false
+	}
+	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)
+	if err != nil {
+		return "", false
+	}
+	return binding.InputHash, true
 }
 
 // bindSourceDeployment runs the request checks bindDeployment makes, then
