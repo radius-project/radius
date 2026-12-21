@@ -100,7 +100,7 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 	typ := strings.ToLower(id.Type())
 	isBuiltIn := c.builtInConnections[typ] ||
 		containsFold([]string{"Radius.Core/environments", "Applications.Core/environments", "Radius.Core/recipePacks"}, typ)
-	if isBuiltIn || c.registered[typ] {
+	if isBuiltIn || c.isRegistered(typ) {
 		if value, exists := body["properties"]; exists {
 			properties, ok := value.(map[string]any)
 			if !ok {
@@ -577,8 +577,9 @@ func (c *Catalog) referenceCheck(value any, operation string, expected []string)
 		return Check{}, invalidReference(fmt.Sprintf("reference has unexpected type %q", referenced.Type()))
 	}
 	permission := referenced.Type() + "/" + operation
-	if err := c.ValidatePermissions([]string{permission}); err != nil {
-		return Check{}, err
+	known, ok := c.lookup(permission)
+	if !ok {
+		return Check{}, fmt.Errorf("UnknownPermission: %q", permission)
 	}
-	return Check{c.permissions[strings.ToLower(permission)], canonical}, nil
+	return Check{known, canonical}, nil
 }

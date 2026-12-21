@@ -4,6 +4,8 @@
 package execution
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -293,4 +295,150 @@ func TestConfiguredRouter_ConcurrentReads(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err)
 	}
+}
+
+// fakeRegistrations reports every type and namespace it lists as registered, by lower-case name.
+type fakeRegistrations struct {
+	types      map[string]string
+	namespaces map[string]bool
+	err        error
+	calls      int
+	mu         sync.Mutex
+}
+
+func (f *fakeRegistrations) RegisteredType(_ context.Context, resourceType string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.types[asciiLower(resourceType)], f.err
+}
+
+func (f *fakeRegistrations) RegisteredNamespace(_ context.Context, namespace string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.namespaces[asciiLower(namespace)], f.err
+}
+
+func TestConfiguredRouter_RegisteredTypes(t *testing.T) {
+	t.Parallel()
+
+	ownership := append(defaultOwnership(), ComponentOwnership{Component: routerAppsRP, ResourceTypes: []string{"Partner.Mixed/static"}})
+	static, err := NewConfiguredRouter(routerUCP, ownership)
+	require.NoError(t, err)
+	registered := map[string]string{}
+	for _, typ := range []string{
+		"Contoso.Example/widgets", "Applications.Core/containers", "Radius.Data/mySqlDatabases", "Applications.Core/widgets",
+		"Radius.Core/widgets", "System.Resources/widgets", "Microsoft.Resources/widgets", "AWS.S3/buckets", "Partner.Mixed/widgets",
+	} {
+		registered[asciiLower(typ)] = typ
+	}
+	lookup := &fakeRegistrations{types: registered, namespaces: map[string]bool{"contoso.example": true, "partner.mixed": true, "system.resources": true}}
+	router, err := static.WithRegisteredTypes(routerUCP, routerDynamic, lookup)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name         string
+		resourceType string
+		want         string
+	}{
+		{name: "registered type in an unowned namespace", resourceType: "Contoso.Example/widgets", want: routerDynamic},
+		{name: "registered type is case-insensitive", resourceType: "contoso.EXAMPLE/Widgets", want: routerDynamic},
+		{name: "unregistered type stays unowned", resourceType: "Contoso.Example/gadgets", want: ""},
+		{name: "nested type of a registered type stays unowned", resourceType: "Contoso.Example/widgets/parts", want: ""},
+		{name: "registration never overrides a namespace owner", resourceType: "Applications.Core/containers", want: routerAppsRP},
+		{name: "registration never overrides an exact owner", resourceType: "Radius.Data/redisCaches", want: routerDynamic},
+		{name: "sibling of a static exact type the registered owner holds", resourceType: "Radius.Data/mySqlDatabases", want: routerDynamic},
+		{name: "reserved Radius namespace", resourceType: "Radius.Core/widgets", want: ""},
+		{name: "UCP system namespace", resourceType: "System.Resources/widgets", want: ""},
+		{name: "Microsoft namespace", resourceType: "Microsoft.Resources/widgets", want: routerDeployer},
+		{name: "AWS namespace", resourceType: "AWS.S3/buckets", want: ""},
+		{name: "namespace with another owner's exact type", resourceType: "Partner.Mixed/widgets", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			owner, err := router.ComponentFor(t.Context(), tt.resourceType)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, owner)
+		})
+	}
+
+	t.Run("the static router is unchanged", func(t *testing.T) {
+		t.Parallel()
+		owner, err := static.ComponentFor(t.Context(), "Contoso.Example/widgets")
+		require.NoError(t, err)
+		require.Empty(t, owner)
+		require.Empty(t, static.RegisteredTypeOwner())
+		require.Equal(t, routerDynamic, router.RegisteredTypeOwner())
+	})
+
+	t.Run("RegisteredType reports only registration-owned types", func(t *testing.T) {
+		t.Parallel()
+		got, err := router.RegisteredType(t.Context(), "contoso.example/widgets")
+		require.NoError(t, err)
+		require.Equal(t, "Contoso.Example/widgets", got)
+		for _, typ := range []string{"Radius.Data/redisCaches", "Applications.Core/containers", "Partner.Mixed/widgets", "Contoso.Example/widgets/parts", "Contoso.Example"} {
+			got, err := router.RegisteredType(t.Context(), typ)
+			require.NoError(t, err)
+			require.Empty(t, got, typ)
+		}
+	})
+
+	t.Run("RegisteredNamespaceOwner", func(t *testing.T) {
+		t.Parallel()
+		for namespace, want := range map[string]string{
+			"Contoso.Example":   routerDynamic,
+			"Other.Example":     "",
+			"Partner.Mixed":     "",
+			"System.Resources":  "",
+			"Applications.Core": "",
+		} {
+			got, err := router.RegisteredNamespaceOwner(t.Context(), namespace)
+			require.NoError(t, err)
+			require.Equal(t, want, got, namespace)
+		}
+	})
+}
+
+func TestConfiguredRouter_RegisteredTypesLookupError(t *testing.T) {
+	t.Parallel()
+
+	static, err := NewConfiguredRouter(routerUCP, defaultOwnership())
+	require.NoError(t, err)
+	lookup := &fakeRegistrations{types: map[string]string{"contoso.example/widgets": "Contoso.Example/widgets"}, err: errors.New("database unavailable")}
+	router, err := static.WithRegisteredTypes(routerUCP, routerDynamic, lookup)
+	require.NoError(t, err)
+
+	owner, err := router.ComponentFor(t.Context(), "Contoso.Example/widgets")
+	require.Error(t, err)
+	require.Empty(t, owner)
+	owner, err = router.RegisteredNamespaceOwner(t.Context(), "Contoso.Example")
+	require.Error(t, err)
+	require.Empty(t, owner)
+
+	// The static table answers without a lookup.
+	lookup.calls = 0
+	owner, err = router.ComponentFor(t.Context(), "Applications.Core/containers")
+	require.NoError(t, err)
+	require.Equal(t, routerAppsRP, owner)
+	require.Zero(t, lookup.calls)
+}
+
+func TestConfiguredRouter_WithRegisteredTypesValidation(t *testing.T) {
+	t.Parallel()
+
+	static, err := NewConfiguredRouter(routerUCP, defaultOwnership())
+	require.NoError(t, err)
+	lookup := &fakeRegistrations{}
+
+	_, err = static.WithRegisteredTypes(routerUCP, "dynamic-rp", lookup)
+	require.ErrorContains(t, err, "canonical")
+	_, err = static.WithRegisteredTypes(routerUCP, routerUCP, lookup)
+	require.ErrorContains(t, err, "UCP cannot own")
+	_, err = static.WithRegisteredTypes(routerUCP, routerDynamic, nil)
+	require.ErrorContains(t, err, "lookup")
+	var nilRouter *ConfiguredRouter
+	_, err = nilRouter.WithRegisteredTypes(routerUCP, routerDynamic, lookup)
+	require.Error(t, err)
 }

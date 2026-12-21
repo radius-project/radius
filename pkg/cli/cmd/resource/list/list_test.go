@@ -190,10 +190,10 @@ workspaces:
 
 func Test_ValidateResolvesRadiusCoreIDs(t *testing.T) {
 	const (
-		scope          = "/planes/radius/local/resourceGroups/test-resource-group"
-		previewEnvID   = scope + "/providers/Radius.Core/environments/test-environment"
-		previewAppID   = scope + "/providers/Radius.Core/applications/test-app"
-		legacyEnvID    = scope + "/providers/Applications.Core/environments/test-environment"
+		scope              = "/planes/radius/local/resourceGroups/test-resource-group"
+		previewEnvID       = scope + "/providers/Radius.Core/environments/test-environment"
+		previewAppID       = scope + "/providers/Radius.Core/applications/test-app"
+		legacyEnvID        = scope + "/providers/Applications.Core/environments/test-environment"
 		otherEnvironmentID = scope + "/providers/Radius.Core/environments/other-env"
 	)
 
@@ -419,6 +419,29 @@ func Test_Run(t *testing.T) {
 
 			err := runner.Run(t.Context())
 			require.NoError(t, err)
+			require.Equal(t, resources, outputSink.Writes[0].(output.FormattedOutput).Obj)
+		})
+
+		t.Run("List all resources shows listed resources when a type fails", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			resources := []generated.GenericResource{radcli.CreateResource("Radius.Compute/containers", "A")}
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			appManagementClient.EXPECT().
+				ListResourcesInEnvironment(gomock.Any(), envID).
+				Return(resources, clients.NewResourceEnumerationError("Contoso.Example/widgets", "failed to list resources of type %q: forbidden", "Contoso.Example/widgets")).
+				Times(1)
+
+			outputSink := &output.MockOutput{}
+			runner := &Runner{
+				ConnectionFactory:   &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Output:              outputSink,
+				Workspace:           &workspaces.Workspace{Name: radcli.TestWorkspaceName, Scope: scope},
+				EnvironmentNameOrID: envID,
+				Format:              "table",
+			}
+
+			err := runner.Run(t.Context())
+			require.ErrorContains(t, err, "Contoso.Example/widgets")
 			require.Equal(t, resources, outputSink.Writes[0].(output.FormattedOutput).Obj)
 		})
 

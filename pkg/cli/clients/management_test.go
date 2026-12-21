@@ -32,6 +32,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/azure/clientv2"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
 	corerp "github.com/radius-project/radius/pkg/corerp/api/v20231001preview"
 	corerpv20250801 "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
@@ -1192,6 +1193,98 @@ func Test_ListResourcesInventory_APIVersion(t *testing.T) {
 			require.Equal(t, expected, listAPIVersions)
 		})
 	}
+}
+
+func Test_ListResourcesOfAllTypes_PerTypeFailure(t *testing.T) {
+	t.Parallel()
+
+	appID := testScope + "/providers/Applications.Core/applications/test-application"
+	summaries := []ucp.ResourceProvidersClientListProviderSummariesResponse{
+		{
+			Value: []*ucp.ResourceProviderSummary{
+				{
+					Name: new("Applications.Test"),
+					ResourceTypes: map[string]*ucp.ResourceProviderSummaryResourceType{
+						"aaa": {}, "denied": {}, "zzz": {},
+					},
+				},
+			},
+			NextLink: new("0"),
+		},
+	}
+
+	newClient := func(t *testing.T, failure int, deletes *int) *UCPApplicationsManagementClient {
+		transport := &mockTransport{
+			do: func(req *http.Request) (*http.Response, error) {
+				header := http.Header{}
+				header.Set("Content-Type", "application/json")
+				if req.Method == http.MethodDelete {
+					*deletes++
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+				}
+				_, resourceType, _ := strings.Cut(req.URL.Path, "/providers/")
+				if resourceType == "Applications.Test/denied" {
+					body := `{"error": {"code": "Forbidden", "message": "no owner"}}`
+					return &http.Response{StatusCode: failure, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				}
+				name := strings.TrimPrefix(resourceType, "Applications.Test/")
+				body := fmt.Sprintf(`{"value": [{"id": "%s/providers/%s/%s", "name": "%s", "type": "%s", "properties": {"application": "%s"}}]}`,
+					testScope, resourceType, name, name, resourceType, appID)
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			},
+		}
+
+		ctrl := gomock.NewController(t)
+		rpClient := NewMockresourceProviderClient(ctrl)
+		rpClient.EXPECT().
+			NewListProviderSummariesPager(gomock.Any(), gomock.Any()).
+			Return(pager(summaries))
+
+		return &UCPApplicationsManagementClient{
+			RootScope:     testScope,
+			ClientOptions: &arm.ClientOptions{Transport: transport},
+			resourceProviderClientFactory: func() (resourceProviderClient, error) {
+				return rpClient, nil
+			},
+		}
+	}
+
+	t.Run("other types are still listed and the failed type is reported", func(t *testing.T) {
+		t.Parallel()
+
+		deletes := 0
+		resources, err := newClient(t, http.StatusForbidden, &deletes).ListResourcesInApplication(t.Context(), "test-application")
+		require.Error(t, err)
+		require.True(t, IsResourceEnumerationError(err))
+		require.False(t, Is404Error(err))
+		require.False(t, clientv2.Is404Error(err))
+		require.Contains(t, err.Error(), "Applications.Test/denied")
+
+		names := []string{}
+		for _, resource := range resources {
+			names = append(names, *resource.Name)
+		}
+		require.Equal(t, []string{"aaa", "zzz"}, names)
+	})
+
+	t.Run("application delete stops when a type cannot be listed", func(t *testing.T) {
+		t.Parallel()
+
+		deletes := 0
+		_, err := newClient(t, http.StatusForbidden, &deletes).DeleteApplication(t.Context(), "test-application", false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "Applications.Test/denied")
+		require.Zero(t, deletes)
+	})
+
+	t.Run("a 404 is still returned as a 404", func(t *testing.T) {
+		t.Parallel()
+
+		deletes := 0
+		resources, err := newClient(t, http.StatusNotFound, &deletes).ListResourcesInApplication(t.Context(), "test-application")
+		require.True(t, Is404Error(err))
+		require.Empty(t, resources)
+	})
 }
 
 func Test_DeleteResource_ForceQueryParameter(t *testing.T) {

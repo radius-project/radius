@@ -90,7 +90,7 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	if mode == authz.ModeOff {
 		return nil, nil
 	}
-	catalog, err := executionCatalog(config)
+	catalog, router, err := executionRouting(config, db)
 	if err != nil {
 		return nil, fmt.Errorf("create execution catalog: %w", err)
 	}
@@ -119,7 +119,7 @@ func newExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	options.Coverage = controller.Coverage
 	// An invalid ownership table leaves the router missing, so the APIs that route fail closed
 	// without changing whether UCP starts.
-	if router, err := NewComponentRouter(config); err == nil {
+	if router != nil {
 		options.Router = router
 	}
 	if db != nil {

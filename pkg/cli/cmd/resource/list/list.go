@@ -241,11 +241,21 @@ func (r *Runner) Run(ctx context.Context) error {
 			resourceList, err = client.ListResourcesOfType(ctx, r.ResourceType)
 		}
 	}
-	if err != nil {
+	// When some resource types could not be listed, show the resources that were listed and then
+	// report the failed types, rather than hiding the rest of the list behind one bad type.
+	if err != nil && !clients.IsResourceEnumerationError(err) {
 		return err
 	}
 
-	return r.Output.WriteFormatted(r.Format, resourceList, objectformats.GetGenericResourceTableFormat())
+	if writeErr := r.Output.WriteFormatted(r.Format, resourceList, objectformats.GetGenericResourceTableFormat()); writeErr != nil {
+		return writeErr
+	}
+
+	if err != nil {
+		return clierrors.Message("Some resource types could not be listed, so the list above may be incomplete: %v", err)
+	}
+
+	return nil
 }
 
 // requireApplicationExists returns a user-facing error if r.ApplicationName does not exist in the workspace.

@@ -4,6 +4,8 @@
 package dataaccess
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -124,4 +126,50 @@ func TestNewBackendsRejectsUntrustedConfiguration(t *testing.T) {
 	require.ErrorContains(t, err, "owns no resource types")
 	_, err = NewBackends(router, backendOwners(), map[string]database.Client{appsRP: nil})
 	require.Error(t, err)
+}
+
+type registeredNamespaces map[string]bool
+
+func (r registeredNamespaces) RegisteredType(_ context.Context, resourceType string) (string, error) {
+	namespace, _, _ := strings.Cut(resourceType, "/")
+	if r[strings.ToLower(namespace)] {
+		return resourceType, nil
+	}
+	return "", nil
+}
+
+func (r registeredNamespaces) RegisteredNamespace(_ context.Context, namespace string) (bool, error) {
+	return r[strings.ToLower(namespace)], nil
+}
+
+func TestBackendsRouteRegisteredTypesToTheRegisteredOwner(t *testing.T) {
+	ctx := t.Context()
+	static, err := executionstore.NewConfiguredRouter("ucp.radius-system.svc", []executionstore.ComponentOwnership{
+		{Component: appsRP, Namespaces: []string{"Applications.Core"}},
+	})
+	require.NoError(t, err)
+	router, err := static.WithRegisteredTypes("ucp.radius-system.svc", dynamicRP, registeredNamespaces{"contoso.example": true})
+	require.NoError(t, err)
+	clients := map[string]database.Client{appsRP: inmemory.NewClient(), dynamicRP: inmemory.NewClient()}
+	// dynamic-rp owns nothing statically; its store is accepted because it owns registered types.
+	backends, err := NewBackends(router, []executionstore.ComponentOwnership{{Component: appsRP, Namespaces: []string{"Applications.Core"}}}, clients)
+	require.NoError(t, err)
+
+	widget := backendScope + "/providers/Contoso.Example/widgets/w"
+	status := "/planes/radius/local/providers/contoso.example/locations/global/operationstatuses/op"
+	for _, id := range []string{widget, status} {
+		require.NoError(t, backends.Save(ctx, &database.Object{Metadata: database.Metadata{ID: id}, Data: map[string]any{"id": id}}))
+		_, err := clients[dynamicRP].Get(ctx, id)
+		require.NoError(t, err, id)
+		_, err = clients[appsRP].Get(ctx, id)
+		require.ErrorIs(t, err, &database.ErrNotFound{}, id)
+	}
+
+	unregisteredStatus := "/planes/radius/local/providers/other.example/locations/global/operationstatuses/op"
+	owner, err := backends.OwnerOf(ctx, unregisteredStatus)
+	require.NoError(t, err)
+	require.Empty(t, owner)
+	owner, err = backends.OwnerOf(ctx, backendScope+"/providers/Other.Example/widgets/w")
+	require.NoError(t, err)
+	require.Empty(t, owner)
 }

@@ -31,13 +31,16 @@ type Backends struct {
 var _ database.Client = (*Backends)(nil)
 
 // NewBackends validates that every configured store belongs to a component that owns resource
-// types in the trusted ownership table. An owner without a store is denied as unavailable, so an
+// types in the trusted ownership table, or that owns registered resource types. An owner without a store is denied as unavailable, so an
 // empty set fails every component record closed rather than falling back to UCP's own database.
 func NewBackends(router *execution.ConfiguredRouter, owners []execution.ComponentOwnership, clients map[string]database.Client) (*Backends, error) {
 	if router == nil {
 		return nil, errors.New("data access backends require the component router")
 	}
 	owning := map[string]bool{}
+	if owner := router.RegisteredTypeOwner(); owner != "" {
+		owning[owner] = true
+	}
 	candidates := map[string]map[string]bool{}
 	for _, owner := range owners {
 		if len(owner.Namespaces) > 0 || len(owner.ResourceTypes) > 0 {
@@ -72,7 +75,8 @@ func NewBackends(router *execution.ConfiguredRouter, owners []execution.Componen
 }
 
 // OwnerOf returns the component that owns id's record. Operation statuses belong to the owner of
-// their provider namespace.
+// their provider namespace, which for a namespace with registered types is the registered type
+// owner.
 func (b *Backends) OwnerOf(ctx context.Context, id string) (string, error) {
 	parsed, err := resources.ParseResource(id)
 	if err != nil {
@@ -86,10 +90,13 @@ func (b *Backends) ownerOfType(ctx context.Context, resourceType string) (string
 	if err != nil || owner != "" {
 		return owner, err
 	}
-	lower := strings.ToLower(resourceType)
-	namespace, rest, _ := strings.Cut(lower, "/")
+	namespace, rest, _ := strings.Cut(resourceType, "/")
+	rest = strings.ToLower(rest)
 	if rest == "locations/operationstatuses" || rest == "locations/operationresults" {
-		return b.statusOwners[namespace], nil
+		if owner := b.statusOwners[strings.ToLower(namespace)]; owner != "" {
+			return owner, nil
+		}
+		return b.router.RegisteredNamespaceOwner(ctx, namespace)
 	}
 	return "", nil
 }
