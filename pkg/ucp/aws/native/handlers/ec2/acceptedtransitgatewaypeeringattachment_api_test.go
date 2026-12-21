@@ -71,9 +71,14 @@ func deleteTgwPeering(id string) tgwCall {
 // ID in one of states.
 func describeTgwAttachment(id string, states ...types.TransitGatewayAttachmentState) tgwCall {
 	return func(ctx context.Context, f *tgwFake) error {
-		out, err := f.DescribeTransitGatewayAttachments(ctx, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
-		if err != nil {
-			return err
+		out := &awsec2.DescribeTransitGatewayAttachmentsOutput{}
+		pages := awsec2.NewDescribeTransitGatewayAttachmentsPaginator(f, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			out.TransitGatewayAttachments = append(out.TransitGatewayAttachments, page.TransitGatewayAttachments...)
 		}
 		if len(out.TransitGatewayAttachments) != 1 {
 			return fmt.Errorf("AWS describes %d attachments, not 1", len(out.TransitGatewayAttachments))
@@ -89,8 +94,11 @@ func describeTgwAttachment(id string, states ...types.TransitGatewayAttachmentSt
 func readTgwAttachment(id string, n int) tgwCall {
 	return func(ctx context.Context, f *tgwFake) error {
 		for range n {
-			if _, err := f.DescribeTransitGatewayAttachments(ctx, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}); err != nil {
-				return err
+			pages := awsec2.NewDescribeTransitGatewayAttachmentsPaginator(f, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+			for pages.HasMorePages() {
+				if _, err := pages.NextPage(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -290,9 +298,14 @@ var tgwPeeringCalls = map[string]nativetest.Call{
 			{
 				Rule: "both sides of an intra-Region peering describe the same transit gateways",
 				Check: tgwAgainst(func(ctx context.Context, f *tgwFake) error {
-					out, err := f.DescribeTransitGatewayPeeringAttachments(ctx, &awsec2.DescribeTransitGatewayPeeringAttachmentsInput{TransitGatewayAttachmentIds: []string{tgwPeeringTestPair, tgwPeeringTestSource}})
-					if err != nil {
-						return err
+					out := &awsec2.DescribeTransitGatewayPeeringAttachmentsOutput{}
+					pages := awsec2.NewDescribeTransitGatewayPeeringAttachmentsPaginator(f, &awsec2.DescribeTransitGatewayPeeringAttachmentsInput{TransitGatewayAttachmentIds: []string{tgwPeeringTestPair, tgwPeeringTestSource}})
+					for pages.HasMorePages() {
+						page, err := pages.NextPage(ctx)
+						if err != nil {
+							return err
+						}
+						out.TransitGatewayPeeringAttachments = append(out.TransitGatewayPeeringAttachments, page.TransitGatewayPeeringAttachments...)
 					}
 					if len(out.TransitGatewayPeeringAttachments) != 2 || aws.ToString(out.TransitGatewayPeeringAttachments[0].AccepterTgwInfo.TransitGatewayId) != aws.ToString(out.TransitGatewayPeeringAttachments[1].AccepterTgwInfo.TransitGatewayId) {
 						return fmt.Errorf("AWS describes %v", out.TransitGatewayPeeringAttachments)

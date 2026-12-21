@@ -67,9 +67,14 @@ func deleteAttachment(id string) attachmentCall {
 // describeAttachment returns a call that fails unless EC2 describes the attachment with the ID in one of states.
 func describeAttachment(id string, states ...ec2types.TransitGatewayAttachmentState) attachmentCall {
 	return func(ctx context.Context, f *attachmentFake) error {
-		out, err := f.DescribeTransitGatewayAttachments(ctx, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
-		if err != nil {
-			return err
+		out := &ec2.DescribeTransitGatewayAttachmentsOutput{}
+		pages := ec2.NewDescribeTransitGatewayAttachmentsPaginator(f, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			out.TransitGatewayAttachments = append(out.TransitGatewayAttachments, page.TransitGatewayAttachments...)
 		}
 		if len(out.TransitGatewayAttachments) != 1 {
 			return fmt.Errorf("EC2 describes %d attachments, not 1", len(out.TransitGatewayAttachments))
@@ -88,8 +93,11 @@ func describeAttachment(id string, states ...ec2types.TransitGatewayAttachmentSt
 func readAttachment(id string, n int) attachmentCall {
 	return func(ctx context.Context, f *attachmentFake) error {
 		for range n {
-			if _, err := f.DescribeTransitGatewayAttachments(ctx, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}); err != nil {
-				return err
+			pages := ec2.NewDescribeTransitGatewayAttachmentsPaginator(f, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+			for pages.HasMorePages() {
+				if _, err := pages.NextPage(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

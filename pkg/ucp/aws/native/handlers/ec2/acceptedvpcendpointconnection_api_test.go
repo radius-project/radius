@@ -77,12 +77,17 @@ func rejectEndpointConn(service string, endpoint string) endpointCall {
 // in state.
 func describeEndpointConn(endpoint string, state string) endpointCall {
 	return func(ctx context.Context, f *endpointFake) error {
-		out, err := f.DescribeVpcEndpointConnections(ctx, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{
+		out := &awsec2.DescribeVpcEndpointConnectionsOutput{}
+		pages := awsec2.NewDescribeVpcEndpointConnectionsPaginator(f, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{
 			filter("service-id", endpointTestService),
 			filter("vpc-endpoint-id", endpoint),
 		}})
-		if err != nil {
-			return err
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			out.VpcEndpointConnections = append(out.VpcEndpointConnections, page.VpcEndpointConnections...)
 		}
 		if len(out.VpcEndpointConnections) != 1 {
 			return fmt.Errorf("AWS describes %d connections, not 1", len(out.VpcEndpointConnections))
@@ -98,8 +103,11 @@ func describeEndpointConn(endpoint string, state string) endpointCall {
 func readEndpointConn(endpoint string, n int) endpointCall {
 	return func(ctx context.Context, f *endpointFake) error {
 		for range n {
-			if _, err := f.DescribeVpcEndpointConnections(ctx, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{filter("vpc-endpoint-id", endpoint)}}); err != nil {
-				return err
+			pages := awsec2.NewDescribeVpcEndpointConnectionsPaginator(f, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{filter("vpc-endpoint-id", endpoint)}})
+			for pages.HasMorePages() {
+				if _, err := pages.NextPage(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -228,9 +236,12 @@ var acceptedEndpointConnAPI = map[string]nativetest.Call{
 			{
 				Rule: "a service or endpoint AWS doesn't have matches no connection",
 				Check: endpointAgainst(func(ctx context.Context, f *endpointFake) error {
-					out, err := f.DescribeVpcEndpointConnections(ctx, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{filter("service-id", endpointTestMissingService)}})
-					if err != nil || len(out.VpcEndpointConnections) != 0 {
-						return fmt.Errorf("AWS described %v, %v", out, err)
+					pages := awsec2.NewDescribeVpcEndpointConnectionsPaginator(f, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{filter("service-id", endpointTestMissingService)}})
+					for pages.HasMorePages() {
+						out, err := pages.NextPage(ctx)
+						if err != nil || len(out.VpcEndpointConnections) != 0 {
+							return fmt.Errorf("AWS described %v, %v", out, err)
+						}
 					}
 					return nil
 				}),

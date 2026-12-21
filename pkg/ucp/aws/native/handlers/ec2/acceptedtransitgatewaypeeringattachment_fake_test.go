@@ -401,6 +401,17 @@ func tgwPage[T any](matched []T, max *int32, token *string) ([]T, *string, error
 	return matched[start:end], next, nil
 }
 
+// tgwCheckFilters returns the error AWS gives for a filter it doesn't have, of filters, which maps the name of each
+// filter the fake supports to the value of an item it matches.
+func tgwCheckFilters[T any](in []types.Filter, filters map[string]func(T) string) error {
+	for _, filter := range in {
+		if _, ok := filters[aws.ToString(filter.Name)]; !ok {
+			return tgwFault(tgwInvalidParameter, fmt.Sprintf("Value (%s) for parameter Filter is invalid.", aws.ToString(filter.Name)))
+		}
+	}
+	return nil
+}
+
 // tgwMatch reports whether value(item) is one of the values of each filter, or an error for a filter AWS doesn't
 // have. filters maps the name of each filter the fake supports to the value of an item it matches.
 func tgwMatch[T any](item T, in []types.Filter, filters map[string]func(T) string) (bool, error) {
@@ -446,6 +457,17 @@ func (f *tgwFake) DescribeTransitGatewayPeeringAttachments(ctx context.Context, 
 	ids, err := f.ids("peering", in.TransitGatewayAttachmentIds)
 	if err != nil {
 		return nil, err
+	}
+	// AWS can answer a describe with an empty page and a NextToken, as its pagination guide warns, so the fake answers
+	// the first call that way whenever it has something to list, before it reads anything.
+	if in.NextToken == nil && len(ids) > 0 {
+		if _, _, err := tgwPage([]types.TransitGatewayPeeringAttachment{}, in.MaxResults, nil); err != nil {
+			return nil, err
+		}
+		if err := tgwCheckFilters(in.Filters, tgwPeeringFilters); err != nil {
+			return nil, err
+		}
+		return &awsec2.DescribeTransitGatewayPeeringAttachmentsOutput{NextToken: aws.String("0")}, nil
 	}
 	matched := []types.TransitGatewayPeeringAttachment{}
 	for _, id := range ids {
@@ -504,6 +526,17 @@ func (f *tgwFake) DescribeTransitGatewayAttachments(ctx context.Context, in *aws
 	ids, err := f.ids("", in.TransitGatewayAttachmentIds)
 	if err != nil {
 		return nil, err
+	}
+	// AWS can answer a describe with an empty page and a NextToken, as its pagination guide warns, so the fake answers
+	// the first call that way whenever it has something to list, before it reads anything.
+	if in.NextToken == nil && len(ids) > 0 {
+		if _, _, err := tgwPage([]types.TransitGatewayAttachment{}, in.MaxResults, nil); err != nil {
+			return nil, err
+		}
+		if err := tgwCheckFilters(in.Filters, tgwAttachmentFilters); err != nil {
+			return nil, err
+		}
+		return &awsec2.DescribeTransitGatewayAttachmentsOutput{NextToken: aws.String("0")}, nil
 	}
 	matched := []types.TransitGatewayAttachment{}
 	for _, id := range ids {

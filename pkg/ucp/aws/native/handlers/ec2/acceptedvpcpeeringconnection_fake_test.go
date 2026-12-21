@@ -349,6 +349,11 @@ func (f *peeringFake) DescribeVpcPeeringConnections(ctx context.Context, in *aws
 		}
 		ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(in.VpcPeeringConnectionIds, id) })
 	}
+	// AWS can answer a describe with an empty page and a NextToken, as its pagination guide warns, so the fake answers
+	// the first call that way whenever it has something to list, before it reads anything.
+	if in.NextToken == nil && len(ids) > 0 {
+		return &awsec2.DescribeVpcPeeringConnectionsOutput{NextToken: aws.String("0")}, nil
+	}
 	matched := []types.VpcPeeringConnection{}
 	for _, id := range ids {
 		c := f.connection(id, true)

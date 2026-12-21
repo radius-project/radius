@@ -77,9 +77,14 @@ func peeringDNS(id string, dns bool) peeringCall {
 // the accepter's DNS option dns when dns isn't nil.
 func describePeering(id string, dns *bool, statuses ...types.VpcPeeringConnectionStateReasonCode) peeringCall {
 	return func(ctx context.Context, f *peeringFake) error {
-		out, err := f.DescribeVpcPeeringConnections(ctx, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}})
-		if err != nil {
-			return err
+		out := &awsec2.DescribeVpcPeeringConnectionsOutput{}
+		pages := awsec2.NewDescribeVpcPeeringConnectionsPaginator(f, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			out.VpcPeeringConnections = append(out.VpcPeeringConnections, page.VpcPeeringConnections...)
 		}
 		if len(out.VpcPeeringConnections) != 1 {
 			return fmt.Errorf("AWS describes %d connections, not 1", len(out.VpcPeeringConnections))
@@ -106,8 +111,11 @@ func describePeering(id string, dns *bool, statuses ...types.VpcPeeringConnectio
 func readPeering(id string, n int) peeringCall {
 	return func(ctx context.Context, f *peeringFake) error {
 		for range n {
-			if _, err := f.DescribeVpcPeeringConnections(ctx, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}}); err != nil {
-				return err
+			pages := awsec2.NewDescribeVpcPeeringConnectionsPaginator(f, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}})
+			for pages.HasMorePages() {
+				if _, err := pages.NextPage(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

@@ -174,16 +174,20 @@ func (h *AcceptedVPCEndpointConnection) describe(ctx context.Context, region str
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.api.DescribeVpcEndpointConnections(ctx, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{
+	// AWS can answer with an empty page and a NextToken, so the handler reads every page.
+	pages := awsec2.NewDescribeVpcEndpointConnectionsPaginator(h.api, &awsec2.DescribeVpcEndpointConnectionsInput{Filters: []types.Filter{
 		filter("service-id", service),
 		filter("vpc-endpoint-id", endpoint),
-	}}, inRegion(region))
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range out.VpcEndpointConnections {
-		if aws.ToString(c.ServiceId) == service && aws.ToString(c.VpcEndpointId) == endpoint {
-			return &c, nil
+	}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range page.VpcEndpointConnections {
+			if aws.ToString(c.ServiceId) == service && aws.ToString(c.VpcEndpointId) == endpoint {
+				return &c, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound

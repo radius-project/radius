@@ -177,13 +177,17 @@ func (h *AcceptedVPCPeeringConnection) describe(ctx context.Context, region stri
 	if !peeringID.MatchString(id) {
 		return nil, awsapi.Invalid(acceptedPeeringType, "the identifier", "the ID of a VPC peering connection, such as pcx-0123456789abcdef0, in lowercase")
 	}
-	out, err := h.api.DescribeVpcPeeringConnections(ctx, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, peeringNotFound)
-	}
-	for _, c := range out.VpcPeeringConnections {
-		if aws.ToString(c.VpcPeeringConnectionId) == id {
-			return &c, nil
+	// AWS can answer with an empty page and a NextToken, so the handler reads every page.
+	pages := awsec2.NewDescribeVpcPeeringConnectionsPaginator(h.api, &awsec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{id}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, peeringNotFound)
+		}
+		for _, c := range page.VpcPeeringConnections {
+			if aws.ToString(c.VpcPeeringConnectionId) == id {
+				return &c, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound

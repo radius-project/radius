@@ -98,6 +98,17 @@ func (f *tgwFake) DescribeTransitGatewayVpcAttachments(ctx context.Context, in *
 	if err != nil {
 		return nil, err
 	}
+	// AWS can answer a describe with an empty page and a NextToken, as its pagination guide warns, so the fake answers
+	// the first call that way whenever it has something to list, before it reads anything.
+	if in.NextToken == nil && len(ids) > 0 {
+		if _, _, err := tgwPage([]types.TransitGatewayVpcAttachment{}, in.MaxResults, nil); err != nil {
+			return nil, err
+		}
+		if err := tgwCheckFilters(in.Filters, tgwVpcFilters); err != nil {
+			return nil, err
+		}
+		return &awsec2.DescribeTransitGatewayVpcAttachmentsOutput{NextToken: aws.String("0")}, nil
+	}
 	matched := []types.TransitGatewayVpcAttachment{}
 	for _, id := range ids {
 		a := f.vpcAttachment(id, true)

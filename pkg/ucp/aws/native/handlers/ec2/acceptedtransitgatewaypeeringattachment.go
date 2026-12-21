@@ -170,13 +170,17 @@ func (h *AcceptedTransitGatewayPeeringAttachment) describe(ctx context.Context, 
 	if !tgwAttachmentID.MatchString(id) {
 		return nil, awsapi.Invalid(acceptedTgwPeeringType, "the identifier", tgwAttachmentWant)
 	}
-	out, err := h.api.DescribeTransitGatewayPeeringAttachments(ctx, &awsec2.DescribeTransitGatewayPeeringAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
-	}
-	for _, a := range out.TransitGatewayPeeringAttachments {
-		if aws.ToString(a.TransitGatewayAttachmentId) == id {
-			return &a, nil
+	// AWS can answer with an empty page and a NextToken, so the handler reads every page.
+	pages := awsec2.NewDescribeTransitGatewayPeeringAttachmentsPaginator(h.api, &awsec2.DescribeTransitGatewayPeeringAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
+		}
+		for _, a := range page.TransitGatewayPeeringAttachments {
+			if aws.ToString(a.TransitGatewayAttachmentId) == id {
+				return &a, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound
@@ -195,13 +199,16 @@ func accepterSide(a *types.TransitGatewayPeeringAttachment, own string) bool {
 
 // owner returns the transit gateway that owns the attachment with the ID, or "" when AWS doesn't describe it.
 func (h *AcceptedTransitGatewayPeeringAttachment) owner(ctx context.Context, region string, id string) (string, error) {
-	out, err := h.api.DescribeTransitGatewayAttachments(ctx, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, inRegion(region))
-	if err != nil {
-		return "", awsapi.NotFound(err, tgwAttachmentNotFound)
-	}
-	for _, a := range out.TransitGatewayAttachments {
-		if aws.ToString(a.TransitGatewayAttachmentId) == id {
-			return aws.ToString(a.TransitGatewayId), nil
+	pages := awsec2.NewDescribeTransitGatewayAttachmentsPaginator(h.api, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return "", awsapi.NotFound(err, tgwAttachmentNotFound)
+		}
+		for _, a := range page.TransitGatewayAttachments {
+			if aws.ToString(a.TransitGatewayAttachmentId) == id {
+				return aws.ToString(a.TransitGatewayId), nil
+			}
 		}
 	}
 	return "", nil

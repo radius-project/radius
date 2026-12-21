@@ -304,6 +304,11 @@ func (f *endpointFake) DescribeVpcEndpointConnections(ctx context.Context, in *a
 	}
 	identifiers := f.store.List(endpointRequestType)
 	slices.Sort(identifiers)
+	// AWS can answer a describe with an empty page and a NextToken, as its pagination guide warns, so the fake answers
+	// the first call that way whenever it has something to list, before it reads anything.
+	if in.NextToken == nil && len(identifiers) > 0 {
+		return &awsec2.DescribeVpcEndpointConnectionsOutput{NextToken: aws.String("0")}, nil
+	}
 	matched := []types.VpcEndpointConnection{}
 	for _, identifier := range identifiers {
 		c := f.connection(identifier, true)

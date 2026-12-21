@@ -164,13 +164,17 @@ func (h *AcceptedTransitGatewayAttachment) describe(ctx context.Context, region 
 	if !attachmentID.MatchString(id) {
 		return nil, awsapi.Invalid(acceptedAttachmentType, "the identifier", attachmentForm)
 	}
-	out, err := h.ec2.DescribeTransitGatewayAttachments(ctx, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, ec2InRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, attachmentNotFound)
-	}
-	for _, a := range out.TransitGatewayAttachments {
-		if aws.ToString(a.TransitGatewayAttachmentId) == id && a.ResourceType == ec2types.TransitGatewayAttachmentResourceTypeNetworkFunction {
-			return &a, nil
+	// AWS can answer with an empty page and a NextToken, so the handler reads every page.
+	pages := ec2.NewDescribeTransitGatewayAttachmentsPaginator(h.ec2, &ec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, ec2InRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, attachmentNotFound)
+		}
+		for _, a := range page.TransitGatewayAttachments {
+			if aws.ToString(a.TransitGatewayAttachmentId) == id && a.ResourceType == ec2types.TransitGatewayAttachmentResourceTypeNetworkFunction {
+				return &a, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound

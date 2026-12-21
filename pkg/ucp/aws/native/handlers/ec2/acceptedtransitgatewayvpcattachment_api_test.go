@@ -135,9 +135,14 @@ var acceptedTgwVpcAPI = func() map[string]nativetest.Call {
 				{
 					Rule: "AWS describes the VPC's owner and subnets",
 					Check: tgwAgainst(func(ctx context.Context, f *tgwFake) error {
-						out, err := f.DescribeTransitGatewayVpcAttachments(ctx, &awsec2.DescribeTransitGatewayVpcAttachmentsInput{TransitGatewayAttachmentIds: []string{tgwVpcTestID}})
-						if err != nil {
-							return err
+						out := &awsec2.DescribeTransitGatewayVpcAttachmentsOutput{}
+						pages := awsec2.NewDescribeTransitGatewayVpcAttachmentsPaginator(f, &awsec2.DescribeTransitGatewayVpcAttachmentsInput{TransitGatewayAttachmentIds: []string{tgwVpcTestID}})
+						for pages.HasMorePages() {
+							page, err := pages.NextPage(ctx)
+							if err != nil {
+								return err
+							}
+							out.TransitGatewayVpcAttachments = append(out.TransitGatewayVpcAttachments, page.TransitGatewayVpcAttachments...)
 						}
 						if len(out.TransitGatewayVpcAttachments) != 1 || aws.ToString(out.TransitGatewayVpcAttachments[0].VpcOwnerId) != tgwTestOther || len(out.TransitGatewayVpcAttachments[0].SubnetIds) != 2 {
 							return fmt.Errorf("AWS describes %v", out.TransitGatewayVpcAttachments)

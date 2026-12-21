@@ -98,13 +98,17 @@ func (h *AcceptedTransitGatewayVpcAttachment) describe(ctx context.Context, regi
 	if !tgwAttachmentID.MatchString(id) {
 		return nil, awsapi.Invalid(acceptedTgwVpcType, "the identifier", tgwAttachmentWant)
 	}
-	out, err := h.api.DescribeTransitGatewayAttachments(ctx, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
-	}
-	for _, a := range out.TransitGatewayAttachments {
-		if aws.ToString(a.TransitGatewayAttachmentId) == id && a.ResourceType == types.TransitGatewayAttachmentResourceTypeVpc {
-			return &a, nil
+	// AWS can answer with an empty page and a NextToken, so the handler reads every page.
+	pages := awsec2.NewDescribeTransitGatewayAttachmentsPaginator(h.api, &awsec2.DescribeTransitGatewayAttachmentsInput{TransitGatewayAttachmentIds: []string{id}})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
+		}
+		for _, a := range page.TransitGatewayAttachments {
+			if aws.ToString(a.TransitGatewayAttachmentId) == id && a.ResourceType == types.TransitGatewayAttachmentResourceTypeVpc {
+				return &a, nil
+			}
 		}
 	}
 	return nil, native.ErrNotFound
@@ -154,13 +158,18 @@ func tgwVpcProperties(a *types.TransitGatewayVpcAttachment) map[string]any {
 	return out
 }
 
-// vpcAttachments returns the VPC attachments with the IDs, which AWS describes in full.
+// vpcAttachments returns the VPC attachments with the IDs, which AWS describes in full, from every page.
 func (h *AcceptedTransitGatewayVpcAttachment) vpcAttachments(ctx context.Context, region string, ids []string) ([]types.TransitGatewayVpcAttachment, error) {
-	out, err := h.api.DescribeTransitGatewayVpcAttachments(ctx, &awsec2.DescribeTransitGatewayVpcAttachmentsInput{TransitGatewayAttachmentIds: ids}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
+	out := []types.TransitGatewayVpcAttachment{}
+	pages := awsec2.NewDescribeTransitGatewayVpcAttachmentsPaginator(h.api, &awsec2.DescribeTransitGatewayVpcAttachmentsInput{TransitGatewayAttachmentIds: ids})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, inRegion(region))
+		if err != nil {
+			return nil, awsapi.NotFound(err, tgwAttachmentNotFound)
+		}
+		out = append(out, page.TransitGatewayVpcAttachments...)
 	}
-	return out.TransitGatewayVpcAttachments, nil
+	return out, nil
 }
 
 // Read returns the acceptance's properties, or ErrNotFound when the attachment isn't accepted by this account.
