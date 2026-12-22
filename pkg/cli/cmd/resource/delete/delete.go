@@ -58,7 +58,10 @@ func NewCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 rad resource delete Radius.Compute/containers orders
 
 # Force delete a resource that is stuck in a non-terminal state
-rad resource delete Radius.Compute/containers orders --force`,
+rad resource delete Radius.Compute/containers orders --force
+
+# Delete the GCP resource a template deployed under the alias jobs, in the environment's GCP project
+rad resource delete GCP.PubSub/Topic jobs --environment my-env`,
 		Args: cobra.ExactArgs(2),
 		RunE: framework.RunCommand(runner),
 	}
@@ -68,6 +71,8 @@ rad resource delete Radius.Compute/containers orders --force`,
 	commonflags.AddResourceGroupFlag(cmd)
 	commonflags.AddConfirmationFlag(cmd)
 	commonflags.AddForceFlag(cmd)
+	commonflags.AddEnvironmentNameFlag(cmd)
+	commonflags.AddApplicationNameFlag(cmd)
 
 	return cmd, runner
 }
@@ -85,6 +90,11 @@ type Runner struct {
 	InputPrompter prompt.Interface
 	Confirm       bool
 	Force         bool
+
+	// EnvironmentNameOrID and ApplicationName are the environment and application a GCP resource was deployed with,
+	// which give its GCP scope and its owner.
+	EnvironmentNameOrID string
+	ApplicationName     string
 }
 
 // NewRunner creates a new instance of the `rad resource delete` runner.
@@ -122,6 +132,15 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	r.FullyQualifiedResourceTypeName = resourceProviderName + "/" + resourceTypeName
 	r.ResourceName = resourceName
 
+	if isGCPType(r.FullyQualifiedResourceTypeName) {
+		if r.EnvironmentNameOrID, err = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace); err != nil {
+			return err
+		}
+		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
+			return err
+		}
+	}
+
 	format, err := cli.RequireOutput(cmd)
 	if err != nil {
 		return err
@@ -149,6 +168,10 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // Run checks if the user has confirmed the deletion of the resource, and if so, attempts to delete the resource and
 // logs the result. If an error occurs, it is returned.
 func (r *Runner) Run(ctx context.Context) error {
+	if isGCPType(r.FullyQualifiedResourceTypeName) {
+		return r.deleteGCPResource(ctx)
+	}
+
 	client, err := r.ConnectionFactory.CreateApplicationsManagementClient(ctx, *r.Workspace)
 	if err != nil {
 		return err
@@ -291,4 +314,8 @@ func convertToResourceID(value any) (resources.ID, error) {
 	}
 
 	return resources.ParseResource(resourceIDRaw)
+}
+
+func (r *Runner) confirm(message string) (bool, error) {
+	return prompt.YesOrNoPrompt(message, prompt.ConfirmNo, r.InputPrompter)
 }

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+
+# Runs the GCP demo against the cluster kind-up.sh made: environment, deploy, unchanged redeploy, update, a create-only
+# change, an existing reference, a deploy that mixes GCP and a Radius container, and delete. After each step it prints
+# the calls the GCP fake got, so you can see what UCP sent to "GCP". See README.md.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+readonly REPO_ROOT
+readonly CLUSTER="${CLUSTER:-gcp-demo}"
+readonly CONTEXT="kind-${CLUSTER}"
+readonly ENV_NAME="${ENV_NAME:-gcp-demo}"
+readonly PROJECT="${PROJECT:-contoso-dev}"
+readonly REGION="${REGION:-us-central1}"
+readonly WORK="${REPO_ROOT}/dist/gcp-demo/work"
+readonly RAD_BIN="${REPO_ROOT}/dist/gcp-demo/rad"
+readonly RAD_CONFIG="${REPO_ROOT}/dist/gcp-demo/config.yaml"
+readonly FAKE_PORT="${FAKE_PORT:-18090}"
+readonly ENV_ID="/planes/radius/local/resourceGroups/default/providers/Radius.Core/environments/${ENV_NAME}"
+
+rad() {
+  "${RAD_BIN}" --config "${RAD_CONFIG}" "$@"
+}
+
+kube() {
+  kubectl --context "${CONTEXT}" "$@"
+}
+
+fake_lines=0
+mark() {
+  fake_lines="$(kube logs -n radius-system deploy/gcp-fake | wc -l)"
+}
+
+# calls prints the GCP calls since mark, without the log timestamps.
+calls() {
+  echo "--- GCP fake calls:"
+  kube logs -n radius-system deploy/gcp-fake | tail -n "+$((fake_lines + 1))" | cut -d' ' -f3-
+}
+
+fake() {
+  curl --silent --show-error --fail -H "Authorization: Bearer demo" "http://127.0.0.1:${FAKE_PORT}$1"
+  echo
+}
+
+step() {
+  echo
+  echo "==> $*"
+}
+
+mkdir -p "${WORK}"
+cp "${REPO_ROOT}"/hack/gcp-demo/templates/* "${WORK}/"
+cd "${WORK}"
+
+kube port-forward -n radius-system svc/gcp-fake "${FAKE_PORT}:8080" > /dev/null &
+readonly PORT_FORWARD_PID=$!
+trap 'kill "${PORT_FORWARD_PID}"' EXIT
+
+step "Package the gcp Bicep extension"
+"${HOME}/.rad/bin/rad-bicep" publish-extension "${REPO_ROOT}/hack/bicep-types-gcp/generated/index.json" --target ./gcp.tgz --force
+
+step "1. Workspace, group, and an environment with GCP"
+rad workspace create kubernetes "${CLUSTER}" --context "${CONTEXT}" --force
+rad group create default
+rad group switch default
+kube create namespace "${ENV_NAME}" --dry-run=client -o yaml | kube apply -f -
+rad env create "${ENV_NAME}" --gcp-project "${PROJECT}" --gcp-region "${REGION}" --kubernetes-namespace "${ENV_NAME}"
+rad env switch "${ENV_NAME}"
+rad env update "${ENV_NAME}" --gcp-project-number 123456789012
+rad env show "${ENV_NAME}"
+
+step "2. Credentials: none needed, because UCP sends the fake a static token (ucp.gcp.staticToken)"
+
+step "3. Deploy the bucket, topic, and subscription"
+mark
+rad deploy app.bicep
+calls
+fake "/storage/v1/b?project=${PROJECT}"
+fake "/v1/projects/${PROJECT}/topics"
+fake "/v1/projects/${PROJECT}/subscriptions"
+
+step "4. Deploy the same template again: UCP only reads GCP"
+mark
+rad deploy app.bicep
+calls
+
+step "5. Change the topic's label and the subscription's ack deadline: one PATCH each"
+mark
+rad deploy app.bicep -p @update.parameters.json
+calls
+
+step "6. Change the bucket's location, which GCP can't change: 400, and no GCP call changes anything"
+mark
+if rad deploy app.bicep -p @createonly.parameters.json; then
+  echo "expected the deploy to fail" >&2
+  exit 1
+fi
+calls
+
+step "7. Reference the topic with existing in a second template, and subscribe to it by the name it reads"
+mark
+rad deploy existing.bicep
+calls
+fake "/v1/projects/${PROJECT}/subscriptions/jobs-audit"
+
+step "Mixed: a GCP topic and a Radius container in one deployment"
+mark
+rad deploy mixed.bicep -p environment="${ENV_ID}"
+calls
+kube get deploy -n "${ENV_NAME}" publisher -o jsonpath='{.spec.template.spec.containers[0].env}'
+echo
+
+step "8. Delete: the app with rad app delete, and the GCP resources by alias with rad resource delete"
+mark
+rad app delete gcp-mixed --yes
+for resource in "GCP.PubSub/Topic events" "GCP.PubSub/Subscription jobs-audit" "GCP.PubSub/Subscription jobs-worker" "GCP.PubSub/Topic jobs" "GCP.Storage/Bucket uploads"; do
+  # shellcheck disable=SC2086 # Each entry is a type and an alias.
+  rad resource delete ${resource} --yes
+done
+calls
+fake "/storage/v1/b?project=${PROJECT}"
+fake "/v1/projects/${PROJECT}/topics"
+fake "/v1/projects/${PROJECT}/subscriptions"

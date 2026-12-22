@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"uuid"
 
@@ -100,7 +101,7 @@ func NewOperationResultController(opts armrpc_controller.Options) (armrpc_contro
 		if !status.Status.IsTerminal() {
 			return armrpc_rest.NewAsyncOperationResultResponse(map[string]string{
 				"Location":    req.URL.String(),
-				"Retry-After": v1.DefaultRetryAfter,
+				"Retry-After": strconv.Itoa(int(RetryAfter.Seconds())),
 			}), nil
 		}
 		return armrpc_rest.NewNoContentResponse(), nil

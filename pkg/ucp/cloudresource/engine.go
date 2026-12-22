@@ -557,12 +557,18 @@ func (e *Engine) queue(ctx context.Context, r *request, method v1.OperationMetho
 	sCtx.OperationType = v1.OperationType{Type: e.plane.OperationType(), Method: method}
 	return e.sm.QueueAsyncOperation(ctx, sCtx, statusmanager.QueueOperationOptions{
 		OperationTimeout: timeout,
-		RetryAfter:       v1.DefaultRetryAfterDuration,
+		RetryAfter:       RetryAfter,
 	})
 }
 
+// RetryAfter is how long a caller waits between polls of an operation's status. Most cloud operations take seconds,
+// so it is much shorter than ARM's default of 60 seconds.
+var RetryAfter = 5 * time.Second
+
 func (e *Engine) asyncResponse(id resources.ID, body any, code int, operationID uuid.UUID) armrpc_rest.Response {
-	return armrpc_rest.NewAsyncOperationResponse(body, v1.LocationGlobal, code, id, operationID, "", id.RootScope(), e.pathBase)
+	resp := armrpc_rest.NewAsyncOperationResponse(body, v1.LocationGlobal, code, id, operationID, "", id.RootScope(), e.pathBase)
+	resp.RetryAfter = RetryAfter
+	return resp
 }
 
 // resume handles a stale operation, or one nothing polls. When the cloud accepted it (an operation ID on the record),
@@ -786,8 +792,9 @@ func (e *Engine) noRecordResponse(id resources.ID) armrpc_rest.Response {
 	}}}
 }
 
-// GetWithPost reads a cloud resource for a Bicep existing block, without saving anything: by alias, through its
-// record as GET does, or else by the top-level name, or else by the identifier the properties give.
+// GetWithPost reads a cloud resource for a Bicep existing block, without saving anything: by the top-level name, or
+// else by the identifier the properties give, or else, when the body has only an alias, through the alias's record
+// as GET does.
 func (e *Engine) GetWithPost(ctx context.Context, httpReq *http.Request) (armrpc_rest.Response, error) {
 	r, resp := e.begin(ctx, httpReq)
 	if resp != nil {
@@ -798,16 +805,6 @@ func (e *Engine) GetWithPost(ctx context.Context, httpReq *http.Request) (armrpc
 	if err != nil {
 		return e.badRequest("failed to read request body: %s", err.Error()), nil
 	}
-	if alias := strings.TrimSpace(body.Alias); alias != "" {
-		if strings.Contains(alias, "/") {
-			return e.badRequest("The alias of a %s resource must not contain '/'.", e.cloud()), nil
-		}
-		id, err := resources.ParseResource(collection + "/" + alias)
-		if err != nil {
-			return e.badRequest("%s", err.Error()), nil
-		}
-		return e.getByAlias(ctx, &request{id: id, scope: r.scope, typ: r.typ})
-	}
 	identifier, err := body.nameString()
 	if err != nil {
 		return e.badRequest("%s", err.Error()), nil
@@ -816,6 +813,18 @@ func (e *Engine) GetWithPost(ctx context.Context, httpReq *http.Request) (armrpc
 		if identifier, err = r.schema().Identifier(body.Properties); err != nil {
 			return e.badRequest("%s", err.Error()), nil
 		}
+	}
+	// A Bicep existing block always sends its alias, which the types require, so the name and properties come first.
+	// Only an alias alone reads through the alias's record.
+	if alias := strings.TrimSpace(body.Alias); identifier == "" && alias != "" {
+		if strings.Contains(alias, "/") {
+			return e.badRequest("The alias of a %s resource must not contain '/'.", e.cloud()), nil
+		}
+		id, err := resources.ParseResource(collection + "/" + alias)
+		if err != nil {
+			return e.badRequest("%s", err.Error()), nil
+		}
+		return e.getByAlias(ctx, &request{id: id, scope: r.scope, typ: r.typ})
 	}
 	if identifier == "" {
 		return e.badRequest("Set alias, name, or the identifier properties (%s) to reference a %s resource of type %s with existing.", strings.Join(r.schema().PrimaryIdentifier, ", "), e.cloud(), r.id.Type()), nil
