@@ -25,12 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/controller/reconciler"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -41,6 +43,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -283,13 +286,9 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 
 	t.Run("Delete DeploymentTemplate", func(t *testing.T) {
 		t.Log("Deleting DeploymentTemplate")
-		err = opts.Client.Delete(ctx, deploymentTemplate)
-		require.NoError(t, err)
-
-		require.Eventually(t, func() bool {
-			err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
-			return apierrors.IsNotFound(err)
-		}, time.Minute*3, time.Second*10, "waiting for deploymentTemplate to be deleted")
+		// Enforce deletes recipe outputs through UCP's source cleanup, which can take longer than a
+		// plain delete, so use the shared helper's longer deadline.
+		deleteDeploymentTemplateAndWait(ctx, t, types.NamespacedName{Name: name, Namespace: namespace}, opts)
 	})
 
 	t.Run("Delete namespace", func(t *testing.T) {
@@ -297,6 +296,96 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 		deleteNamespace(ctx, t, namespace, opts)
 		deleteNamespace(ctx, t, envNamespace, opts)
 	})
+}
+
+// Test_DeploymentTemplate_FailedRecipe deploys the recipe template into a namespace where the
+// environment's template identity is not bound, so enforce denies the recipe's Kubernetes writes
+// and its deployment fails without an output inventory. As in off mode, deleting the template
+// stops with RecipeCleanupInventoryUnavailable and a hint to force the output's delete; once the
+// user does, the template's deletion resumes and leaves no Radius resources behind.
+func Test_DeploymentTemplate_FailedRecipe(t *testing.T) {
+	if os.Getenv(testutil.AuthzExpectedModeEnv) != string(authz.ModeEnforce) {
+		t.Skip("skipping: the recipe fails only when enforce denies the unbound template identity")
+	}
+	t.Parallel()
+	ctx := t.Context()
+	opts := rp.NewRPTestOptions(t)
+
+	name := "dt-recipe-fail"
+	namespace := "dt-recipe-fail-ns"
+	envNamespace := fmt.Sprintf("%s-env", name)
+	nn := types.NamespacedName{Name: name, Namespace: namespace}
+	templateFilePath := path.Join("testdata", "recipe", "recipe.json")
+	parameters := []string{
+		testutil.GetBicepRecipeRegistry(),
+		testutil.GetBicepRecipeVersion(),
+		fmt.Sprintf("name=%s", name),
+		fmt.Sprintf("namespace=%s", namespace),
+	}
+
+	providerConfig, err := sdkclients.NewDefaultProviderConfig(name).String()
+	require.NoError(t, err)
+	scope, err := reconciler.ParseDeploymentScopeFromProviderConfig(providerConfig)
+	require.NoError(t, err)
+
+	template, err := os.ReadFile(templateFilePath)
+	require.NoError(t, err)
+
+	// The namespace exists without the template identity's binding, so the recipe's writes are denied.
+	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
+	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		deleteNamespace(ctx, t, namespace, opts)
+		deleteNamespace(ctx, t, envNamespace, opts)
+	})
+
+	deploymentTemplate := makeDeploymentTemplate(nn, string(template), providerConfig, createParametersMap(parameters))
+	require.NoError(t, opts.Client.Create(ctx, deploymentTemplate))
+
+	expectedResources := [][]string{
+		{"Applications.Core/environments", fmt.Sprintf("%s-env", name)},
+		{"Applications.Core/applications", fmt.Sprintf("%s-app", name)},
+		{"Applications.Datastores/redisCaches", fmt.Sprintf("%s-recipe", name)},
+	}
+
+	t.Log("Waiting for the DeploymentTemplate to fail")
+	require.Eventually(t, func() bool {
+		got := &radappiov1alpha3.DeploymentTemplate{}
+		if err := opts.Client.Get(ctx, nn, got); err != nil {
+			return false
+		}
+		t.Logf("DeploymentTemplate status: %+v", got.Status)
+		return got.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseFailed
+	}, deploymentTemplateReadyTimeout, 10*time.Second, "the recipe deployment should fail")
+	require.NoError(t, assertExpectedResourcesExist(ctx, scope, expectedResources, opts.Connection),
+		"the failed recipe's resource is recorded and must be cleaned up")
+
+	t.Log("Deleting the DeploymentTemplate")
+	require.NoError(t, opts.Client.Delete(ctx, &radappiov1alpha3.DeploymentTemplate{Name: name, Namespace: namespace}))
+
+	t.Log("Waiting for the deletion to stop on the failed recipe's cleanup")
+	require.Eventually(t, func() bool {
+		got := &radappiov1alpha3.DeploymentTemplate{}
+		if err := opts.Client.Get(ctx, nn, got); err != nil {
+			return false
+		}
+		condition := meta.FindStatusCondition(got.Status.Conditions, "DeletionAuthorized")
+		t.Logf("DeletionAuthorized: %+v", condition)
+		return condition != nil && condition.Status == metav1.ConditionFalse &&
+			condition.Reason == recipes.RecipeCleanupInventoryUnavailable &&
+			strings.Contains(condition.Message, recipes.ForceDeleteHint)
+	}, 5*time.Minute, 10*time.Second, "the deletion should stop and tell the user to force the output's delete")
+
+	t.Log("Force-deleting the failed recipe's resource as the user")
+	cli := radcli.NewCLI(t, opts.ConfigFilePath)
+	out, err := cli.RunCommand(ctx, []string{"resource", "delete", "Applications.Datastores/redisCaches", fmt.Sprintf("%s-recipe", name), "--group", name, "--force", "--yes"})
+	require.NoErrorf(t, err, "forced delete failed: %s", out)
+
+	t.Log("Waiting for the DeploymentTemplate deletion to finish")
+	deleteDeploymentTemplateAndWait(ctx, t, nn, opts)
+	require.NoError(t, assertExpectedResourcesToNotExist(ctx, scope, expectedResources, opts.Connection),
+		"deleting the template leaves no Radius resources behind")
 }
 
 // Test_DeploymentTemplate_RadiusRecipe deploys recipe-backed Radius.* types through a
