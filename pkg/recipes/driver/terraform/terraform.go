@@ -53,7 +53,7 @@ var _ driver.Driver = (*terraformDriver)(nil)
 // NewTerraformDriver creates a new instance of driver to execute a Terraform recipe.
 func NewTerraformDriver(ucpConn sdk.Connection, secretProvider *secretprovider.SecretProvider, options TerraformOptions, kubernetesClients kubernetesclientprovider.KubernetesClientProvider) driver.Driver {
 	return &terraformDriver{
-		terraformExecutor: terraform.NewExecutor(ucpConn, secretProvider, kubernetesClients),
+		terraformExecutor: terraform.NewExecutor(ucpConn, secretProvider, kubernetesClients).WithCloudCredentials(options.CloudCredentials),
 		options:           options,
 	}
 }
@@ -65,6 +65,10 @@ type TerraformOptions struct {
 
 	// LogLevel is the log level for Terraform execution. Valid values: TRACE, DEBUG, INFO, WARN, ERROR, OFF. Default: ERROR.
 	LogLevel string
+
+	// CloudCredentials selects how state cleanup authenticates to cloud storage. The zero value is
+	// authorization mode off, which reads the registered UCP credential, as does dryRun.
+	CloudCredentials terraform.CloudCredentials
 }
 
 // terraformDriver represents a driver to interact with Terraform Recipe - deploy recipe, delete resources, etc.
@@ -429,6 +433,8 @@ func (d *terraformDriver) FindSecretIDs(ctx context.Context, envConfig recipes.C
 // getDeployedOutputResources is used to the get the resource IDs by parsing the terraform state for resource information and using it to create UCP qualified IDs.
 // Currently only Azure, AWS and Kubernetes providers are supported by output resources.
 // It records the ARN of each AWS resource as its provider resource ID on output.
+// It returns only resources that the recipe manages and skips resources that the recipe reads with a data block.
+// Radius treats output resources as owned by the recipe resource and can delete them.
 func (d *terraformDriver) getDeployedOutputResources(ctx context.Context, module *tfjson.StateModule, configuration recipes.Configuration, output *recipes.RecipeOutput) ([]string, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	recipeResources := []string{}
@@ -437,6 +443,10 @@ func (d *terraformDriver) getDeployedOutputResources(ctx context.Context, module
 	}
 
 	for _, resource := range module.Resources {
+		if resource.Mode != tfjson.ManagedResourceMode {
+			continue
+		}
+
 		switch resource.ProviderName {
 		case TerraformKubernetesProvider:
 			var resourceType, resourceName, namespace, provider string

@@ -48,16 +48,17 @@ const (
 	// Known limitation: secrets within this tier are deleted concurrently, and a type cannot be
 	// ordered against itself. This only matters when a secret holds credentials that Radius has to
 	// resolve in order to run another secret's delete recipe: deleting a resource runs its recipe,
-	// and engine deleteCore resolves the credentials named by the environment's Bicep
-	// authentication or Terraform settings before invoking the driver. If that credential secret is
-	// deleted first, the recipe can no longer run and the remaining secret cannot be deleted.
+	// and engine deleteCore resolves the credentials named by the environment's Terraform settings
+	// before invoking the driver. If that credential secret is deleted first, the recipe can no
+	// longer run and the remaining secret cannot be deleted.
 	//
 	// The secret's own data is never read for this, so ordering is irrelevant whenever the
-	// environment configures no credentials at all. A public recipe registry is not on its own
-	// enough to guarantee that: the Bicep driver gathers every secret named by
-	// RecipeConfig.Bicep.Authentication, and the Terraform driver additionally resolves the secrets
-	// backing its provider configuration and environment variables. Closing the gap entirely needs
-	// ordering derived from the references between individual resources rather than their types.
+	// environment configures no credentials at all, and it is irrelevant for a Bicep recipe either
+	// way: deleteCore resolves no secret for the Bicep driver, whose Delete does not read them. The
+	// Terraform driver's Delete does read them, to configure git for the module source, so for a
+	// Terraform recipe deleteCore still resolves the secrets backing its provider configuration and
+	// environment variables regardless of the module source. Closing the gap entirely needs ordering
+	// derived from the references between individual resources rather than their types.
 	DeleteTierSecuritySecret
 
 	// DeleteTierSecretStore covers the legacy Applications.Core/secretStores, which plays the same
@@ -239,6 +240,7 @@ func deleteResourceTier(ctx context.Context, client clients.ApplicationsManageme
 	}
 
 	errs := make([]error, len(deletable))
+	results := make([]clients.DeleteResourceResult, len(deletable))
 
 	var wg sync.WaitGroup
 	semaphore := make(chan struct{}, maxParallelDeletes)
@@ -255,14 +257,19 @@ func deleteResourceTier(ctx context.Context, client clients.ApplicationsManageme
 
 			// ctx is deliberately not derived from an errgroup: one failure must not cancel the
 			// deletes running alongside it.
-			_, err := client.DeleteResource(ctx, *resource.Type, *resource.ID, force)
+			result, err := client.DeleteResource(ctx, *resource.Type, *resource.ID, force)
 			if err != nil && !clients.Is404Error(err) {
 				errs[i] = fmt.Errorf("failed to delete %s: %w", *resource.ID, err)
 			}
+			results[i] = result
 		})
 	}
 
 	wg.Wait()
+
+	for i, result := range results {
+		LogSkippedRecipeDeployments(out, *deletable[i].ID, result)
+	}
 
 	return errors.Join(append(errs, unaddressable...)...)
 }

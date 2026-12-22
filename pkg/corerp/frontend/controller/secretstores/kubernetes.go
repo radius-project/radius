@@ -111,7 +111,7 @@ func ValidateAndMutateRequest(ctx context.Context, newResource *datamodel.Secret
 
 	refResourceID := newResource.Properties.Resource
 	if _, _, err := fromResourceID(refResourceID); err != nil {
-		return nil, err
+		return rest.NewBadRequestResponse(err.Error()), nil
 	}
 
 	for k, secret := range newResource.Properties.Data {
@@ -220,7 +220,7 @@ func UpsertSecret(ctx context.Context, newResource, old *datamodel.SecretStore, 
 
 	ns, name, err := fromResourceID(ref)
 	if err != nil {
-		return nil, err
+		return rest.NewBadRequestResponse(err.Error()), nil
 	}
 
 	if ns == "" {
@@ -377,11 +377,12 @@ func DeleteRadiusSecret(ctx context.Context, oldResource *datamodel.SecretStore,
 // client even when RADIUS_TARGET_KUBECONFIG names a separate deployment target, so the Secret is
 // always on the control-plane cluster: no target-cluster identity is consulted and a distinct
 // target never exempts the reference. The request's resource ID is read only when the reference
-// is in the control-plane namespace, the only case that can be denied.
+// is in the control-plane namespace or a Kubernetes system namespace, the only cases that can be
+// denied.
 func admitSecretReference(ctx context.Context, opts authz.Options, action, ns, name string) error {
 	opts.TargetClusterIsDistinct = false
 	target := ""
-	if opts.EffectiveMode() != authz.ModeOff && opts.IsControlPlaneNamespace(ns) {
+	if opts.EffectiveMode() != authz.ModeOff && opts.IsReservedNamespace(ns) {
 		target = v1.ARMRequestContextFromContext(ctx).ResourceID.String()
 	}
 

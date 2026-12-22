@@ -22,8 +22,9 @@ limitations under the License.
 //
 // SES doesn't say when a change shows in a read. So a call that changes something reads until a read shows the
 // change, for up to confirmReads reads, and a delete waits until a read no longer finds it. Without that, a deploy
-// right after another could read the earlier value and send the same change again, and a create's progress could
-// report a create AWS already has as lost.
+// right after another could read the earlier value and send the same change again. A create's progress reads once,
+// and the policy and notification topic handlers declare how long a read may miss a new one
+// (native.Options.CreateVisibility), such as after a create whose response was lost.
 package ses
 
 import (
@@ -52,6 +53,11 @@ const (
 
 	// timeout is how long UCP waits for any operation. Each takes effect in about a second.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a create a read of a policy or a notification topic may still miss it
+	// (native.Options.CreateVisibility). AWS doesn't document how soon SES shows a new policy or topic in a read; not
+	// verified against AWS.
+	createVisibility = 30 * time.Second
 )
 
 // V2API is the part of the SES v2 client the handlers use.
@@ -76,31 +82,8 @@ var (
 	inRegionV1 = awsapi.InRegion[ses.Options]
 )
 
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 // reader reads the resource with the identifier, as a handler's Read does.
 type reader func(ctx context.Context, region string, identifier string) (map[string]any, error)
-
-// readError returns the error of a read: ErrNotFound for something the SES v2 API doesn't have, and otherwise err as it
-// is. A read never reports a rejected request, because Progress reads too, and the worker would take a rejected read,
-// such as a throttled one, as the end of an operation AWS may have applied.
-func readError(err error) error {
-	return awsapi.NotFound(err, notFoundCode)
-}
-
-// notFoundOrRejected returns err as ErrNotFound for something the SES v2 API doesn't have, and otherwise as
-// awsapi.Rejected does.
-func notFoundOrRejected(err error) error {
-	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
-}
 
 // rejected returns a client failure AWS applied none of, with message.
 func rejected(format string, args ...any) error {
@@ -137,31 +120,11 @@ func joined(properties map[string]any, name1 string, name2 string) string {
 	return first + "|" + second
 }
 
-// confirm reads until shown reports that a read shows the change, so the next read sees it, for up to confirmReads
-// reads. AWS accepted the change, but until a read shows it, a later deploy could read the earlier value and keep, or
-// send again, a value the template removed. So when no read shows it, confirm returns a failure whose outcome is
-// unknown, which keeps the template's values as possibly applied: the next deploy sends the template's value at each
-// of them. what names the resource, such as "the policy".
-func confirm(ctx context.Context, wait pause, read reader, region string, identifier string, what string, shown func(map[string]any) bool) error {
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
-			break
-		}
-		var got map[string]any
-		if got, err = read(ctx, region, identifier); err == nil && shown(got) {
-			return nil
-		}
-	}
-	message := fmt.Sprintf("AWS accepted the change to %s %q, but no read showed it within %s, so UCP can't tell what AWS has. Deploy again.", what, identifier, confirmReads*confirmPause)
-	if err != nil {
-		message += " The last read failed: " + err.Error()
-	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+// confirm waits until a read of the resource with identifier shows a change, as awsapi.Confirm does. what names the
+// resource, such as "the policy".
+func confirm(ctx context.Context, wait awsapi.Pause, read reader, region string, identifier string, what string, shown func(map[string]any) bool) error {
+	return awsapi.Confirm(ctx, wait, confirmReads, confirmPause, fmt.Sprintf("%s %q", what, identifier),
+		func(ctx context.Context) (map[string]any, error) { return read(ctx, region, identifier) }, shown)
 }
 
 // isRejected reports whether err is a request AWS rejected as a client fault, such as any 4xx answer.
@@ -171,7 +134,8 @@ func isRejected(err error) bool {
 }
 
 // later returns calls with each call after the first reporting its error as partly applied, because the calls before
-// it changed AWS. A 4xx answer stays a client error, even one the SDK doesn't model, and a failure that says the
+// it changed AWS. A 4xx answer stays a client error, even one the SDK doesn't model, a throttle is throttled, as
+// awsapi.Calls reports it, including a confirm failure whose last read AWS throttled, and a failure that says the
 // whole operation applied stays as it is.
 func later(calls ...func() error) []func() error {
 	out := make([]func() error, len(calls))
@@ -186,14 +150,15 @@ func later(calls ...func() error) []func() error {
 			if err == nil || (errors.As(err, &failure) && failure.Outcome == native.OutcomeApplied) {
 				return err
 			}
-			return &native.Failure{Message: err.Error(), ClientError: isRejected(err), Outcome: native.OutcomePartial}
+			return &native.Failure{Message: err.Error(), ClientError: isRejected(err), Throttled: awsapi.Throttled(err), Outcome: native.OutcomePartial}
 		}
 	}
 	return out
 }
 
-// createProgress reads how far a create has got: it is done once read finds the resource. It returns ErrNotFound when
-// read doesn't find it, so UCP sends a lost create again. The create already waited until a read showed it.
+// createProgress reads how far a create has got: it is done once read finds the resource. It reads once, and returns
+// ErrNotFound when read doesn't find it. UCP reads again while AWS may not show the create yet
+// (native.Options.CreateVisibility), and otherwise sends a lost create again.
 func createProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
 	if _, err := read(ctx, region, identifier); err != nil {
 		return native.Progress{}, err

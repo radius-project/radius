@@ -21,8 +21,6 @@ package authzcheck
 
 import (
 	"context"
-	"crypto/x509"
-	"net"
 	"net/http"
 	"strings"
 
@@ -30,6 +28,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -47,8 +46,6 @@ const (
 
 	// ComponentController is the Kubernetes controller's component name.
 	ComponentController = "controller"
-
-	remoteHeaderPrefix = "x-remote-"
 )
 
 // CallerKind is how a caller was authenticated.
@@ -59,7 +56,7 @@ const (
 	CallerUser CallerKind = "user"
 
 	// CallerComponent is a Radius component named by a verified projected ServiceAccount
-	// token, or the deployment engine under the prototype exemption.
+	// token.
 	CallerComponent CallerKind = "component"
 
 	// CallerAnonymous is a caller that could not be authenticated. It is only seen in
@@ -81,8 +78,6 @@ func (c Caller) String() string {
 }
 
 type callerKey struct{}
-type internalKey struct{}
-type remoteAddrKey struct{}
 
 // WithCaller returns a context that carries c.
 func WithCaller(ctx context.Context, c Caller) context.Context {
@@ -95,63 +90,21 @@ func CallerFromContext(ctx context.Context) (Caller, bool) {
 	return c, ok
 }
 
-// MarkInternal marks requests served on UCP's internal listener, where the token
-// verifier in pkg/authz/mtls runs before this middleware.
-func MarkInternal(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), internalKey{}, true)))
-	})
-}
-
-func isInternal(ctx context.Context) bool {
-	v, _ := ctx.Value(internalKey{}).(bool)
-	return v
-}
-
-// CaptureRemoteAddr saves the remote address before later middleware clears it.
-func CaptureRemoteAddr(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), remoteAddrKey{}, r.RemoteAddr)))
-	})
-}
-
-func remoteIP(ctx context.Context) string {
-	addr, _ := ctx.Value(remoteAddrKey{}).(string)
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	return host
-}
-
-// FrontProxyVerifier verifies the client certificate of the Kubernetes aggregation proxy.
-type FrontProxyVerifier interface {
-	Verify(ctx context.Context, certs []*x509.Certificate) error
-}
-
-// EngineResolver reports whether an IP address belongs to a deployment engine pod.
-type EngineResolver interface {
-	IsEngine(ctx context.Context, ip string) bool
-}
-
-// Authenticator resolves the caller of every UCP request.
+// Authenticator resolves the caller of every UCP request from the identities main's
+// authenticators already verified. It performs no certificate or token checks itself.
 type Authenticator struct {
-	Mode       authz.Mode
-	FrontProxy FrontProxyVerifier
-	Engine     EngineResolver
+	Mode authz.Mode
+	// UserIdentity returns the verified aggregation-proxy user. Defaults to
+	// authorization.IdentityFromContext.
+	UserIdentity func(context.Context) (authorization.Identity, bool)
 }
 
 // Middleware resolves the caller and rejects requests that cannot be authenticated:
 //
-//   - On the internal listener the caller is the component named by its verified
-//     ServiceAccount token (authz.IdentityFromContext). The name comes only from the
-//     token. X-Remote-* headers are rejected: a component cannot assert a user.
-//   - On the aggregation listener, X-Remote-* headers are trusted only when the
-//     connection presents a client certificate that chains to the cluster's
-//     requestheader CA and has an allowed name (A6).
-//   - PROTOTYPE EXEMPTION: the deployment engine cannot send a ServiceAccount token yet,
-//     so a request on the aggregation listener with no client certificate and no
-//     X-Remote-* headers is treated as bicep-de when it comes from a bicep-de pod IP.
+//   - A user is the identity the request-header authenticator established after it
+//     verified the Kubernetes aggregation proxy (authorization.IdentityFromContext).
+//   - A component is the name in its verified ServiceAccount token
+//     (authz.IdentityFromContext). The name comes only from the token.
 //   - Other unauthenticated requests are allowed only for API discovery.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	if a.Mode == authz.ModeOff || a.Mode == "" {
@@ -160,7 +113,11 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		caller, code := a.resolve(ctx, r)
+		userIdentity := a.UserIdentity
+		if userIdentity == nil {
+			userIdentity = authorization.IdentityFromContext
+		}
+		caller, code := resolve(r, userIdentity)
 		logger := ucplog.FromContextOrDiscard(ctx).WithValues(LogFieldCallerKind, string(caller.Kind), LogFieldCallerName, caller.Name)
 		ctx = logr.NewContext(ctx, logger)
 
@@ -170,88 +127,32 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Remote user headers never travel past UCP.
-		stripRemoteHeaders(r.Header)
-
 		next.ServeHTTP(w, r.WithContext(WithCaller(ctx, caller)))
 	})
 }
 
-func (a *Authenticator) resolve(ctx context.Context, r *http.Request) (Caller, string) {
-	if hasRemoteHeaders(r.Trailer) {
-		return Caller{Kind: CallerAnonymous}, v1.CodeInvalidAuthenticationInfo
-	}
-	hasRemote := hasRemoteHeaders(r.Header)
-
-	if isInternal(ctx) {
-		id, ok := authz.IdentityFromContext(ctx)
-		if hasRemote {
-			name := ""
-			if ok {
-				name = id.Component
+func resolve(r *http.Request, userIdentity func(context.Context) (authorization.Identity, bool)) (Caller, string) {
+	ctx := r.Context()
+	if user, ok := userIdentity(ctx); ok {
+		caller := Caller{Kind: CallerUser, VerifiedProxy: true}
+		if user.Principal.Subject != nil {
+			caller.Name = *user.Principal.Subject
+		}
+		for _, group := range user.Groups {
+			if group.Subject != nil {
+				caller.Groups = append(caller.Groups, *group.Subject)
 			}
-			return Caller{Kind: CallerComponent, Name: name}, v1.CodeInvalidAuthenticationInfo
 		}
-		if !ok {
-			// dryRun accepts a missing or invalid token; the token verifier already logged it.
-			return Caller{Kind: CallerAnonymous}, ""
-		}
+		return caller, ""
+	}
+	if id, ok := authz.IdentityFromContext(ctx); ok {
 		return Caller{Kind: CallerComponent, Name: id.Component}, ""
 	}
-
-	var certs []*x509.Certificate
-	if r.TLS != nil {
-		certs = r.TLS.PeerCertificates
-	}
-
-	if len(certs) > 0 {
-		if a.FrontProxy == nil {
-			return Caller{Kind: CallerAnonymous}, v1.CodeAuthorizationUnavailable
-		}
-		if err := a.FrontProxy.Verify(ctx, certs); err != nil {
-			ucplog.FromContextOrDiscard(ctx).Info("aggregation proxy certificate rejected", "reason", err.Error())
-			return Caller{Kind: CallerAnonymous}, v1.CodeInvalidAuthenticationInfo
-		}
-		users := r.Header.Values("X-Remote-User")
-		if len(users) != 1 || strings.TrimSpace(users[0]) == "" {
-			return Caller{Kind: CallerAnonymous}, v1.CodeInvalidAuthenticationInfo
-		}
-		return Caller{Kind: CallerUser, Name: r.Header.Get("X-Remote-User"), Groups: append([]string(nil), r.Header.Values("X-Remote-Group")...), VerifiedProxy: true}, ""
-	}
-
-	if hasRemote {
-		// A forged X-Remote-User without the aggregation proxy's certificate.
-		return Caller{Kind: CallerUser, Name: r.Header.Get("X-Remote-User")}, v1.CodeInvalidAuthenticationInfo
-	}
-
-	if a.Engine != nil && a.Engine.IsEngine(ctx, remoteIP(ctx)) {
-		ucplog.FromContextOrDiscard(ctx).V(ucplog.LevelDebug).Info("deployment engine call accepted without a token (prototype exemption)",
-			LogFieldPrototypeExemption, "engine-no-token", "authzPeerAddress", remoteIP(ctx))
-		return Caller{Kind: CallerComponent, Name: ComponentDeploymentEngine}, ""
-	}
-
 	if isDiscovery(r.URL.Path) {
 		return Caller{Kind: CallerAnonymous}, ""
 	}
-
+	// dryRun reaches here with a missing or invalid token; the token verifier already logged it.
 	return Caller{Kind: CallerAnonymous}, v1.CodeInvalidAuthenticationInfo
-}
-
-func hasRemoteHeaders(h http.Header) bool {
-	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), remoteHeaderPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func stripRemoteHeaders(h http.Header) {
-	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), remoteHeaderPrefix) {
-			h.Del(k)
-		}
-	}
 }
 
 // isDiscovery is true for API discovery paths, which carry no Radius resource.

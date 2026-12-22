@@ -18,9 +18,6 @@ package authzcheck
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,51 +25,35 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/authz"
+	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 )
-
-type fakeFrontProxy struct{ err error }
-
-func (f fakeFrontProxy) Verify(context.Context, []*x509.Certificate) error { return f.err }
-
-type fakeEngine struct{ ip string }
-
-func (f fakeEngine) IsEngine(_ context.Context, ip string) bool { return ip == f.ip }
 
 func TestAuthenticator(t *testing.T) {
 	t.Parallel()
 
 	const resourcePath = "/apis/api.ucp.dev/v1alpha3/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/c"
+	alice := &authorization.Identity{
+		Principal: api.Principal{Subject: new("alice")},
+		Groups:    []api.Principal{{Subject: new("devs")}, {}},
+	}
 
 	cases := []struct {
 		name       string
 		mode       authz.Mode
-		internal   bool
-		identity   string
-		cert       bool
-		proxyErr   error
-		remoteUser string
-		trailer    string
-		remoteAddr string
+		user       *authorization.Identity
+		component  string
 		path       string
 		wantStatus int
 		wantCaller Caller
 	}{
-		{name: "verified proxy user", mode: authz.ModeEnforce, cert: true, remoteUser: "alice", wantStatus: 200, wantCaller: Caller{Kind: CallerUser, Name: "alice", VerifiedProxy: true}},
-		{name: "proxy identity trailer", mode: authz.ModeEnforce, cert: true, remoteUser: "alice", trailer: "X-Remote-User", wantStatus: 401},
-		{name: "headerless identity trailer", mode: authz.ModeEnforce, trailer: "x-ReMoTe-Group", wantStatus: 401},
-		{name: "empty proxy user", mode: authz.ModeEnforce, cert: true, wantStatus: 401},
-		{name: "whitespace proxy user", mode: authz.ModeEnforce, cert: true, remoteUser: " ", wantStatus: 401},
-		{name: "forged remote user", mode: authz.ModeEnforce, remoteUser: "admin", wantStatus: 401},
-		{name: "forged remote user dryRun", mode: authz.ModeDryRun, remoteUser: "admin", wantStatus: 200, wantCaller: Caller{Kind: CallerUser, Name: "admin"}},
-		{name: "bad proxy cert", mode: authz.ModeEnforce, cert: true, proxyErr: errors.New("bad"), remoteUser: "alice", wantStatus: 401},
-		{name: "bad proxy cert dryRun", mode: authz.ModeDryRun, cert: true, proxyErr: errors.New("bad"), remoteUser: "alice", wantStatus: 200, wantCaller: Caller{Kind: CallerAnonymous}},
-		{name: "internal component asserting user dryRun", mode: authz.ModeDryRun, internal: true, identity: "dynamic-rp", remoteUser: "admin", wantStatus: 200, wantCaller: Caller{Kind: CallerComponent, Name: "dynamic-rp"}},
-		{name: "engine exemption", mode: authz.ModeEnforce, remoteAddr: "10.0.0.5:1234", wantStatus: 200, wantCaller: Caller{Kind: CallerComponent, Name: ComponentDeploymentEngine}},
-		{name: "anonymous resource", mode: authz.ModeEnforce, remoteAddr: "10.0.0.9:1234", wantStatus: 401},
+		{name: "verified proxy user", mode: authz.ModeEnforce, user: alice, wantStatus: 200, wantCaller: Caller{Kind: CallerUser, Name: "alice", Groups: []string{"devs"}, VerifiedProxy: true}},
+		{name: "verified token component", mode: authz.ModeEnforce, component: "dynamic-rp", wantStatus: 200, wantCaller: Caller{Kind: CallerComponent, Name: "dynamic-rp"}},
+		{name: "verified engine token", mode: authz.ModeEnforce, component: ComponentDeploymentEngine, wantStatus: 200, wantCaller: Caller{Kind: CallerComponent, Name: ComponentDeploymentEngine}},
+		{name: "unauthenticated resource", mode: authz.ModeEnforce, wantStatus: 401},
+		{name: "unauthenticated resource dryRun", mode: authz.ModeDryRun, wantStatus: 200, wantCaller: Caller{Kind: CallerAnonymous}},
 		{name: "anonymous discovery", mode: authz.ModeEnforce, path: "/apis/api.ucp.dev/v1alpha3", wantStatus: 200, wantCaller: Caller{Kind: CallerAnonymous}},
-		{name: "internal component", mode: authz.ModeEnforce, internal: true, identity: "dynamic-rp", wantStatus: 200, wantCaller: Caller{Kind: CallerComponent, Name: "dynamic-rp"}},
-		{name: "internal component asserting user", mode: authz.ModeEnforce, internal: true, identity: "dynamic-rp", remoteUser: "admin", wantStatus: 401},
-		{name: "off", mode: authz.ModeOff, remoteUser: "admin", wantStatus: 200},
+		{name: "off", mode: authz.ModeOff, wantStatus: 200},
 	}
 
 	for _, tc := range cases {
@@ -83,36 +64,26 @@ func TestAuthenticator(t *testing.T) {
 				got, _ = CallerFromContext(r.Context())
 				w.WriteHeader(200)
 			})
-			a := &Authenticator{Mode: tc.mode, FrontProxy: fakeFrontProxy{err: tc.proxyErr}, Engine: fakeEngine{ip: "10.0.0.5"}}
-			var h http.Handler = a.Middleware(next)
-			if tc.internal {
-				h = MarkInternal(h)
-			}
-			h = CaptureRemoteAddr(h)
+			a := &Authenticator{Mode: tc.mode, UserIdentity: func(context.Context) (authorization.Identity, bool) {
+				if tc.user == nil {
+					return authorization.Identity{}, false
+				}
+				return *tc.user, true
+			}}
 
 			path := tc.path
 			if path == "" {
 				path = resourcePath
 			}
 			req := httptest.NewRequest(http.MethodPut, path, nil)
-			if tc.remoteAddr != "" {
-				req.RemoteAddr = tc.remoteAddr
-			}
-			if tc.remoteUser != "" {
-				req.Header.Set("X-Remote-User", tc.remoteUser)
-			}
-			if tc.trailer != "" {
-				req.Trailer = http.Header{tc.trailer: nil}
-			}
-			if tc.cert {
-				req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}}
-			}
-			if tc.identity != "" {
-				req = req.WithContext(authz.WithIdentity(req.Context(), authz.Identity{Component: tc.identity, Namespace: "radius-system"}))
+			// Unverified X-Remote-* headers never name a caller.
+			req.Header.Set("X-Remote-User", "admin")
+			if tc.component != "" {
+				req = req.WithContext(authz.WithIdentity(req.Context(), authz.Identity{Component: tc.component, Namespace: "radius-system"}))
 			}
 
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, req)
+			a.Middleware(next).ServeHTTP(w, req)
 			require.Equal(t, tc.wantStatus, w.Code, w.Body.String())
 			if tc.wantStatus == 200 && tc.mode != authz.ModeOff {
 				require.Equal(t, tc.wantCaller, got)

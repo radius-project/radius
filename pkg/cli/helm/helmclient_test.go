@@ -51,6 +51,7 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 )
@@ -254,10 +255,13 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			configuration := setup(t)
-			require.NoError(t, NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false))
+			applied, err := NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false)
+			require.NoError(t, err)
 
 			latest, err := NewHelmClient().RunHelmGet(configuration, "radius")
 			require.NoError(t, err)
+			require.Equal(t, latest.Version, applied.Version, "RunHelmRollback must return the release Helm applied")
+			require.Equal(t, latest.Manifest, applied.Manifest)
 			require.Equal(t, 3, latest.Version)
 			require.Equal(t, releasecommon.StatusDeployed, latest.Info.Status)
 			require.Equal(t, "Rollback to 1", latest.Info.Description)
@@ -270,10 +274,10 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		client := NewHelmClient()
-		require.ErrorContains(t, client.RunHelmRollback(nil, "radius", 1, false), "not initialized")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(nil, "radius", 1, false)), "not initialized")
 		configuration := setup(t)
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", -1, false), "invalid revision")
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", 9, false), "failed to get revision 9")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", -1, false)), "invalid revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", 9, false)), "failed to get revision 9")
 
 		installedOnly := &helm.Configuration{
 			Releases:     storage.Init(driver.NewMemory()),
@@ -282,7 +286,7 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		}
 		_, err := client.RunHelmInstall(installedOnly, newChart("0.61.0"), nil, "radius", "radius-system", false, time.Minute, nil)
 		require.NoError(t, err)
-		require.ErrorContains(t, client.RunHelmRollback(installedOnly, "radius", 0, false), "no previous revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(installedOnly, "radius", 0, false)), "no previous revision")
 	})
 }
 
@@ -315,7 +319,7 @@ func TestHelmClient_Constants(t *testing.T) {
 
 func TestHelmClient_FieldManager(t *testing.T) {
 	require.Equal(t, "rad", FieldManager)
-	require.Equal(t, FieldManager, kube.ManagedFieldsManager)
+	require.Equal(t, "helm", kube.ManagedFieldsManager)
 }
 
 // Test_waitStrategy verifies that we wait using Helm's legacy poller rather than the v4
@@ -407,7 +411,7 @@ func TestHelmClient_MockCompatibility(t *testing.T) {
 	require.NotNil(t, historyFunc)
 
 	// Test RunHelmRollback method signature
-	var rollbackFunc func(*helm.Configuration, string, int, bool) error = client.RunHelmRollback
+	var rollbackFunc func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) = client.RunHelmRollback
 	require.NotNil(t, rollbackFunc)
 }
 
@@ -740,8 +744,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 		failed   map[string]any
 		setArgs  []string
 		want     string
+		// reenable marks a retry over a failed Off upgrade. It turns authorization on through the guarded re-enable
+		// path, which refuses because this release retains no selfSigned bootstrap journal.
+		reenable bool
 	}{
-		{name: "deployed dry run with failed off", deployed: dryRun, failed: map[string]any{}, want: "dryRun"},
+		{name: "deployed dry run with failed off", deployed: dryRun, failed: map[string]any{}, want: "dryRun", reenable: true},
 		{name: "deployed off with failed dry run", deployed: map[string]any{}, failed: dryRun, want: "off"},
 		{name: "--set global.rbac=false clears stored dry run", deployed: dryRun, setArgs: []string{"global.rbac=false"}, want: "off"},
 		{name: "--set global.rbac=0 clears stored dry run", deployed: dryRun, setArgs: []string{"global.rbac=0"}, want: "off"},
@@ -751,6 +758,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 	loadChart := func(t *testing.T) *chart.Chart {
 		c, err := loader.Load("../../../deploy/Chart")
 		require.NoError(t, err)
+		// This offline test exercises Helm value/history merging, not live
+		// aggregation bootstrap, which needs REST-backed identity and trust.
+		c.Templates = slices.DeleteFunc(c.Templates, func(file *common.File) bool {
+			return file.Name == "templates/ucp/apiservice.yaml"
+		})
 		c.Files = slices.DeleteFunc(c.Files, func(file *common.File) bool {
 			return strings.HasPrefix(file.Name, "crds/")
 		})
@@ -789,14 +801,27 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 					})
 				client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
 					DoAndReturn(func(string) (*chart.Chart, error) { return loadChart(t), nil })
-				expectControllerStrategyMigration(client, true)
-				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
-					DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
-						return helmClient.RunHelmUpgrade(configuration, c, vals, name, namespace, false, reuse, timeout)
-					})
+				if !tt.reenable {
+					// The guarded re-enable path refuses before rad migrates the controller strategy.
+					expectControllerStrategyMigration(client, true)
+				}
+				if tt.want == "off" {
+					client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
+						DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
+							return helmClient.RunHelmUpgrade(configuration, c, vals, name, namespace, false, reuse, timeout)
+						})
+				}
 
 				detectCalls := 0
 				impl := &Impl{
+					// The deployed release keeps its provider record, which this offline render cannot look up.
+					newRotationStore: func(kubeContext, namespace string) (*rotationStore, error) {
+						store, err := emptyRotationTestStore(kubeContext, namespace)
+						if err == nil {
+							_, err = store.kube.CoreV1().ConfigMaps(namespace).Create(t.Context(), stageProviderRecord("radius"), metav1.CreateOptions{})
+						}
+						return store, err
+					},
 					Helm: client,
 					newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
 						detectCalls++
@@ -817,12 +842,30 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				options.Contour.Disabled = true
 				options.RadiusReleaseValues = state.RadiusValues
 				if command == "upgrade" {
-					require.NoError(t, impl.UpgradeRadius(t.Context(), options, "test-context"))
+					err = impl.UpgradeRadius(t.Context(), options, "test-context")
 				} else {
 					options.Radius.Reinstall = true
-					require.NoError(t, impl.InstallRadius(t.Context(), options, "test-context"))
+					err = impl.InstallRadius(t.Context(), options, "test-context")
 				}
-
+				if tt.want != "off" {
+					// The deployed active baseline still requires cert-manager. Only the
+					// post-migration render reveals the omitted aggregation trust.
+					require.ErrorIs(t, err, errCertificateObserverUnavailable)
+					if tt.reenable {
+						require.ErrorIs(t, err, errAuthorizationOnFromOff)
+					} else {
+						require.Positive(t, detectCalls)
+					}
+					history, historyErr := helmClient.RunHelmHistory(configuration, "radius")
+					require.NoError(t, historyErr)
+					revisions := 1
+					if tt.failed != nil {
+						revisions++
+					}
+					require.Len(t, history, revisions)
+					return
+				}
+				require.NoError(t, err)
 				upgraded, err := helmClient.RunHelmGet(configuration, "radius")
 				require.NoError(t, err)
 				// The off checksum hashes only the mode; other modes also hash the rest of the authorization settings,
@@ -841,4 +884,8 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 			})
 		}
 	}
+}
+
+func rollbackErr(_ *releasev1.Release, err error) error {
+	return err
 }

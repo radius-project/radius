@@ -31,6 +31,18 @@ type Failer struct {
 	after bool
 	err   error
 	count int
+
+	// hook runs once the hookAt-th call that changes AWS took effect.
+	hookAt int
+	hook   func()
+}
+
+// AfterCall runs fn once the call-th next call that changes AWS, counting from 0, took effect, such as to stop UCP
+// between the calls of an update.
+func (f *Failer) AfterCall(call int, fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.armed, f.hookAt, f.hook, f.count = false, call, fn, 0
 }
 
 // FailOn makes the call-th call that changes AWS fail with err, counting from 0, after the calls before it took
@@ -70,6 +82,11 @@ func (f *Failer) After() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	defer func() { f.count++ }()
+	if f.hook != nil && f.count == f.hookAt {
+		hook := f.hook
+		f.hook = nil
+		hook()
+	}
 	if f.armed && f.after && f.count == f.at {
 		f.armed = false
 		return f.err

@@ -33,6 +33,18 @@ const (
 
 	LabelManagedByRadiusRP = "radius-rp"
 
+	// LabelCreatedBy, set to LabelCreatedByRadius, marks a namespace that Radius created for an environment or
+	// application. rad uninstall kubernetes --purge deletes these namespaces. Radius also sets LabelManagedBy on
+	// namespaces that existed before it used them, so only this marker shows that Radius created one.
+	LabelCreatedBy       = "radapp.io/created-by"
+	LabelCreatedByRadius = "radius"
+
+	// AnnotationCreatedFor records, on a namespace Radius created, the lowercased ID of the environment or
+	// application it was created for. Every mode sets it, so after a switch to enforce UCP still recognizes a
+	// namespace Radius created in off or dryRun as owned by that environment or application and binds its
+	// template identity there.
+	AnnotationCreatedFor = "radius.dev/created-for"
+
 	FieldManager = "radius-rp"
 
 	// ControlPlanePartOfLabelValue is the value we use for 'app.kubernetes.io/part-of' in Radius's control-plane components.

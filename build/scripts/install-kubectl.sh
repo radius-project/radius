@@ -120,7 +120,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the kubectl version to install"
 
-    if command -v kubectl >/dev/null 2>&1 && kubectl version --client 2>/dev/null | grep -q "${version#v}"; then
+    if command -v kubectl >/dev/null 2>&1 && kubectl version --client 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "kubectl ${version} already installed: $(command -v kubectl)"
         return 0
     fi

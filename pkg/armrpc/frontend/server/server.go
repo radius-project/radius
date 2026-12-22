@@ -58,6 +58,18 @@ type Options struct {
 
 	// Middlewares run after the ARM request context middleware.
 	Middlewares []func(http.Handler) http.Handler
+
+	// Ingress, when set, admits routed writes before any controller runs. Nil keeps the server
+	// unchanged, which is the off-mode behavior.
+	Ingress Ingress
+}
+
+// Ingress admits requests UCP routes to a provider. Capture runs before the URL path is lowercased
+// so it reads the request exactly as UCP sent it; Admit runs after the ARM request context is
+// installed and before routing.
+type Ingress interface {
+	Capture(http.Handler) http.Handler
+	Admit(http.Handler) http.Handler
 }
 
 // New creates a frontend server that can listen on the provided address and serve requests - it creates an HTTP server with a router,
@@ -78,6 +90,9 @@ func New(ctx context.Context, options Options) (*http.Server, error) {
 	}
 	r.Use(servicecontext.ARMRequestCtx(options.PathBase, options.Location))
 	r.Use(options.Middlewares...)
+	if options.Ingress != nil {
+		r.Use(options.Ingress.Admit)
+	}
 
 	r.Get(versionEndpoint, version.ReportVersionHandler)
 	r.Get(healthzEndpoint, version.ReportVersionHandler)
@@ -89,8 +104,12 @@ func New(ctx context.Context, options Options) (*http.Server, error) {
 		}
 	}
 
+	var handler http.Handler = middleware.LowercaseURLPath(r)
+	if options.Ingress != nil {
+		handler = options.Ingress.Capture(handler)
+	}
 	handlerFunc := otelhttp.NewHandler(
-		middleware.LowercaseURLPath(r),
+		handler,
 		options.ServiceName,
 		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
 		otelhttp.WithTracerProvider(otel.GetTracerProvider()))

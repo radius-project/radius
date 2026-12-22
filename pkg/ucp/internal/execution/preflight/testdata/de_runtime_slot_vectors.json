@@ -1,0 +1,356 @@
+{
+  "deploymentId": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+  "cases": [
+    {
+      "name": "resource-properties",
+      "request": {
+        "properties": {
+          "mode": "Incremental",
+          "template": {
+            "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+            "languageVersion": "1.9-experimental",
+            "contentVersion": "1.0.0.0",
+            "parameters": {
+              "environment": {
+                "type": "string",
+                "defaultValue": "public"
+              }
+            },
+            "imports": {
+              "radius": {
+                "provider": "Radius",
+                "version": "1.0"
+              }
+            },
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": "[reference('source').properties.host]",
+                    "a/b~": [
+                      "[reference('source').properties.Host]"
+                    ]
+                  }
+                },
+                "dependsOn": [
+                  "source"
+                ]
+              }
+            }
+          },
+          "parameters": {}
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:321466870f46ae87ef8693ecef51bc8570ac7e940f8ff94495e4cf4960796b2a",
+        "expansionDigest": "sha256:dfead3d05f8486c38fde4be45dab1169eeb9e51b575c4f66c25a611d68859341",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    },
+                    "a/b~": [
+                      {
+                        "$runtime": true
+                      }
+                    ]
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/a~1b~0/0",
+                    "source": "D2D7208EDEB6D1A3",
+                    "output": "/properties/Host"
+                  },
+                  {
+                    "path": "/properties/url",
+                    "source": "D2D7208EDEB6D1A3",
+                    "output": "/properties/host"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {},
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:4b5bee855a175f436e7240d4031edd16f980b5ee879d15c125ae6fc04457151b"
+    },
+    {
+      "name": "module-output",
+      "request": {
+        "properties": {
+          "mode": "Incremental",
+          "template": {
+            "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+            "languageVersion": "1.9-experimental",
+            "contentVersion": "1.0.0.0",
+            "parameters": {
+              "environment": {
+                "type": "string",
+                "defaultValue": "public"
+              }
+            },
+            "imports": {
+              "radius": {
+                "provider": "Radius",
+                "version": "1.0"
+              }
+            },
+            "resources": {
+              "child": {
+                "type": "Microsoft.Resources/deployments",
+                "apiVersion": "2020-10-01",
+                "name": "child",
+                "properties": {
+                  "expressionEvaluationOptions": {
+                    "scope": "inner"
+                  },
+                  "mode": "Incremental",
+                  "parameters": {
+                    "environment": {
+                      "value": "[parameters('environment')]"
+                    }
+                  },
+                  "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "languageVersion": "1.9-experimental",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                      "environment": {
+                        "type": "string"
+                      }
+                    },
+                    "imports": {
+                      "radius": {
+                        "provider": "Radius",
+                        "version": "1.0"
+                      }
+                    },
+                    "resources": {},
+                    "outputs": {
+                      "endpoint": {
+                        "type": "object",
+                        "value": {
+                          "tag": "module-output"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "consumer": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": "[reference('child').outputs.endpoint.value]"
+                  }
+                },
+                "dependsOn": [
+                  "child"
+                ]
+              }
+            }
+          },
+          "parameters": {}
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:86c557ece50e1d4ef0cbae9bf3fb4d9455bbde80c4c0a9ac1fd8a3a1adf87e65",
+        "expansionDigest": "sha256:95fa13ec01a7babd4b274e0bf4f8daf0564b8242e3c65b978556a3115094d085",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "C0585D962E954ADB"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+                  "symbolicName": "child",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "source": "C0585D962E954ADB",
+                    "output": "/properties/outputs/endpoint/value"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "C0585D962E954ADB",
+              "symbolicName": "child",
+              "kind": "nestedDeployment",
+              "method": "PUT",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2020-10-01",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "properties": {
+                    "expressionEvaluationOptions": {
+                      "scope": "inner"
+                    },
+                    "mode": "Incremental",
+                    "parameters": {
+                      "environment": {
+                        "value": "public"
+                      }
+                    },
+                    "template": {
+                      "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                      "languageVersion": "1.9-experimental",
+                      "contentVersion": "1.0.0.0",
+                      "parameters": {
+                        "environment": {
+                          "type": "string"
+                        }
+                      },
+                      "imports": {
+                        "radius": {
+                          "provider": "Radius",
+                          "version": "1.0"
+                        }
+                      },
+                      "resources": {},
+                      "outputs": {
+                        "endpoint": {
+                          "type": "object",
+                          "value": {
+                            "tag": "module-output"
+                          }
+                        }
+                      }
+                    },
+                    "providerConfig": {
+                      "radius": {
+                        "Type": "Radius",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      },
+                      "deployments": {
+                        "Type": "Microsoft.Resources",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6"
+    }
+  ]
+}

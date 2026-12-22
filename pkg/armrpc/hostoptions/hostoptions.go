@@ -63,13 +63,12 @@ func getArmConfig(cfg *ProviderConfig, ucpconn sdk.Connection) (*armauth.ArmConf
 		return nil, nil
 	}
 
-	provider, err := sdk_cred.NewAzureCredentialProvider(sprovider.NewSecretProvider(cfg.SecretProvider), ucpconn, &aztoken.AnonymousCredential{})
-	if err != nil {
-		return nil, err
-	}
-
-	arm, err := armauth.NewArmConfig(&armauth.Options{
-		CredentialProvider: provider,
+	arm, err := armauth.NewArmConfigForAuthorization(&cfg.UCP, cfg.Authorization, func() (*armauth.Options, error) {
+		provider, err := sdk_cred.NewAzureCredentialProvider(sprovider.NewSecretProvider(cfg.SecretProvider), ucpconn, &aztoken.AnonymousCredential{})
+		if err != nil {
+			return nil, err
+		}
+		return &armauth.Options{CredentialProvider: provider}, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build ARM config: %w", err)
@@ -122,6 +121,12 @@ func loadConfig(configPath string) (*ProviderConfig, error) {
 	err = decoder.Decode(conf)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load yaml: %w", err)
+	}
+	if _, err := conf.Authorization.NewNamespacePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
+	}
+	if _, err := conf.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
 	}
 
 	return conf, nil

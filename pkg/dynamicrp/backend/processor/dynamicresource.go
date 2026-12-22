@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
 	"github.com/radius-project/radius/pkg/portableresources/processors"
@@ -57,7 +59,7 @@ func (d *DynamicProcessor) Delete(ctx context.Context, resource *datamodel.Dynam
 	if !hasManagedSecret(resource) {
 		return nil
 	}
-	return d.SecretMaterializer.Delete(ctx, resource.ID)
+	return d.SecretMaterializer.Delete(ctx, resource.ID, options.Force)
 }
 
 // Process validates resource properties, and applies output values from the recipe output.
@@ -227,7 +229,7 @@ func (d *DynamicProcessor) materializeRecipeSecrets(ctx context.Context, resourc
 // clears the public `secrets.name` reference.
 func (d *DynamicProcessor) clearStaleManagedSecret(ctx context.Context, resource *datamodel.DynamicResource) error {
 	if hasManagedSecret(resource) && d.SecretMaterializer != nil {
-		if err := d.SecretMaterializer.Delete(ctx, resource.ID); err != nil {
+		if err := d.SecretMaterializer.Delete(ctx, resource.ID, false); err != nil {
 			return err
 		}
 	}
@@ -285,7 +287,10 @@ func GetSchemaForResourceType(ctx context.Context, ucp *v20231001preview.ClientF
 		apiVersion,
 		nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoSchemaFound, err)
+		if respErr, ok := errors.AsType[*azcore.ResponseError](err); ok && respErr.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %v", ErrNoSchemaFound, err)
+		}
+		return nil, err
 	}
 
 	if response.Properties == nil || response.Properties.Schema == nil {

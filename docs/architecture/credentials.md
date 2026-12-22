@@ -357,7 +357,8 @@ graph TD
 Helm wires the projected tokens conditionally:
 
 - `global.azureWorkloadIdentity.enabled=true` adds the `azure.workload.identity/use: "true"` pod label ([deploy/Chart/templates/ucp/deployment.yaml](../../deploy/Chart/templates/ucp/deployment.yaml), same for `rp`, `dynamic-rp`, `de`). The Azure Workload Identity webhook then injects the OIDC token at `/var/run/secrets/azure/tokens/azure-identity-token`.
-- `global.aws.irsa.enabled=true` mounts a projected SA token volume named `aws-iam-token` with audience `sts.amazonaws.com` at `/var/run/secrets/eks.amazonaws.com/serviceaccount/token` ([deploy/Chart/templates/ucp/deployment.yaml](../../deploy/Chart/templates/ucp/deployment.yaml)).
+- `global.aws.irsa.enabled=true` mounts a projected SA token volume named `aws-iam-token` with audience `sts.amazonaws.com` at `/var/run/secrets/eks.amazonaws.com/serviceaccount/token` ([deploy/Chart/templates/ucp/deployment.yaml](../../deploy/Chart/templates/ucp/deployment.yaml), same for `rp` and `dynamic-rp`).
+- When authorization is enforced (`global.rbac.enabled=true`), the `rp` and `dynamic-rp` pods get neither, and the `bicep-de` pod doesn't get the workload identity label. Only `ucp` holds the registered credential, and the chart enables the credential broker's Azure issuer so the other pods can get Azure Resource Manager tokens from it. The deployment engine gets Azure Resource Manager tokens from UCP's credential broker at `RADIUS_CREDENTIAL_BROKER_URL`, and UCP reads its preflight metadata. The resource providers' Azure SDK clients use [`BrokeredCredential`](../../pkg/azure/credential/brokered.go), which requests Azure Resource Manager tokens from UCP's credential broker for the operation the worker holds. Terraform recipes use brokered AWS and Kubernetes tokens, and the `azurerm` provider fails closed. Bicep recipe registry authentication of type `azureWorkloadIdentity` or `awsIRSA` fails closed; use `basicAuthentication` registry credentials instead. Off and dry-run modes keep the pod identities.
 
 The flow at runtime:
 
@@ -541,6 +542,8 @@ The metadata view will show the kind, clientID/tenantID/accessKeyID, and the bac
   - **The Secret is immutable.** The key cannot be edited in place. To replace it, delete the Secret and run `rad upgrade kubernetes`, which generates a new key. To recover a key, delete the Secret and create it from the backup with `immutable: true`. A standalone `helm rollback` to a revision with an earlier key fails instead of restoring that key, because it replays the stored manifest; `rad rollback kubernetes` renders against the live Secret and keeps the current key.
   - **Replacing or recovering the key needs a UCP restart.** UCP reads the key once at startup, so after the Secret is created, replaced, or restored, restart UCP: `kubectl rollout restart deployment/ucp -n radius-system`.
   - **`rad shutdown` does not save the key.** Its archive holds only the PostgreSQL databases and Terraform state Secrets, so a control plane restored with `rad startup` gets a new key. Fingerprints made with the old key can no longer be checked.
+
+- **`radius-execution-slot-key` secret:** *Not* used for UCP credentials. It is a per-install HMAC key for the evidence of runtime slots that read secret outputs, such as `listSecrets`, so UCP can check a value the deployment engine submits without storing it ([execution-slot-key.yaml](../../deploy/Chart/templates/ucp/execution-slot-key.yaml)). The chart generates, protects and mounts it like `radius-aws-fingerprint-key`, at `/var/secrets/execution-slot/key`. It is never written to the database. Replacing it denies the secret slots of deployments in flight, which must run again.
 
 ### "Why does WorkloadIdentity / IRSA still need a Secret?"
 

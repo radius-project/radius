@@ -141,6 +141,11 @@ type KubernetesComputeProperties struct {
 
 	// Namespace represents Kubernetes namespace.
 	Namespace string `json:"namespace"`
+
+	// NamespaceUID is the UID of Namespace when Radius created it for this application. In
+	// enforce UCP binds the environment's template identity in an application namespace only
+	// while its live UID matches. It is internal and not part of the API.
+	NamespaceUID string `json:"namespaceUid,omitempty"`
 }
 
 // RadiusResourceModel represents the interface of radius resource type.

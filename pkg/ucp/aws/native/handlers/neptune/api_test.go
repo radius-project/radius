@@ -43,6 +43,19 @@ const (
 		"combined; the fake returns InvalidParameterValue and InvalidParameterCombination, from the Common Errors page."
 
 	endpointArn = arnPrefix + "cluster-endpoint:reads"
+
+	// clusterStates is what the create, modify, and delete pages leave unclear about the cluster's state.
+	clusterStates = "The page lists InvalidDBClusterStateFault without saying which cluster states it covers. " +
+		"Test_Replay_ClusterBusy records Neptune taking a create and a change while the cluster is modifying, and a " +
+		"delete while it is backing-up, and a run against AWS showed a create and a change taken while it is " +
+		"backing-up too. The fake takes calls in those states and rejects them in every other state but available, " +
+		"and the handler waits for a busy cluster only once Neptune rejects a call (see busyEndpoint)."
+
+	// memberStates is what the create and modify pages leave unclear about a member's state.
+	memberStates = "The page lists InvalidDBInstanceState for a DB instance that isn't available, without saying " +
+		"which member states it covers. Test_Replay_BusyMember records Neptune taking a create and a modify whose " +
+		"static or excluded member is creating or rebooting, so the fake doesn't check a member's state, and the " +
+		"handler doesn't wait for one."
 )
 
 // apiCall is a call against a fake Neptune API, after any calls it needs to set up.
@@ -61,6 +74,11 @@ func against(calls ...apiCall) func(ctx context.Context, store *awsfake.CloudCon
 		}
 		return nil
 	}
+}
+
+// otherName names the endpoint other instead of reads.
+func otherName(in *neptune.CreateDBClusterEndpointInput) {
+	in.DBClusterEndpointIdentifier = aws.String("other")
 }
 
 // createEndpoint creates the endpoint reads of the cluster graph, a READER endpoint over graph-1 and graph-2, with the
@@ -116,10 +134,10 @@ func deleteEndpoint(ctx context.Context, f *fakeAPI) error {
 	return err
 }
 
-// busy returns a call that makes the cluster or instance with the identifier unavailable.
-func busy(id string) apiCall {
+// busy returns a call that makes the cluster with the identifier read as status, or maintenance when status is "".
+func busy(id string, status ...string) apiCall {
 	return func(ctx context.Context, f *fakeAPI) error {
-		f.busy[id] = true
+		f.clusterStatus[id] = append(status, "maintenance")[0]
 		return nil
 	}
 }
@@ -303,6 +321,10 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				Code:  "InvalidDBClusterStateFault",
 			},
 			{
+				Rule:  "a cluster that is backing-up or modifying takes the create (Test_Replay_ClusterBusy)",
+				Check: against(busy("graph", "modifying"), createEndpoint(), busy("graph", "backing-up"), createEndpoint(otherName)),
+			},
+			{
 				Rule: "an endpoint has a static list or an exclusion list, not both",
 				Doc:  endpointGuide,
 				Break: against(createEndpoint(func(in *neptune.CreateDBClusterEndpointInput) {
@@ -321,11 +343,6 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				Code:  "InvalidParameterValue",
 			},
 			{
-				Rule:  "each member is available",
-				Break: against(busy("graph-2"), createEndpoint()),
-				Code:  "InvalidDBInstanceState",
-			},
-			{
 				Rule:  "a new endpoint is creating, then available",
 				Doc:   apiReference + "API_DBClusterEndpoint.html",
 				Check: against(createEndpoint(), expectStatus("creating"), expectStatus("available")),
@@ -335,8 +352,7 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 		})...),
 		Unclear: codesUnclear + " The page lists WRITER as a type, while DescribeDBClusterEndpoints filters custom " +
 			"endpoints only by reader and any; the fake takes all three. The guide gives the name's length but no " +
-			"pattern, so the fake applies no pattern. It doesn't say which cluster states InvalidDBClusterStateFault " +
-			"covers; the fake takes only an available cluster. The page lists DBInstanceNotFound, but AWS answered a " +
+			"pattern, so the fake applies no pattern. " + clusterStates + " " + memberStates + " The page lists DBInstanceNotFound, but AWS answered a " +
 			"member in another case than the instance's with InvalidParameterValue (\"does not belong to the cluster\") " +
 			"in a run against real AWS, so the fake returns that for any member that isn't an instance of the cluster. " +
 			"The SDK doesn't model InvalidParameterValue or InvalidParameterCombination, so their fault is unknown; the " +
@@ -437,6 +453,10 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				Code:  "InvalidDBClusterStateFault",
 			},
 			{
+				Rule:  "a cluster that is modifying takes the change (Test_Replay_ClusterBusy)",
+				Check: against(createEndpoint(), ready, busy("graph", "modifying"), modify(&neptune.ModifyDBClusterEndpointInput{EndpointType: aws.String("ANY")})),
+			},
+			{
 				Rule:  "EndpointType is READER, WRITER, or ANY",
 				Doc:   commonErrors,
 				Break: against(createEndpoint(), ready, modify(&neptune.ModifyDBClusterEndpointInput{EndpointType: aws.String("CUSTOM")})),
@@ -446,11 +466,6 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				Rule:  "each member is an instance of the endpoint's cluster",
 				Break: against(createEndpoint(), ready, modify(&neptune.ModifyDBClusterEndpointInput{StaticMembers: []string{"graph-9"}})),
 				Code:  "InvalidParameterValue",
-			},
-			{
-				Rule:  "each member is available",
-				Break: against(createEndpoint(), ready, busy("graph-3"), modify(&neptune.ModifyDBClusterEndpointInput{StaticMembers: []string{"graph-3"}})),
-				Code:  "InvalidDBInstanceState",
 			},
 			{
 				Rule: "an endpoint has a static list or an exclusion list, not both",
@@ -487,9 +502,9 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			"Neptune accepted a list sent empty, with or without the other list empty too, and kept its members, while a " +
 			"list sent with members replaced the other list; the fake does the same, and the handler rejects a template " +
 			"that removes the last list. It doesn't say which endpoint states " +
-			"InvalidDBClusterEndpointStateFault or InvalidDBClusterStateFault covers; the fake takes a change only while the " +
-			"endpoint and its cluster are available. So a retry of a modify whose response was lost would find the " +
-			"endpoint modifying and get InvalidDBClusterEndpointStateFault, and the SDK sends the call once.",
+			"InvalidDBClusterEndpointStateFault covers; the fake takes a change only while the endpoint is available, " +
+			"and the handler waits for a busy endpoint (see endpointBusy). " + clusterStates + " So a retry of a modify whose response was lost would find the " +
+			"endpoint modifying and get InvalidDBClusterEndpointStateFault, and the SDK sends the call once. " + memberStates,
 	},
 	"DeleteDBClusterEndpoint": {
 		Doc: apiReference + "API_DeleteDBClusterEndpoint.html",
@@ -510,6 +525,10 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				Code:  "InvalidDBClusterStateFault",
 			},
 			{
+				Rule:  "a cluster that is backing-up takes the delete (Test_Replay_ClusterBusy)",
+				Check: against(createEndpoint(), ready, busy("graph", "backing-up"), deleteEndpoint),
+			},
+			{
 				Rule: "a deleted endpoint is deleting, then gone",
 				Doc:  apiReference + "API_DBClusterEndpoint.html",
 				Check: against(createEndpoint(), ready, deleteEndpoint, expectStatus("deleting"), func(ctx context.Context, f *fakeAPI) error {
@@ -520,9 +539,9 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 				}),
 			},
 		},
-		Unclear: "The page doesn't say which endpoint or cluster states InvalidDBClusterEndpointStateFault and " +
-			"InvalidDBClusterStateFault cover; the fake deletes only an available endpoint of an available cluster, and " +
-			"the handler treats an endpoint already deleting as deleted.",
+		Unclear: "The page doesn't say which endpoint states InvalidDBClusterEndpointStateFault covers; the fake " +
+			"deletes only an available endpoint. The handler treats an endpoint already deleting as deleted, and waits " +
+			"for a busy endpoint (see endpointBusy). " + clusterStates,
 	},
 	"DescribeDBClusters": {
 		Doc: apiReference + "API_DescribeDBClusters.html",

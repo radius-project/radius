@@ -24,12 +24,13 @@ limitations under the License.
 // Every Put call returns the settings it applied, but a Get right after it can still return the earlier settings, or
 // none for settings the Put just created, for about a second. So a Put waits until a Get returns what the Put applied,
 // for up to confirmReads reads, and a delete waits until a Get no longer finds the settings. Without that, a deploy
-// right after another would read the earlier settings and send the same Put again.
+// right after another would read the earlier settings and send the same Put again. A create whose response UCP lost
+// never waited for that, so its progress reads once, and UCP takes settings a Get doesn't show yet as not shown for up
+// to createVisibility (native.Options.CreateVisibility).
 package chime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -38,7 +39,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	"github.com/aws/smithy-go"
-	jsonpatch "github.com/evanphx/json-patch/v5"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -59,6 +59,10 @@ const (
 
 	// timeout is how long UCP waits for any operation. AWS shows a Put or a delete in about a second.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a Put creates settings a Get may still not show them. Recordings showed a Get
+	// return the earlier settings, or none, for about a second after a Put; the rest is margin.
+	createVisibility = 10 * time.Second
 )
 
 // API is the part of the Amazon Chime SDK Voice client the handlers use.
@@ -79,31 +83,8 @@ type API interface {
 
 var inRegion = awsapi.InRegion[chimesdkvoice.Options]
 
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
 // reader reads the settings of the Voice Connector with the identifier, as a handler's Read does.
 type reader func(ctx context.Context, region string, identifier string) (map[string]any, error)
-
-// notFound returns err as ErrNotFound for a Voice Connector, or settings, AWS doesn't have, and err otherwise. Reads use
-// it and not awsapi.Rejected, because the worker takes a *native.Failure from Progress as the operation's end: a
-// throttled read must leave the operation waiting, not fail it as rejected.
-func notFound(err error) error {
-	return awsapi.NotFound(err, notFoundCode)
-}
-
-// notFoundOrRejected returns err as ErrNotFound for a Voice Connector, or settings, AWS doesn't have, and otherwise as
-// awsapi.Rejected does, for a call that changes AWS.
-func notFoundOrRejected(err error) error {
-	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
-}
 
 // sendFailed returns the error of a call that changes AWS. An error the SDK returns before it sends the call, for a
 // required parameter the call leaves out, is a client failure AWS applied none of, as awsapi.Rejected makes a 4xx.
@@ -151,83 +132,22 @@ func properties(identifier string, name string, settings any) map[string]any {
 	return map[string]any{voiceConnectorIDProperty: identifier, name: encoded}
 }
 
-// patched returns the properties an update sends: the settings AWS has, with the update's patch applied. A Put
-// replaces all of the settings, so values AWS filled in that the template never set, such as a CpsLimit of 1, are sent
-// as AWS has them, and a value the template no longer sets is left out, which clears it.
-func patched(request native.UpdateRequest) (map[string]any, error) {
-	// Both are JSON values already, so they always encode.
-	current, _ := json.Marshal(request.Current)
-	ops, _ := json.Marshal(request.Patch)
-	patch, err := jsonpatch.DecodePatch(ops)
-	if err == nil {
-		current, err = patch.Apply(current)
-	}
-	if err != nil {
-		return nil, &native.Failure{Message: "UCP's update doesn't apply to the settings AWS has: " + err.Error() + ". Deploy again.", Outcome: native.OutcomeRejected}
-	}
-	out := map[string]any{}
-	_ = json.Unmarshal(current, &out)
-	return out, nil
-}
-
-// confirm reads the settings until a read returns want, what the Put returned, so the next read shows the Put, for up
-// to confirmReads reads. AWS accepted the Put, but until a read shows it, a later deploy could read the earlier
-// settings and keep, or send again, a value the template removed. So when no read shows it, confirm returns a failure
-// whose outcome is unknown, which keeps the template's values as possibly applied: the next deploy sends the
-// template's value at each of them.
-func confirm(ctx context.Context, wait pause, read reader, region string, identifier string, want map[string]any) error {
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
-			break
-		}
-		var got map[string]any
-		if got, err = read(ctx, region, identifier); err == nil && reflect.DeepEqual(got, want) {
-			return nil
-		}
-	}
-	message := fmt.Sprintf("AWS accepted the change to the settings of Voice Connector %q, but no read showed it within %s, so UCP can't tell what AWS has. Deploy again.", identifier, confirmReads*confirmPause)
-	if err != nil {
-		message += " The last read failed: " + err.Error()
-	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+// confirm waits until a read of the settings returns want, what the Put returned, so the next read shows the Put, as
+// awsapi.Confirm does.
+func confirm(ctx context.Context, wait awsapi.Pause, read reader, region string, identifier string, want map[string]any) error {
+	return awsapi.Confirm(ctx, wait, confirmReads, confirmPause, fmt.Sprintf("the settings of Voice Connector %q", identifier),
+		func(ctx context.Context) (map[string]any, error) { return read(ctx, region, identifier) },
+		func(got map[string]any) bool { return reflect.DeepEqual(got, want) })
 }
 
 // voiceConnectorExists reports whether AWS has the Voice Connector with id.
 func voiceConnectorExists(ctx context.Context, api API, region string, id string) (bool, error) {
 	_, err := api.GetVoiceConnector(ctx, &chimesdkvoice.GetVoiceConnectorInput{VoiceConnectorId: aws.String(id)}, inRegion(region))
-	err = notFound(err)
+	err = awsapi.NotFound(err, notFoundCode)
 	if errors.Is(err, native.ErrNotFound) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// createProgress reads how far a create of settings has got: it is done once read finds them. AWS shows a Put about a
-// second after it accepts it, and a create whose response UCP lost never waited for that, so read gets up to
-// confirmReads tries before createProgress returns ErrNotFound, which makes UCP send the create again, or a DELETE
-// remove only the record.
-func createProgress(ctx context.Context, wait pause, read reader, region string, identifier string) (native.Progress, error) {
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if _, err = read(ctx, region, identifier); !errors.Is(err, native.ErrNotFound) {
-			break
-		}
-	}
-	if err != nil {
-		return native.Progress{}, err
-	}
-	return native.Progress{Done: true}, nil
 }
 
 // deleteProgress reads how far a delete of settings has got. It returns ErrNotFound, which finishes the delete, once
@@ -254,4 +174,12 @@ func options() native.Options {
 		UpdateTimeout: timeout,
 		DeleteTimeout: timeout,
 	}
+}
+
+// createOptions returns options() for a handler whose create sets settings a Voice Connector didn't have, which a Get
+// may not show for up to createVisibility.
+func createOptions() native.Options {
+	o := options()
+	o.CreateVisibility = createVisibility
+	return o
 }

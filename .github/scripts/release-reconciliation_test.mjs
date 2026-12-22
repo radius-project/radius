@@ -5,7 +5,8 @@ import {
   findRelease,
   waitForRelease,
   waitForReleaseState,
-  waitForState
+  waitForState,
+  waitForWrittenState
 } from "./release-reconciliation.mjs";
 
 function fixture() {
@@ -82,6 +83,54 @@ test("bounds visibility reads and retains an uncertain write cause", async () =>
   assert.equal(reads, 5);
   assert.deepEqual(state.delays, [1000, 2000, 4000, 8000]);
 });
+
+test("throws a supplied failure error after visibility retries are exhausted", async () => {
+  const state = fixture();
+  const failure = Object.assign(new Error("Reference update failed"), {
+    status: 422
+  });
+  let reads = 0;
+  await assert.rejects(
+    () =>
+      waitForReleaseState(
+        async () => {
+          reads++;
+          return undefined;
+        },
+        { ...state, cause: failure, failureError: failure }
+      ),
+    (error) => error === failure
+  );
+  assert.equal(reads, 5);
+  assert.deepEqual(state.delays, [1000, 2000, 4000, 8000]);
+});
+
+// Release writes treat 409 as definite; Git ref and contents writes get 409
+// for a concurrent writer, so it is read back there.
+const writeWaits = [
+  { wait: waitForReleaseState, rejected: [400, 401, 403, 404, 409, 429, 499] },
+  { wait: waitForWrittenState, rejected: [400, 401, 403, 404, 429, 499] }
+];
+
+for (const { wait, rejected } of writeWaits) {
+  for (const status of [400, 401, 403, 404, 409, 422, 429, 499, 500, 503]) {
+    const reads = rejected.includes(status) ? 0 : 2;
+    test(`${wait.name} ${reads ? "reads back" : "propagates"} an HTTP ${status} write failure`, async () => {
+      const state = fixture();
+      const failure = Object.assign(new Error("write failed"), { status });
+      const result = { id: 42 };
+      let attempts = 0;
+      const outcome = wait(async () => (++attempts < 2 ? undefined : result), {
+        ...state,
+        cause: failure
+      });
+      if (reads) assert.equal(await outcome, result);
+      else await assert.rejects(outcome, (error) => error === failure);
+      assert.equal(attempts, reads);
+      assert.deepEqual(state.delays, reads ? [1000] : []);
+    });
+  }
+}
 
 for (const status of [400, 401, 403, 404, 409, 429, 499]) {
   test(`propagates HTTP ${status} write failures without reading or waiting`, async () => {

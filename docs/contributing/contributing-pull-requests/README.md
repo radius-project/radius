@@ -78,13 +78,13 @@ These signals determine changelog grouping only. They never select the Radius ve
 
 The `action-semantic-pull-request` status enforces this format and must pass before a pull request can merge. If it fails, edit the pull request title — the status re-runs automatically on every title edit, and no new commit is needed. While a pull request is still in progress you can prefix the title with `[WIP]`, which leaves the status pending rather than failing, so the pull request stays unmergeable without being reported as broken.
 
-See the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification for more details.
+See the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification for more details. If you use GitHub Copilot, the shared [`conventional-commit`](../../../.github/skills/conventional-commit/SKILL.md) skill can draft or repair a title from your diff; this section is the Radius policy the title must satisfy.
 
 ### 4. Sign your commits
 
 The Developer Certificate of Origin (DCO) check requires every commit to include a `Signed-off-by` line. Every commit must also be cryptographically signed so that GitHub displays a **Verified** badge. These are separate requirements; see [Signing your commits](../contributing-code/contributing-code-first-commit/first-commit-06-creating-a-pr/index.md#signing-your-commits) in the first commit guide for setup and remediation guidance.
 
-The commit-signature verification workflow posts a non-blocking reminder when any commit does not show a **Verified** signature. It updates that reminder while commits remain unverified and leaves it on the pull request after all commits are verified.
+The **Verify Commit Signatures** check fails when any commit in a pull request to `main` does not show a **Verified** signature, and posts a comment listing those commits. It updates that comment while commits remain unverified and leaves it on the pull request after all commits are verified. A pull request with unverified commits cannot merge.
 
 ### 5. Open the pull request and fill out the template
 

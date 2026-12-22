@@ -136,7 +136,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the Dapr CLI version to install"
 
-    if command -v dapr >/dev/null 2>&1 && dapr --version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v dapr >/dev/null 2>&1 && dapr --version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "Dapr CLI ${version} already installed: $(command -v dapr)"
         return 0
     fi

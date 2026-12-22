@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+# cspell:words amannn
+# ------------------------------------------------------------------------------
+# This file is synced from the radius-project/.github repository.
+# DO NOT EDIT MANUALLY - changes will be overwritten by the next sync.
+# Source: https://github.com/radius-project/.github
+# ------------------------------------------------------------------------------
+---
+name: PR Title
+
+on:
+  # Trusted base workflow reads metadata only; no checkout or PR code execution.
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- metadata-only title validation with pinned actions
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+# Keep a direct job: a reusable workflow would change the required check name.
+jobs:
+  check-pr-title:
+    name: Check PR title
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Run Semantic PR validation
+        id: validate
+        if: github.event_name == 'pull_request_target'
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        with:
+          wip: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # WIP mode can leave an invalid title pending; make validation failures
+      # explicit, including failures before title validation could run.
+      - name: Mark title validation as failed
+        if: github.event_name == 'pull_request_target' && failure() && steps.validate.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          ERROR_MESSAGE: ${{ steps.validate.outputs.error_message }}
+        with:
+          script: |
+            const invalidTitle = process.env.ERROR_MESSAGE !== ''
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.payload.pull_request.head.sha,
+              state: 'failure',
+              context: 'action-semantic-pull-request',
+              description: invalidTitle
+                ? 'PR title validation failed'
+                : 'Title validation did not run; see the workflow log',
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            })
+
+      - name: Mark title policy satisfied for the merge group
+        if: github.event_name == 'merge_group'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: 'success',
+              context: 'action-semantic-pull-request',
+              description: 'Pull request titles were validated before queueing',
+            })

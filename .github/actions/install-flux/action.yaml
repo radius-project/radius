@@ -11,7 +11,7 @@ runs:
   using: composite
   steps:
     - name: Install Flux CLI
-      uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0
+      uses: fluxcd/flux2/action@efb8df68d7ecc2ad693d86f8472d27f6b65236ac # v2.10.2
       with:
         version: ${{ inputs.version }}
 

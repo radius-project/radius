@@ -25,7 +25,7 @@
   "readOnlyProperties": ["/properties/Id"],
   "handlers": {
     "create": {
-      "permissions": ["iam:AddUserToGroup"]
+      "permissions": ["iam:AddUserToGroup", "iam:GetGroup"]
     },
     "read": {
       "permissions": ["iam:GetGroup"]

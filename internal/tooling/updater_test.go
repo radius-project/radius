@@ -1,16 +1,22 @@
 package tooling
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+const githubIPAllowListError = `{"message":"Although you appear to have the correct authorization credentials, the ` + "`aquasecurity`" + ` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.","documentation_url":"https://docs.github.com/rest/releases/releases#get-the-latest-release","status":"403"}`
 
 type httpClientFunc func(*http.Request) (*http.Response, error)
 
@@ -58,6 +64,149 @@ func TestUpdateManifestRefreshesVersionAndChecksum(t *testing.T) {
 	}
 }
 
+func TestUpdateManifestSkipsUnavailableToolAndUpdatesOthers(t *testing.T) {
+	t.Parallel()
+
+	const checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name       string
+		failedPath string
+		wantReason string
+	}{
+		{
+			name:       "version lookup blocked",
+			failedPath: "/latest",
+			wantReason: "check version",
+		},
+		{
+			name:       "last platform checksum blocked",
+			failedPath: "/checksums/v2.0.0/tool-v2.0.0-arm64.tar.gz",
+			wantReason: "check linux_arm64 checksum",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manifest := githubToolManifest("https://api.github.com/repos/example/blocked/releases", 0)
+			healthy := githubToolManifest("https://api.github.com/repos/example/healthy/releases", 0).Tools[0]
+			manifest.Tools = append(manifest.Tools, healthy)
+			manifest.Platforms = append(manifest.Platforms, "linux_arm64")
+			for index, name := range []string{"blocked", "healthy"} {
+				tool := &manifest.Tools[index]
+				tool.Name = name
+				tool.MakePrefix = strings.ToUpper(name)
+				tool.Source.Repository = "example/" + name
+				entry := tool.Platforms["linux_amd64"]
+				entry.Asset = "tool-{version}-amd64.tar.gz"
+				tool.Platforms["linux_amd64"] = entry
+				entry.Asset = "tool-{version}-arm64.tar.gz"
+				tool.Platforms["linux_arm64"] = entry
+			}
+			originalPlatforms := maps.Clone(manifest.Tools[0].Platforms)
+			client := NewClient("test-token")
+			client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+				status := http.StatusOK
+				var body string
+				switch {
+				case strings.Contains(request.URL.Path, "/blocked/") && strings.HasSuffix(request.URL.Path, test.failedPath):
+					status, body = http.StatusForbidden, githubIPAllowListError
+				case strings.HasSuffix(request.URL.Path, "/latest"):
+					body = `{"tag_name":"v2.0.0"}`
+				case strings.Contains(request.URL.Path, "/checksums/"):
+					body = fmt.Sprintf("%s  %s\n", checksum, path.Base(request.URL.Path))
+				default:
+					return nil, fmt.Errorf("unexpected request for %s", request.URL)
+				}
+				return &http.Response{
+					StatusCode: status,
+					Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+
+			result, err := UpdateManifest(t.Context(), &manifest, client)
+			if err != nil {
+				t.Fatalf("UpdateManifest() error = %v", err)
+			}
+			if got := manifest.Tools[0].Version; got != "v1.0.0" {
+				t.Errorf("blocked tool version = %q, want v1.0.0", got)
+			}
+			if !maps.Equal(manifest.Tools[0].Platforms, originalPlatforms) {
+				t.Errorf("blocked tool platforms changed: %v", manifest.Tools[0].Platforms)
+			}
+			if got := manifest.Tools[1].Version; got != "v2.0.0" {
+				t.Errorf("healthy tool version = %q, want v2.0.0", got)
+			}
+			for platform, entry := range manifest.Tools[1].Platforms {
+				if entry.Checksum != checksum {
+					t.Errorf("healthy %s checksum = %q, want %q", platform, entry.Checksum, checksum)
+				}
+			}
+			if len(result.Changes) != 3 || len(result.VersionUpdates) != 1 || result.VersionUpdates[0].Tool != "healthy" {
+				t.Fatalf("result includes missing or unapplied updates: %+v", result)
+			}
+			if len(result.Warnings) != 1 {
+				t.Fatalf("warnings = %v, want one", result.Warnings)
+			}
+			for _, want := range []string{
+				"blocked:", test.wantReason, "keeping v1.0.0 unchanged",
+				"https://github.com/example/blocked/releases",
+				"manually and update build/tools.yaml if a newer version is available",
+			} {
+				if !strings.Contains(result.Warnings[0], want) {
+					t.Errorf("warning = %q, want %q", result.Warnings[0], want)
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateManifestWarnsWhenOnlySourceIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	manifest := githubToolManifest("https://example.test", 0)
+	manifest.Tools[0].Source = Source{Type: "stable-text", LatestURL: "https://example.test/stable.txt"}
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("source unavailable")
+	})
+
+	result, err := UpdateManifest(t.Context(), &manifest, client)
+	if err != nil {
+		t.Fatalf("UpdateManifest() error = %v", err)
+	}
+	if len(result.Changes) != 0 || len(result.VersionUpdates) != 0 || len(result.Warnings) != 1 {
+		t.Fatalf("result = %+v, want only a warning", result)
+	}
+	if got := manifest.Tools[0].Version; got != "v1.0.0" {
+		t.Errorf("version = %q, want v1.0.0", got)
+	}
+	body := result.PullRequestBodyMarkdown()
+	if !strings.Contains(body, "## Manual checks required") ||
+		!strings.Contains(body, "Please check https://example.test/stable.txt manually") {
+		t.Errorf("warning-only PR body lacks manual-check instructions: %s", body)
+	}
+}
+
+func TestUpdateManifestDoesNotSwallowCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manifest := githubToolManifest("https://example.test", 0)
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, ctx.Err()
+	})
+
+	if _, err := UpdateManifest(ctx, &manifest, client); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateManifest() error = %v, want context cancellation", err)
+	}
+}
+
 func TestUpdateManifestKeepsDisabledToolPinned(t *testing.T) {
 	const checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -74,6 +223,8 @@ func TestUpdateManifestKeepsDisabledToolPinned(t *testing.T) {
 	defer server.Close()
 
 	manifest := githubToolManifest(server.URL, 7)
+	// Windows is specific to this tool, not a required platform for every tool.
+	manifest.Tools[0].Platforms["windows_arm64"] = manifest.Tools[0].Platforms["linux_amd64"]
 	update := false
 	manifest.Tools[0].Update = &update
 	client := NewClient("")
@@ -91,6 +242,9 @@ func TestUpdateManifestKeepsDisabledToolPinned(t *testing.T) {
 	}
 	if got := manifest.Tools[0].Platforms["linux_amd64"].Checksum; got != checksum {
 		t.Fatalf("checksum = %q, want refreshed pinned-version checksum %q", got, checksum)
+	}
+	if got := manifest.Tools[0].Platforms["windows_arm64"].Checksum; got != checksum {
+		t.Fatalf("Windows checksum = %q, want refreshed pinned-version checksum %q", got, checksum)
 	}
 }
 
@@ -348,6 +502,150 @@ func TestClientOnlyAuthenticatesExactGitHubAPIHost(t *testing.T) {
 			})
 			if _, err := client.get(t.Context(), test.url); err != nil {
 				t.Fatalf("get() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestClientRetriesGitHubIPAllowListWithoutAuthentication(t *testing.T) {
+	t.Parallel()
+
+	const release = `{"tag_name":"v0.77.0","published_at":"2026-01-02T03:04:05Z"}`
+	var authorizations []string
+	var urls []string
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		urls = append(urls, request.URL.String())
+		status, body := http.StatusOK, release
+		if len(authorizations) == 1 {
+			status, body = http.StatusForbidden, githubIPAllowListError
+		}
+		return &http.Response{
+			StatusCode: status,
+			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	const trivyURL = "https://api.github.com/repos/aquasecurity/trivy/releases/latest"
+	const otherURL = "https://api.github.com/repos/example/tool/releases/latest"
+	for _, url := range []string{trivyURL, otherURL} {
+		tool := Tool{Source: Source{Type: "github-release", LatestURL: url}}
+		got, err := client.LatestVersion(t.Context(), tool)
+		if err != nil {
+			t.Fatalf("LatestVersion() error = %v", err)
+		}
+		if got.Version != "v0.77.0" {
+			t.Fatalf("LatestVersion() = %q, want v0.77.0", got.Version)
+		}
+	}
+
+	if want := []string{"Bearer test-token", "", "Bearer test-token"}; !slices.Equal(authorizations, want) {
+		t.Errorf("Authorization headers = %q, want %q", authorizations, want)
+	}
+	if want := []string{trivyURL, trivyURL, otherURL}; !slices.Equal(urls, want) {
+		t.Errorf("request URLs = %q, want %q", urls, want)
+	}
+}
+
+func TestClientGitHubIPAllowListFallbackErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		body            string
+		url             string
+		unauthenticated bool
+		fallbackStatus  int
+		wantAttempts    int
+		wantError       string
+	}{
+		{
+			name:         "unrelated forbidden response",
+			body:         `{"message":"Resource not accessible by integration"}`,
+			wantAttempts: 1,
+			wantError:    "Resource not accessible by integration",
+		},
+		{
+			name:         "rate limit response",
+			body:         `{"message":"API rate limit exceeded"}`,
+			wantAttempts: 1,
+			wantError:    "API rate limit exceeded",
+		},
+		{
+			name:         "malformed error response",
+			body:         `{"message":"organization has an IP allow list enabled"`,
+			wantAttempts: 1,
+			wantError:    "403 Forbidden",
+		},
+		{
+			name:            "already unauthenticated",
+			body:            githubIPAllowListError,
+			unauthenticated: true,
+			wantAttempts:    1,
+			wantError:       "403 Forbidden",
+		},
+		{
+			name:         "non-GitHub API host",
+			body:         githubIPAllowListError,
+			url:          "https://api.github.com.example.test/latest",
+			wantAttempts: 1,
+			wantError:    "403 Forbidden",
+		},
+		{
+			name:           "anonymous request also forbidden",
+			body:           githubIPAllowListError,
+			fallbackStatus: http.StatusForbidden,
+			wantAttempts:   2,
+			wantError:      "403 Forbidden",
+		},
+		{
+			name:           "release unavailable anonymously",
+			body:           githubIPAllowListError,
+			fallbackStatus: http.StatusNotFound,
+			wantAttempts:   2,
+			wantError:      "404 Not Found",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := NewClient("test-token")
+			if test.unauthenticated {
+				client.Token = ""
+			}
+			attempts := 0
+			client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+				attempts++
+				status, body := http.StatusForbidden, test.body
+				if attempts > 1 {
+					if got := request.Header.Get("Authorization"); got != "" {
+						t.Errorf("fallback Authorization = %q, want empty", got)
+					}
+					if test.fallbackStatus != 0 {
+						status = test.fallbackStatus
+					}
+				}
+				return &http.Response{
+					StatusCode: status,
+					Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+
+			url := test.url
+			if url == "" {
+				url = "https://api.github.com/repos/aquasecurity/trivy/releases/latest"
+			}
+			_, err := client.get(t.Context(), url)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Errorf("get() error = %v, want %q", err, test.wantError)
+			}
+			if attempts != test.wantAttempts {
+				t.Errorf("request attempts = %d, want %d", attempts, test.wantAttempts)
 			}
 		})
 	}

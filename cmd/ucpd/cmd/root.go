@@ -50,20 +50,20 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to parse configuration file: %w", err)
 		}
-
-		options, err := ucp.NewOptions(cmd.Context(), config)
-		if err != nil {
-			return fmt.Errorf("failed to create server options: %w", err)
+		if err := ucp.ValidateProviderRevocation(config); err != nil {
+			return fmt.Errorf("invalid configuration file: %w", err)
 		}
 
-		logger, flush, err := ucplog.NewLogger(ucplog.LoggerName, &options.Config.Logging)
+		// The logger must be in the context before NewOptions, which logs the
+		// execution mode fence token an operator needs to resume enforce mode.
+		logger, flush, err := ucplog.NewLogger(ucplog.LoggerName, &config.Logging)
 		if err != nil {
 			return err
 		}
 		defer flush()
 
-		authz.LogMode(logger, options.Config.Authorization)
-		authz.SetProcessOptions(options.Config.Authorization)
+		authz.LogMode(logger, config.Authorization)
+		authz.SetProcessOptions(config.Authorization)
 		// UCP's async worker claims operations as "ucp"; its own tracked-resource work needs no record.
 		rpcheck.SetSelf("ucp")
 
@@ -71,6 +71,11 @@ var rootCmd = &cobra.Command{
 		runtimelog.SetLogger(logger)
 
 		ctx := logr.NewContext(cmd.Context(), logger)
+		options, err := ucp.NewOptions(ctx, config)
+		if err != nil {
+			return fmt.Errorf("failed to create server options: %w", err)
+		}
+
 		host, err := server.NewServer(ctx, options)
 		if err != nil {
 			return err
@@ -80,8 +85,11 @@ var rootCmd = &cobra.Command{
 	},
 }
 
-func Execute() {
+func init() {
 	// Let users override the configuration via `--config-file`.
 	rootCmd.Flags().String("config-file", fmt.Sprintf("ucp-%s.yaml", hostoptions.Environment()), "The service configuration file.")
+}
+
+func Execute() {
 	cobra.CheckErr(rootCmd.ExecuteContext(context.Background()))
 }

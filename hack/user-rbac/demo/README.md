@@ -78,7 +78,6 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 - Kubernetes `system:authenticated` users get a discovery role so `rad deploy` can list resource providers. The script grants it with `rad auth`, because a Bicep role assignment's scope must be inside the deployment's resource group, and this one is at the plane.
 - `rad deploy` reads the target environment before deploying, so bob's production denial names `Radius.Core/environments/read` rather than `Radius.Core/environments/use/action`.
 - Bob's environment template sets `recipePacks` explicitly. Without it, `rad deploy` first creates the `default` resource group and recipe pack, and the denial names that write instead.
-- The deployment engine cannot send a component token yet, so UCP identifies it by pod IP.
 - A recipe runs under the user's approved deployment record without being pinned to an approved recipe digest. UCP lets the operation's assigned resource provider create a `recipe*` deployment in the same resource group, and logs `authzPrototypeExemption`.
 - Template outputs that read recipe-produced properties fail preflight with `AuthorizationIndeterminate`, so `storefront.bicep` has no outputs.
 - The recipe registry is plain HTTP inside the cluster and has no credentials. Publishing a recipe goes straight to the registry, not through Radius, so Radius roles do not control it. A real registry's own credentials decide who can publish.

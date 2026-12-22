@@ -19,7 +19,6 @@ package awsproxy
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -476,20 +475,21 @@ func Test_Native_OnDelete(t *testing.T) {
 		require.NotNil(t, h.cc.Resource(nativeType, "app-native"))
 	})
 
-	t.Run("reset where Cloud Control serves the type deletes it with Cloud Control", func(t *testing.T) {
+	t.Run("reset where Cloud Control can create the type resets with the native handler", func(t *testing.T) {
 		h := newNativeHarness(t)
 		h.withMetadata(metadata(nativeType, schemas.IdentityScopeRegion, schemas.OnDeleteReset))
 		h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
 		h.deploy(nativePath, nativeProperties(1))
 		h.fake.Calls()
+		h.cc.Calls()
 
 		require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
 		for _, result := range h.finish() {
 			require.Nil(t, result.Error)
 		}
 		require.Nil(t, h.record(nativePath))
-		require.Nil(t, h.cc.Resource(nativeType, "app-native"))
-		require.Empty(t, h.fake.Calls())
+		require.Equal(t, []string{"Reset"}, methods(h.fake.Calls()))
+		require.Empty(t, h.cc.Calls(), "Cloud Control can't reset")
 	})
 
 	t.Run("a failed reset keeps the record", func(t *testing.T) {
@@ -599,30 +599,6 @@ func Test_handleError(t *testing.T) {
 		require.Nil(t, resp)
 		require.ErrorIs(t, err, boom)
 	})
-}
-
-func Test_startError(t *testing.T) {
-	retried := retriedCreateError(t)
-	var failure *native.Failure
-	require.ErrorAs(t, startError(retried), &failure)
-	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first attempt of the create may have reached AWS")
-
-	read := &smithy.OperationError{ServiceID: "LakeFormation", OperationName: "GetDataLakeSettings", Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: answer(http.StatusBadRequest, "AccessDeniedException")}}
-	require.Same(t, read, startError(read), "a read before any change applied nothing, however the SDK retried it")
-	batch := &smithy.OperationError{ServiceID: "CodeBuild", OperationName: "BatchGetProjects", Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: answer(http.StatusBadRequest, "InvalidInputException")}}
-	require.Same(t, batch, startError(batch))
-	notFound := fmt.Errorf("%w: %w", native.ErrNotFound, retried)
-	require.Same(t, notFound, startError(notFound))
-	once := answer(http.StatusBadRequest, "ValidationException")
-	require.Same(t, once, startError(once), "without a retry, AWS's answer shows it changed nothing")
-
-	require.ErrorAs(t, startError(answer(http.StatusServiceUnavailable, "RequestLimitExceeded")), &failure)
-	require.True(t, failure.Throttled)
-	require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS throttled the change, so it changed nothing")
-
-	throttledRead := &smithy.OperationError{ServiceID: "EC2", OperationName: "DescribeInstances", Err: answer(http.StatusServiceUnavailable, "RequestLimitExceeded")}
-	require.Same(t, error(throttledRead), startError(throttledRead), "a read may check a change the start call made, so it can't show AWS changed nothing")
-	require.NoError(t, startError(nil))
 }
 
 // Test_Native_AppliedStartCall checks that a start call that fails after AWS applied every change records the
@@ -1004,7 +980,7 @@ func Test_Native_EquivalentAfterFailedCloudControlUpdate(t *testing.T) {
 	h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
 	h.deploy(nativePath, without)
 
-	h.cc.FailNext = "GeneralServiceException"
+	h.cc.FailNext = "NotStabilized"
 	require.Equal(t, http.StatusCreated, h.put(nativePath, with).status)
 	require.NoError(t, h.cc.Patch(nativeType, "app-native", []map[string]any{{"op": "replace", "path": "/Videos", "value": with["Videos"]}}))
 	require.NotNil(t, h.finish()[0].Error)
@@ -1139,7 +1115,7 @@ func Test_Native_FailedCloudControlUpdateOwnership(t *testing.T) {
 
 	with := nativeProperties(1)
 	with["Mode"] = "new"
-	h.cc.FailNext = "GeneralServiceException"
+	h.cc.FailNext = "NotStabilized"
 	require.Equal(t, http.StatusCreated, h.put(nativePath, with).status)
 	require.NoError(t, h.cc.Patch(nativeType, "app-native", []map[string]any{{"op": "add", "path": "/Mode", "value": "new"}}))
 	require.NotNil(t, h.finish()[0].Error)

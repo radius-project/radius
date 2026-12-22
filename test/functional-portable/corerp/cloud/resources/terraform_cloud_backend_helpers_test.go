@@ -341,7 +341,10 @@ func TestTerraformCloudAzureSharedStateStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, shared)
 	})
-	for name, group := range map[string]string{"shortest group": "r", "group punctuation": "rg-functest_shared.1(a)", "longest group": strings.Repeat("g", 90)} {
+	for name, group := range map[string]string{
+		"shortest group": "r", "group punctuation": "rg-functest_shared.1(a)", "longest group": strings.Repeat("g", 90),
+		"purge prefix not at start": "rg-radtest-shared",
+	} {
 		t.Run(name, func(t *testing.T) {
 			shared, err := azureSharedStateStorageFromEnv(env(group, "functeststate01"))
 			require.NoError(t, err)
@@ -361,6 +364,10 @@ func TestTerraformCloudAzureSharedStateStorage(t *testing.T) {
 		{"group with slash", "rg/functest", "functeststate01", azureStateResourceGroupEnv},
 		{"group ending in period", "rg-functest.", "functeststate01", azureStateResourceGroupEnv},
 		{"group too long", strings.Repeat("g", 91), "functeststate01", azureStateResourceGroupEnv},
+		{"group purged as radtest", "radtest-shared", "functeststate01", "scheduled purge deletes"},
+		{"group purged as samplestest", "samplestest-shared", "functeststate01", "scheduled purge deletes"},
+		{"group purged as tfrg", "tfrgshared", "functeststate01", "scheduled purge deletes"},
+		{"group purged in other case", "RadTest-Shared", "functeststate01", "scheduled purge deletes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -372,6 +379,19 @@ func TestTerraformCloudAzureSharedStateStorage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTerraformCloudAzurePurgedResourceGroupPrefixes(t *testing.T) {
+	t.Parallel()
+	workflow, err := os.ReadFile("../../../../../.github/workflows/purge-azure-test-resources.yaml")
+	require.NoError(t, err)
+	matches := regexp.MustCompile(`=~ \^"([^"]+)"`).FindAllSubmatch(workflow, -1)
+	require.NotEmpty(t, matches, "purge workflow must select resource groups by prefix")
+	for _, match := range matches {
+		prefix := string(match[1])
+		require.True(t, azurePurgedResourceGroup.MatchString(prefix+"shared"),
+			"the shared state group must not be allowed a prefix the purge deletes: %s", prefix)
 	}
 }
 

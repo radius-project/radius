@@ -26,6 +26,21 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestRequireInternalAuth(t *testing.T) {
+	for _, mode := range []Mode{"", ModeOff, ModeDryRun, ModeEnforce, "invalid"} {
+		t.Run(string(mode), func(t *testing.T) {
+			err := RequireInternalAuth(mode)
+			if mode == ModeDryRun || mode == ModeEnforce {
+				require.NoError(t, err)
+			} else if mode == "" || mode == ModeOff {
+				require.EqualError(t, err, "user RBAC requires internal authentication for Radius and the deployment engine; set global.rbac.dryRun=true or global.rbac.enabled=true")
+			} else {
+				require.ErrorContains(t, err, "invalid authorization mode")
+			}
+		})
+	}
+}
+
 func Test_ParseMode(t *testing.T) {
 	t.Parallel()
 
@@ -107,6 +122,35 @@ func Test_Options_EffectiveCADirectory(t *testing.T) {
 
 	opts.CADirectory = ""
 	require.Equal(t, "/var/run/radius/spiffe", opts.EffectiveCADirectory(), "falls back to certificateDirectory")
+}
+
+func Test_Options_TLSProvider(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		input   string
+		want    TLSProvider
+		invalid bool
+	}{
+		{input: "{}", want: TLSProviderRadius},
+		{input: "tlsProvider: radius", want: TLSProviderRadius},
+		{input: "tlsProvider: external", want: TLSProviderExternal},
+		{input: "tlsProvider: typo", invalid: true},
+		{input: "tlsProvider: ''", invalid: true},
+		{input: "tlsProvider: false", invalid: true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			var options Options
+			err := yaml.Unmarshal([]byte(tc.input), &options)
+			if tc.invalid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, options.ValidateTLSProvider())
+			require.Equal(t, tc.want, options.EffectiveTLSProvider())
+		})
+	}
+	require.ErrorContains(t, (Options{TLSProvider: "typo"}).ValidateTLSProvider(), "invalid TLS provider")
 }
 
 func Test_LogMode(t *testing.T) {

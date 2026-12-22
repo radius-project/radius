@@ -74,5 +74,8 @@ func Test_Deployment_SimulatedEnv(t *testing.T) {
 		},
 	})
 
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup(name+"-env", name)
+
 	test.Test(t)
 }

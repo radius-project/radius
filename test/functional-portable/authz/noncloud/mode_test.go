@@ -37,13 +37,14 @@ import (
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/test"
+	"github.com/radius-project/radius/test/testutil"
 )
 
 const (
 	radiusNamespace   = "radius-system"
 	radiusReleaseName = "radius"
 	readyTimeout      = 2 * time.Minute
-	expectedModeEnv   = "AUTHZ_EXPECTED_MODE"
+	expectedModeEnv   = testutil.AuthzExpectedModeEnv
 )
 
 // component is a Radius service that reads the authorization mode at startup.
@@ -250,6 +251,17 @@ func installedTrustDomain(values map[string]any) string {
 		return domain
 	}
 	return mtls.DefaultTrustDomain
+}
+
+// installedTLSProvider mirrors the chart's radius.authz.tls.provider helper.
+func installedTLSProvider(values map[string]any) authz.TLSProvider {
+	global, _ := values["global"].(map[string]any)
+	rbac, _ := global["rbac"].(map[string]any)
+	tls, _ := rbac["tls"].(map[string]any)
+	if provider, _ := tls["provider"].(string); provider != "" {
+		return authz.TLSProvider(provider)
+	}
+	return authz.TLSProviderRadius
 }
 
 func expectedTestMode(helmMode authz.Mode, expected string) (authz.Mode, error) {

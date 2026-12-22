@@ -9,3 +9,35 @@
 # Keep entries narrow (match authzCode, authzAction, and authzTarget) and remove
 # them when the tracking issue is fixed. Example:
 #   radius-project/radius#12345 "authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"Applications[.]Core/containers/write".*"authzTarget":[[:space:]]*"/planes/radius/local/resourceGroups/test"
+
+# The kubernetes-noncloud dry-run leg maps the DeploymentTemplate and Flux fixture
+# namespaces and registers the Flux fixture sources (functional-test-noncloud.yaml),
+# so the fixtures' controller/reconcile and controller/gitops mapping and
+# registration denials no longer occur. The entries below are DryRun compatibility
+# diagnostics that no mapping or registration resolves.
+#
+# A terminating DeploymentResource tracker reports AuthorizationUnavailable
+# when its owner may deploy but the tracker itself may not dispatch. A
+# recreated owner has a different UID and yields ExecutionRecordNotActive;
+# do not allowlist that case.
+radius-project/radius#14047 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns|dt-module-ns|dt-recipe-ns|flux-basic|flux-complex)/output-[0-9a-f]{56}"
+
+# C9 re-reads the fixture sources after the Bicep build, whether or not they are
+# registered. When Flux updates the GitRepository during that build, the live source
+# no longer matches the reconciled one; Enforce stops that reconcile and the next
+# GitRepository event retries.
+radius-project/radius#14047 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)".*"authzRule":[[:space:]]*""
+
+# A DeploymentTemplate reconcile re-reads its live source before it dispatches.
+# When a fixture deletes its template after the cache read, the live object carries
+# a deletion timestamp the cached one lacks. The controller reports the mismatch and
+# its status write fails with a conflict; Enforce stops that reconcile and the next
+# event takes the deletion path.
+radius-project/radius#14047 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentTemplate".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)".*"authzRule":[[:space:]]*""
+
+# DryRun previews execution record issuance. The controller still sends its
+# deployment PUT, resource-group PUT and output DELETEs without a record,
+# so UCP logs would-deny even for these mapped fixtures.
+radius-project/radius#14047 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"PUT".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env|dt-module|dt-recipe|flux-basic|flux-complex)/providers/Microsoft[.]Resources/deployments/deploymenttemplate-[0-9a-f]{32}-[0-9a-f]{8}".*"authzRule":[[:space:]]*"(componentStandingPermission/controller|controllerSourceRecord)"
+radius-project/radius#14047 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"PUT".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env|dt-module|dt-recipe|flux-basic|flux-complex)".*"authzRule":[[:space:]]*"componentStandingPermission/controller"
+radius-project/radius#14047 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"DELETE".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env/providers/Applications[.]Core/environments/dt-env-env|dt-module/providers/Applications[.]Core/(applications/dt-module-app|environments/dt-module-env)|dt-recipe/providers/(Applications[.]Core/(applications/dt-recipe-app|environments/dt-recipe-env)|Applications[.]Datastores/redisCaches/dt-recipe-recipe)|flux-basic/providers/Applications[.]Core/environments/flux-basic-env|flux-complex/providers/Applications[.]Core/(applications/flux-complex-app|containers/flux-complex-container(-2)?|environments/flux-complex-env))".*"authzRule":[[:space:]]*"(componentStandingPermission/controller|controllerSourceRecord)"

@@ -13,31 +13,31 @@ invent their own hosting, routing, validation, and async patterns.
 
 ## Quick Reference
 
-| Topic | Start Here |
-|------|------------|
-| Host lifecycle | `pkg/components/hosting/hosting.go` |
-| Shared HTTP server | `pkg/armrpc/frontend/server/server.go` |
-| Namespace/API registration | `pkg/armrpc/builder/builder.go` |
-| Async status | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
-| Async worker | `pkg/armrpc/asyncoperation/worker/...` |
+| Topic                      | Start Here                                                 |
+|----------------------------|------------------------------------------------------------|
+| Host lifecycle             | `pkg/components/hosting/hosting.go`                        |
+| Shared HTTP server         | `pkg/armrpc/frontend/server/server.go`                     |
+| Namespace/API registration | `pkg/armrpc/builder/builder.go`                            |
+| Async status               | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
+| Async worker               | `pkg/armrpc/asyncoperation/worker/...`                     |
 
-| Test Focus | Packages |
-|-----------|----------|
-| Shared runtime and builder logic | `./pkg/armrpc/...` |
-| Shared API/async host usage | `./pkg/server/...` |
-| Broad downstream impact check | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
+| Test Focus                       | Packages                                                   |
+|----------------------------------|------------------------------------------------------------|
+| Shared runtime and builder logic | `./pkg/armrpc/...`                                         |
+| Shared API/async host usage      | `./pkg/server/...`                                         |
+| Broad downstream impact check    | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
 
 ## Main Building Blocks
 
-| Package | Responsibility |
-|--------|----------------|
-| `pkg/armrpc/hostoptions` | turns config files and environment into runtime options |
-| `pkg/components/hosting` | starts and supervises one or more long-running services |
-| `pkg/armrpc/frontend/server` | shared HTTP server creation, middleware, version and health routes |
-| `pkg/armrpc/builder` | namespace-based API and async controller registration |
-| `pkg/armrpc/frontend/controller` | controller contracts for HTTP operations |
-| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages |
-| `pkg/armrpc/asyncoperation/worker` | dequeues and executes async controllers |
+| Package                                   | Responsibility                                                     |
+|-------------------------------------------|--------------------------------------------------------------------|
+| `pkg/armrpc/hostoptions`                  | turns config files and environment into runtime options            |
+| `pkg/components/hosting`                  | starts and supervises one or more long-running services            |
+| `pkg/armrpc/frontend/server`              | shared HTTP server creation, middleware, version and health routes |
+| `pkg/armrpc/builder`                      | namespace-based API and async controller registration              |
+| `pkg/armrpc/frontend/controller`          | controller contracts for HTTP operations                           |
+| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages  |
+| `pkg/armrpc/asyncoperation/worker`        | dequeues and executes async controllers                            |
 
 ## End-To-End Shape
 
@@ -128,6 +128,8 @@ from `global.rbac.enabled` and `global.rbac.dryRun`). Internal calls are
 authenticated with projected Kubernetes ServiceAccount tokens; no component
 presents a client certificate.
 
+The Helm setting `global.rbac.tls.provider` selects `authz.Options.TLSProvider`, independently of the authorization mode. The chart renders `authorization.tlsProvider` only for `external`; omission means `radius`. The default `radius` provider uses the TLS behavior below. The `external` provider uses HTTP under operator-provided encryption, loads no component certificate or CA material, and applies the same receiver-token verification and allowed-caller checks. With either provider, unavailable signing keys cause DryRun to log a would-deny and serve the request without caller identity. Enforce returns 503. Unknown providers fail configuration, and neither provider retries through an unauthenticated transport. UCP's separate aggregated API TLS is unaffected.
+
 - `off` (default): plain HTTP, behavior unchanged.
 - `dryRun`: the same port accepts TLS and plain HTTP. Plain HTTP, missing or
   invalid tokens, disallowed callers, and requests that can't be checked
@@ -140,6 +142,9 @@ presents a client certificate.
   signing keys give `503 AuthorizationUnavailable`; and callers not in the
   server's allowed list get `403 AuthorizationFailed`. `applications-rp` and
   `dynamic-rp` allow only the `ucp` identity.
+
+Denials are logged with the caller and reason; see
+[UCP denial diagnostics](ucp.md#denial-diagnostics).
 
 Signing keys are unavailable when none have loaded yet, when 15 minutes have
 passed since the last successful fetch, or when the last successful fetch
@@ -164,28 +169,24 @@ require exactly one SAN, a URI SAN with the receiver's SPIFFE ID, instead of
 matching DNS names; a certificate with any DNS, IP, email, or other SAN is
 rejected. Only after the server is verified do they send the token from
 `/var/run/radius/tokens/<receiver>/token`, which they re-read when it changes.
-UCP, Applications RP, Dynamic RP, and the controller project only `ca.crt`
-from the `radius-ca` Secret (never
-`tls.key`) to `/var/run/radius/ca`; the server certificate volume projects no
-`ca.crt`. Servers chain their certificate to it and clients verify servers
-against it. The `radius-ca` CA signs only these SPIFFE server certificates; in
-the `selfSigned` certificate mode (the only one supported today), UCP's
-aggregated API certificate comes from the separate `radius-apiserver-ca`, which
-Radius components do not trust. Only the Kubernetes API server trusts that CA:
-cert-manager's cainjector copies `ca.crt` of the `radius-apiserver-ca` Secret
-into the APIService `caBundle` and follows its renewals.
+UCP, Applications RP, Dynamic RP, and the controller project only public `ca.crt` to `/var/run/radius/ca`. In `selfSigned` mode, it comes from the `radius-ca` Secret. UCP's aggregated API uses a separate `radius-apiserver-ca` Secret, whose `ca.crt` cainjector copies to the APIService. In `caSecret` and `issuerRef` modes, component trust comes from ConfigMap `radius-mtls-ca` and aggregation trust from Secret `radius-apiserver-trust`. Both contain the selected dedicated signing CA, not the organization root. The serving volume contains the receiver's key and certificate, never the CA's key.
 
 Certificate and CA files are reloaded by polling (every 10 seconds) without a
 restart; new handshakes use the new material. Before each request, a client
 closes every connection whose verified server chain has expired, including
-connections in use, which aborts their in-flight requests and active HTTP/2
-streams. It also retires the connection pool that held the expired connection,
-so the request performs a fresh handshake with the current CA bundle instead of
-racing HTTP/2's asynchronous removal of the closed connection. A retired pool
-keeps only its unexpired connections that are still serving requests. Each
-later request closes the pool's idle connections and forgets the pool once it
-has no unexpired tracked connections. When a connection in a retired pool
-expires, the client closes it without replacing the current pool again.
+connections in use, which aborts their in-flight requests.
+
+The [source-bound trust report](../../pkg/authz/mtls/trust_proof.go) describes the actual outbound CA generation, not a client certificate or a successful peer handshake. Its schema2 selected-anchor validity bounds do not establish token readiness or inbound serving readiness. Explicitly enabling the legacy process or aggregation proof configuration still fails startup.
+
+In DryRun and Enforce, `applications-rp`, `dynamic-rp` and the controller run a [loaded-trust producer](../../pkg/authz/loadedtrust/producer.go) that reports their loaded authority to UCP. See [loaded-trust reports and observation](ucp.md#loaded-trust-reports-and-observation).
+
+The CLI can independently measure an exact Pod's serving certificate through [TLS-only observation](../../pkg/cli/helm/certificate_serving_observation.go). Kubernetes credentials authenticate only the outer port-forward connection; no workload HTTP request or component token is sent. The selected CA and DNS or SPIFFE identity verify the inner TLS connection. This measures serving material, not the Pod's outbound loaded trust or every HA API server's trust.
+
+The internal UCP and RP listeners expose [schema1 caller receipts](../../pkg/authz/mtls/internal_identity.go) through the same token middleware, with strict authentication even in DryRun. The UCP receipt stays inside its forwarded-user rejection boundary and is not exposed on aggregation. An RP receipt reports the full verified ServiceAccount subject and includes an exchange through the RP's configured direct UCP client. Neither exchange proves adoption of outbound trust. The controller remains a caller without a receipt listener or serving certificate.
+
+The [certificate lifecycle](../../pkg/cli/helm/certificate_lifecycle.go) separates internal and aggregation trust planes and rejects legacy journals rather than reinterpreting their Certificate UIDs as loaded-trust observations. Fresh enabled CLI bootstrap stages independent public trust before Helm waits for serving readiness. CA rotation and the [TLS provider transition](../../pkg/cli/helm/provider_transition_runner.go) consume the [loaded-trust observation](../../pkg/cli/helm/loaded_trust_observer.go) at their barriers and fail closed while the deployment engine has no producer. Serving evidence cannot establish outbound trust. Superseded state machines and anonymous proof clients are removed; serialized legacy fixtures test rejection. See [the current CLI boundaries](../contributing/contributing-code/contributing-code-control-plane/configSettings.md#2-update-shared-service-options); isolated API-server fixtures are not live issuance or image acceptance.
+
+Before reusing a connection, outbound token clients check the validity of every certificate in the verified server chain. They retire the connection pool before the next request and close expired connections, including active HTTP/2 streams. The next request performs a fresh handshake with the current CA bundle instead of racing HTTP/2's asynchronous removal of the closed connection. A retired pool keeps only its unexpired connections that are still serving requests. Each later request closes the pool's idle connections and forgets the pool once it has no unexpired tracked connections. When a connection in a retired pool expires, the client closes it without replacing the current pool again. Clients still present no certificate; they send their token only after verifying the server.
 
 ### Request context and validation
 
@@ -248,6 +249,8 @@ When a request needs long-running processing, the status manager:
 This is what lets the API layer return an ARM-style async response while the
 real work happens later.
 
+Each async worker sweeps its provider's datastore at startup and then hourly. It retains `Succeeded`, `Failed`, and `Canceled` operation statuses for seven days after their end time. After removal, the operation status and result URLs return `404 Not Found`; the target resource is unchanged. Active operations do not expire.
+
 ### Worker service
 
 [pkg/armrpc/asyncoperation/worker/service.go](../../pkg/armrpc/asyncoperation/worker/service.go)
@@ -264,6 +267,18 @@ maps operation type plus method to an async controller instance.
 
 That registry can also hold a default factory for operations that do not have a
 more specific controller.
+
+### Resource state ownership
+
+The worker writes the provisioning state of the operation's resource when it picks up the operation (`Updating`) and when the operation finishes. If a newer operation can replace one that is still queued or running, the older operation must not overwrite the state the newer one set.
+
+A controller prevents that by implementing `OwnershipChecker` in [controller.go](../../pkg/armrpc/asyncoperation/controller/controller.go). Before each write, the worker reads the resource and calls `OwnsResource` with it. When that returns false, the worker leaves the resource alone and updates only the operation status. A controller that does not implement `OwnershipChecker` owns every resource it runs on, so the worker always writes.
+
+`OwnsResource` must decide from the resource it is given, not from its own read. The worker saves that same version of the resource with its ETag (`updateResourceState` in [worker.go](../../pkg/armrpc/asyncoperation/worker/worker.go)). If a newer operation takes the resource between the check and the save, the save fails and the worker leaves the queue message unfinished. The queue delivers it again, and the next attempt sees the new owner.
+
+Skipping the resource-state write does not skip the controller. When the worker picks up an operation that no longer owns its resource, it skips the `Updating` write but still calls the controller's `Run`. The controller must handle that case itself, for example by returning a canceled result.
+
+Only AWS resources use this today. `AwaitController` in [await.go](../../pkg/ucp/backend/controller/awsresources/await.go) handles AWS PUT and DELETE operations and owns a record while the record's request token matches the operation ID. All other controllers use the default. The worker's state write changes only `provisioningState` on the resource it read, so it keeps what the controller saved before it, such as the send time `AwaitController.Run` saves with its own ETag on an AWS record an older UCP saved mid-create, before its heartbeat or the operation's result writes the record.
 
 ## How Services Use This Framework
 

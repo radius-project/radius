@@ -231,11 +231,6 @@ Delete the cluster with `kind delete cluster --name "${AUTHZ_CLUSTER_NAME}"`.
 
 These are deliberate and marked `PROTOTYPE` in the code.
 
-- **Deployment engine sends no token.** The engine (`bicep-de`, an external
-  .NET image) cannot send a ServiceAccount token until it supports the
-  protocol. UCP lets a request with no client certificate and no
-  `X-Remote-*` headers on port 443 through when it comes from the engine pod's
-  IP, and logs `authzPrototypeExemption=engine-no-token`.
 - **Engine writes bind to a record by deployment.** The engine does not send
   record IDs (B7). UCP binds an engine write with no record header to the newest
   active `bicep-de` record whose targets cover the write
@@ -263,5 +258,5 @@ These are deliberate and marked `PROTOTYPE` in the code.
   Postgres databases are not done.
 - The admission policy matches Radius identities only. Pod Security labels are
   set when Radius creates or patches a namespace, not on existing namespaces.
-- Not built: A7–A11 (engine token support, other identity modes, external
+- Not built: A8–A11 (other identity modes, external
   callers), B7, D4–D8 (cloud broker, remote targets), E3 and the rollout stack.

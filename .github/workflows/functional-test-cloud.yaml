@@ -41,9 +41,9 @@ on:
     #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
-  # Native stacks use the ultimate stack base for triggers and the controller,
-  # not the immediately preceding PR branch. Setup verifies native membership.
-  # pull_request_target runs in the context of the base branch, providing access to secrets.
+  # pull_request_target runs the workflow from main. The filters below select PR
+  # targets, not the execution ref; for native stacks they use the ultimate base.
+  # Setup checks target protection and verifies native stack membership.
   # For external contributors, the approval-gate job requires manual approval before tests run.
   # SECURITY: We use pull_request_target but do NOT run any code from the PR until after approval.
   pull_request_target:
@@ -315,7 +315,7 @@ jobs:
           sha: ${{ env.CHECKOUT_REF }}
           details_url: ${{ env.ACTION_LINK }}
 
-      - uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      - uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         if: env.PR_NUMBER != ''
         continue-on-error: true
         with:
@@ -408,7 +408,7 @@ jobs:
             test/testrp
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -800,7 +800,7 @@ jobs:
           cp "${RUNNER_TEMP}/rad-cli-artifact/rad" ./bin/rad
           chmod +x ./bin/rad
           # Verify it is the expected binary
-          file ./bin/rad | grep -q "ELF" || { echo "Downloaded rad binary is not a valid ELF executable"; exit 1; }
+          file ./bin/rad | grep "ELF" >/dev/null || { echo "Downloaded rad binary is not a valid ELF executable"; exit 1; }
            # Verify it is the expected rad CLI binary by running a harmless command
           ./bin/rad version >/dev/null 2>&1 || { echo "Downloaded rad binary is not a working rad CLI executable"; exit 1; }
 
@@ -842,7 +842,7 @@ jobs:
       # The role-to-assume is the role that the github action will assume to execute aws commands and
       # construct cloud control client in test code.
       - name: configure aws credentials using assumed role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -1339,7 +1339,7 @@ jobs:
       - name: Comment final status
         if: always() && github.event_name == 'pull_request_target'
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         with:
           GITHUB_TOKEN: ${{ steps.get_installation_token.outputs.token }}
           header: teststatus

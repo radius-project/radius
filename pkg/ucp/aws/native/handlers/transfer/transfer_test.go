@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -136,7 +137,8 @@ func Test_Suite_Access(t *testing.T) {
 			require.NoError(t, err)
 			return map[string]any{"ServerId": id.server, "ExternalId": id.external, "Role": role}
 		},
-		API: accessAPI,
+		API:           accessAPI,
+		EmptyRejected: []string{"HomeDirectoryType"},
 	})
 }
 
@@ -265,6 +267,41 @@ func Test_UpdateRemovals(t *testing.T) {
 	require.Nil(t, api.lastUpdate.HomeDirectoryMappings)
 }
 
+// Test_EmptyEnums checks that HomeDirectoryType or a mapping's Type set to "" is rejected before any AWS call, on
+// create and on update, while leaving it out or setting a value deploys. The AWS SDK leaves an enum set to "" out of
+// the call, so AWS would use or keep PATH and the template would read as changed on every deploy.
+func Test_EmptyEnums(t *testing.T) {
+	logical := with(access, map[string]any{"HomeDirectoryType": "LOGICAL", "HomeDirectoryMappings": mappings, "HomeDirectory": nil})
+	emptyType := with(logical, map[string]any{"HomeDirectoryType": ""})
+	emptyMapping := with(logical, map[string]any{"HomeDirectoryMappings": []any{map[string]any{"Entry": "/", "Target": "/bucket/home", "Type": ""}}})
+	for name, tc := range map[string]struct {
+		desired map[string]any
+		message string
+	}{
+		"HomeDirectoryType": {emptyType, "HomeDirectoryType can't be empty: set one of LOGICAL, PATH"},
+		"a mapping's Type":  {emptyMapping, "HomeDirectoryMappings/*/Type can't be empty: set one of DIRECTORY, FILE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, api := newHandler()
+			var failure *native.Failure
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: tc.desired})
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tc.message, failure.Message)
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Nil(t, api.store.Resource(accessType, identifier), "nothing reaches AWS")
+
+			// Leaving the values out deploys, and so does a value.
+			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+			require.NoError(t, err)
+			require.NoError(t, update(t, h, access, logical))
+			updates := api.updates
+			require.ErrorAs(t, update(t, h, logical, tc.desired), &failure)
+			require.Equal(t, tc.message, failure.Message)
+			require.Equal(t, updates, api.updates, "the update sends nothing")
+		})
+	}
+}
+
 func Test_UpdateSends(t *testing.T) {
 	h, api := newHandler()
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
@@ -381,7 +418,7 @@ func Test_UpdatePatchDoesNotApply(t *testing.T) {
 	var failure *native.Failure
 	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: access, Desired: access, Patch: patch}), &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.Contains(t, failure.Message, "doesn't apply to the access AWS has")
+	require.True(t, strings.HasPrefix(failure.Message, "UCP's update doesn't apply to the AWS::Transfer::Access access AWS has: "), failure.Message)
 	require.Zero(t, api.updates)
 }
 

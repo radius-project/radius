@@ -324,7 +324,7 @@ func (h *DBInstanceState) Progress(ctx context.Context, region string, identifie
 // UpdateState returns the status of the DB instance before the update. UCP keeps it on the record
 // (native.UpdatePreparer), so the update's progress knows which state it waits for, and can tell an update that
 // failed from a read that doesn't show the change yet.
-func (h *DBInstanceState) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *DBInstanceState) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", err

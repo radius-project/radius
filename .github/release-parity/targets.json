@@ -46,6 +46,12 @@
     },
     {
       "category": "non-go",
+      "name": "argocd-plugin",
+      "radiusBuild": true,
+      "requiredPlatforms": ["linux/amd64", "linux/arm64"]
+    },
+    {
+      "category": "non-go",
       "name": "bicep",
       "radiusBuild": true,
       "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]
@@ -60,7 +66,7 @@
       "category": "downstream",
       "name": "dashboard",
       "radiusBuild": false,
-      "requiredPlatforms": ["linux/amd64"]
+      "requiredPlatforms": ["linux/amd64", "linux/arm64"]
     },
     {
       "category": "downstream",

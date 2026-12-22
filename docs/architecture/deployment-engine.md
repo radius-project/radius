@@ -78,26 +78,39 @@ is responsible for:
 
 The deployment engine is configured via environment variables:
 
-| Variable | Purpose | Example |
-| --- | --- | --- |
+| Variable           | Purpose                    | Example                                                       |
+|--------------------|----------------------------|---------------------------------------------------------------|
 | `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system.svc:443/apis/api.ucp.dev/v1alpha3` |
-| `ASPNETCORE_URLS` | Listening URL | `http://+:6443` |
-| `ARM_AUTH_METHOD` | Authentication method | `UCPCredential` |
-| `SKIP_ARM` | Skip Azure ARM integration | `true` / `false` |
-| `kubernetes` | Enable Kubernetes mode | `true` |
+| `ASPNETCORE_URLS`  | Listening URL              | `http://+:6443`                                               |
+| `ARM_AUTH_METHOD`  | Authentication method      | `UCPCredential`                                               |
+| `SKIP_ARM`         | Skip Azure ARM integration | `true` / `false`                                              |
+| `kubernetes`       | Enable Kubernetes mode     | `true`                                                        |
 
-In production the `RADIUSBACKENDURL` points to the UCP service in the release
-namespace, a name in the certificate UCP serves:
-`https://ucp.<namespace>.svc:443/apis/api.ucp.dev/v1alpha3` when
-`global.rbac` turns authorization on, and
-`https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` when it is off. In
-development, debug scripts/manifests set it to host-reachable UCP endpoints
-such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker
-debug) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3`
-(Kubernetes debug manifest).
+In development, debug manifests use host-reachable endpoints such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3` (Kubernetes).
 
 Debug manifests may also include provider toggles such as `AZURE_ENABLED`,
 `AWS_ENABLED`, and `KUBERNETES_ENABLED`.
+
+The Helm chart enables engine authentication automatically in DryRun and Enforce, independently of user-facing RBAC. The [chart integration prerequisite](../../deploy/Chart/README.md#deployment-engine-token-authentication-integration-prerequisite) defines Off-mode callbacks, receiver tokens, TLS providers, image requirements, metrics restrictions and stored-value migration; rendering alone does not establish live readiness or complete execution authorization.
+
+### UCP caller boundaries
+
+The following paths apply to both DryRun and Enforce, with either TLS provider. Direct component traffic uses HTTPS with `radius` and HTTP over operator-provided authenticated encryption with `external`. The Kubernetes aggregation path keeps its own TLS and API-server authentication, independent of that selector.
+
+| Caller                                                                       | UCP path                                                                                  | Credential                                                                                 |
+|------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
+| DE resource callbacks, Radius/AWS extensions, nested deployments and polling | Internal listener `ucp.<namespace>.svc:9444`                                              | DE ServiceAccount token, audience `ucp`                                                    |
+| Applications RP, including Bicep recipes and resource clients                | Internal listener `ucp.<namespace>.svc:9444`                                              | Applications RP ServiceAccount token, audience `ucp`                                       |
+| Dynamic RP                                                                   | Internal listener `ucp.<namespace>.svc:9444`                                              | Dynamic RP ServiceAccount token, audience `ucp`                                            |
+| Controller                                                                   | Internal listener `ucp.<namespace>.svc:9444`                                              | Controller ServiceAccount token, audience `ucp`                                            |
+| UCP self-client and control-plane readiness Job                              | Kubernetes API `/apis/api.ucp.dev/v1alpha3`, then Service 443 to listener 9443            | Workload's Kubernetes API token to the API server; verified front-proxy certificate at UCP |
+| Dashboard                                                                    | Dashboard source uses Backstage's Kubernetes API proxy, then the aggregation path to 9443 | Dashboard ServiceAccount token to the API server; verified front-proxy certificate at UCP  |
+
+`pkg/ucp/config/ucpoptions.go` constructs the direct token transport shared by the Go components. UCP's own chart configuration deliberately retains `kind: kubernetes`; `cmd/pre-upgrade/cmd/wait_for_control_plane.go` likewise uses an in-cluster Kubernetes client. The dashboard chart supplies a ServiceAccount and Kubernetes API permissions, not direct UCP credentials. Dashboard source verification does not establish the behavior of an arbitrary published dashboard image; that image remains an external integration boundary.
+
+The compatible DE's client factory selects its authenticated client only for the configured UCP origin. Nested deployment rewrites use `UCPLocalUri`, and both legacy polling and Radius/AWS extension polling reject a changed UCP origin rather than falling back to an anonymous client. UCP proxy requests preserve the incoming scheme and authority in `Referer`; ARM async responses and proxy header rewriting keep `Location` and `Azure-AsyncOperation` on that origin, including port 9444. The Go SDK additionally rewrites those headers to its configured endpoint and sends the receiver token on subsequent polls. DE does not use this Go SDK, so its polling depends on UCP's server-side response behavior.
+
+The DE's built-in Kubernetes extension is not a UCP callback. With internal authentication enabled, its standard V1 loopback operation is dispatched in-process instead of calling the protected DE listener without a UCP credential; the Kubernetes provider uses Kubernetes API credentials for provisioning. This behavior, the DE client factory and its origin checks live in the external DE repository and require the compatible image above. Custom extension endpoints and unverified external images are not covered by the chart's credential wiring.
 
 ## How Deployments Work
 
@@ -290,6 +303,13 @@ If that inventory is missing, invalid, or not yet final, Radius saves the deploy
 
 PUT retries preserve stored cleanup state. During deletion, Radius saves each recovered inventory and clears its pending deployment ID before it deletes infrastructure. If a later delete step fails, the next attempt uses the saved resource IDs without reading that deployment again.
 
+Some pending inventory can never be recovered: the deployment engine answers `204 No Content` once it no longer has the deployment (after a restart, after its idle retention expires, or when its state was not restored), and a finished deployment without a complete inventory stays that way. Radius treats these as unrecoverable. Other errors, such as an unreachable engine or a deployment that is still running, are transient.
+
+- **Redeploy.** Before a Bicep recipe deploys, the driver reads each pending deployment. Recovered resource IDs join the previous state, so garbage collection deletes the ones the new deployment no longer creates and keeps tracking any it fails to delete. Recovered entries are cleared whether or not the new deployment succeeds. Unrecoverable entries are cleared only when the new deployment succeeds. Transient entries stay pending.
+- **Delete.** An unrecoverable entry fails deletion with `RecipeCleanupInventoryUnavailable`, naming the deployment and recipe and pointing to force. A transient entry fails with `RecipeDeletionFailed` and asks for a retry.
+- **Forced delete.** `force=true` on DELETE (`--force` in `rad`) reaches the backend controller as `Request.Force`. The driver still recovers what it can and deletes every known resource, but it skips pending deployments it can't recover. Skipped entries stay pending until the Radius resource is removed, so a failed forced delete doesn't hide them. A successful forced delete lists them in the operation status as `properties.skippedRecipeDeployments`, and `rad` prints a warning for each resource, because resources those deployments created may remain. A forced delete also forces the delete of the resource's managed `Radius.Security/secrets`. The owner doesn't wait for that delete, so `rad` reads the secret's pending deployments before or while deleting and warns about them as ones that may have been skipped, also when the command stops on another failure, because they can't be listed once the secret is gone. For the same reason, when a forced delete returns an error, which can happen after the server has finished it, `rad` warns about the resource's own pending deployments. Only dynamic (`Radius.*`) resources return `pendingRecipeDeployments` in their status, so `rad` can't list them for built-in `Applications.*` types.
+- **Moves.** A dynamic resource with pending deployments can't change its environment or application, the same as one with output resources, because their resources are cleaned up with the scope they were deployed with.
+
 When the controller (`DeploymentTemplateReconciler`) or recipe output cleanup (`pkg/portableresources/processors/resourceclient.go`) deletes a Radius-plane output resource (`/planes/radius/...`), it resolves a supported API version from UCP's provider summary (`GET /planes/radius/{plane}/providers/{provider}?api-version=2023-10-01-preview` via `clients.ResolveAPIVersion`) before issuing the `DELETE` request, preferring `defaultApiVersion` when advertised and otherwise selecting a deterministic supported version from `apiVersions`.
 
 ## Component Interaction Diagram
@@ -345,17 +365,17 @@ graph LR
 
 ### Key Interfaces and Types
 
-| Type | Location | Purpose |
-| --- | --- | --- |
-| `ResourceDeploymentsClient` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Interface for creating/deleting deployments |
-| `ResourceDeploymentsClientImpl` | Same file | HTTP implementation that talks to UCP |
-| `ResourceDeploymentOperationsClient` | [pkg/sdk/clients/resourcedeploymentoperationsclient.go](../../pkg/sdk/clients/resourcedeploymentoperationsclient.go) | Client for listing deployment operations (progress) |
-| `Deployment` / `DeploymentProperties` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Request payload containing template, parameters, and provider config |
-| `ProviderConfig` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Scopes for Radius, Azure, AWS, and deployment targets (helper functions in [providerconfig.go](../../pkg/sdk/clients/providerconfig.go)) |
-| `ResourceDeploymentClient` | [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go) | CLI-layer wrapper that adds progress monitoring |
-| `ProxyController` | [pkg/ucp/frontend/controller/radius/proxy.go](../../pkg/ucp/frontend/controller/radius/proxy.go) | UCP controller that proxies requests to downstream RPs and the DE |
-| `DeploymentTemplateReconciler` | [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go) | Kubernetes reconciler for `DeploymentTemplate` CRDs |
-| `bicepDriver` | [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go) | Recipe driver that deploys Bicep templates via the DE |
+| Type                                  | Location                                                                                                                       | Purpose                                                                                                                                  |
+|---------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `ResourceDeploymentsClient`           | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Interface for creating/deleting deployments                                                                                              |
+| `ResourceDeploymentsClientImpl`       | Same file                                                                                                                      | HTTP implementation that talks to UCP                                                                                                    |
+| `ResourceDeploymentOperationsClient`  | [pkg/sdk/clients/resourcedeploymentoperationsclient.go](../../pkg/sdk/clients/resourcedeploymentoperationsclient.go)           | Client for listing deployment operations (progress)                                                                                      |
+| `Deployment` / `DeploymentProperties` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Request payload containing template, parameters, and provider config                                                                     |
+| `ProviderConfig`                      | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Scopes for Radius, Azure, AWS, and deployment targets (helper functions in [providerconfig.go](../../pkg/sdk/clients/providerconfig.go)) |
+| `ResourceDeploymentClient`            | [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go)                                                             | CLI-layer wrapper that adds progress monitoring                                                                                          |
+| `ProxyController`                     | [pkg/ucp/frontend/controller/radius/proxy.go](../../pkg/ucp/frontend/controller/radius/proxy.go)                               | UCP controller that proxies requests to downstream RPs and the DE                                                                        |
+| `DeploymentTemplateReconciler`        | [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go) | Kubernetes reconciler for `DeploymentTemplate` CRDs                                                                                      |
+| `bicepDriver`                         | [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go)                                                   | Recipe driver that deploys Bicep templates via the DE                                                                                    |
 
 ## Deployment Lifecycle
 
@@ -585,8 +605,10 @@ In a production Kubernetes cluster, the deployment engine runs as:
 
 - **Deployment**: `bicep-de` with 1 replica
 - **Service**: `bicep-de` on port 6443
-- **ServiceAccount**: `bicep-de` with cluster-admin privileges — required
-  because Bicep templates can use the Kubernetes extensibility provider
+- **ServiceAccount**: `bicep-de` with cluster-admin privileges, except in
+  `enforce` with `de.internalAuth.enabled=true`, where the engine deploys only
+  with tokens UCP's credential broker issues per operation and the chart binds
+  it to no role. The standing grant is otherwise required because Bicep templates can use the Kubernetes extensibility provider
   (`extension kubernetes`) to deploy arbitrary Kubernetes resource types
   (Deployments, Services, Secrets, CRDs, etc.) directly to the Kubernetes
   API, bypassing UCP. Since the set of resource types and target namespaces

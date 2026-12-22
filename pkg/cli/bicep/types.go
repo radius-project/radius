@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/radius-project/radius/pkg/cli/bicep/tools"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/cli/setup"
@@ -114,14 +115,22 @@ func (i *Impl) PrepareTemplate(ctx context.Context, filePath string) (map[string
 		return nil, RadiusExtensionPin{}, fmt.Errorf("could not find file: %w", err)
 	}
 
+	args := []string{"build", "--stdout", filePath}
+	configPath := ""
+	if remote {
+		configPath, err = i.remoteBicepConfig(filepath.Dir(filePath))
+		if err != nil {
+			return nil, RadiusExtensionPin{}, err
+		}
+		args = append(args, "--config", configPath)
+	}
+
 	step := i.Output.BeginStep("Building %s...", displayPath)
-	bytes, err := i.Call("build", "--stdout", filePath)
+	bytes, err := i.Call(args...)
 	if err != nil {
 		i.Output.CompleteStep(step)
 		if remote {
-			// The bicep compiler prints detailed diagnostics to stderr, so keep the wrapper
-			// error focused on identifying the remote source rather than guessing the cause.
-			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w", displayPath, err)
+			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w; remote builds require Bicep with --config support; run \"rad bicep download\" to install Bicep %s or update the executable selected by BICEP", displayPath, err, tools.BicepVersion)
 		}
 		return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build template: %w", err)
 	}
@@ -132,7 +141,7 @@ func (i *Impl) PrepareTemplate(ctx context.Context, filePath string) (map[string
 		return nil, RadiusExtensionPin{}, err
 	}
 
-	pin := resolveRadiusExtensionPin(i.FileSystem, filePath, template)
+	pin := resolveRadiusExtensionPin(i.FileSystem, filePath, configPath, template)
 	i.Output.CompleteStep(step)
 	return template, pin, nil
 }
@@ -280,16 +289,6 @@ func (i *Impl) downloadTemplate(ctx context.Context, templateURL string) (string
 		return "", nil, fmt.Errorf("failed to write remote template to temporary file: %w", err)
 	}
 
-	// Bicep discovers bicepconfig.json by walking up from the source file's directory, which for a
-	// downloaded template is an isolated temp dir. Provide one so extension declarations such as
-	// `extension radius` resolve, preferring the user's own config over a generated default.
-	if strings.EqualFold(ext, ".bicep") {
-		if err := i.writeBicepConfig(dir); err != nil {
-			cleanup()
-			return "", nil, err
-		}
-	}
-
 	return localPath, cleanup, nil
 }
 
@@ -396,29 +395,22 @@ func parseRetryAfter(value string) time.Duration {
 	return 0
 }
 
-// writeBicepConfig places a bicepconfig.json in destDir so extension declarations in a downloaded
-// template resolve. It reuses the nearest bicepconfig.json found by searching upward from the
-// current working directory, falling back to the default Radius extensions configuration.
-func (i *Impl) writeBicepConfig(destDir string) error {
+// remoteBicepConfig keeps the user's configuration in place so relative extends paths resolve.
+// Without a working-directory configuration, it writes the default beside the downloaded source.
+func (i *Impl) remoteBicepConfig(destDir string) (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("failed to locate the working directory: %w", err)
+	}
+	if found := findBicepConfig(i.FileSystem, wd); found != "" {
+		return found, nil
+	}
+
 	dest := filepath.Join(destDir, "bicepconfig.json")
-
-	if wd, err := os.Getwd(); err == nil {
-		if found := findBicepConfig(i.FileSystem, wd); found != "" {
-			data, err := i.FileSystem.ReadFile(found)
-			if err != nil {
-				return fmt.Errorf("failed to read %q: %w", found, err)
-			}
-			if err := i.FileSystem.WriteFile(dest, data, 0600); err != nil {
-				return fmt.Errorf("failed to write bicepconfig.json: %w", err)
-			}
-			return nil
-		}
-	}
-
 	if err := i.FileSystem.WriteFile(dest, []byte(setup.GetVersionedBicepConfig()), 0600); err != nil {
-		return fmt.Errorf("failed to write bicepconfig.json: %w", err)
+		return "", fmt.Errorf("failed to write bicepconfig.json: %w", err)
 	}
-	return nil
+	return dest, nil
 }
 
 // findBicepConfig walks up from startDir looking for a bicepconfig.json, mirroring how the Bicep

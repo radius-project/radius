@@ -28,7 +28,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/transfer"
 	"github.com/aws/aws-sdk-go-v2/service/transfer/types"
-	jsonpatch "github.com/evanphx/json-patch/v5"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -323,6 +322,9 @@ func (h *Access) Create(ctx context.Context, request native.CreateRequest) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := awsapi.CheckEnums(request.Properties, &transfer.CreateAccessInput{}); err != nil {
+		return "", err
+	}
 	if v.id.server == "" || v.id.external == "" || v.role == nil {
 		return "", clientFailure("an AWS::Transfer::Access needs ServerId, ExternalId, and Role")
 	}
@@ -357,21 +359,14 @@ func cantRemove(name string) error {
 	return clientFailure("AWS can't remove %s from a Transfer Family access. Set it in the template, or delete the access and deploy it again", name)
 }
 
-// patched returns the values of AWS's access with the patch applied, which keeps what UCP leaves as AWS has it, such as
-// nested values the template never set. Current and Patch hold JSON values, so they always encode, and patched values
-// come from Read and the template, which parse already checked.
+// patched returns the values of AWS's access with the patch applied (see awsapi.Patched), which keeps what UCP leaves
+// as AWS has it, such as nested values the template never set. Patched values come from Read and the template, which
+// parse already checked.
 func patched(request native.UpdateRequest) (values, error) {
-	current, _ := json.Marshal(request.Current)
-	ops, _ := json.Marshal(request.Patch)
-	patch, err := jsonpatch.DecodePatch(ops)
-	if err == nil {
-		current, err = patch.Apply(current)
-	}
+	target, err := awsapi.Patched(request, "the AWS::Transfer::Access access")
 	if err != nil {
-		return values{}, &native.Failure{Message: "UCP's update of the AWS::Transfer::Access doesn't apply to the access AWS has: " + err.Error() + ". Deploy again.", Outcome: native.OutcomeRejected}
+		return values{}, err
 	}
-	target := map[string]any{}
-	_ = json.Unmarshal(current, &target)
 	v, _ := parse(target)
 	return v, nil
 }
@@ -382,6 +377,15 @@ func patched(request native.UpdateRequest) (values, error) {
 // sends Role, which is write-only, only when the template's value differs from the last one sent.
 func (h *Access) Update(ctx context.Context, request native.UpdateRequest) error {
 	if _, err := parse(request.Desired); err != nil {
+		return err
+	}
+	changed := map[string]any{}
+	for _, name := range awsapi.Changed(request) {
+		if value, ok := request.Desired[name]; ok {
+			changed[name] = value
+		}
+	}
+	if err := awsapi.CheckEnums(changed, &transfer.UpdateAccessInput{}); err != nil {
 		return err
 	}
 	id, err := parseID(request.Identifier)

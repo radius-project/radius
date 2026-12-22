@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -155,13 +156,13 @@ func bindRecord(ctx context.Context, store *records.Store, req *http.Request, ca
 
 	case caller.Kind == CallerComponent && caller.Name == ComponentController:
 		ns := req.Header.Get(records.HeaderSourceNamespace)
-		mapping, ok := options.MappingFor(ns)
+		mapping, ok := options.NamespaceMappings[ns]
 		if ns == "" || !ok {
 			ucplog.FromContextOrDiscard(ctx).Info("controller write has no namespace mapping", "authzSourceNamespace", ns)
 			return nil, v1.CodeAuthorizationFailed, nil
 		}
-		if !records.ScopeCovers(mapping.ResourceGroup, target) {
-			ucplog.FromContextOrDiscard(ctx).Info("controller write is outside its namespace mapping", "authzSourceNamespace", ns, "authzMappedResourceGroup", mapping.ResourceGroup)
+		if !slices.ContainsFunc(mapping.ResourceGroups, func(group string) bool { return records.ScopeCovers(group, target) }) {
+			ucplog.FromContextOrDiscard(ctx).Info("controller write is outside its namespace mapping", "authzSourceNamespace", ns, "authzMappedResourceGroups", mapping.ResourceGroups)
 			return nil, v1.CodeGrantScopeExceeded, nil
 		}
 		rec, err := newSubjectRecord(ctx, store, "namespace:"+ns, id, action, isDeploymentPut)

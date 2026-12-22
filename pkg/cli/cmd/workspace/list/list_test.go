@@ -69,6 +69,7 @@ func Test_Run(t *testing.T) {
 	t.Run("List workspaces", func(t *testing.T) {
 		config := viper.New()
 		cli.UpdateWorkspaceSection(config, cli.WorkspaceSection{
+			Default: "workspace-b",
 			Items: map[string]workspaces.Workspace{
 				// Intentionally NOT in alphabetical order
 				"workspace-b": {
@@ -117,7 +118,7 @@ func Test_Run(t *testing.T) {
 						Connection:  map[string]any{},
 					},
 				},
-				Options: common.WorkspaceFormat(),
+				Options: common.WorkspaceListFormat("workspace-b"),
 			},
 		}
 

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/test/rp"
@@ -376,6 +378,8 @@ func Test_BicepRecipe_WrongOutput(t *testing.T) {
 	test.Test(t)
 }
 
+// Test_BicepRecipe_ResourceCreationFailure covers a recipe that fails partway and leaves a Radius resource whose create
+// failed. Deleting the application must also delete that resource.
 func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 	template := "testdata/corerp-resources-recipe-bicep.bicep"
 	name := "corerp-resources-recipe-bicep-resourcecreationfailure"
@@ -413,6 +417,33 @@ func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 			},
 		},
 	})
+	mode, err := testutil.AuthzInstallMode()
+	require.NoError(t, err)
+	if mode == authz.ModeEnforce {
+		// Enforce checks every reference before the write reaches the provider, so UCP rejects the
+		// recipe's malformed application ID itself and the recipe's extender is never created.
+		validate = step.ValidateSingleDetail("DeploymentFailed", step.DeploymentErrorDetail{
+			Code: "ResourceDeploymentFailure",
+			Details: []step.DeploymentErrorDetail{
+				{
+					Code:            recipes.RecipeDeploymentFailed,
+					MessageContains: "failed to deploy recipe",
+					Details: []step.DeploymentErrorDetail{
+						{
+							Code:            "DeploymentFailed",
+							MessageContains: "At least one resource deployment operation failed.",
+							Details: []step.DeploymentErrorDetail{
+								{
+									Code:            "BadRequest",
+									MessageContains: "properties.application: 'not an id, just deal with it' is not a valid resource id",
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}
 
 	test := rp.NewRPTest(t, name, []rp.TestStep{
 		{
@@ -432,5 +463,11 @@ func Test_BicepRecipe_ResourceCreationFailure(t *testing.T) {
 			K8sObjects: &validation.K8sObjectSet{},
 		},
 	})
+	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
+		_, err := ct.Options.ManagementClient.GetResource(ctx, "Applications.Core/extenders", name+"-failure")
+		require.Truef(t, clients.Is404Error(err), "the extender the recipe failed to create should be deleted, got: %v", err)
+	}
+	// Fast cleanup ignores delete errors, which hid that this delete failed.
+	test.FastCleanup = false
 	test.Test(t)
 }

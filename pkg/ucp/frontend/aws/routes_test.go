@@ -22,10 +22,13 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
@@ -36,6 +39,9 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -44,7 +50,9 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization/routetest"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
 
 const pathBase = "/some-path-base"
@@ -171,6 +179,43 @@ func Test_InitializeClients(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	// The worker sends a Cloud Control call again after AWS only throttled it, but not one whose outcome is unknown, so
+	// the client must keep each attempt of a failed call (see awsapi.Retried).
+	t.Run("the Cloud Control client keeps each attempt", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			status  int
+			fault   string
+			retried bool
+		}{
+			{"every attempt throttled", http.StatusBadRequest, "ThrottlingException", false},
+			{"every attempt failed in AWS", http.StatusInternalServerError, "InternalFailure", true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				calls := 0
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(`{"__type":"` + tt.fault + `","message":"the call failed"}`))
+				}))
+				defer server.Close()
+				t.Setenv("AWS_REGION", "us-west-2")
+				t.Setenv("AWS_ACCESS_KEY_ID", "test")
+				t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+				t.Setenv("AWS_ENDPOINT_URL_CLOUDCONTROL", server.URL)
+				t.Setenv("AWS_MAX_ATTEMPTS", "2")
+				options := &ucp.Options{Config: &ucp.Config{}}
+				require.NoError(t, InitializeClients(t.Context(), options))
+
+				_, err := options.AWSClients.CloudControl.GetResource(t.Context(), &cloudcontrol.GetResourceInput{TypeName: aws.String("AWS::EC2::VPC"), Identifier: aws.String("id-1")})
+				require.Error(t, err)
+				require.Equal(t, 2, calls)
+				require.Equal(t, tt.retried, awsapi.Retried(err))
+			})
+		}
+	})
+
 	t.Run("uses the UCP credential API", func(t *testing.T) {
 		t.Setenv("AWS_REGION", "us-west-2")
 		connection, err := sdk.NewDirectConnection("http://localhost:9443")
@@ -286,4 +331,39 @@ func newTestOptions(t *testing.T) *ucp.Options {
 		SecretProvider:   secretProvider,
 		StatusManager:    statusmanager.NewMockStatusManager(ctrl),
 	}
+}
+
+// In enforce mode, AWS resource requests that name an execution record are
+// bound to it, and status requests drop the header instead. Without
+// adapters, binding fails closed.
+func Test_Routes_ExecutionBinding(t *testing.T) {
+	const resource = "/planes/aws/aws/accounts/0000000/regions/some-region/providers/AWS.Kinesis/Stream"
+	const status = "/planes/aws/aws/accounts/0000000/regions/some-region/providers/AWS.Kinesis/locations/global/operationStatuses/00000000-0000-0000-0000-000000000000"
+	options := newTestOptions(t)
+	options.Config.Authorization = authz.Options{Mode: authz.ModeEnforce}
+	router, err := NewModule(options).Initialize(t.Context())
+	require.NoError(t, err)
+	handler := servicecontext.ARMRequestCtx(pathBase, "global")(router)
+
+	serve := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, pathBase+path, nil)
+		req.Header.Set(execution.RecordHeader, "00000000-0000-0000-0000-000000000001")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPut, resource + "/some-stream"},
+		{http.MethodGet, resource},
+		{http.MethodPost, resource + "/:get"},
+	} {
+		w := serve(tc.method, tc.path)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, "%s %s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), execution.CodeExecutionAdapterUnavailable)
+	}
+
+	options.StatusManager.(*statusmanager.MockStatusManager).EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, &database.ErrNotFound{})
+	w := serve(http.MethodGet, status)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }

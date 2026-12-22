@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -30,6 +31,8 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	queueinmemory "github.com/radius-project/radius/pkg/components/queue/inmemory"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -96,6 +99,7 @@ func TestDefaultAsyncDelete(t *testing.T) {
 				expectedOptions := statusmanager.QueueOperationOptions{
 					OperationTimeout: asyncOperationTimeout,
 					RetryAfter:       asyncOperationRetryAfter,
+					Force:            tt.force,
 				}
 				msm.EXPECT().QueueAsyncOperation(gomock.Any(), gomock.Any(), expectedOptions).
 					Return(tt.qErr).
@@ -149,4 +153,49 @@ func TestDefaultAsyncDelete(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDefaultAsyncDelete_RequestCancelledAfterSave(t *testing.T) {
+	db := &cancelAfterFirstSave{Client: inmemory.NewClient()}
+	id, err := deleteCancelledAfterSave(t, db)
+	require.ErrorIs(t, err, context.Canceled)
+
+	obj, err := db.Get(t.Context(), id)
+	require.NoError(t, err)
+	stored := &TestResourceDataModel{}
+	require.NoError(t, obj.As(stored))
+	require.Equal(t, v1.ProvisioningStateFailed, stored.ProvisioningState())
+}
+
+// A store that stops answering must not hold the rollback past its own deadline.
+func TestDefaultAsyncDelete_RollbackStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := deleteCancelledAfterSave(t, &cancelAfterFirstSave{Client: inmemory.NewClient(), stall: true})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 30*time.Second, time.Since(start))
+	})
+}
+
+// deleteCancelledAfterSave deletes a stored resource. db cancels the request once the delete is saved.
+func deleteCancelledAfterSave(t *testing.T, db *cancelAfterFirstSave) (string, error) {
+	t.Helper()
+	req, err := rpctest.NewHTTPRequestFromJSON(t.Context(), http.MethodDelete, resourceTestHeaderFile, nil)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(rpctest.NewARMRequestContext(req))
+	t.Cleanup(cancel)
+	db.cancel = cancel
+
+	id := v1.ARMRequestContextFromContext(ctx).ResourceID.String()
+	_, resource, _ := loadTestResurce()
+	resource.SetProvisioningState(v1.ProvisioningStateSucceeded)
+	require.NoError(t, db.Client.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: id}, Data: resource}))
+
+	ctl, err := NewDefaultAsyncDelete(ctrl.Options{
+		DatabaseClient: db,
+		StatusManager:  statusmanager.New(db, queueinmemory.NewNamedQueue(t.Name()), "West US"),
+	}, ctrl.ResourceOptions[TestResourceDataModel]{})
+	require.NoError(t, err)
+	_, err = ctl.Run(ctx, httptest.NewRecorder(), req)
+	return id, err
 }

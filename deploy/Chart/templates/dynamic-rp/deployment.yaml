@@ -1,7 +1,5 @@
 {{- $appversion := include "radius.versiontag" . }}
-{{- if ne .Values.dynamicrp.terraform.path "/terraform" }}
-{{- fail "dynamicrp.terraform.path must be \"/terraform\" -- the runtime configmap (deploy/Chart/templates/dynamic-rp/configmaps.yaml) and pkg/recipes/terraform/install.go both hard-code /terraform, so overriding the mount path produces an inconsistent deployment and silently breaks Terraform execution/caching." }}
-{{- end }}
+{{- include "radius.validateTerraformPath" (dict "root" . "component" "dynamicrp" "directory" "dynamic-rp") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,15 +20,17 @@ spec:
         control-plane: dynamic-rp
         app.kubernetes.io/name: dynamic-rp
         app.kubernetes.io/part-of: radius
-        {{- if eq .Values.global.azureWorkloadIdentity.enabled true }}
+        {{- if and (eq .Values.global.azureWorkloadIdentity.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
         radius.io/profiler-enabled: {{ .Values.dynamicrp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
-        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "dynamic_rp") | sha256sum }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "root" . "component" "dynamic-rp" "env" "POSTGRES_PASSWORD") | sha256sum }}
         {{- end }}
+        checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
+        checksum/terraform-loglevel: {{ .Values.global.terraform.loglevel | default "ERROR" | toString | sha256sum }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -59,7 +59,7 @@ spec:
       # run regardless of whether Terraform or BuildKit are enabled --
       # otherwise the runtime trust store is empty and TLS breaks.
       - name: append-root-ca
-        image: "{{ .Values.rp.image }}:{{ .Values.rp.tag | default $appversion }}"
+        image: "{{ include "radius.image" (dict "image" .Values.rp.image "tag" (.Values.rp.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}"
         command:
         - sh
         - -c
@@ -219,12 +219,11 @@ spec:
         args:
         - --config-file=/etc/config/radius-self-host.yaml
         env:
-        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
-        - name: POSTGRES_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "radius.database.secretName" . | quote }}
-              key: POSTGRES_PASSWORD
+        {{- include "radius.internalIdentity.podEnv" . | nindent 8 }}
+        {{- if and .Values.database.enabled (ne (include "radius.authz.mode" .) "enforce") }}
+        {{- with include "radius.database.passwordEnvEntry" (dict "root" $ "component" "dynamic-rp" "env" "POSTGRES_PASSWORD") }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- end }}
         - name: SKIP_ARM
           value: 'false'
@@ -243,9 +242,9 @@ spec:
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
-        {{- include "radius.targetCluster.env" . | nindent 8 }}
+        {{- include "radius.targetCluster.env" (dict "root" . "component" "dynamic-rp") | nindent 8 }}
         ports:
-        - containerPort: 5443
+        - containerPort: 8082
           name: dynamic-rp
           protocol: TCP
         {{- if eq .Values.global.prometheus.enabled true }}
@@ -261,7 +260,7 @@ spec:
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- if eq .Values.global.aws.irsa.enabled true }}
+        {{- if and (eq .Values.global.aws.irsa.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         - name: aws-iam-token
           mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
         {{- end }}
@@ -295,7 +294,7 @@ spec:
           mountPath: /etc/ssl/certs
           readOnly: true
         {{- end }}
-        {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
+        {{- include "radius.targetCluster.volumeMount" (dict "root" . "component" "dynamic-rp") | nindent 8 }}
         {{- if .Values.dynamicrp.resources }}
         resources:{{ toYaml .Values.dynamicrp.resources | nindent 10 }}
         {{- end }}
@@ -375,7 +374,7 @@ spec:
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "dynamic-rp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- if eq .Values.global.aws.irsa.enabled true }}
+        {{- if and (eq .Values.global.aws.irsa.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         - name: aws-iam-token
           projected:
             sources:
@@ -413,4 +412,4 @@ spec:
         - name: ssl-certs
           emptyDir: {}
         {{- end }}
-        {{- include "radius.targetCluster.volume" . | nindent 8 }}
+        {{- include "radius.targetCluster.volume" (dict "root" . "component" "dynamic-rp") | nindent 8 }}

@@ -6,6 +6,9 @@
 
 # Run a command while collecting every observed Radius container incarnation.
 # Requires Bash, jq, kubectl, and Perl. AUTHZ_LOG_DIR must be a new directory.
+# The namespace must already have pods unless AUTHZ_ALLOW_EMPTY_NAMESPACE=true,
+# which a command that installs Radius itself sets; the pod watch then collects
+# every component the command starts.
 
 set -euo pipefail
 
@@ -15,6 +18,7 @@ set -m
 
 OUTPUT="${AUTHZ_LOG_DIR-dist/authz-logs}"
 NAMESPACE="${AUTHZ_NAMESPACE-radius-system}"
+ALLOW_EMPTY="${AUTHZ_ALLOW_EMPTY_NAMESPACE-false}"
 WORK_DIR=""
 WATCH_PID=""
 EVENT_BUFFER=""
@@ -23,6 +27,7 @@ KEYS=()
 PODS=()
 CONTAINERS=()
 STREAM_PIDS=()
+LOST=()
 ACTIVE=()
 RUNNING=()
 
@@ -46,8 +51,8 @@ exit_status() {
     wait "$1" || JOB_STATUS=$?
 }
 
-run_bounded() {
-    local pid deadline status
+bounded() {
+    local pid deadline
     spawn "$@"
     pid="${SPAWN_PID}"
     deadline=$((SECONDS + 30))
@@ -57,10 +62,15 @@ run_bounded() {
         sleep .1
     done
     exit_status "${pid}"
-    status="${JOB_STATUS}"
+    BOUNDED_STATUS="${JOB_STATUS}"
     stop "${pid}"
     unset "PIDS[$((${#PIDS[@]} - 1))]"
-    [[ "${status}" -eq 0 ]] || die "kubectl exited with status ${status}"
+}
+
+run_bounded() {
+    bounded "$@"
+    [[ "${BOUNDED_STATUS}" -eq 0 ]] ||
+        die "kubectl exited with status ${BOUNDED_STATUS}"
 }
 
 stop() {
@@ -111,10 +121,38 @@ inventory() {
         "${WORK_DIR}/inventory.json" >/dev/null
 }
 
-snapshot() {
-    local path="$1"
-    shift
-    run_bounded kubectl "$@" --request-timeout=20s >>"${path}"
+# A pod deleted before kubectl attaches to its logs, such as by an uninstall
+# the command runs, returns NotFound before any line is read; the logs it had
+# are already in the snapshot. Accept only that case, and only once the pod
+# with this UID is gone. Any other failure could have lost streamed lines.
+pod_deleted() {
+    local name="$1" uid="$2" errors="$3" current
+    grep -F "(NotFound)" "${errors}" >/dev/null || return 1
+    run_bounded kubectl get pod "${name}" --namespace "${NAMESPACE}" \
+        --ignore-not-found --request-timeout=20s -o json \
+        >"${WORK_DIR}/deleted.json"
+    current="$(jq -r '.metadata.uid' "${WORK_DIR}/deleted.json")"
+    [[ "${current}" != "${uid}" ]]
+}
+
+# Returns 1 without collecting when the pod was deleted first.
+log_snapshot() {
+    local path="$1" name="$2" uid="$3"
+    shift 3
+    bounded kubectl "$@" --request-timeout=20s \
+        >>"${path}" 2>"${WORK_DIR}/snapshot.err"
+    [[ "${BOUNDED_STATUS}" -ne 0 ]] || return 0
+    cat "${WORK_DIR}/snapshot.err" >&2
+    pod_deleted "${name}" "${uid}" "${WORK_DIR}/snapshot.err" ||
+        die "kubectl exited with status ${BOUNDED_STATUS}"
+    return 1
+}
+
+follow() {
+    local key="$1" path="$2"
+    shift 2
+    spawn kubectl "$@" --follow \
+        >>"${path}" 2>"${WORK_DIR}/stream.${key}.err"
 }
 
 observe() {
@@ -124,6 +162,21 @@ observe() {
         select(test("^[a-z0-9][a-z0-9.-]*$"))' <<<"${pod}")"
     uid="$(jq -er '.metadata.uid |
         select(test("^[a-zA-Z0-9-]+$"))' <<<"${pod}")"
+    # Only Radius components log authorization decisions. Other pods in the
+    # namespace, such as Contour, are skipped so their missing logs cannot
+    # fail collection. Like authz-would-deny-check.sh, fail on a Radius
+    # component without the label rather than skip it silently.
+    if ! jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "radius"' \
+        <<<"${pod}" >/dev/null; then
+        container="$(jq -r '
+            [(.spec.containers // [])[].name,
+             (.status.containerStatuses // [])[].name] |
+            map(select(IN("ucp", "applications-rp", "dynamic-rp",
+                "controller"))) | first // empty' <<<"${pod}")"
+        [[ -z "${container}" ]] ||
+            die "pod ${name} runs Radius component ${container} without the app.kubernetes.io/part-of=radius label"
+        return 0
+    fi
     for i in "${!KEYS[@]}"; do
         if [[ "${KEYS[i]}" == "${uid}."* ]]; then
             ACTIVE[i]=false
@@ -150,8 +203,8 @@ observe() {
             --container "${container}" --timestamps=true --tail=-1)
         if [[ "${restart}" -gt 0 &&
             ! -f "${WORK_DIR}/previous.${key}" ]]; then
-            snapshot "${path%.log}.previous.log" \
-                "${args[@]}" --previous
+            log_snapshot "${path%.log}.previous.log" "${name}" "${uid}" \
+                "${args[@]}" --previous || return 0
             touch "${WORK_DIR}/previous.${key}"
         fi
         [[ "${state}" != waiting ]] || continue
@@ -167,8 +220,9 @@ observe() {
             fi
         done
         if [[ "${index}" -eq "${key_count}" ]]; then
-            snapshot "${path}" "${args[@]}"
-            spawn kubectl "${args[@]}" --follow >>"${path}"
+            log_snapshot "${path}" "${name}" "${uid}" "${args[@]}" ||
+                return 0
+            follow "${key}" "${path}" "${args[@]}"
             KEYS+=("${key}")
             PODS+=("${name}")
             CONTAINERS+=("${container}")
@@ -193,8 +247,18 @@ limit_watch_input() {
             my $read = sysread(STDIN, my $chunk, 65536);
             defined($read) or die "cannot read pod watch: $!\n";
             last if $read == 0;
-            for my $char (split //, $chunk) {
-                next if !$size && $char =~ /[ \t\r\n]/;
+            # Count each run of bytes that cannot change the state at once,
+            # so large strings and padding do not cost one loop per byte.
+            while ($chunk =~ /\G(?:([ \t\r\n]+)|([^ \t\r\n"\\{}\[\]]+)|(.))/gs) {
+                my ($space, $plain, $char) = ($1, $2, $3);
+                if (!defined $char) {
+                    next if !$size && defined $space;
+                    ($size += length($space // $plain)) <= 16777216
+                        or die "pod watch object exceeded 16 MiB\n";
+                    # An escape applies only to the first byte of the run.
+                    $escape = 0;
+                    next;
+                }
                 ++$size <= 16777216
                     or die "pod watch object exceeded 16 MiB\n";
                 if ($string) {
@@ -308,10 +372,19 @@ check_watch() {
 check_streams() {
     local i key uid restart current path
     for i in "${!KEYS[@]}"; do
+        [[ "${LOST[i]:-}" != true ]] || continue
         finished "${STREAM_PIDS[i]}" || continue
         exit_status "${STREAM_PIDS[i]}"
-        [[ "${JOB_STATUS}" -eq 0 ]] ||
-            die "log stream failed for ${PODS[i]}/${CONTAINERS[i]}: ${JOB_STATUS}"
+        if [[ "${JOB_STATUS}" -ne 0 ]]; then
+            path="${WORK_DIR}/stream.${KEYS[i]}.err"
+            cat "${path}" >&2
+            pod_deleted "${PODS[i]}" "${KEYS[i]%%.*}" "${path}" ||
+                die "log stream failed for ${PODS[i]}/${CONTAINERS[i]}: ${JOB_STATUS}"
+            LOST[i]=true
+            ACTIVE[i]=false
+            RUNNING[i]=false
+            continue
+        fi
         if [[ "${ACTIVE[i]}" != true || "${RUNNING[i]}" != true ]]; then
             continue
         fi
@@ -341,9 +414,9 @@ check_streams() {
         # Re-read without a timestamp cutoff: duplicate lines are harmless,
         # whereas equal-timestamp lines could otherwise be lost.
         path="${OUTPUT}/${PODS[i]}.${key}.log"
-        spawn kubectl logs "${PODS[i]}" --namespace "${NAMESPACE}" \
-            --container "${CONTAINERS[i]}" --timestamps=true --tail=-1 \
-            --follow >>"${path}"
+        follow "${key}" "${path}" logs "${PODS[i]}" \
+            --namespace "${NAMESPACE}" --container "${CONTAINERS[i]}" \
+            --timestamps=true --tail=-1
         STREAM_PIDS[i]="${SPAWN_PID}"
     done
 }
@@ -361,10 +434,11 @@ finish() {
         for i in "${!KEYS[@]}"; do
             if [[ "${KEYS[i]}" == "${uid}."* &&
                 "${ACTIVE[i]}" == true ]]; then
-                snapshot "${OUTPUT}/${PODS[i]}.${KEYS[i]}.log" \
+                log_snapshot "${OUTPUT}/${PODS[i]}.${KEYS[i]}.log" \
+                    "${PODS[i]}" "${uid}" \
                     logs "${PODS[i]}" --namespace "${NAMESPACE}" \
                     --container "${CONTAINERS[i]}" \
-                    --timestamps=true --tail=-1
+                    --timestamps=true --tail=-1 || :
             fi
         done
     done <"${WORK_DIR}/final-pods"
@@ -373,7 +447,7 @@ finish() {
     [[ -z "${EVENT_BUFFER}" ]] || die "incomplete JSON from pod watch"
     check_streams
     for i in "${!KEYS[@]}"; do
-        [[ "${ACTIVE[i]}" == false ]] || continue
+        [[ "${ACTIVE[i]}" == false && "${LOST[i]:-}" != true ]] || continue
         for ((attempt = 0; attempt < 50; attempt++)); do
             finished "${STREAM_PIDS[i]}" && break
             sleep .1
@@ -391,6 +465,8 @@ for tool in jq kubectl perl; do
     command -v "${tool}" >/dev/null || die "${tool} is required"
 done
 [[ -n "${NAMESPACE}" ]] || die "AUTHZ_NAMESPACE must not be empty"
+[[ "${ALLOW_EMPTY}" == true || "${ALLOW_EMPTY}" == false ]] ||
+    die "AUTHZ_ALLOW_EMPTY_NAMESPACE must be true or false"
 [[ -n "${OUTPUT}" ]] || die "AUTHZ_LOG_DIR must not be empty"
 while [[ "${OUTPUT}" == */ && "${OUTPUT}" != / ]]; do
     OUTPUT="${OUTPUT%/}"
@@ -403,7 +479,8 @@ NAMESPACE_URI="$(jq -rn --arg namespace "${NAMESPACE}" \
     '$namespace | @uri')"
 PODS_URL="/api/v1/namespaces/${NAMESPACE_URI}/pods"
 inventory
-jq -e '.items | length > 0' "${WORK_DIR}/inventory.json" >/dev/null ||
+[[ "${ALLOW_EMPTY}" == true ]] ||
+    jq -e '.items | length > 0' "${WORK_DIR}/inventory.json" >/dev/null ||
     die "no pods in ${NAMESPACE}"
 VERSION="$(jq -er '.metadata.resourceVersion |
     select(type == "string" and length > 0) | @uri' \
@@ -438,5 +515,8 @@ for ((INDEX = ${#PIDS[@]} - 1; INDEX >= 0; INDEX--)); do
     stop "${PIDS[INDEX]}"
 done
 PIDS=()
+# A namespace that started empty proves nothing unless the command started pods.
+[[ "${ALLOW_EMPTY}" == false ]] || compgen -G "${OUTPUT}/*.log" >/dev/null ||
+    die "no Radius pod logs collected from ${NAMESPACE}"
 touch "${OUTPUT}/complete"
 exit "${COMMAND_STATUS}"

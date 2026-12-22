@@ -116,6 +116,42 @@ func Test_ClientArgs(t *testing.T) {
 				"https://x"),
 		},
 		{
+			name:   "Radius client transport with the external TLS provider",
+			req:    Request{URL: "http://x", Receiver: "ucp", ReceiverNamespace: "ns", TLSProvider: "external"},
+			hasTLS: true,
+			want: with(
+				"-X", "GET",
+				"--radius-receiver", "ucp",
+				"--radius-dir", TLSMountPath,
+				"--radius-namespace", "ns",
+				"--radius-tls-provider", "external",
+				"http://x"),
+		},
+		{
+			name:   "external TLS provider with a configured authority",
+			req:    Request{URL: "http://x", Receiver: "ucp", ReceiverNamespace: "ns", TLSProvider: "external", Authority: "y:1"},
+			hasTLS: true,
+			want: with(
+				"-X", "GET",
+				"--radius-receiver", "ucp",
+				"--radius-dir", TLSMountPath,
+				"--radius-namespace", "ns",
+				"--radius-tls-provider", "external",
+				"--radius-authority", "y:1",
+				"http://x"),
+		},
+		{
+			name:    "authority requires a TLS provider",
+			req:     Request{URL: "http://x", Receiver: "ucp", ReceiverNamespace: "ns", Authority: "y:1"},
+			hasTLS:  true,
+			wantErr: "Authority requires TLSProvider",
+		},
+		{
+			name:    "TLS provider requires a receiver",
+			req:     Request{URL: "https://x", Insecure: true, TLSProvider: "external"},
+			wantErr: "TLSProvider requires Receiver",
+		},
+		{
 			name:    "token directory requires a receiver",
 			req:     Request{URL: "https://x", Insecure: true, TokenDirectory: "tokens"},
 			wantErr: "TokenDirectory requires Receiver",

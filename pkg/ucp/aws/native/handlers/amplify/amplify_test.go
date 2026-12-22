@@ -17,17 +17,23 @@ limitations under the License.
 package amplify
 
 import (
+	"context"
+	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/amplify"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 func readFile(t *testing.T, file string) string {
@@ -44,17 +50,22 @@ func staging(changes map[string]any) map[string]any {
 }
 
 func Test_Suite_BackendEnvironment(t *testing.T) {
+	nativetest.Run(t, backendSuite(t, func(store *awsfake.CloudControl) native.Handler {
+		return NewBackendEnvironment(newFakeAPI(store))
+	}))
+}
+
+// backendSuite returns the shared suite's settings for the handler newHandler returns.
+func backendSuite(t *testing.T, newHandler func(store *awsfake.CloudControl) native.Handler) nativetest.Suite {
 	properties := staging(nil)
-	nativetest.Run(t, nativetest.Suite{
+	return nativetest.Suite{
 		TypeName:    backendEnvironmentType,
 		Schema:      readFile(t, "aws-amplify-backendenvironment.json"),
 		Metadata:    readFile(t, "aws-amplify-backendenvironment.metadata.json"),
 		HandWritten: true,
-		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return NewBackendEnvironment(newFakeAPI(store))
-		},
-		Properties: properties,
-		Identifier: gen1App + "|staging",
+		NewHandler:  newHandler,
+		Properties:  properties,
+		Identifier:  gen1App + "|staging",
 		// Every property is create-only, so a deploy of the same template is the only update.
 		Changed:          properties,
 		CreateOnlyChange: staging(map[string]any{"StackName": "amplify-app-other"}),
@@ -71,7 +82,7 @@ func Test_Suite_BackendEnvironment(t *testing.T) {
 			return map[string]any{"AppId": e.app, "EnvironmentName": e.name}
 		},
 		API: backendEnvironmentAPI,
-	})
+	}
 }
 
 func Test_InRegion(t *testing.T) {
@@ -147,32 +158,132 @@ func Test_CreateRejected(t *testing.T) {
 	require.NotErrorAs(t, err, &failure, "AWS has no environment, so the create is rejected")
 }
 
-// Test_CreateAlreadyExists covers an SDK retry of a create whose response was lost: AWS rejects the retry, and has the
-// environment the first attempt made.
+// rejectedCreate returns the error the SDK returns for a create Amplify answered with 400 BadRequestException.
+func rejectedCreate() error {
+	return &smithy.OperationError{ServiceID: "Amplify", OperationName: "CreateBackendEnvironment", Err: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+		Err:      fault(badRequestCode),
+	}}
+}
+
+// retried returns err, an SDK operation error, as the SDK returns it after it sent the call again, such as after a lost
+// response, and used up its attempts.
+func retried(err error) error {
+	op := err.(*smithy.OperationError)
+	return &smithy.OperationError{ServiceID: op.ServiceID, OperationName: op.OperationName, Err: &retry.MaxAttemptsError{Attempt: 3, Err: op.Err}}
+}
+
+// Test_CreateAlreadyExists covers a create AWS rejects while it has an environment of the same name. After an SDK retry,
+// such as of a create whose response was lost, the environment may be the first attempt's, so the outcome is unknown.
+// A create the SDK sent once made nothing, so the environment is another's, and the create is rejected without a read.
 func Test_CreateAlreadyExists(t *testing.T) {
-	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewBackendEnvironment(api)
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
 	require.NoError(t, err)
+
+	api.errs["CreateBackendEnvironment"] = retried(rejectedCreate())
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the environment, so UCP keeps the record")
 	require.Contains(t, failure.Message, badRequestCode)
+
+	api.errs["CreateBackendEnvironment"] = rejectedCreate()
+	api.errs["GetBackendEnvironment"] = errors.New("the handler must not read after a create the SDK sent once")
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	require.ErrorContains(t, err, badRequestCode)
+	require.Equal(t, native.OutcomeRejected, records.OutcomeOf(err), "the environment is another's")
 }
 
-// Test_CreateRejectedReadFails covers a rejected create whose check for an environment an earlier attempt made fails,
-// so UCP can't tell whether AWS has one and keeps the record.
+// Test_CreateRejectedReadFails covers a create AWS rejected after an SDK retry, whose check for an environment an
+// earlier attempt made fails with a server error, a modeled throttle, or one the SDK doesn't model, so UCP can't tell
+// whether AWS has one and keeps the record. A throttle answers 429.
 func Test_CreateRejectedReadFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		readErr   error
+		throttled bool
+	}{
+		"server error":       {&smithy.GenericAPIError{Code: "InternalFailureException", Fault: smithy.FaultServer}, false},
+		"modeled throttle":   {fault("ThrottlingException"), true},
+		"unmodeled throttle": {&smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}, Err: &smithy.GenericAPIError{Code: limitExceeded}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			h := NewBackendEnvironment(api)
+			api.errs["CreateBackendEnvironment"] = retried(rejectedCreate())
+			api.errs["GetBackendEnvironment"] = tc.readErr
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the environment")
+			require.Equal(t, tc.throttled, failure.Throttled)
+			require.False(t, failure.ClientError)
+		})
+	}
+}
+
+// Test_Deploy_RejectedCreate checks, through UCP's controllers, that a first create AWS rejects keeps a record only
+// when an earlier attempt of it may have made the environment. Someone else made the environment after UCP's read
+// before the create, and the read after the rejection is throttled. When the SDK sent the create once, UCP keeps no
+// record, so a later delete can't remove the other environment. After an SDK retry, UCP keeps the record, and answers
+// 429.
+func Test_Deploy_RejectedCreate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		createErr error
+		status    int
+		kept      bool
+	}{
+		"sent once":     {rejectedCreate(), http.StatusBadRequest, false},
+		"after a retry": {retried(rejectedCreate()), http.StatusTooManyRequests, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var api *raced
+			d := nativetest.NewDeployment(t, backendSuite(t, func(store *awsfake.CloudControl) native.Handler {
+				api = &raced{fakeAPI: newFakeAPI(store), createErr: tc.createErr}
+				return NewBackendEnvironment(api)
+			}))
+			status, identifier := d.Put(staging(nil))
+			require.Equal(t, tc.status, status)
+			require.Equal(t, tc.kept, identifier != "", "UCP keeps the record only when the create may have made the environment")
+		})
+	}
+}
+
+// raced is a fake whose create AWS rejects with createErr after someone else made the environment, and whose reads are
+// throttled from then on.
+type raced struct {
+	*fakeAPI
+	createErr error
+}
+
+func (r *raced) CreateBackendEnvironment(ctx context.Context, in *amplify.CreateBackendEnvironmentInput, opts ...func(*amplify.Options)) (*amplify.CreateBackendEnvironmentOutput, error) {
+	if _, err := r.fakeAPI.CreateBackendEnvironment(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errs["GetBackendEnvironment"] = fault("ThrottlingException")
+	return nil, r.createErr
+}
+
+// Test_CreateLimitExceeded covers a create Amplify answers with 429 LimitExceededException, which is a throttle, and
+// can also be a quota the user must free or raise.
+func Test_CreateLimitExceeded(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
-	api.errs["CreateBackendEnvironment"] = fault(badRequestCode)
-	api.errs["GetBackendEnvironment"] = &smithy.GenericAPIError{Code: "InternalFailureException", Fault: smithy.FaultServer}
+	api.errs["CreateBackendEnvironment"] = &smithy.OperationError{ServiceID: "Amplify", OperationName: "CreateBackendEnvironment", Err: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusTooManyRequests}},
+		Err:      &smithy.GenericAPIError{Code: limitExceeded, Message: "Rate exceeded", Fault: smithy.FaultClient},
+	}}
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
-	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
-	require.False(t, failure.ClientError)
-	require.Contains(t, failure.Message, "InternalFailureException")
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Contains(t, failure.Message, "AWS limited the rate of calls")
+	require.Contains(t, failure.Message, "free capacity")
+	require.Contains(t, failure.Message, "higher quota")
 }
 
 func Test_CreateServerError(t *testing.T) {

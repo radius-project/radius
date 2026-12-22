@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -114,8 +115,22 @@ func Test_Suite_ActivityStream(t *testing.T) {
 			with(stream, map[string]any{"ResourceArn": arnPrefix + "db:app-oracle"}),
 			with(stream, map[string]any{"ResourceArn": "app-aurora"}),
 		},
-		API: activityStreamAPI,
+		API:           activityStreamAPI,
+		EmptyRejected: []string{"Mode"},
+		Busy: func(_ native.Handler, store *awsfake.CloudControl, _ map[string]any) func() {
+			setStoreCluster(store, "backing-up")
+			return func() { setStoreCluster(store, "available") }
+		},
+		// The type has no update: every property is create-only.
+		BusyOperations: []native.Operation{native.OperationCreate, native.OperationDelete},
 	})
+}
+
+// setStoreCluster sets the status of the cluster app-aurora in store.
+func setStoreCluster(store *awsfake.CloudControl, status string) {
+	c := store.Resource(clusterType, "app-aurora")
+	c["Status"] = status
+	store.Put(clusterType, "app-aurora", c)
 }
 
 var tenant = map[string]any{
@@ -144,10 +159,12 @@ func Test_Suite_TenantDatabase(t *testing.T) {
 			instance, name, _ := strings.Cut(identifier, "|")
 			return map[string]any{"DBInstanceIdentifier": instance, "TenantDBName": name}
 		},
-		WriteOnly:        []string{"MasterUserPassword", "MasterUserSecretKmsKeyId"},
-		Properties:       tenant,
-		Identifier:       "app-cdb|pdb1",
-		Changed:          with(tenant, map[string]any{"Tags": tags("team", "b")}),
+		WriteOnly:  []string{"MasterUserPassword", "MasterUserSecretKmsKeyId"},
+		Properties: tenant,
+		Identifier: "app-cdb|pdb1",
+		// The change turns on RDS's management of the password, which makes a ModifyTenantDatabase call that sends no
+		// write-only value, so an update while the instance is busy waits.
+		Changed:          with(tenant, map[string]any{"Tags": tags("team", "b"), "ManageMasterUserPassword": true}),
 		ChangedWriteOnly: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
 		Removable:        "Tags",
 		CreateOnlyChange: with(tenant, map[string]any{"MasterUsername": "other"}),
@@ -158,14 +175,29 @@ func Test_Suite_TenantDatabase(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: tenantDatabaseAPI,
+		API:  tenantDatabaseAPI,
+		Busy: busyInstance,
 	})
+}
+
+// busyInstance makes the DB instance of the tenant database properties give modifying until the returned function
+// frees it, as a change made outside Radius does.
+func busyInstance(_ native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
+	id := strings.ToLower(awsapi.String(properties, "DBInstanceIdentifier"))
+	setInstance := func(status string) {
+		instance := store.Resource(instanceType, id)
+		instance["Status"] = status
+		store.Put(instanceType, id, instance)
+	}
+	setInstance("modifying")
+	return func() { setInstance("available") }
 }
 
 // Test_Suite_TenantDatabaseEmptyTags runs the suite on a template that sets Tags to an empty list. RDS leaves TagList
 // out of a tenant database that has no tags, so Read must return the empty list, or every deploy would start an update.
+// RDS manages the password, so the template sets no write-only value, and a create while the instance is busy waits.
 func Test_Suite_TenantDatabaseEmptyTags(t *testing.T) {
-	empty := with(tenant, map[string]any{"Tags": []any{}})
+	empty := with(tenant, map[string]any{"Tags": []any{}, "MasterUserPassword": nil, "ManageMasterUserPassword": true})
 	nativetest.Run(t, nativetest.Suite{
 		TypeName:    tenantDatabaseType,
 		Schema:      schema(t, "aws-rds-tenantdatabase.json"),
@@ -185,5 +217,9 @@ func Test_Suite_TenantDatabaseEmptyTags(t *testing.T) {
 		Identifier: "app-cdb|pdb1",
 		Changed:    with(empty, map[string]any{"Tags": tags("team", "b")}),
 		API:        tenantDatabaseAPI,
+		Busy:       busyInstance,
+		// The change is tags only, which the handler sends without reading the instance, and the fake takes while the
+		// instance is busy.
+		BusyOperations: []native.Operation{native.OperationCreate, native.OperationDelete},
 	})
 }

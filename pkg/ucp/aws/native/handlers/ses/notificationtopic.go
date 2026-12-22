@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/ses/types"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -58,12 +59,12 @@ var (
 // set.
 type IdentityNotificationTopic struct {
 	api  V1API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewIdentityNotificationTopic returns the handler for the notification topics of SES identities.
 func NewIdentityNotificationTopic(api V1API) *IdentityNotificationTopic {
-	return &IdentityNotificationTopic{api: api, wait: sleep}
+	return &IdentityNotificationTopic{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::SES::IdentityNotificationTopic.
@@ -73,7 +74,9 @@ func (h *IdentityNotificationTopic) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *IdentityNotificationTopic) Options() native.Options {
-	return options()
+	o := options()
+	o.CreateVisibility = createVisibility
+	return o
 }
 
 // Identifier returns Identity and NotificationType, joined with "|". An identity's ARN, a notification type SES
@@ -117,7 +120,7 @@ func topicAndHeaders(attributes types.IdentityNotificationAttributes, kind types
 }
 
 // attributes returns the notification attributes of identity, or ErrNotFound when SES has no such identity. Any other
-// error is returned as it is, as readError says.
+// error is returned as it is, as awsapi.NotFound says a read does.
 func (h *IdentityNotificationTopic) attributes(ctx context.Context, region string, identity string) (types.IdentityNotificationAttributes, error) {
 	out, err := h.api.GetIdentityNotificationAttributes(ctx, &ses.GetIdentityNotificationAttributesInput{Identities: []string{identity}}, inRegionV1(region))
 	if err != nil {
@@ -184,11 +187,11 @@ func (h *IdentityNotificationTopic) setHeaders(ctx context.Context, region strin
 }
 
 // lastHeaders sets the headers setting as the last call of a create or an update. When the call returns an error but
-// a read shows the setting, the operation failed fully applied.
+// a read shows the setting, the operation failed fully applied, and is throttled when AWS throttled the call.
 func (h *IdentityNotificationTopic) lastHeaders(ctx context.Context, region string, identifier string, enabled bool) error {
 	shown, err := h.setHeaders(ctx, region, identifier, enabled)
 	if err != nil && shown {
-		return &native.Failure{Message: "SES applied the change, but the call failed: " + err.Error(), Outcome: native.OutcomeApplied}
+		return &native.Failure{Message: "SES applied the change, but the call failed: " + err.Error(), Throttled: ucp_aws.IsThrottled(err), Outcome: native.OutcomeApplied}
 	}
 	return err
 }
@@ -204,7 +207,9 @@ func desired(properties map[string]any) (string, bool, error) {
 }
 
 // Create sets the topic, then the headers setting when SES has another, and returns the identifier. SES takes the
-// headers setting only while a topic is set. A failure after the topic is set is partly applied.
+// headers setting only while a topic is set, so the create waits until a read shows the topic before it reads the
+// headers setting, which SES may keep from a topic cleared earlier. A failure after the topic is set is partly
+// applied.
 func (h *IdentityNotificationTopic) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, _ := h.Identifier(request.Properties)
 	if _, _, err := notification(identifier); err != nil {

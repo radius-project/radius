@@ -45,12 +45,12 @@ var (
 // address out of a pool, so the type's metadata makes a delete call nothing in AWS.
 type DedicatedIPAssignment struct {
 	api  V2API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewDedicatedIPAssignment returns the handler for the pool of a dedicated IP address.
 func NewDedicatedIPAssignment(api V2API) *DedicatedIPAssignment {
-	return &DedicatedIPAssignment{api: api, wait: sleep}
+	return &DedicatedIPAssignment{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::SES::DedicatedIpAssignment.
@@ -77,7 +77,7 @@ func (h *DedicatedIPAssignment) Identifier(properties map[string]any) (string, e
 func (h *DedicatedIPAssignment) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	out, err := h.api.GetDedicatedIp(ctx, &sesv2.GetDedicatedIpInput{Ip: aws.String(identifier)}, inRegionV2(region))
 	if err != nil {
-		return nil, readError(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	properties := map[string]any{"Ip": identifier}
 	if out.DedicatedIp != nil && aws.ToString(out.DedicatedIp.PoolName) != "" {

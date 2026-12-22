@@ -61,29 +61,76 @@ func NewTenantDatabase(api API) *TenantDatabase {
 
 // whenInstanceFree makes call, a create, update, or delete of a tenant database of instance, when the instance is
 // free. RDS changes one tenant database of an instance at a time, and backs the instance up after each change, so it
-// rejects such a call with InvalidDBInstanceState until then. A busy instance, or that error while the instance reads
-// as available and the SDK didn't retry the call, fails with a conflict, which UCP answers with 409, and sends nothing
-// more: the caller deploys again once the instance is free, and a template chains tenant databases of one instance with
-// dependsOn. An instance that won't be available without someone acting, such as a stopped one, gets call's error. A
-// failed read of the instance sends nothing, so AWS applied none of the change.
+// rejects such a call with InvalidDBInstanceState until then. A busy instance returns NotReady, and AWS changes
+// nothing, so UCP waits and sends the same call again (see native.NotReady). So does that error from AWS (see
+// busyAfter). An instance that won't be available without someone acting, such as a stopped one, gets call's error. A
+// failed read before the call sends nothing, so AWS applied none of the change.
 func (h *TenantDatabase) whenInstanceFree(ctx context.Context, region string, instance string, call func() error) error {
-	out, err := h.api.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String(instance)}, inRegion(region))
+	status, err := h.instanceStatus(ctx, region, instance)
 	if err != nil {
 		return unsent(awsapi.NotFound(err, "DBInstanceNotFound"))
 	}
-	status := ""
-	if len(out.DBInstances) > 0 {
-		status = aws.ToString(out.DBInstances[0].DBInstanceStatus)
+	if instanceBusyStates.Busy(status) {
+		return instanceNotReady(instance, status)
 	}
-	if instanceBusy(status) {
-		return instanceConflict(instance, "is "+status)
+	return h.busyAfter(ctx, region, instance, call())
+}
+
+// busyAfter returns NotReady when err is RDS rejecting a call for a tenant database of instance with
+// InvalidDBInstanceState, the SDK sent the call once, and new reads show the instance busy, or a tenant database of it,
+// this one or another, busy while the instance is available. After a retry, the change that made the instance busy may
+// be an earlier attempt of this call, so its error stays (see awsapi.Retried). Otherwise, including when a read fails
+// or nothing reads as busy, it returns err, because RDS may reject the call for a state that won't pass on its own.
+func (h *TenantDatabase) busyAfter(ctx context.Context, region string, instance string, err error) error {
+	if !awsapi.HasCode(err, "InvalidDBInstanceState") || awsapi.Retried(err) {
+		return err
 	}
-	err = call()
-	// After a retry, the change that made the instance busy may be an earlier attempt of this call.
-	if awsapi.HasCode(err, "InvalidDBInstanceState") && slices.Contains(availableInstanceStates, strings.ToLower(status)) && !awsapi.Retried(err) {
-		return instanceConflict(instance, "or the tenant database is busy")
+	status, readErr := h.instanceStatus(ctx, region, instance)
+	switch {
+	case readErr != nil:
+		return err
+	case instanceBusyStates.Busy(status):
+		return instanceNotReady(instance, status)
+	case !slices.Contains(instanceBusyStates.Available, strings.ToLower(status)):
+		return err
+	}
+	if notReady, readErr := h.busyTenant(ctx, region, instance); readErr == nil && notReady != nil {
+		return notReady
 	}
 	return err
+}
+
+// busyTenant returns NotReady when a tenant database of instance is busy (see tenantBusyStates), or nil.
+func (h *TenantDatabase) busyTenant(ctx context.Context, region string, instance string) (*native.NotReady, error) {
+	input := &rds.DescribeTenantDatabasesInput{DBInstanceIdentifier: aws.String(instance)}
+	for {
+		page, err := h.api.DescribeTenantDatabases(ctx, input, inRegion(region))
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range page.TenantDatabases {
+			if status := aws.ToString(t.Status); tenantBusyStates.Busy(status) {
+				return &native.NotReady{Reason: fmt.Sprintf("the tenant database %q of the DB instance %q is %s, and RDS changes one tenant database of an instance at a time", aws.ToString(t.TenantDBName), instance, status)}, nil
+			}
+		}
+		if input.Marker = page.Marker; input.Marker == nil {
+			return nil, nil
+		}
+	}
+}
+
+// instanceStatus returns the status of the DB instance with the identifier, or "" when RDS reports none.
+func (h *TenantDatabase) instanceStatus(ctx context.Context, region string, instance string) (string, error) {
+	out, err := h.api.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String(instance)}, inRegion(region))
+	if err != nil || len(out.DBInstances) == 0 {
+		return "", err
+	}
+	return aws.ToString(out.DBInstances[0].DBInstanceStatus), nil
+}
+
+// instanceNotReady returns that RDS can't change a tenant database of instance yet, because the instance is status.
+func instanceNotReady(instance string, status string) error {
+	return &native.NotReady{Reason: fmt.Sprintf("the DB instance %q is %s, and RDS changes its tenant databases only while it is available", instance, status)}
 }
 
 // unsent returns err, from a read before any change, as a failure AWS applied none of, because no change was sent. It
@@ -101,28 +148,19 @@ func unsent(err error) error {
 	return out
 }
 
-// instanceConflict returns the conflict of a change to a tenant database of instance, which state describes.
-func instanceConflict(instance string, state string) error {
-	return &native.Failure{
-		Message: fmt.Sprintf("The DB instance %q %s, and RDS changes one tenant database of an instance at a time, so it changed nothing. "+
-			"Deploy again once the instance is available, and give tenant databases of one instance dependsOn on each other.", instance, state),
-		ClientError: true,
-		Conflict:    true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // TypeName returns AWS::RDS::TenantDatabase.
 func (h *TenantDatabase) TypeName() string {
 	return tenantDatabaseType
 }
 
-// Options returns how UCP uses the handler.
+// Options returns how UCP uses the handler. A create, update, or delete while the instance is busy waits up to
+// readyTimeout.
 func (h *TenantDatabase) Options() native.Options {
 	return native.Options{
-		List:       native.ListRegion,
-		Recovery:   native.RecoverByIdentifier,
-		Equivalent: awsapi.CaseInsensitive("DBInstanceIdentifier", "TenantDBName"),
+		List:         native.ListRegion,
+		Recovery:     native.RecoverByIdentifier,
+		Equivalent:   awsapi.CaseInsensitive("DBInstanceIdentifier", "TenantDBName"),
+		ReadyTimeout: readyTimeout,
 	}
 }
 
@@ -255,7 +293,8 @@ func only(properties map[string]any, names []string) map[string]any {
 // Update sets the master user password, or whether RDS manages it, with ModifyTenantDatabase, then removes and adds
 // tags. Removing ManageMasterUserPassword turns RDS's management off, AWS's default, which takes MasterUserPassword in
 // the same call. A removed password or key stays as AWS has it, because AWS can't clear either. A failed read before
-// the calls changed nothing.
+// the calls changed nothing. ModifyTenantDatabase waits while the instance is busy (see whenInstanceFree). Tags don't
+// wait for the instance, unless RDS rejects the first call for it (see busyAfter).
 func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateRequest) error {
 	tenant, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
@@ -270,11 +309,18 @@ func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateReques
 	}
 	if input != nil {
 		input.DBInstanceIdentifier, input.TenantDBName = tenant.DBInstanceIdentifier, tenant.TenantDBName
+		// UCP never stores the password or the key, so its worker would send the call without them, and a call that
+		// sends one doesn't wait.
+		writeOnly := input.MasterUserPassword != nil || input.MasterUserSecretKmsKeyId != nil
 		calls = append(calls, func() error {
-			return h.whenInstanceFree(ctx, request.Region, aws.ToString(tenant.DBInstanceIdentifier), func() error {
+			err := h.whenInstanceFree(ctx, request.Region, aws.ToString(tenant.DBInstanceIdentifier), func() error {
 				_, err := h.api.ModifyTenantDatabase(ctx, input, opt, retryThrottlesOnly)
 				return err
 			})
+			if writeOnly {
+				return native.MarkWriteOnly(err)
+			}
+			return err
 		})
 	}
 	if slices.Contains(changed, "Tags") {
@@ -292,6 +338,14 @@ func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateReques
 				_, err := h.api.AddTagsToResource(ctx, &rds.AddTagsToResourceInput{ResourceName: arn, Tags: awsapi.SDKTags[types.Tag](set)}, opt)
 				return err
 			})
+		}
+	}
+	if input == nil && len(calls) > 0 {
+		// RDS's tag calls list InvalidDBInstanceState too. Only the first call can wait: after it, AWS has changed
+		// something.
+		first := calls[0]
+		calls[0] = func() error {
+			return h.busyAfter(ctx, request.Region, aws.ToString(tenant.DBInstanceIdentifier), first())
 		}
 	}
 	return awsapi.Rejected(awsapi.Calls(calls...))
@@ -409,7 +463,7 @@ func (h *TenantDatabase) DeleteWithToken(ctx context.Context, region string, ide
 		current, describeErr := h.describe(ctx, region, identifier)
 		switch {
 		case describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound):
-			return unconfirmed("delete", err, describeErr)
+			return awsapi.Unconfirmed("delete", err, describeErr)
 		case describeErr != nil:
 			return awsapi.RejectedRead(describeErr)
 		case deleting(current):
@@ -447,7 +501,7 @@ func (h *TenantDatabase) List(ctx context.Context, region string) ([]native.Reso
 // Progress reads the tenant database's status. A create or update waits until it is available, has no pending
 // changes, such as a new master user password, and has no secret RDS is still making, and a delete until it is gone.
 // RDS changes one tenant database of an instance at a time, and backs the instance up after a change, so each then
-// also waits until the instance is free for the next change (see instanceBusy).
+// also waits until the instance is free for the next change (see instanceBusyStates).
 func (h *TenantDatabase) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	tenant, err := h.describe(ctx, region, identifier)
 	if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
@@ -498,14 +552,12 @@ func (h *TenantDatabase) instanceProgress(ctx context.Context, region string, id
 	if err != nil {
 		return native.Progress{}, err
 	}
-	out, err := h.api.DescribeDBInstances(ctx, &rds.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String(instance)}, inRegion(region))
+	status, err := h.instanceStatus(ctx, region, instance)
 	if err != nil && !awsapi.HasCode(err, "DBInstanceNotFound") {
 		return native.Progress{}, err
 	}
-	if err == nil && len(out.DBInstances) > 0 {
-		if status := aws.ToString(out.DBInstances[0].DBInstanceStatus); instanceBusy(status) {
-			return native.Progress{State: "instance " + status, Waiting: "instance available"}, nil
-		}
+	if err == nil && instanceBusyStates.Busy(status) {
+		return native.Progress{State: "instance " + status, Waiting: "instance available"}, nil
 	}
 	if done != nil {
 		return native.Progress{}, done
@@ -513,28 +565,23 @@ func (h *TenantDatabase) instanceProgress(ctx context.Context, region string, id
 	return native.Progress{Done: true, State: "available"}, nil
 }
 
-// availableInstanceStates are the statuses of a DB instance that RDS documents as available for changes. Storage
-// optimization can last more than 24 hours, but the instance stays available.
-var availableInstanceStates = []string{"available", "storage-optimization", "storage-initialization"}
+// instanceBusyStates are the statuses of a DB instance that aren't waited for. RDS documents storage-optimization and
+// storage-initialization as available for changes, and storage optimization can last more than 24 hours. The settled
+// ones won't become available without someone acting, or end with the instance gone, so waiting for them can't help.
+// Any other status is busy, such as creating-tenant-database or deleting-tenant-database during a tenant database
+// change and backing-up after it (see Test_Replay_BusyTenantDatabase), so a status RDS adds later is waited for rather
+// than ignored.
+var instanceBusyStates = awsapi.BusyStates{
+	Available: []string{"available", "storage-optimization", "storage-initialization"},
+	Settled:   []string{"deleting", "delete-precheck", "failed", "restore-error", "stopped", "storage-full", "inaccessible-", "incompatible-", "insufficient-"},
+}
 
-// settledInstanceStates are the statuses of a DB instance that won't become available without someone acting, or
-// that end with the instance gone, so waiting for them can't help.
-var settledInstanceStates = []string{"deleting", "delete-precheck", "failed", "restore-error", "stopped", "storage-full"}
-
-// instanceBusy reports whether an instance with status is changing and will be available again, such as backing-up
-// after a tenant database change. Any status but available and the settled ones counts, so a status RDS adds later is
-// waited for rather than ignored.
-func instanceBusy(status string) bool {
-	status = strings.ToLower(status)
-	if slices.Contains(availableInstanceStates, status) || slices.Contains(settledInstanceStates, status) {
-		return false
-	}
-	for _, prefix := range []string{"inaccessible-", "incompatible-", "insufficient-"} {
-		if strings.HasPrefix(status, prefix) {
-			return false
-		}
-	}
-	return true
+// tenantBusyStates are the statuses of a tenant database that aren't waited for. RDS doesn't list them; the guide shows
+// creating, modifying, and deleting while a change runs, which are busy, as is any status but the settled ones, such as
+// failed, which won't pass without someone acting.
+var tenantBusyStates = awsapi.BusyStates{
+	Available: []string{"available"},
+	Settled:   []string{"failed", "restore-error", "storage-full", "inaccessible-", "incompatible-"},
 }
 
 // pending reports whether RDS hasn't applied a change to the tenant database yet: a new password or name it lists as

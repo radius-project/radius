@@ -318,11 +318,12 @@ func (c *MockHelmClientRunHelmPullCall) DoAndReturn(f func([]helm.PullOpt, strin
 }
 
 // RunHelmRollback mocks base method.
-func (m *MockHelmClient) RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) error {
+func (m *MockHelmClient) RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) (*releasev1.Release, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RunHelmRollback", helmConf, releaseName, revision, wait)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(*releasev1.Release)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // RunHelmRollback indicates an expected call of RunHelmRollback.
@@ -338,19 +339,19 @@ type MockHelmClientRunHelmRollbackCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockHelmClientRunHelmRollbackCall) Return(arg0 error) *MockHelmClientRunHelmRollbackCall {
-	c.Call = c.Call.Return(arg0)
+func (c *MockHelmClientRunHelmRollbackCall) Return(arg0 *releasev1.Release, arg1 error) *MockHelmClientRunHelmRollbackCall {
+	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockHelmClientRunHelmRollbackCall) Do(f func(*helm.Configuration, string, int, bool) error) *MockHelmClientRunHelmRollbackCall {
+func (c *MockHelmClientRunHelmRollbackCall) Do(f func(*helm.Configuration, string, int, bool) (*releasev1.Release, error)) *MockHelmClientRunHelmRollbackCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockHelmClientRunHelmRollbackCall) DoAndReturn(f func(*helm.Configuration, string, int, bool) error) *MockHelmClientRunHelmRollbackCall {
+func (c *MockHelmClientRunHelmRollbackCall) DoAndReturn(f func(*helm.Configuration, string, int, bool) (*releasev1.Release, error)) *MockHelmClientRunHelmRollbackCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

@@ -22,7 +22,9 @@ package neptune
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -86,7 +88,7 @@ func (h *ClusterEndpoint) TypeName() string {
 }
 
 // Options returns how UCP uses the handler. A change makes the endpoint unusable until Neptune finishes it, so the
-// update is disruptive.
+// update is disruptive. A create, update, or delete while the endpoint or its cluster is busy waits up to readyTimeout.
 func (h *ClusterEndpoint) Options() native.Options {
 	return native.Options{
 		List:             native.ListRegion,
@@ -94,6 +96,7 @@ func (h *ClusterEndpoint) Options() native.Options {
 		NameProperty:     "DBClusterEndpointIdentifier",
 		Equivalent:       equivalent,
 		DisruptiveUpdate: true,
+		ReadyTimeout:     readyTimeout,
 	}
 }
 
@@ -158,33 +161,74 @@ func (h *ClusterEndpoint) cluster(ctx context.Context, region string, identifier
 	return &out.DBClusters[0], nil
 }
 
-// describe returns the custom endpoint with the identifier, ErrNotFound, or an OtherProductError when its cluster
-// doesn't run neptune.
-func (h *ClusterEndpoint) describe(ctx context.Context, region string, identifier string) (*types.DBClusterEndpoint, error) {
+// describe returns the custom endpoint with the identifier and its cluster, ErrNotFound, or an OtherProductError when
+// its cluster doesn't run neptune.
+func (h *ClusterEndpoint) describe(ctx context.Context, region string, identifier string) (*types.DBClusterEndpoint, *types.DBCluster, error) {
 	out, err := h.api.DescribeDBClusterEndpoints(ctx, &neptune.DescribeDBClusterEndpointsInput{DBClusterEndpointIdentifier: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, awsapi.NotFound(err, "DBClusterEndpointNotFoundFault")
+		return nil, nil, awsapi.NotFound(err, "DBClusterEndpointNotFoundFault")
 	}
 	i := slices.IndexFunc(out.DBClusterEndpoints, func(e types.DBClusterEndpoint) bool {
 		return strings.EqualFold(aws.ToString(e.DBClusterEndpointIdentifier), identifier) && strings.EqualFold(aws.ToString(e.EndpointType), customEndpoint)
 	})
 	if i < 0 {
-		return nil, native.ErrNotFound
+		return nil, nil, native.ErrNotFound
 	}
 	endpoint := &out.DBClusterEndpoints[i]
 	cluster, err := h.cluster(ctx, region, aws.ToString(endpoint.DBClusterIdentifier))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if engine := aws.ToString(cluster.Engine); engine != Engine {
-		return nil, &native.OtherProductError{Identifier: identifier, Product: engine}
+		return nil, nil, &native.OtherProductError{Identifier: identifier, Product: engine}
 	}
-	return endpoint, nil
+	return endpoint, cluster, nil
+}
+
+// busyEndpoint returns NotReady when the endpoint is busy, or nil. Neptune rejects a change, a tag change, or a delete
+// of an endpoint that is creating or modifying, so the handler checks it before the call. It doesn't check the cluster
+// before the call: Neptune took an endpoint create, change, and delete while the cluster was modifying or backing-up
+// (Test_Replay_ClusterBusy), so a busy cluster makes a call wait only once Neptune rejects it (see busyAfter), or
+// before tag changes that go before a modify (see Update).
+func busyEndpoint(endpoint *types.DBClusterEndpoint) error {
+	if status := aws.ToString(endpoint.Status); endpointBusy(status) {
+		return endpointNotReady(aws.ToString(endpoint.DBClusterEndpointIdentifier), status)
+	}
+	return nil
+}
+
+// notReady returns NotReady when the endpoint or its cluster is busy, or nil.
+func notReady(endpoint *types.DBClusterEndpoint, cluster *types.DBCluster) error {
+	if err := busyEndpoint(endpoint); err != nil {
+		return err
+	}
+	if status := aws.ToString(cluster.Status); clusterBusyStates.Busy(status) {
+		return clusterNotReady(aws.ToString(cluster.DBClusterIdentifier), status)
+	}
+	return nil
+}
+
+// busyAfter returns NotReady when err is Neptune rejecting a call for the state of the endpoint or its cluster, the
+// SDK sent the call once, and a new read shows one of them busy, such as a cluster whose backup started after the
+// handler read it. A retried call may have been taken by an earlier attempt, which also leaves the endpoint busy, so its
+// error stays (see awsapi.Retried). Otherwise, including when the read fails, it returns err.
+func (h *ClusterEndpoint) busyAfter(ctx context.Context, region string, identifier string, err error) error {
+	if !awsapi.HasCode(err, invalidState...) || awsapi.Retried(err) {
+		return err
+	}
+	endpoint, cluster, describeErr := h.describe(ctx, region, identifier)
+	if describeErr != nil {
+		return err
+	}
+	if notReadyErr := notReady(endpoint, cluster); notReadyErr != nil {
+		return notReadyErr
+	}
+	return err
 }
 
 // Read returns the endpoint's properties.
 func (h *ClusterEndpoint) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	endpoint, err := h.describe(ctx, region, identifier)
+	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +318,23 @@ func validate(properties map[string]any) error {
 	return nil
 }
 
+// nonEmpty are the properties AWS needs, so "" can't mean left out, with what to set instead. Only Create and Update
+// check them: Identifier reads "" as before, because it also reads `existing` lookups.
+var nonEmpty = map[string]string{
+	"DBClusterIdentifier": "set the identifier of a Neptune cluster",
+	"EndpointType":        "set READER, WRITER, or ANY",
+}
+
+// checkNonEmpty rejects the first of names, in order, that is in nonEmpty and that properties set to "".
+func checkNonEmpty(properties map[string]any, names []string) error {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if want, ok := nonEmpty[name]; ok && awsapi.SetsEmpty(properties, name) {
+			return awsapi.Empty(name, want)
+		}
+	}
+	return nil
+}
+
 // bothMembers is the failure for a template that sets StaticMembers and ExcludedMembers, which Neptune doesn't allow.
 var bothMembers = &native.Failure{
 	Message:     "an AWS::Neptune::DBClusterEndpoint can set StaticMembers or ExcludedMembers, not both",
@@ -326,9 +387,13 @@ func memberLists(properties map[string]any) ([]string, []string, error) {
 }
 
 // Create creates the endpoint, after checking that DBClusterIdentifier names a Neptune cluster: the API would also
-// make an endpoint of an Aurora or DocumentDB cluster.
+// make an endpoint of an Aurora or DocumentDB cluster. When Neptune rejects the create for the cluster's state and the
+// cluster reads as busy, it returns NotReady, and AWS made nothing.
 func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if err := validate(request.Properties); err != nil {
+		return "", err
+	}
+	if err := checkNonEmpty(request.Properties, slices.Collect(maps.Keys(nonEmpty))); err != nil {
 		return "", err
 	}
 	static, excluded, err := memberLists(request.Properties)
@@ -362,6 +427,12 @@ func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateReque
 	if awsapi.HasCode(err, "DBClusterEndpointAlreadyExistsFault") {
 		return "", nameTaken(err)
 	}
+	if awsapi.HasCode(err, "InvalidDBClusterStateFault") && !awsapi.Retried(err) {
+		// AWS made nothing, so a busy cluster makes the create wait, and the identifier doesn't go back.
+		if cluster, readErr := h.cluster(ctx, request.Region, clusterID); readErr == nil && clusterBusyStates.Busy(aws.ToString(cluster.Status)) {
+			return "", clusterNotReady(clusterID, aws.ToString(cluster.Status))
+		}
+	}
 	if err != nil {
 		// The create reached AWS, which may have made the endpoint, so the identifier goes back with the error.
 		return identifier, awsapi.Rejected(err)
@@ -385,16 +456,20 @@ func nameTaken(err error) error {
 // Update adds and removes tags, then changes the endpoint type and members with ModifyDBClusterEndpoint. It sends a
 // member list only when the template changes what AWS has, and sends the other list empty only when Neptune must clear
 // it to take the new one, so a list the template leaves out keeps the members AWS has. Neptune can't remove the last
-// member list, so a template that removes it is rejected.
+// member list, so a template that removes it is rejected. A busy endpoint returns NotReady, and so does a busy cluster
+// once Neptune rejects the first call for its state, and AWS changes nothing (see busyEndpoint and busyAfter).
 func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateRequest) error {
 	if err := validate(request.Desired); err != nil {
+		return err
+	}
+	if err := checkNonEmpty(request.Desired, awsapi.Changed(request)); err != nil {
 		return err
 	}
 	static, excluded, err := memberLists(request.Desired)
 	if err != nil {
 		return err
 	}
-	endpoint, err := h.describe(ctx, request.Region, request.Identifier)
+	endpoint, cluster, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -434,6 +509,22 @@ func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateReque
 			_, err := h.api.ModifyDBClusterEndpoint(ctx, input, opt, noRetry)
 			return err
 		})
+	}
+	if len(calls) == 0 {
+		return nil
+	}
+	if err := busyEndpoint(endpoint); err != nil {
+		return err
+	}
+	// Only the first call can wait: after it, AWS has changed something. When tags go before the modify, a busy
+	// cluster waits before them, so they don't change and then the modify fail, unless it is in a state Neptune was
+	// seen taking the modify in.
+	if status := aws.ToString(cluster.Status); modify && len(calls) > 1 && clusterBusyStates.Busy(status) && !slices.Contains(takenClusterStates, strings.ToLower(status)) {
+		return clusterNotReady(aws.ToString(cluster.DBClusterIdentifier), status)
+	}
+	first := calls[0]
+	calls[0] = func() error {
+		return h.busyAfter(ctx, request.Region, request.Identifier, first())
 	}
 	return awsapi.Rejected(awsapi.Calls(calls...))
 }
@@ -483,23 +574,33 @@ func (h *ClusterEndpoint) tagCalls(ctx context.Context, arn *string, request nat
 }
 
 // Delete deletes the endpoint. An endpoint AWS is already deleting had a delete reach AWS before, so the delete
-// succeeds.
+// succeeds. A busy endpoint, or a busy cluster once Neptune rejects the delete for its state, returns NotReady, and AWS
+// changes nothing (see busyEndpoint).
 func (h *ClusterEndpoint) Delete(ctx context.Context, region string, identifier string) error {
-	endpoint, err := h.describe(ctx, region, identifier)
+	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
 	}
 	if strings.EqualFold(aws.ToString(endpoint.Status), "deleting") {
 		return nil
 	}
+	if err := busyEndpoint(endpoint); err != nil {
+		return err
+	}
 	_, err = h.api.DeleteDBClusterEndpoint(ctx, &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(identifier)}, inRegion(region))
-	if awsapi.HasCode(err, "InvalidDBClusterEndpointStateFault") {
-		endpoint, describeErr := h.describe(ctx, region, identifier)
+	if awsapi.HasCode(err, invalidState...) {
+		endpoint, cluster, describeErr := h.describe(ctx, region, identifier)
+		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
+			return awsapi.Unconfirmed("delete", err, describeErr)
+		}
 		if describeErr != nil {
 			return describeErr
 		}
 		if strings.EqualFold(aws.ToString(endpoint.Status), "deleting") {
 			return nil
+		}
+		if notReadyErr := notReady(endpoint, cluster); notReadyErr != nil && !awsapi.Retried(err) {
+			return notReadyErr
 		}
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "DBClusterEndpointNotFoundFault"))
@@ -552,7 +653,7 @@ func (h *ClusterEndpoint) List(ctx context.Context, region string) ([]native.Res
 // Progress reads the endpoint's status. A create or update waits for available, and a delete for the endpoint to be
 // gone.
 func (h *ClusterEndpoint) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	endpoint, err := h.describe(ctx, region, identifier)
+	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err
 	}

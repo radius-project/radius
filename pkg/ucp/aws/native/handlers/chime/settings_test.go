@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +175,7 @@ func Test_Termination_UpdateKeepsWhatAWSFilledIn(t *testing.T) {
 		var failure *native.Failure
 		require.ErrorAs(t, h.Update(ctx, request), &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome, "nothing reached AWS")
+		require.True(t, strings.HasPrefix(failure.Message, "UCP's update doesn't apply to the settings AWS has: "), failure.Message)
 		require.Contains(t, failure.Message, "Deploy again")
 	})
 }
@@ -237,13 +240,15 @@ func Test_Settings_EmergencyCallingBlocksDelete(t *testing.T) {
 }
 
 // requireUnconfirmed requires err to be the failure of a Put AWS accepted that no read showed: its outcome is unknown,
-// so UCP keeps the template's values as possibly applied, and it isn't the request's fault.
-func requireUnconfirmed(t *testing.T, err error, text string) {
+// so UCP keeps the template's values as possibly applied, and it isn't the request's fault. throttled is whether AWS
+// throttled the last read, which UCP answers with 429.
+func requireUnconfirmed(t *testing.T, err error, throttled bool, text string) {
 	t.Helper()
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.False(t, failure.ClientError)
+	require.Equal(t, throttled, failure.Throttled)
 	require.Contains(t, failure.Message, "Deploy again")
 	require.Contains(t, failure.Message, text)
 }
@@ -274,36 +279,14 @@ func Test_Confirm(t *testing.T) {
 			return map[string]any{"VoiceConnectorId": "other"}, nil
 		}, region, testVC, want)
 		require.Equal(t, confirmReads, reads)
-		requireUnconfirmed(t, err, "10s")
+		requireUnconfirmed(t, err, false, "10s")
 	})
 
-	t.Run("reads again after a read that fails, and names the last error", func(t *testing.T) {
-		reads = 0
+	t.Run("names the Voice Connector", func(t *testing.T) {
 		err := confirm(t.Context(), noWait, func(context.Context, string, string) (map[string]any, error) {
-			reads++
-			return nil, errors.New("throttled")
-		}, region, testVC, want)
-		require.Equal(t, confirmReads, reads)
-		requireUnconfirmed(t, err, "throttled")
-	})
-
-	t.Run("stops when the request ends", func(t *testing.T) {
-		reads = 0
-		ctx, cancel := context.WithCancel(t.Context())
-		err := confirm(ctx, func(context.Context, time.Duration) { cancel() }, func(context.Context, string, string) (map[string]any, error) {
-			reads++
 			return nil, native.ErrNotFound
 		}, region, testVC, want)
-		require.Equal(t, 1, reads)
-		requireUnconfirmed(t, err, "canceled")
-	})
-
-	t.Run("sleep returns when the request ends", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		start := time.Now()
-		sleep(ctx, time.Hour)
-		require.Less(t, time.Since(start), time.Minute)
+		requireUnconfirmed(t, err, false, fmt.Sprintf("the settings of Voice Connector %q", testVC))
 	})
 }
 
@@ -321,13 +304,13 @@ func Test_Settings_UnconfirmedPut(t *testing.T) {
 	request := update(t, current, nil)
 	request.Desired = map[string]any{"VoiceConnectorId": testVC, "LoggingConfiguration": map[string]any{}}
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/LoggingConfiguration/EnableSIPLogs"}}
-	requireUnconfirmed(t, h.Update(ctx, request), "ThrottledClientException")
+	requireUnconfirmed(t, h.Update(ctx, request), true, "ThrottledClientException")
 	require.Equal(t, logging(testVC, false, false), api.store.Resource(loggingType, testVC), "AWS applied the Put")
 
 	// A create whose settings no read shows keeps its record, so the next deploy finds them.
 	api.errs["GetVoiceConnectorTermination"] = apiError(429, "ThrottledClientException", "slow down")
 	_, err = withoutWait(NewTermination(api)).Create(ctx, native.CreateRequest{Region: region, Properties: termination(testVC, map[string]any{"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/27"}})})
-	requireUnconfirmed(t, err, "ThrottledClientException")
+	requireUnconfirmed(t, err, true, "ThrottledClientException")
 }
 
 func Test_Fake_ObservedBehavior(t *testing.T) {
@@ -459,11 +442,21 @@ func Test_Settings_LostCreateResponse(t *testing.T) {
 	h := withoutWait(NewOrigination(api))
 
 	// The Put reached AWS, but UCP lost its response before it waited for a read to show it. AWS still reads as having
-	// no settings for a while.
+	// no settings for a while, so Progress reads once and leaves it to UCP to look again.
 	_, err := api.PutVoiceConnectorOrigination(ctx, &chimesdkvoice.PutVoiceConnectorOriginationInput{VoiceConnectorId: aws.String(testVC), Origination: &types.Origination{Routes: []types.OriginationRoute{sdkRoute(nil)}}})
 	require.NoError(t, err)
+	api.calls = nil
+	_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+	require.ErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, []string{"GetVoiceConnectorOrigination"}, api.calls, "Progress reads once")
+
+	// Once the reads AWS lags by pass, Progress finds the settings.
+	for range staleReads - 1 {
+		_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+	}
 	progress, err := h.Progress(ctx, region, testVC, native.OperationCreate)
-	require.NoError(t, err, "the lost create is found, not sent again or dropped from the record")
+	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
 
@@ -471,17 +464,6 @@ func Test_Settings_MissingRequiredParameter(t *testing.T) {
 	h := withoutWait(NewStreamingConfiguration(newFakeAPI(awsfake.NewCloudControl())))
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1})})
 	requireRejected(t, err, "Disabled")
-}
-
-func Test_CreateProgress_StopsWhenTheRequestEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	reads := 0
-	_, err := createProgress(ctx, func(context.Context, time.Duration) { cancel() }, func(context.Context, string, string) (map[string]any, error) {
-		reads++
-		return nil, native.ErrNotFound
-	}, region, testVC)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, reads)
 }
 
 func Test_Settings_ThrottledReadDuringProgress(t *testing.T) {

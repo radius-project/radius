@@ -17,14 +17,20 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	recipedriver "github.com/radius-project/radius/pkg/recipes/driver"
+	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
@@ -268,11 +274,40 @@ func Test_Engine_Delete_RejectsSkippingPendingDeployments(t *testing.T) {
 			if !tt.simulated {
 				loader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(&recipes.EnvironmentDefinition{Driver: tt.driver}, nil)
 			}
-			require.Error(t, e.Delete(t.Context(), DeleteOptions{
+			err := e.Delete(t.Context(), DeleteOptions{
 				Recipe: metadata, PendingDeployments: []string{"pending-deployment"},
-			}))
+			})
+			var recipeErr *recipes.RecipeError
+			require.ErrorAs(t, err, &recipeErr)
+			require.Equal(t, recipes.RecipeCleanupInventoryUnavailable, recipeErr.ErrorDetails.Code)
 		})
 	}
+}
+
+func Test_Engine_Delete_ForceSkipsPendingDeploymentsItCannotRead(t *testing.T) {
+	t.Run("simulated environment", func(t *testing.T) {
+		e, loader, _, _, _ := setup(t)
+		metadata := recipes.ResourceMetadata{Name: "test-recipe"}
+		loader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(&recipes.Configuration{Simulated: true}, nil)
+		require.NoError(t, e.Delete(t.Context(), DeleteOptions{
+			Recipe: metadata, PendingDeployments: []string{"pending-deployment"}, Force: true,
+		}))
+	})
+	t.Run("driver changed", func(t *testing.T) {
+		e, loader, _, terraform, _ := setup(t)
+		metadata := recipes.ResourceMetadata{Name: "test-recipe"}
+		definition := &recipes.EnvironmentDefinition{Driver: recipes.TemplateKindTerraform}
+		loader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(&recipes.Configuration{}, nil)
+		loader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(definition, nil)
+		terraform.EXPECT().FindSecretIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+		terraform.EXPECT().Delete(gomock.Any(), recipedriver.DeleteOptions{
+			BaseOptions: recipedriver.BaseOptions{Recipe: metadata, Definition: *definition},
+			Force:       true,
+		}).Return(nil)
+		require.NoError(t, e.Delete(t.Context(), DeleteOptions{
+			Recipe: metadata, PendingDeployments: []string{"pending-deployment"}, Force: true,
+		}))
+	})
 }
 
 func Test_Engine_Delete_ForwardsPendingDeployments(t *testing.T) {
@@ -284,11 +319,30 @@ func Test_Engine_Delete_ForwardsPendingDeployments(t *testing.T) {
 	driver.EXPECT().Delete(gomock.Any(), recipedriver.DeleteOptions{
 		BaseOptions:        recipedriver.BaseOptions{Recipe: metadata, Definition: *definition},
 		PendingDeployments: []string{"pending-deployment"},
+		Force:              true,
 	}).Return(nil)
 
 	require.NoError(t, e.Delete(t.Context(), DeleteOptions{
-		Recipe: metadata, PendingDeployments: []string{"pending-deployment"},
+		Recipe: metadata, PendingDeployments: []string{"pending-deployment"}, Force: true,
 	}))
+}
+
+func Test_Engine_Execute_ForwardsPendingDeployments(t *testing.T) {
+	e, configLoader, driver, _, _ := setup(t)
+	metadata := recipes.ResourceMetadata{Name: "test-recipe"}
+	definition := &recipes.EnvironmentDefinition{Driver: recipes.TemplateKindBicep}
+	configLoader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(&recipes.Configuration{}, nil)
+	configLoader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(definition, nil)
+	driver.EXPECT().Execute(gomock.Any(), recipedriver.ExecuteOptions{
+		BaseOptions:        recipedriver.BaseOptions{Recipe: metadata, Definition: *definition},
+		PrevState:          []string{"previous"},
+		PendingDeployments: []string{"pending-deployment"},
+	}).Return(&recipes.RecipeOutput{}, nil)
+
+	_, err := e.Execute(t.Context(), ExecuteOptions{
+		Recipe: metadata, PreviousState: []string{"previous"}, PendingDeployments: []string{"pending-deployment"},
+	})
+	require.NoError(t, err)
 }
 
 func Test_Engine_Execute_GarbageCollectionFailureReturnsOutput(t *testing.T) {
@@ -1234,4 +1288,235 @@ func Test_Engine_Delete_With_Secrets_Success(t *testing.T) {
 		OutputResources: outputResources,
 	})
 	require.NoError(t, err)
+}
+
+// Test_Engine_Delete_Bicep_DoesNotResolveSecrets pins that deleting a Bicep recipe resolves no
+// registry credential at all. The driver's Delete never reads them, so loading them first only
+// adds a way for the delete to fail: a resource whose recipe comes from the authenticated registry
+// could not be deleted while that registry's secret was unreadable, which is the stuck state
+// #14007 describes. The environment here configures a credential for the very registry the recipe
+// pulls from, so secret resolution would be attempted if it were still wired up.
+func Test_Engine_Delete_Bicep_DoesNotResolveSecrets(t *testing.T) {
+	const registrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	recipeMetadata, _, outputResources := getRecipeInputs()
+	recipeDefinition := recipes.EnvironmentDefinition{
+		Name:         "mongo-azure",
+		Driver:       recipes.TemplateKindBicep,
+		TemplatePath: "test.azurecr.io/recipes/mongo:1.0",
+		ResourceType: "Applications.Datastores/mongoDatabases",
+	}
+	envConfig := &recipes.Configuration{
+		Runtime: recipes.RuntimeConfiguration{
+			Kubernetes: &recipes.KubernetesRuntime{Namespace: "default"},
+		},
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: registrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	configLoader := configloader.NewMockConfigurationLoader(ctrl)
+	secretsLoader := configloader.NewMockSecretsLoader(ctrl)
+	// The Bicep slot is deliberately a driver that implements DriverWithSecrets, as the real one
+	// does. Wiring a plain Driver here would make getRecipeConfigSecrets return early on the type
+	// assertion and the test would pass without the change under test.
+	bicepDriver := recipedriver.NewMockDriverWithSecrets(ctrl)
+	engine := engine{options: Options{
+		ConfigurationLoader: configLoader,
+		SecretsLoader:       secretsLoader,
+		Drivers:             map[string]recipedriver.Driver{recipes.TemplateKindBicep: bicepDriver},
+	}}
+
+	configLoader.EXPECT().
+		LoadRecipe(ctx, &recipeMetadata).
+		Times(1).
+		Return(&recipeDefinition, nil)
+	configLoader.EXPECT().
+		LoadConfiguration(ctx, recipeMetadata).
+		Times(1).
+		Return(envConfig, nil)
+
+	// Neither half of secret resolution may be reached on the delete path.
+	bicepDriver.EXPECT().
+		FindSecretIDs(gomock.Any(), gomock.Any(), gomock.Any()).
+		Times(0)
+	secretsLoader.EXPECT().
+		LoadSecrets(gomock.Any(), gomock.Any()).
+		Times(0)
+
+	bicepDriver.EXPECT().
+		Delete(ctx, recipedriver.DeleteOptions{
+			Configuration:   *envConfig,
+			Recipe:          recipeMetadata,
+			Definition:      recipeDefinition,
+			OutputResources: outputResources,
+		}).
+		Times(1).
+		Return(nil)
+
+	err := engine.Delete(ctx, DeleteOptions{
+		Recipe:          recipeMetadata,
+		OutputResources: outputResources,
+	})
+	require.NoError(t, err)
+}
+
+// recordingSecretsLoader stands in for the secrets loader and records every secret it is asked for.
+type recordingSecretsLoader struct {
+	filters []map[string][]string
+}
+
+func (l *recordingSecretsLoader) LoadSecrets(ctx context.Context, secretStoreIDs map[string][]string) (map[string]recipes.SecretData, error) {
+	l.filters = append(l.filters, secretStoreIDs)
+	return map[string]recipes.SecretData{}, nil
+}
+
+// requested returns the IDs of the secrets the loader was asked for, across all calls.
+func (l *recordingSecretsLoader) requested() []string {
+	ids := []string{}
+	for _, filter := range l.filters {
+		for id := range filter {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Test_Engine_GetRecipeConfigSecrets_Bicep_LoadsOnlyTheRecipesRegistrySecret checks the handoff
+// from secret selection to secret loading with the real Bicep driver, rather than a mock that
+// would only restate what the driver's own unit tests already cover. The environment holds a
+// credential for one registry, and only a recipe pulled from that registry should have it loaded.
+func Test_Engine_GetRecipeConfigSecrets_Bicep_LoadsOnlyTheRecipesRegistrySecret(t *testing.T) {
+	const registrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	envConfig := &recipes.Configuration{
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: registrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+	bicepDriver := bicep.NewBicepDriver(nil, nil, nil, bicep.BicepOptions{})
+
+	tests := []struct {
+		name         string
+		templatePath string
+		want         []string
+	}{
+		{
+			name:         "recipe from the registry the credential is for",
+			templatePath: "test.azurecr.io/radius-project/recipes/mongodatabases:1.0",
+			want:         []string{registrySecretID},
+		},
+		{
+			name:         "recipe from a registry with no credential",
+			templatePath: "other.azurecr.io/radius-project/recipes/mongodatabases:1.0",
+			want:         []string{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			secretsLoader := &recordingSecretsLoader{}
+			engine := engine{options: Options{SecretsLoader: secretsLoader}}
+			definition := &recipes.EnvironmentDefinition{
+				Name:         "mongo-azure",
+				Driver:       recipes.TemplateKindBicep,
+				TemplatePath: tc.templatePath,
+				ResourceType: "Applications.Datastores/mongoDatabases",
+			}
+
+			_, err := engine.getRecipeConfigSecrets(t.Context(), bicepDriver, envConfig, definition)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, secretsLoader.requested())
+		})
+	}
+}
+
+// Test_Engine_Execute_Bicep_PullsWithoutAnotherRegistrysSecret runs the real Bicep driver through
+// the engine against a local registry. The environment holds a credential for a different
+// registry, so execution should load no secret and carry on to the pull.
+func Test_Engine_Execute_Bicep_PullsWithoutAnotherRegistrysSecret(t *testing.T) {
+	const otherRegistrySecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+
+	// The registry answers every request with 404. That is a pull failure the driver does not
+	// retry, and it needs neither DNS nor a route off this machine.
+	var (
+		mu       sync.Mutex
+		received []string
+	)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = append(received, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(registry.Close)
+
+	recipeMetadata, _, _ := getRecipeInputs()
+	recipeDefinition := recipes.EnvironmentDefinition{
+		Name:         "mongo-azure",
+		Driver:       recipes.TemplateKindBicep,
+		TemplatePath: strings.TrimPrefix(registry.URL, "http://") + "/radius-project/recipes/mongodatabases:1.0",
+		PlainHTTP:    true,
+		ResourceType: "Applications.Datastores/mongoDatabases",
+	}
+	envConfig := &recipes.Configuration{
+		Runtime: recipes.RuntimeConfiguration{
+			Kubernetes: &recipes.KubernetesRuntime{Namespace: "default"},
+		},
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"test.azurecr.io": {Secret: otherRegistrySecretID, AuthenticationMethod: "BasicAuth"},
+				},
+			},
+		},
+	}
+
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	configLoader := configloader.NewMockConfigurationLoader(ctrl)
+	secretsLoader := &recordingSecretsLoader{}
+	engine := engine{options: Options{
+		ConfigurationLoader: configLoader,
+		SecretsLoader:       secretsLoader,
+		Drivers: map[string]recipedriver.Driver{
+			recipes.TemplateKindBicep: bicep.NewBicepDriver(nil, nil, nil, bicep.BicepOptions{}),
+		},
+	}}
+
+	configLoader.EXPECT().
+		LoadRecipe(ctx, &recipeMetadata).
+		Times(1).
+		Return(&recipeDefinition, nil)
+	configLoader.EXPECT().
+		LoadConfiguration(ctx, recipeMetadata).
+		Times(1).
+		Return(envConfig, nil)
+
+	_, _, err := engine.executeCore(ctx, ExecuteOptions{BaseOptions: BaseOptions{Recipe: recipeMetadata}})
+
+	// The pull is expected to fail, since the registry has no such recipe. What matters is that
+	// execution got as far as asking the registry for it, without loading the other registry's
+	// secret on the way.
+	recipeErr := &recipes.RecipeError{}
+	require.ErrorAs(t, err, &recipeErr)
+	require.Equal(t, recipes.RecipeDownloadFailed, recipeErr.ErrorDetails.Code)
+	require.Empty(t, secretsLoader.requested())
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, received, "the driver never asked the registry for the recipe")
+	for _, path := range received {
+		require.True(t, strings.HasPrefix(path, "/v2/radius-project/recipes/mongodatabases/"), "unexpected registry request %q", path)
+	}
 }

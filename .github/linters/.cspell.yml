@@ -10,7 +10,7 @@ $schema: https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell
 version: "0.2"
 language: en
 
-# Built-in dictionaries plus the shared custom word list (.cspellignore at repo root).
+# Built-in dictionaries plus each repository's word list (.cspellignore at root).
 # This is the unified Radius spell-checking configuration; per-repository custom
 # words belong in the repo's own .cspellignore file, not in this synced config.
 dictionaries:
@@ -36,10 +36,15 @@ ignoreRegExpList:
   - hugo_shortcode
   - front_matter
   - html_code_tag
+  - yaml_label_color
 
 # Custom regex patterns so that fenced code, inline code, markdown links, URLs,
 # HTML and similar tokens are excluded from spell-checking.
 patterns:
+  # Ignore only complete six-digit YAML label-color values, not descriptions.
+  - name: yaml_label_color
+    pattern:
+      - /^[ \t]*color:[ \t]*(?:"[0-9a-fA-F]{6}"|'[0-9a-fA-F]{6}'|[0-9a-fA-F]{6})[ \t]*\r?$/gm
   # Fenced code blocks: ```lang ... ``` (with or without language identifier).
   # Allows leading whitespace so indented code blocks inside list items match.
   - name: code_block
@@ -100,7 +105,7 @@ patterns:
       - /^aliases\s*:[^\n]*(?:\n[ \t]+-[^\n]*)*/gm
       - /^(?:---|\+\+\+)\s*$/gm
 
-# Use the shared .cspellignore file (at the repo root) as a custom dictionary.
+# The empty .cspellignore seed is created once; repositories own their words.
 dictionaryDefinitions:
   - name: cspellignore
     path: ../../.cspellignore
@@ -111,7 +116,7 @@ dictionaryDefinitions:
 allowCompoundWords: true
 
 # Paths that should not be spell-checked: vendored theme/modules, generated
-# Hugo output, dependency folders and the shared dictionary itself.
+# Hugo output, dependency folders and the repository dictionary itself.
 # Patterns use the `**/` prefix because cspell resolves ignorePaths relative
 # to the config file location (.github/linters/). Entries that do not exist in
 # a given repository are simply no-ops, so this superset is safe to share.
@@ -126,11 +131,14 @@ ignorePaths:
   - "**/_vendor/**"
   - "**/public/**"
   - "**/resources/_gen/**"
+  # Generated Bicep schema Markdown, including AWS type documentation.
+  - "**/artifacts/bicep/**"
   - "**/holding-pen/**"
   - "**/redirect/**"
   - "**/presentation-pack/**"
   - "**/.cspell.yml"
   - "**/pnpm-lock.yaml"
+  - "**/pnpm-workspace.yaml"
   - "**/.golangci.yml"
 
 # Default to checking both Markdown and YAML. CI also passes an explicit glob.

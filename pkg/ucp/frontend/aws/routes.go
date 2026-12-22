@@ -34,6 +34,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	nativehandlers "github.com/radius-project/radius/pkg/ucp/aws/native/handlers"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
@@ -42,6 +43,7 @@ import (
 	awsproxy_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	aws_credential_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials/aws"
 	planes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/planes"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/validator"
 )
@@ -73,7 +75,11 @@ func InitializeClients(ctx context.Context, options *ucp.Options) error {
 		return err
 	}
 	if options.AWSClients.CloudControl == nil {
-		options.AWSClients.CloudControl = cloudcontrol.NewFromConfig(awsConfig)
+		// The client keeps each attempt of a failed call, so UCP can tell a call the SDK only retried after throttles,
+		// which AWS rejected, from one whose outcome is unknown (see awsapi.Retried).
+		options.AWSClients.CloudControl = cloudcontrol.NewFromConfig(awsConfig, func(o *cloudcontrol.Options) {
+			o.APIOptions = append(o.APIOptions, awsapi.RecordAttempts)
+		})
 	}
 	if options.AWSClients.CloudFormation == nil {
 		options.AWSClients.CloudFormation = ucp_aws.NewDescribeTypeCache(cloudformation.NewFromConfig(awsConfig), ucp_aws.DefaultDescribeTypeCacheTTL)
@@ -106,6 +112,11 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 	m.loadFingerprintKey(ctx)
 
 	baseRouter := server.NewSubrouter(m.router, m.options.Config.Server.PathBase+"/")
+
+	// AWS resource requests that name an execution record are bound to it (see execution.BindAWSPlaneRequest), and
+	// operation status and result requests drop the record header. A nil runtime, when component authorization is
+	// off, leaves requests unbound.
+	executionRuntime := ucp.ExecutionRuntimeOrFallback(m.options)
 
 	apiValidator := validator.APIValidator(validator.Options{
 		SpecLoader:         m.options.SpecLoader,
@@ -163,7 +174,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 		{
 			// URLs for standard UCP resource async status result.
-			ParentRouter:  server.NewSubrouter(baseRouter, operationResultsPath),
+			ParentRouter:  server.NewSubrouter(baseRouter, operationResultsPath, execution.AWSPlaneStatusMiddleware),
 			Method:        v1.OperationGet,
 			OperationType: &v1.OperationType{Type: OperationResultsResourceType, Method: v1.OperationGet},
 			ResourceType:  OperationResultsResourceType,
@@ -173,7 +184,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 		{
 			// URLs for standard UCP resource async status.
-			ParentRouter:  server.NewSubrouter(baseRouter, operationStatusesPath),
+			ParentRouter:  server.NewSubrouter(baseRouter, operationStatusesPath, execution.AWSPlaneStatusMiddleware),
 			Method:        v1.OperationGet,
 			OperationType: &v1.OperationType{Type: OperationStatusResourceType, Method: v1.OperationGet},
 			ResourceType:  OperationStatusResourceType,
@@ -183,7 +194,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 	}
 
-	resourceCollectionRouter := server.NewSubrouter(baseRouter, resourceCollectionPath)
+	resourceCollectionRouter := server.NewSubrouter(baseRouter, resourceCollectionPath, execution.AWSPlaneMiddleware(executionRuntime, m.options.Config.Server.PathBase))
 	handlerOptions = append(handlerOptions, []server.HandlerOptions{
 		{
 			// URLs for standard UCP resource lifecycle operations.
@@ -356,6 +367,9 @@ func newAWSConfig(ctx context.Context, options *ucp.Options) (aws.Config, error)
 
 	awscfg, err := config.LoadDefaultConfig(ctx, credProviders...)
 	if err != nil {
+		return aws.Config{}, err
+	}
+	if err := ucp.ConfigureAWSPlane(&awscfg, options.Config, options.AWSPlaneIssuer); err != nil {
 		return aws.Config{}, err
 	}
 

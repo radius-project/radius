@@ -24,6 +24,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -45,15 +46,15 @@ func readFile(t *testing.T, file string) string {
 }
 
 // withoutWait returns h, which waits with noWait.
-func withoutWait[H interface{ setWait(pause) }](h H) H {
+func withoutWait[H interface{ setWait(awsapi.Pause) }](h H) H {
 	h.setWait(noWait)
 	return h
 }
 
-func (h *LoggingConfiguration) setWait(p pause)   { h.wait = p }
-func (h *StreamingConfiguration) setWait(p pause) { h.wait = p }
-func (h *Origination) setWait(p pause)            { h.wait = p }
-func (h *Termination) setWait(p pause)            { h.wait = p }
+func (h *LoggingConfiguration) setWait(p awsapi.Pause)   { h.wait = p }
+func (h *StreamingConfiguration) setWait(p awsapi.Pause) { h.wait = p }
+func (h *Origination) setWait(p awsapi.Pause)            { h.wait = p }
+func (h *Termination) setWait(p awsapi.Pause)            { h.wait = p }
 
 func logging(vc string, sip bool, media bool) map[string]any {
 	return map[string]any{"VoiceConnectorId": vc, "LoggingConfiguration": map[string]any{"EnableSIPLogs": sip, "EnableMediaMetricLogs": media}}

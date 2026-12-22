@@ -20,82 +20,62 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ses"
+	"github.com/aws/aws-sdk-go-v2/service/ses/types"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
-func Test_SamePolicy(t *testing.T) {
-	const base = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`
+// Test_EmailIdentityPolicy_Equivalent checks that a Policy in SES's form counts as the template's, with SES's default
+// Version, and that no other property does (see awsapi.SamePolicy).
+func Test_EmailIdentityPolicy_Equivalent(t *testing.T) {
+	const template = `{"Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":["ses:SendEmail"],"Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`
+	const stored = `{"Version":"2008-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`
+	equivalent := NewEmailIdentityPolicy(nil).Options().Equivalent
+	require.True(t, equivalent("Policy", template, stored))
+	require.False(t, equivalent("Policy", strings.Replace(template, "SendEmail", "SendRawEmail", 1), stored))
+	require.False(t, equivalent("PolicyName", stored, stored))
+}
+
+// Test_CreateProgress_ReadsOnce checks that a create's progress reads once and returns ErrNotFound while reads still
+// miss a new policy or topic, so UCP decides whether SES may not show it yet, and is done once a read shows it.
+func Test_CreateProgress_ReadsOnce(t *testing.T) {
+	ctx := t.Context()
 	cases := []struct {
-		name  string
-		other string
-		same  bool
+		name   string
+		read   string
+		create func(t *testing.T, api *fakeAPI) (native.Handler, string)
 	}{
-		{"the same", base, true},
-		{"whitespace and key order", `{ "Statement": [ { "Resource": "arn:aws:ses:us-west-2:111122223333:identity/a@example.com", "Action": "ses:SendEmail",
-			"Principal": { "AWS": "arn:aws:iam::111122223333:root" }, "Effect": "Allow" } ], "Version": "2012-10-17" }`, true},
-		{"a list of one value", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root"]},"Action":["ses:SendEmail"],"Resource":["arn:aws:ses:us-west-2:111122223333:identity/a@example.com"]}]}`, true},
-		{"an account ID for its root ARN", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, true},
-		{"a duplicate list value", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["ses:SendEmail","ses:SendEmail"],"Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, true},
-		{"another action", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ses:SendRawEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, false},
-		{"another account", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"444455556666"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, false},
-		{"a user of the account for its root", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:user/u"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, false},
-		{"no Version for 2012-10-17", `{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, false},
-		{"another effect", `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ses:SendEmail","Resource":"arn:aws:ses:us-west-2:111122223333:identity/a@example.com"}]}`, false},
-		{"not JSON", `not json`, false},
+		{"policy", "GetEmailIdentityPolicies", func(t *testing.T, api *fakeAPI) (native.Handler, string) {
+			_, err := api.CreateEmailIdentityPolicy(ctx, &sesv2.CreateEmailIdentityPolicyInput{EmailIdentity: aws.String(testIdentity), PolicyName: aws.String("p1"), Policy: aws.String(testPolicy(testIdentity))})
+			require.NoError(t, err)
+			return NewEmailIdentityPolicy(api), testIdentity + "|p1"
+		}},
+		{"notification topic", "GetIdentityNotificationAttributes", func(t *testing.T, api *fakeAPI) (native.Handler, string) {
+			_, err := api.SetIdentityNotificationTopic(ctx, &ses.SetIdentityNotificationTopicInput{Identity: aws.String(testIdentity), NotificationType: types.NotificationTypeBounce, SnsTopic: aws.String(topicA)})
+			require.NoError(t, err)
+			return NewIdentityNotificationTopic(api), testIdentity + "|Bounce"
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			require.Equal(t, c.same, samePolicy(base, c.other))
-			require.Equal(t, c.same, samePolicy(c.other, base))
+			api := newFakeAPI(awsfake.NewCloudControl())
+			h, identifier := c.create(t, api)
+			for range staleReads {
+				api.calls = nil
+				_, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+				require.ErrorIs(t, err, native.ErrNotFound)
+				require.Equal(t, []string{c.read}, api.calls, "progress reads once")
+			}
+			progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+			require.NoError(t, err)
+			require.True(t, progress.Done)
 		})
 	}
-
-	t.Run("a root ARN in another partition", func(t *testing.T) {
-		// SES rejects a principal in another partition, so the template's policy must be sent, not counted as the
-		// one SES has.
-		for _, partition := range []string{"aws-cn", "aws-us-gov"} {
-			other := strings.Replace(base, "arn:aws:iam::", "arn:"+partition+":iam::", 1)
-			require.False(t, samePolicy(other, base), partition)
-		}
-	})
-	t.Run("an account ID for the root ARN of the identity's partition", func(t *testing.T) {
-		stored := strings.ReplaceAll(base, "arn:aws:", "arn:aws-cn:")
-		template := strings.Replace(stored, "arn:aws-cn:iam::111122223333:root", "111122223333", 1)
-		require.True(t, samePolicy(template, stored))
-		otherRoot := strings.Replace(stored, "arn:aws-cn:iam::", "arn:aws:iam::", 1)
-		require.False(t, samePolicy(template, otherRoot), "an account ID is the root ARN of the identity's partition")
-	})
-	t.Run("no Version for 2008-10-17", func(t *testing.T) {
-		require.True(t, samePolicy(`{"Statement":[]}`, `{"Version":"2008-10-17","Statement":[]}`))
-	})
-	t.Run("an account ID outside a principal is not its root ARN", func(t *testing.T) {
-		require.False(t, samePolicy(
-			`{"Statement":[{"Condition":{"StringEquals":{"aws:SourceAccount":"111122223333"}}}]}`,
-			`{"Statement":[{"Condition":{"StringEquals":{"aws:SourceAccount":"arn:aws:iam::111122223333:root"}}}]}`,
-		))
-	})
-	t.Run("only the Policy property", func(t *testing.T) {
-		equivalent := NewEmailIdentityPolicy(nil).Options().Equivalent
-		require.True(t, equivalent("Policy", base, base))
-		require.False(t, equivalent("PolicyName", base, base))
-	})
-}
-
-// Test_EmailIdentityPolicy_CreateWaitsForRead checks that a create returns only once a read shows the policy, so the
-// create's progress never reports a policy SES has as lost while reads still miss it.
-func Test_EmailIdentityPolicy_CreateWaitsForRead(t *testing.T) {
-	ctx := t.Context()
-	api := newFakeAPI(awsfake.NewCloudControl())
-	h := NewEmailIdentityPolicy(api)
-	h.wait = noWait
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: identityPolicy("p1", testPolicy(testIdentity))})
-	require.NoError(t, err)
-	progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
-	require.NoError(t, err)
-	require.True(t, progress.Done)
 }
 
 func Test_EmailIdentityPolicy_Identifier(t *testing.T) {

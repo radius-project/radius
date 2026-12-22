@@ -76,9 +76,10 @@ func AddConfirmationFlag(cmd *cobra.Command) {
 	cmd.Flags().BoolP("yes", "y", false, "The confirmation flag")
 }
 
-// AddForceFlag adds a flag to the given command that allows the user to force an operation even when the resource is in a non-terminal state.
+// AddForceFlag adds a flag to the given command that allows the user to force an operation even when the resource is in a
+// non-terminal state or has recipe deployments whose resources Radius can't confirm.
 func AddForceFlag(cmd *cobra.Command) {
-	cmd.Flags().Bool("force", false, "Force the operation even if the resource is in a non-terminal provisioning state")
+	cmd.Flags().Bool("force", false, "Force the operation even if the resource is in a non-terminal provisioning state or Radius can't confirm which resources a failed recipe deployment created")
 }
 
 // AddEnvironmentNameFlag adds a flag to the given command that allows the user to specify an environment name.
@@ -183,7 +184,10 @@ func AddKubernetesNamespaceFlag(cmd *cobra.Command) {
 
 // AddKubeContextFlagVar adds a flag to the given command that allows the user to specify a Kubernetes context to use.
 func AddKubeContextFlagVar(cmd *cobra.Command, ref *string) {
+	cmd.Flags().StringVarP(ref, "context", "c", "", "The Kubernetes context to use, will use the default if unset")
+	// Deprecated alias of --context, bound to the same variable.
 	cmd.Flags().StringVar(ref, "kubecontext", "", "The Kubernetes context to use, will use the default if unset")
+	_ = cmd.Flags().MarkDeprecated("kubecontext", "use --context instead")
 }
 
 // AddFromFileFlag adds a flag to the given command that allows the user to specify an input file.

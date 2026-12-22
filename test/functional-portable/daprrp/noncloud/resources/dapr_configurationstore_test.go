@@ -90,6 +90,8 @@ func Test_ConfigurationStore_Manual_Secret(t *testing.T) {
 
 	test.RequiredFeatures = []rp.RequiredFeature{rp.FeatureDapr}
 
+	// RPTest creates the application namespace, so Radius does not bind the template identity there.
+	test.PreSetup = rp.NewWorkspaceEnvironmentNamespacePreSetup(appNamespace)
 	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, test rp.RPTest) {
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/configurationStores", fmt.Sprintf("%s-dcs", name), appNamespace)
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/secretStores", fmt.Sprintf("%s-scs", name), appNamespace)
@@ -137,6 +139,8 @@ func Test_ConfigurationStore_Manual(t *testing.T) {
 				fmt.Sprintf("namespace=%s", appNamespace),
 				fmt.Sprintf("baseName=%s", name),
 			),
+			// Records the consumer pod's startup evidence before teardown (#14271).
+			FailureDiagnostics: logDaprStartupDiagnostics(appNamespace, name),
 			RPResources: &validation.RPResourceSet{
 				Resources: []validation.RPResource{
 					{
@@ -265,6 +269,8 @@ func Test_ConfigurationStore_Recipe(t *testing.T) {
 
 	test.RequiredFeatures = []rp.RequiredFeature{rp.FeatureDapr}
 
+	// RPTest creates the application namespace, so Radius does not bind the template identity there.
+	test.PreSetup = rp.NewApplicationsCoreEnvironmentNamespacePreSetup(name+"-env", appNamespace)
 	test.PostDeleteVerify = func(ctx context.Context, t *testing.T, test rp.RPTest) {
 		verifyDaprComponentsDeleted(ctx, t, test, "Applications.Dapr/configurationStores", fmt.Sprintf("%s-cpn", name), appNamespace)
 	}

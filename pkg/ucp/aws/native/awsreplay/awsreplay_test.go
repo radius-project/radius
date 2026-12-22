@@ -30,10 +30,13 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/stretchr/testify/require"
+
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const identityResponse = `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
@@ -78,6 +81,63 @@ func Test_Replay(t *testing.T) {
 
 	_, err = client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
 	require.ErrorContains(t, err, "was called after the last call")
+}
+
+// Test_LoseResponse loses the response of a call STS answered, and STS denies the SDK's retry. The call takes its
+// recorded response, so the next call takes the one after it, and the error shows a retry after an attempt that may
+// have reached AWS. A server error the cassette holds isn't retried.
+func Test_LoseResponse(t *testing.T) {
+	t.Setenv(RecordEnv, "")
+	file := writeCassette(t, Cassette{
+		Source: SourceAPIReference,
+		Interactions: []Interaction{
+			{Service: "STS", Operation: "GetCallerIdentity", Status: 200, Headers: map[string]string{"Content-Type": "text/xml"}, Body: identityResponse},
+			{Service: "STS", Operation: "GetCallerIdentity", Status: 500, Headers: map[string]string{"Content-Type": "text/xml"}, Body: "<ErrorResponse><Error><Type>Receiver</Type><Code>InternalFailure</Code></Error></ErrorResponse>"},
+		},
+	})
+	s := New(t, file)
+	client := sts.NewFromConfig(s.Config(t.Context()))
+	s.LoseResponse("GetCallerIdentity")
+	_, err := client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.ErrorContains(t, err, "AccessDenied")
+	require.True(t, awsapi.Retried(err), "the retry follows an attempt that may have reached AWS")
+	require.Equal(t, 1, s.next, "the denied retry takes no recorded response")
+
+	_, err = client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.ErrorContains(t, err, "InternalFailure")
+	require.False(t, awsapi.Retried(err), "a recorded failure isn't retried")
+}
+
+// Test_LoseResponse_Protocols checks the errors LoseResponse answers with in each protocol, as the SDK reads them.
+func Test_LoseResponse_Protocols(t *testing.T) {
+	for _, tt := range []struct {
+		service     string
+		contentType string
+		code        string
+	}{
+		{"EC2", "application/x-www-form-urlencoded", "UnauthorizedOperation"},
+		{"IAM", "application/x-www-form-urlencoded; charset=utf-8", "AccessDenied"},
+		{"LakeFormation", "application/json", "AccessDeniedException"},
+		{"Chime SDK Voice", "", "AccessDeniedException"},
+	} {
+		req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
+		require.NoError(t, err)
+		req = req.WithContext(awsmiddleware.SetServiceID(req.Context(), tt.service))
+		if tt.contentType != "" {
+			req.Header.Set("Content-Type", tt.contentType)
+		}
+		resp, err := failed(req, http.StatusForbidden)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Contains(t, string(body), tt.code, tt.service)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/cbor")
+	_, err = failed(req, http.StatusForbidden)
+	require.ErrorContains(t, err, "doesn't support the protocol")
 }
 
 func Test_Replay_WrongOperation(t *testing.T) {
@@ -137,6 +197,44 @@ func Test_Record(t *testing.T) {
 	require.Equal(t, map[string]string{"Content-Type": "text/xml"}, i.Headers)
 	require.Contains(t, i.Request, "Action=GetCallerIdentity")
 	require.False(t, i.Binary)
+}
+
+// Test_Record_ScrubAccount records a response and an input that name a second account, and checks that the cassette
+// holds OtherAccount in its place, while the recording account still becomes Account.
+func Test_Record_ScrubAccount(t *testing.T) {
+	const account, other = "999988887777", "444455556666"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/xml")
+		body := strings.ReplaceAll(identityResponse, "arn:aws:iam::123456789012:user/recorder", "arn:aws:iam::"+other+":root")
+		_, _ = w.Write([]byte(strings.ReplaceAll(body, "123456789012", account)))
+	}))
+	defer server.Close()
+
+	file := filepath.Join(t.TempDir(), "cassette.json")
+	s := &Session{t: t, file: file, recording: true, identity: &sts.GetCallerIdentityOutput{Account: aws.String(account)}, cassette: Cassette{Source: SourceRecorded, Inputs: map[string]string{}}}
+	t.Setenv("RADIUS_REC_OTHER_ACCOUNT", other)
+	s.ScrubAccount(s.Input("RADIUS_REC_OTHER_ACCOUNT"))
+	s.ScrubAccount(other)
+
+	cfg := aws.Config{
+		Region:       Region,
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIA", "secret", ""),
+		BaseEndpoint: aws.String(server.URL),
+		HTTPClient:   &http.Client{Transport: recorder{s: s, next: http.DefaultTransport}},
+	}
+	_, err := sts.NewFromConfig(cfg).GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.NoError(t, err)
+	require.NoError(t, s.save())
+
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), other)
+	var c Cassette
+	require.NoError(t, json.Unmarshal(b, &c))
+	require.Equal(t, OtherAccount, c.Inputs["RADIUS_REC_OTHER_ACCOUNT"])
+	require.Contains(t, c.Interactions[0].Body, "<Arn>arn:aws:iam::"+OtherAccount+":root</Arn>")
+	require.Contains(t, c.Interactions[0].Body, "<Account>123456789012</Account>", "the identity response names the recording account")
 }
 
 // Test_Record_Identity records the caller identity from a fake AWS, and checks that the cassette keeps the fixed
@@ -312,4 +410,20 @@ func Test_ScrubKeepsJSONValid(t *testing.T) {
 		require.NotEqual(t, secret, parsed["Password"])
 		require.NotContains(t, parsed["Password"], "pa")
 	}
+}
+
+// Test_CleanupContext checks that a cleanup gets a context that is still live, though Go canceled t.Context() before
+// cleanups ran, and that it ends.
+func Test_CleanupContext(t *testing.T) {
+	t.Run("in a cleanup", func(t *testing.T) {
+		t.Cleanup(func() {
+			require.Error(t, t.Context().Err())
+			ctx, cancel := CleanupContext(t)
+			defer cancel()
+			require.NoError(t, ctx.Err())
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.WithinDuration(t, time.Now().Add(cleanupTimeout), deadline, time.Minute)
+		})
+	})
 }

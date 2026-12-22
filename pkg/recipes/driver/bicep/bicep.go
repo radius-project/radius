@@ -35,6 +35,8 @@ import (
 	"github.com/go-logr/logr"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/aws/arnproperties"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	"github.com/radius-project/radius/pkg/components/metrics"
@@ -52,6 +54,7 @@ import (
 	"github.com/radius-project/radius/pkg/rp/util/authclient"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
@@ -71,18 +74,29 @@ var _ driver.Driver = (*bicepDriver)(nil)
 
 // NewBicepDriver creates a new bicep driver instance with the given ARM client options, deployment client, resource client factory, and options.
 func NewBicepDriver(armOptions *arm.ClientOptions, deploymentClient clients.ResourceDeploymentsClient, resourceClientFactory processors.ResourceClientFactory, options BicepOptions) driver.Driver {
+	resolver := options.ClusterAccessResolver
+	if resolver == nil {
+		resolver = clusteraccess.NewResolver()
+	}
 	return &bicepDriver{
 		ArmClientOptions:      armOptions,
 		DeploymentClient:      deploymentClient,
 		resourceClientFactory: resourceClientFactory,
 		options:               options,
-		clusterAccessResolver: clusteraccess.NewResolver(),
+		clusterAccessResolver: resolver,
 	}
 }
 
 type BicepOptions struct {
 	DeleteRetryCount        int
 	DeleteRetryDelaySeconds int
+	// ClusterAccessResolver reaches the recipe's target cluster to delete Kubernetes outputs and
+	// read registry Secrets. Nil uses clusteraccess.NewResolver, which is correct only outside enforce mode.
+	ClusterAccessResolver clusteraccess.ClusterAccessResolver
+	// AuthorizationMode selects the registry authentication types available. Enforce rejects types
+	// that need the pod's workload identity, which resource provider pods do not have in that mode.
+	// It must be the effective mode: the zero value fails registry authentication closed.
+	AuthorizationMode authz.Mode
 }
 
 type bicepDriver struct {
@@ -110,7 +124,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +132,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		registryClient = authClient
 	}
 
-	err = util.ReadFromRegistry(ctx, opts.Definition, &recipeData, registryClient)
+	manifestDigest, err := util.ReadFromRegistryWithDigest(ctx, opts.Definition, &recipeData, registryClient)
 	if err != nil {
 		metrics.DefaultRecipeEngineMetrics.RecordRecipeDownloadDuration(ctx, downloadStartTime,
 			metrics.NewRecipeAttributes(metrics.RecipeEngineOperationDownloadRecipe, opts.Recipe.Name, &opts.Definition, recipes.RecipeDownloadFailed))
@@ -178,11 +192,28 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		logger.Info("using Azure provider", "deploymentID", deploymentID, "scope", providerConfig.Az.Value.Scope)
 	}
 
+	// Earlier failed deployments may have left their inventory pending. Recover what can be read now so garbage
+	// collection and failure handling cover those resources too.
+	pending := d.recoverPendingDeployments(ctx, opts.PendingDeployments)
+	prevState := slices.Clone(opts.PrevState)
+	for _, id := range pending.resources {
+		if !slices.Contains(prevState, id) {
+			prevState = append(prevState, id)
+		}
+	}
+
 	var knownOutput *recipes.RecipeOutput
 	var completedDeployment *clients.ClientCreateOrUpdateResponse
 	submissionRejected := false
 	defer func() {
-		if err == nil || submissionRejected {
+		if err == nil {
+			return
+		}
+		if submissionRejected {
+			// The new deployment created nothing, but inventory recovered from earlier deployments must still be kept.
+			if len(pending.recovered) > 0 {
+				output = &recipes.RecipeOutput{Resources: slices.Clone(pending.resources), ResolvedPendingDeployments: pending.recovered}
+			}
 			return
 		}
 		// Successful deployment outputs remain valid when only old-resource cleanup fails.
@@ -190,10 +221,15 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 			return
 		}
 
-		output = &recipes.RecipeOutput{PendingDeploymentID: deploymentID.String()}
+		output = &recipes.RecipeOutput{PendingDeploymentID: deploymentID.String(), ResolvedPendingDeployments: pending.recovered}
 		if knownOutput != nil {
 			output.Resources = slices.Clone(knownOutput.Resources)
 			output.ProviderResourceIDs = knownOutput.ProviderResourceIDs
+		}
+		for _, id := range pending.resources {
+			if !slices.Contains(output.Resources, id) {
+				output.Resources = append(output.Resources, id)
+			}
 		}
 		var ids []string
 		var inventoryErr error
@@ -218,8 +254,17 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		output.PendingDeploymentID = ""
 	}()
 
+	// In component-authorization enforce mode the deployment is a request the
+	// provider makes under the operation it holds, so UCP can approve it for
+	// the environment's registered recipe.
+	submitCtx, err := recipeRequestContext(ctx, opts, manifestDigest)
+	if err != nil {
+		submissionRejected = true
+		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
+	}
+
 	poller, err := d.DeploymentClient.CreateOrUpdate(
-		ctx,
+		submitCtx,
 		clients.Deployment{
 			Properties: &clients.DeploymentProperties{
 				Mode:           armdeployments.DeploymentModeIncremental,
@@ -269,6 +314,9 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	}
 
 	d.addAWSProviderResourceIDs(ctx, recipeResponse)
+	// The deployment succeeded, so recovered pending deployments are covered by garbage collection below, and
+	// unrecoverable ones no longer block deletion.
+	recipeResponse.ResolvedPendingDeployments = append(slices.Clone(pending.recovered), pending.unrecoverable...)
 
 	// containerImages recipes may declare an imageBuild output. Check for it first, then run the
 	// embedded build script and merge the resulting image reference into the recipe output.
@@ -287,10 +335,10 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	// as bicep does not take care of automatically deleting the unused resources.
 	// Identify the output resources that are no longer relevant to the recipe.
 	garbageCollectionStartTime := time.Now()
-	diff, err := d.getGCOutputResources(recipeResponse.Resources, opts.PrevState)
+	diff, err := d.getGCOutputResources(recipeResponse.Resources, prevState)
 	if err != nil {
 		// Nothing was deleted, so keep tracking every previous resource the new output does not contain.
-		for _, previous := range opts.PrevState {
+		for _, previous := range prevState {
 			if !slices.Contains(recipeResponse.Resources, previous) {
 				recipeResponse.UndeletedResources = append(recipeResponse.UndeletedResources, previous)
 			}
@@ -314,21 +362,81 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	return recipeResponse, nil
 }
 
+// pendingRecovery is the result of reading the inventory of pending deployments before a new deployment.
+type pendingRecovery struct {
+	// resources are the resource IDs recovered from pending deployments.
+	resources []string
+	// recovered lists the pending deployments whose inventory was read.
+	recovered []string
+	// unrecoverable lists the pending deployments whose inventory a retry can't recover.
+	unrecoverable []string
+}
+
+// recoverPendingDeployments reads the inventory of each pending deployment. A deployment that fails for another
+// reason, such as an unreachable deployment engine, stays pending.
+func (d *bicepDriver) recoverPendingDeployments(ctx context.Context, deploymentIDs []string) pendingRecovery {
+	logger := ucplog.FromContextOrDiscard(ctx)
+	result := pendingRecovery{}
+	for _, deploymentID := range deploymentIDs {
+		ids, err := d.deploymentOutputResources(ctx, deploymentID)
+		switch {
+		case err == nil:
+			for _, id := range ids {
+				if !slices.Contains(result.resources, id) {
+					result.resources = append(result.resources, id)
+				}
+			}
+			result.recovered = append(result.recovered, deploymentID)
+		case errors.Is(err, errInventoryUnrecoverable):
+			logger.Info("Cannot recover the inventory of a pending recipe deployment; a successful deployment clears it", "deploymentID", deploymentID, "reason", err.Error())
+			result.unrecoverable = append(result.unrecoverable, deploymentID)
+		default:
+			logger.Info("Failed to recover the inventory of a pending recipe deployment; keeping it pending", "deploymentID", deploymentID, "reason", err.Error())
+		}
+	}
+	return result
+}
+
+// errInventoryUnrecoverable marks a deployment whose inventory a retry can't recover: the deployment engine no longer
+// has the deployment, or the deployment finished without a complete inventory.
+var errInventoryUnrecoverable = errors.New("deployment inventory can't be recovered")
+
+// deploymentOutputResources reads a deployment's final owned-resource inventory. An error wraps errInventoryUnrecoverable
+// when retrying can't help.
 func (d *bicepDriver) deploymentOutputResources(ctx context.Context, deploymentID string) ([]string, error) {
 	response, err := d.DeploymentClient.Get(ctx, deploymentID, clients.DeploymentsClientAPIVersion)
 	if err != nil {
+		// The deployment engine answers 204 for a deployment it doesn't have, for example after a restart or once its
+		// retention expired.
+		if responseErr, ok := errors.AsType[*azcore.ResponseError](err); ok &&
+			(responseErr.StatusCode == http.StatusNoContent || responseErr.StatusCode == http.StatusNotFound) {
+			return nil, fmt.Errorf("%w: the deployment engine no longer has the deployment (HTTP %d)", errInventoryUnrecoverable, responseErr.StatusCode)
+		}
 		return nil, err
 	}
-	return deploymentOutputResourceIDs(response.Properties)
+	ids, err := deploymentOutputResourceIDs(response.Properties)
+	if err != nil && isTerminalDeployment(response.Properties) {
+		return nil, fmt.Errorf("%w: %w", errInventoryUnrecoverable, err)
+	}
+	return ids, err
+}
+
+func isTerminalDeployment(properties *armdeployments.DeploymentPropertiesExtended) bool {
+	if properties == nil || properties.ProvisioningState == nil {
+		return false
+	}
+	switch strings.ToLower(string(*properties.ProvisioningState)) {
+	case "succeeded", "failed", "canceled":
+		return true
+	}
+	return false
 }
 
 func deploymentOutputResourceIDs(properties *armdeployments.DeploymentPropertiesExtended) ([]string, error) {
 	if properties == nil || properties.ProvisioningState == nil {
 		return nil, fmt.Errorf("deployment has no provisioning state")
 	}
-	switch strings.ToLower(string(*properties.ProvisioningState)) {
-	case "succeeded", "failed", "canceled":
-	default:
+	if !isTerminalDeployment(properties) {
 		return nil, fmt.Errorf("deployment is still in progress: %s", *properties.ProvisioningState)
 	}
 	if properties.OutputResources == nil {
@@ -354,14 +462,18 @@ func deploymentOutputResourceIDs(properties *armdeployments.DeploymentProperties
 // We don't have context on the dependency ordering here, so we need to try to delete them
 // all in parallel. Since some resources may depend on others, we may need to retry.
 func (d *bicepDriver) Delete(ctx context.Context, opts driver.DeleteOptions) error {
+	logger := ucplog.FromContextOrDiscard(ctx)
+	var skipped []string
 	for i, deploymentID := range opts.PendingDeployments {
-		ids, err := d.deploymentOutputResources(ctx, deploymentID)
+		recovered, err := d.pendingOutputResources(ctx, deploymentID)
 		if err != nil {
-			return recipes.NewRecipeError(recipes.RecipeDeletionFailed, fmt.Sprintf("failed to recover cleanup inventory for deployment %q: %v", deploymentID, err), "", recipes.GetErrorDetails(err))
-		}
-		recovered, err := processors.GetOutputResourcesFromRecipe(&recipes.RecipeOutput{Resources: ids})
-		if err != nil {
-			return recipes.NewRecipeError(recipes.RecipeDeletionFailed, err.Error(), "", recipes.GetErrorDetails(err))
+			if opts.Force {
+				// Keep the entry so a later delete without force still reports it if this one fails.
+				logger.Info("Forced delete is skipping a recipe deployment whose resources are unknown; they may remain", "deploymentID", deploymentID, "reason", err.Error())
+				skipped = append(skipped, deploymentID)
+				continue
+			}
+			return pendingInventoryError(opts.Recipe.Name, deploymentID, err)
 		}
 		for _, outputResource := range recovered {
 			if !slices.ContainsFunc(opts.OutputResources, func(existing rpv1.OutputResource) bool {
@@ -371,7 +483,8 @@ func (d *bicepDriver) Delete(ctx context.Context, opts driver.DeleteOptions) err
 			}
 		}
 		if opts.PersistCleanup != nil {
-			if err := opts.PersistCleanup(ctx, opts.OutputResources, opts.PendingDeployments[i+1:]); err != nil {
+			remaining := append(slices.Clone(skipped), opts.PendingDeployments[i+1:]...)
+			if err := opts.PersistCleanup(ctx, opts.OutputResources, remaining); err != nil {
 				return fmt.Errorf("failed to persist recovered recipe cleanup inventory: %w", err)
 			}
 		}
@@ -379,6 +492,30 @@ func (d *bicepDriver) Delete(ctx context.Context, opts driver.DeleteOptions) err
 
 	_, err := d.deleteOutputResources(ctx, opts)
 	return err
+}
+
+// pendingOutputResources recovers the output resources of a pending deployment.
+func (d *bicepDriver) pendingOutputResources(ctx context.Context, deploymentID string) ([]rpv1.OutputResource, error) {
+	ids, err := d.deploymentOutputResources(ctx, deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	recovered, err := processors.GetOutputResourcesFromRecipe(&recipes.RecipeOutput{Resources: ids})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errInventoryUnrecoverable, err)
+	}
+	return recovered, nil
+}
+
+// pendingInventoryError explains why a pending deployment blocks deletion and what the user can do.
+func pendingInventoryError(recipeName, deploymentID string, err error) error {
+	if errors.Is(err, errInventoryUnrecoverable) {
+		message := fmt.Sprintf("cannot confirm which resources failed deployment %q of recipe %q created, so they may still exist. %s Cause: %v",
+			deploymentID, recipeName, recipes.ForceDeleteHint, err)
+		return recipes.NewRecipeError(recipes.RecipeCleanupInventoryUnavailable, message, "", recipes.GetErrorDetails(err))
+	}
+	message := fmt.Sprintf("failed to recover cleanup inventory for deployment %q of recipe %q. Try the delete again later. Cause: %v", deploymentID, recipeName, err)
+	return recipes.NewRecipeError(recipes.RecipeDeletionFailed, message, "", recipes.GetErrorDetails(err))
 }
 
 // deleteOutputResources deletes the output resources like Delete. When deletion fails, it also returns the IDs of the
@@ -397,6 +534,9 @@ func (d *bicepDriver) deleteOutputResources(ctx context.Context, opts driver.Del
 
 	// UCP deletes an AWS resource only for the owner that deployed it.
 	ctx = processors.WithAWSOwner(ctx, awsOwner(opts.Recipe))
+	// UCP admits a Radius-plane output's delete under the owner's delete only for an output it recorded the
+	// owner's recipe writing, and answers 404 for any other.
+	ctx = processors.WithRecipeOutputDelete(ctx)
 
 	// Each output resource gets its own delete attempts, so one failure does not stop the others.
 	var wg sync.WaitGroup
@@ -659,7 +799,7 @@ func (d *bicepDriver) GetRecipeMetadata(ctx context.Context, opts driver.BaseOpt
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -740,6 +880,29 @@ func createRecipeParameters(devParams, operatorParams map[string]any, isCxtSet b
 		}
 	}
 	return parameters
+}
+
+// recipeRequestContext returns ctx carrying, when ctx holds a claimed
+// operation, the headers that make the recipe deployment PUT a provider
+// request under that operation (see dataaccess.ProviderRequestContext) and
+// the recipe the provider resolved from the environment, with the digest of
+// the manifest its template was read from. Only the PUT carries them; UCP
+// removes them before forwarding.
+func recipeRequestContext(ctx context.Context, opts driver.ExecuteOptions, manifestDigest string) (context.Context, error) {
+	return dataaccess.ProviderRequestContext(ctx, func(header http.Header) error {
+		declaration, err := execution.RecipeDeclaration{
+			Environment:  opts.Recipe.EnvironmentID,
+			ResourceType: opts.Definition.ResourceType,
+			Name:         opts.Definition.Name,
+			TemplatePath: opts.Definition.TemplatePath,
+			Digest:       manifestDigest,
+		}.MarshalHeader()
+		if err != nil {
+			return fmt.Errorf("failed to declare the recipe deployment's recipe: %w", err)
+		}
+		header.Set(execution.RecipeHeader, declaration)
+		return nil
+	})
 }
 
 func createDeploymentID(resourceID string, deploymentName string) (resources.ID, error) {
@@ -1016,19 +1179,33 @@ func (d *bicepDriver) getGCOutputResources(current []string, previous []string) 
 	return diff, nil
 }
 
+// FindSecretIDs returns the secret that backs the registry this recipe pulls from, and nothing else.
+// The lookup mirrors util.GetRegistrySecrets, which consumes the loaded secrets: both key the Bicep
+// registry authentication by the registry name parsed from the recipe's template path. Gathering every
+// secret named by the environment's authentication map instead would make a recipe from an unrelated
+// registry fail when any one of those secrets cannot be read yet - including the recipe that
+// materializes the registry secret in the first place. A template path that does not parse yields no
+// secret, as in GetRegistrySecrets; ReadFromRegistry rejects such a path with BadRequest.
 func (d *bicepDriver) FindSecretIDs(ctx context.Context, envConfig recipes.Configuration, definition recipes.EnvironmentDefinition) (secretStoreIDResourceKeys map[string][]string, err error) {
 	secretStoreIDResourceKeys = make(map[string][]string)
-	if envConfig.RecipeConfig.Bicep.Authentication != nil {
-		for _, v := range envConfig.RecipeConfig.Bicep.Authentication {
-			secretStoreIDResourceKeys[v.Secret] = []string{}
-		}
+	if len(envConfig.RecipeConfig.Bicep.Authentication) == 0 {
+		return secretStoreIDResourceKeys, nil
 	}
 
-	return secretStoreIDResourceKeys, err
+	registryName, err := util.RegistryName(definition.TemplatePath)
+	if err != nil {
+		return secretStoreIDResourceKeys, nil
+	}
+
+	if authConfig, ok := envConfig.RecipeConfig.Bicep.Authentication[registryName]; ok && authConfig.Secret != "" {
+		secretStoreIDResourceKeys[authConfig.Secret] = []string{}
+	}
+
+	return secretStoreIDResourceKeys, nil
 }
 
-func getRegistryAuthClient(ctx context.Context, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
-	newRegistryClient, err := authclient.GetNewRegistryAuthClient(secrets)
+func getRegistryAuthClient(ctx context.Context, mode authz.Mode, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
+	newRegistryClient, err := authclient.GetNewRegistryAuthClientForMode(mode, secrets)
 	if err != nil {
 		return nil, err
 	}

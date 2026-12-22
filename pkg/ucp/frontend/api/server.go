@@ -19,12 +19,13 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,13 +34,16 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/authz/token"
 	"github.com/radius-project/radius/pkg/components/hosting"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/authzcheck"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
 	aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
@@ -47,6 +51,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	radius_frontend "github.com/radius-project/radius/pkg/ucp/frontend/radius"
 	"github.com/radius-project/radius/pkg/ucp/frontend/versions"
+	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/ucp/userauth"
@@ -62,7 +68,24 @@ import (
 type Service struct {
 	options                    *ucp.Options
 	loadRequestHeaderConfigMap func(context.Context) (*corev1.ConfigMap, error)
-	userRBAC                   *userauth.Runtime
+	aggregationSource          *mtls.Source
+	aggregationProof           *mtls.AggregationProof
+	aggregationPodUID          string
+	aggregationVerifier        *token.Verifier
+	applicationHandler         http.Handler
+	dataAccess                 http.Handler
+	credentialBroker           http.Handler
+	// componentStores routes component records to the owning component's store. Data access
+	// and the credential broker share it so they read the same records.
+	componentStores *dataaccess.Backends
+	// kubernetesClients builds UCP's in-cluster clients for the broker's Kubernetes issuer.
+	kubernetesClients func() (kubernetesClients, error)
+	// loadedTrust and aggregationRecorder exist only when authorization is not off.
+	loadedTrust         *loadedtrust.Store
+	aggregationRecorder *loadedtrust.AggregationRecorder
+	observerAddress     string
+	// userRBAC is the prototype user authorization runtime. It is nil unless userRBAC.enabled.
+	userRBAC *userauth.Runtime
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -81,6 +104,8 @@ func NewService(options *ucp.Options) *Service {
 	return &Service{
 		options:                    options,
 		loadRequestHeaderConfigMap: loadRequestHeaderConfigMap,
+		kubernetesClients:          inClusterKubernetesClients,
+		observerAddress:            net.JoinHostPort("127.0.0.1", strconv.Itoa(loadedtrust.ObserverPort)),
 	}
 }
 
@@ -114,6 +139,17 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 			return nil, fmt.Errorf("configure Kubernetes request-header trust: %w", err)
 		}
 	}
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		if config.Server.TLSCertificateDirectory == "" {
+			return nil, errors.New("aggregated caller authentication requires a TLS server certificate directory")
+		}
+		if s.aggregationVerifier == nil {
+			s.aggregationVerifier, err = mtls.NewTokenVerifier(config.Authorization, mtls.Receiver{Name: "ucp"})
+			if err != nil {
+				return nil, fmt.Errorf("initialize aggregated caller authentication: %w", err)
+			}
+		}
+	}
 	r := chi.NewRouter()
 
 	// Allow tests to override the default modules.
@@ -135,6 +171,8 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 
 	app := http.Handler(r)
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
+	// Internal components may call only the routes in their standing permissions.
+	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase)(app)
 	endpoints := &authzcheck.Endpoints{PathBase: s.options.Config.Server.PathBase, DB: s.options.DatabaseProvider.GetClient}
 	app = endpoints.Middleware(app)
 	if s.options.Config.UserRBAC.Enabled {
@@ -161,43 +199,51 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 		}
 		app = s.userRBAC.Middleware(app)
 	}
-	authn, err := s.authenticator()
-	if err != nil {
-		return nil, err
-	}
-	app = authn.Middleware(app)
+	// The prototype caller check reads the identities main's authenticators verified below.
+	app = (&authzcheck.Authenticator{Mode: s.options.Config.Authorization.EffectiveMode()}).Middleware(app)
 	app = middleware.WithLogger(app)
-	if s.options.Config.Authorization.EffectiveMode() == authz.ModeOff {
-		// PROTOTYPE: with internal authorization on, the prototype's authzcheck authenticator
-		// verifies the aggregation proxy and the prototype's userauth runtime owns user
-		// policy. Main's request-header authenticator, inspection, and request observation
-		// would strip X-Remote-* headers and reject Radius.Core policy writes, so they apply
-		// only when internal authorization is off.
+	if !s.options.Config.UserRBAC.Enabled {
+		// PROTOTYPE: the prototype's userauth runtime owns user policy when it is enabled. Main's
+		// inspection and request observation reject Radius.Core policy writes, so they apply
+		// only when the prototype's user RBAC is off.
 		app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 		app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
-		app = authenticator.Middleware(app)
+	}
+	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
+		s.loadedTrust = loadedtrust.NewStore(nil)
+		s.aggregationRecorder = loadedtrust.NewAggregationRecorder(nil)
+		// Only requests the Kubernetes authenticating proxy delivered can leave aggregation evidence.
+		app = s.aggregationRecorder.Middleware(func(r *http.Request) bool {
+			_, ok := authorization.IdentityFromContext(r.Context())
+			return ok
+		})(app)
+	}
+	app = authenticator.Middleware(app)
+	app = execution.StripInboundHeaders(app)
+	s.applicationHandler = app
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		component := mtls.TokenMiddleware(s.aggregationVerifier, config.Authorization.EffectiveMode(), nil)(app)
+		proxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A proxy certificate authorizes this transport, not a component
+			// identity or reuse of a caller-supplied bearer token downstream.
+			r = r.WithContext(authz.WithoutIdentity(r.Context()))
+			r.Header = r.Header.Clone()
+			r.Header.Del("Authorization")
+			s.applicationHandler.ServeHTTP(w, r)
+		})
+		app = authenticator.ProxyMiddleware(config.Authorization.EffectiveMode(), proxy, component)
 	}
 
-	app = otelhttp.NewHandler(
-		middleware.NormalizePath(app),
-		"ucp",
-		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
-		otelhttp.WithTracerProvider(otel.GetTracerProvider()))
-
-	// TODO: This is the workaround to fix the high cardinality of otelhttp.
-	// Remove this once otelhttp middleware is fixed - https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3765
-	app = middleware.RemoveRemoteAddr(app)
-	app = authzcheck.CaptureRemoteAddr(app)
-
 	server := &http.Server{
-		Addr:              s.options.Config.Server.Address(),
-		TLSConfig:         authenticator.TLSConfig(),
-		ReadHeaderTimeout: 10 * time.Second,
+		Addr:                         s.options.Config.Server.Address(),
+		TLSConfig:                    authenticator.TLSConfig(),
+		ReadHeaderTimeout:            10 * time.Second,
+		DisableGeneralOptionsHandler: config.Authorization.EffectiveMode() != authz.ModeOff,
 		// Need to be able to respond to requests with planes and resourcegroups segments with any casing e.g.: /Planes, /resourceGroups
 		// AWS SDK is case sensitive. Therefore, cannot use lowercase middleware. Therefore, introducing a new middleware that translates
 		// the path for only these segments and preserves the case for the other parts of the path.
 		// TODO: https://github.com/radius-project/radius/issues/5921
-		Handler: app,
+		Handler: commonHTTPMiddleware(app),
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},
@@ -205,28 +251,16 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	return server, nil
 }
 
-// authenticator returns the caller authentication middleware (A6). It is a no-op when
-// the authorization mode is off.
-func (s *Service) authenticator() (*authzcheck.Authenticator, error) {
-	mode := s.options.Config.Authorization.EffectiveMode()
-	if mode == authz.ModeOff {
-		return &authzcheck.Authenticator{Mode: mode}, nil
-	}
+func commonHTTPMiddleware(next http.Handler) http.Handler {
+	next = otelhttp.NewHandler(
+		middleware.NormalizePath(next),
+		"ucp",
+		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
+		otelhttp.WithTracerProvider(otel.GetTracerProvider()))
 
-	config, err := kubeutil.NewClientConfig(&kubeutil.ConfigOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get kubernetes config for authorization: %w", err)
-	}
-	client, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return nil, err
-	}
-
-	return &authzcheck.Authenticator{
-		Mode:       mode,
-		FrontProxy: &authzcheck.KubeFrontProxyVerifier{Client: client},
-		Engine:     &authzcheck.KubeEngineResolver{Client: client, Namespace: s.options.Config.Authorization.Namespace},
-	}, nil
+	// TODO: Remove the high-cardinality workaround when opentelemetry-go fixes
+	// https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3765.
+	return middleware.RemoveRemoteAddr(next)
 }
 
 // configureDefaultPlanes reads the configuration file specified by the env var to configure default planes into UCP
@@ -330,15 +364,21 @@ func (s *Service) listenAndServe(ctx context.Context, service *http.Server) erro
 		return service.ListenAndServeTLS(dir+"/"+mtls.CertFile, dir+"/"+mtls.KeyFile)
 	}
 
-	// The directory holds tls.crt and tls.key; the server checks no client against a Radius CA, so it needs no ca.crt.
-	source, err := mtls.NewCertificateSource(dir)
+	// Only the serving key pair rotates here. The authenticator owns client trust.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	config, source, err := mtls.NewServingConfig(ctx, dir, service.TLSConfig)
 	if err != nil {
-		return fmt.Errorf("failed to load the API server certificate: %w", err)
+		return fmt.Errorf("failed to initialize aggregation serving certificate: %w", err)
 	}
-	go source.Start(ctx, mtls.DefaultPollInterval)
-	// Keep any client-certificate settings already on the server, such as the request-header
-	// proxy's RequestClientCert and ClientCAs, and take only the rotating certificate from source.
-	service.TLSConfig = source.ServerConfigFrom(service.TLSConfig)
+	service.TLSConfig = config
+	source.GuardServingGeneration(service)
+	if err := s.configureAggregationIdentity(service); err != nil {
+		return err
+	}
+	if err := s.startLoadedTrustObserver(ctx, source); err != nil {
+		return err
+	}
 	return service.ListenAndServeTLS("", "")
 }
 
@@ -365,20 +405,27 @@ func (s *Service) Run(ctx context.Context) error {
 			<-done
 		}()
 	}
-
-	// Handle shutdown based on the context
-	go func() {
-		<-ctx.Done()
-		// We don't care about shutdown errors
-		_ = service.Shutdown(ctx)
-	}()
+	if err := s.initializeDataAccess(ctx); err != nil {
+		return fmt.Errorf("initialize internal data access: %w", err)
+	}
+	if err := s.initializeCredentialBroker(ctx); err != nil {
+		return fmt.Errorf("initialize credential broker: %w", err)
+	}
+	if s.aggregationVerifier != nil {
+		if err := s.aggregationVerifier.Refresh(ctx); err != nil {
+			logger.Error(err, "Failed to load aggregated caller token signing keys; retrying in the background")
+		}
+		go s.aggregationVerifier.Run(ctx)
+	}
+	// Capture shared routes before adding aggregation-only identity headers or
+	// TLS policy. Internal component traffic must not attest the API-server route.
+	internal := s.internalServer(service)
 
 	internalErr := make(chan error, 1)
 	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
 		if s.options.Config.Server.InternalPort == 0 {
 			return errors.New("server.internalPort is required when the authorization mode is not off")
 		}
-		internal := s.internalServer(service)
 		go func() {
 			<-ctx.Done()
 			_ = internal.Shutdown(ctx)
@@ -393,14 +440,10 @@ func (s *Service) Run(ctx context.Context) error {
 		}()
 	}
 
-	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
-		// A6: ask for the aggregation proxy's client certificate. It is verified against the
-		// cluster's request header CA before X-Remote-* headers are trusted.
-		if service.TLSConfig == nil {
-			service.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
-		}
-	}
-
+	go func() {
+		<-ctx.Done()
+		_ = service.Shutdown(ctx)
+	}()
 	logger.Info(fmt.Sprintf("listening on: '%s'...", s.options.Config.Server.Address()))
 	err = s.listenAndServe(ctx, service)
 
@@ -422,13 +465,92 @@ func (s *Service) Run(ctx context.Context) error {
 	return nil
 }
 
+// startLoadedTrustObserver serves UCP's loaded-trust observations on a loopback-only
+// listener with the aggregation serving certificate. Only a port-forward reaches it.
+func (s *Service) startLoadedTrustObserver(ctx context.Context, source *mtls.Source) error {
+	if s.loadedTrust == nil {
+		return nil
+	}
+	self, err := loadedtrust.NewProducer(loadedtrust.ProducerOptions{Component: loadedtrust.ComponentUCP,
+		Authorization: s.options.Config.Authorization, PodUID: os.Getenv(mtls.PodUIDEnv)})
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust observation: %w", err)
+	}
+	observer, err := loadedtrust.NewObserver(s.loadedTrust, self, s.aggregationRecorder)
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust observation: %w", err)
+	}
+	s.aggregationRecorder.SetServingSource(source)
+	go func() {
+		// Observation is never on the business path, so a failure only leaves it unavailable.
+		if err := loadedtrust.ServeObserver(ctx, s.observerAddress, source, observer); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "Loaded-trust observer stopped")
+		}
+	}()
+	return nil
+}
+
+func withAggregationPodUID(next http.Handler, podUID string) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set(mtls.AggregationPodUIDHeader, podUID)
+		writer.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(writer, request)
+	})
+}
+
 // internalServer returns a server for internal component traffic. It serves the same
 // routes as the aggregation endpoint on InternalPort, so the Kubernetes API aggregation
 // endpoint and its certificate are unchanged.
 func (s *Service) internalServer(aggregation *http.Server) *http.Server {
+	// Even a certificate trusted by both CAs cannot assert user identity here.
+	// Component token authentication remains the responsibility of mtls.Serve.
+	componentBoundary := &authorization.RequestHeaderAuthenticator{}
+	sharedHandler := s.applicationHandler
+	if sharedHandler == nil {
+		sharedHandler = aggregation.Handler
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.options.Config.Authorization.EffectiveMode() == authz.ModeEnforce && dataaccess.IsPath(r.URL.Path) {
+			if s.dataAccess == nil {
+				http.Error(w, "Data access is not initialized", http.StatusServiceUnavailable)
+				return
+			}
+			s.dataAccess.ServeHTTP(w, r)
+			return
+		}
+		if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff && credentialbroker.IsPath(r.URL.Path) {
+			// Only enforce claims operations. Components keep standing credentials in dryRun,
+			// so the broker refuses there even for a lease left by an earlier enforce epoch.
+			if s.options.Config.Authorization.EffectiveMode() != authz.ModeEnforce {
+				w.Header().Set("Cache-Control", "no-store")
+				response := execution.ErrorResponse(r.Context(), execution.ErrEnforcementRequired, r.Method, r.URL.Path)
+				_ = response.Apply(r.Context(), w, r)
+				return
+			}
+			if s.credentialBroker == nil {
+				http.Error(w, "Credential broker is not enabled", http.StatusServiceUnavailable)
+				return
+			}
+			s.credentialBroker.ServeHTTP(w, r)
+			return
+		}
+		sharedHandler.ServeHTTP(w, r)
+	})
+	if s.loadedTrust != nil {
+		// Loaded-trust reports are accepted only here, never on the aggregation listener.
+		reports := loadedtrust.NewReceiver(s.loadedTrust, s.options.Config.Authorization)
+		shared := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == mtls.LoadedTrustReportPath {
+				reports.ServeHTTP(w, r)
+				return
+			}
+			shared.ServeHTTP(w, r)
+		})
+	}
 	return &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:           authzcheck.MarkInternal(aggregation.Handler),
+		Handler:           commonHTTPMiddleware(componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp"))),
 		BaseContext:       aggregation.BaseContext,
 		ReadHeaderTimeout: 10 * time.Second,
 	}

@@ -17,6 +17,7 @@
 // @ts-check
 
 import { tagCommit } from "./coordinate-release.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 
 const commitPattern = /^[0-9a-f]{40}$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
@@ -224,11 +225,12 @@ async function readReleaseCandidateLock({ github, context, core }) {
   core.setOutput("de-source-commit", deSourceCommit);
 }
 
-/** @param {{github: any, context: any, core: any}} options */
+/** @param {{github: any, context: any, core: any, sleep?: (milliseconds: number) => Promise<unknown>}} options */
 export default async function reconcileReleaseControllerLock({
   github,
   context,
-  core
+  core,
+  sleep
 }) {
   const mode = core.getInput("MODE", { required: true });
   if (mode === "release-candidate") {
@@ -274,6 +276,7 @@ export default async function reconcileReleaseControllerLock({
   let reference = await getRef(github, owner, repo, branch);
 
   if (!reference && mode === "create") {
+    let createError;
     try {
       await github.rest.git.createRef({
         owner,
@@ -282,14 +285,18 @@ export default async function reconcileReleaseControllerLock({
         sha: inputs.releaseSourceCommit
       });
     } catch (error) {
-      if (errorStatus(error) !== 422) {
-        throw error;
+      createError = error;
+    }
+    // GitHub can briefly return 404 for a ref it has just created.
+    reference = await waitForWrittenState(
+      () => getRef(github, owner, repo, branch),
+      {
+        core,
+        sleep,
+        cause: createError,
+        description: `Release state branch ${branch}`
       }
-    }
-    reference = await getRef(github, owner, repo, branch);
-    if (!reference) {
-      throw new Error(`Could not create release state branch ${branch}`);
-    }
+    );
   }
 
   if (!reference) {
@@ -312,8 +319,10 @@ export default async function reconcileReleaseControllerLock({
       );
     }
     const lock = canonicalLock(inputs, requestedDigest);
+    let written;
+    let writeError;
     try {
-      await github.rest.repos.createOrUpdateFileContents({
+      const { data } = await github.rest.repos.createOrUpdateFileContents({
         owner,
         repo,
         path,
@@ -323,27 +332,42 @@ export default async function reconcileReleaseControllerLock({
           "base64"
         )
       });
+      written = data.commit.sha;
     } catch (error) {
-      content = await getContent(github, owner, repo, branch, path);
-      if (!content) {
-        throw error;
-      }
+      writeError = error;
     }
-    reference = await getRef(github, owner, repo, branch);
-    content =
-      reference &&
-      (await getContent(github, owner, repo, reference.object.sha, path));
-    if (!reference) {
-      throw new Error(`Release state branch ${branch} disappeared`);
+    // GitHub can serve the old ref for a moment after the write lands.
+    ({ reference, content } = await waitForWrittenState(
+      async () => {
+        const observed = await getRef(github, owner, repo, branch);
+        if (!observed || observed.object.sha === inputs.releaseSourceCommit) {
+          return undefined;
+        }
+        const file = await getContent(
+          github,
+          owner,
+          repo,
+          observed.object.sha,
+          path
+        );
+        return file && { reference: observed, content: file };
+      },
+      {
+        core,
+        sleep,
+        cause: writeError,
+        failureError: writeError,
+        description: `Deployment Engine lock on ${branch}`
+      }
+    ));
+    if (!writeError && reference.object.sha !== written) {
+      throw new Error(
+        `Release state branch ${branch} points to ${reference.object.sha}, not the created lock commit ${written}`
+      );
     }
   }
 
   if (!content) {
-    if (mode === "create") {
-      throw new Error(
-        `Created lock is not visible at ${reference.object.sha}; resume to verify it`
-      );
-    }
     if (reference.object.sha !== inputs.releaseSourceCommit) {
       throw new Error(`Release state branch ${branch} has no lock file`);
     }

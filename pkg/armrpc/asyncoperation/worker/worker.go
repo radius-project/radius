@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -36,10 +37,9 @@ import (
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/components/trace"
 	"github.com/radius-project/radius/pkg/logging"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
-
-	"uuid"
 
 	"golang.org/x/sync/semaphore"
 )
@@ -66,6 +66,9 @@ const (
 
 // Options configures AsyncRequestProcessorWorker
 type Options struct {
+	// DataAccess is required for record-bound queue messages. When configured,
+	// unbound messages are denied; no legacy status manager/database fallback.
+	DataAccess BoundClient
 	// MaxOperationConcurrency is the maximum concurrency to process async request operation.
 	MaxOperationConcurrency int
 
@@ -93,6 +96,10 @@ type AsyncRequestProcessWorker struct {
 	requestQueue queue.Client
 
 	sem *semaphore.Weighted
+
+	// leaseHeartbeat and claimRetryDelays override the bound-lease defaults in tests.
+	leaseHeartbeat   time.Duration
+	claimRetryDelays []time.Duration
 }
 
 // New creates AsyncRequestProcessWorker server instance.
@@ -164,6 +171,10 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				logging.LogFieldDequeueCount, msgreq.DequeueCount)
 
 			opLogger := ucplog.FromContextOrDiscard(reqCtx)
+			if w.options.DataAccess != nil && op.Execution == nil {
+				opLogger.Error(errors.New("bound operation missing"), "worker data-access refuses legacy queue authority")
+				return
+			}
 
 			armReqCtx, err := op.ARMRequestContext()
 			if err != nil {
@@ -172,10 +183,36 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 			}
 			reqCtx = v1.WithARMRequestContext(reqCtx, armReqCtx)
 			reqCtx = records.WithIDs(reqCtx, records.IDs{RecordID: op.AuthzRecordID, OperationID: op.AuthzOperationID})
+			if op.Execution != nil {
+				var completed bool
+				reqCtx, completed, err = w.claimBound(reqCtx, op)
+				if err != nil {
+					opLogger.Error(err, "bound work was not claimed; no legacy fallback")
+					if w.unclaimable(err, msgreq) {
+						if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
+							opLogger.Error(err, "finish unclaimable bound message")
+						}
+					}
+					return
+				}
+				if completed {
+					if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
+						opLogger.Error(err, "finish completed bound message")
+					}
+					return
+				}
+			}
 
 			asyncCtrl, err := w.registry.Get(armReqCtx.OperationType)
 			if err != nil {
 				opLogger.Error(err, "failed to get async controller.")
+				if op.Execution != nil {
+					held, _ := dataaccess.OperationFromContext(reqCtx)
+					if err := w.options.DataAccess.Release(reqCtx, held); err != nil {
+						opLogger.Error(err, "release unknown bound controller")
+					}
+					return
+				}
 				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
 					opLogger.Error(err, "failed to finish the message")
 				}
@@ -184,6 +221,43 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 
 			if asyncCtrl == nil {
 				opLogger.Error(nil, "cannot process unknown operation: "+armReqCtx.OperationType.String())
+				if op.Execution != nil {
+					held, _ := dataaccess.OperationFromContext(reqCtx)
+					if err := w.options.DataAccess.Release(reqCtx, held); err != nil {
+						opLogger.Error(err, "release unavailable bound controller")
+					}
+					return
+				}
+				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
+					opLogger.Error(err, "failed to finish the message")
+				}
+
+				return
+			}
+
+			if op.Execution != nil {
+				if msgreq.DequeueCount > w.options.MaxOperationRetryCount {
+					w.completeOperation(reqCtx, msgreq, ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInternal, Message: "bound operation exceeded queue retry limit"}), nil)
+					return
+				}
+				if err := w.updateBound(reqCtx, v1.ProvisioningStateUpdating, nil, nil); err != nil {
+					opLogger.Error(err, "bound updating status denied")
+					return
+				}
+				w.runOperation(reqCtx, msgreq, asyncCtrl)
+				return
+			}
+
+			status, err := w.sm.Get(reqCtx, armReqCtx.ResourceID, op.OperationID)
+			missing := errors.Is(err, &database.ErrNotFound{})
+			if err != nil && !missing {
+				opLogger.Error(err, "failed to read operation status; leaving message for retry")
+				return
+			}
+			// Status is persisted before enqueue. A delivery after completion or expiry must
+			// never touch the target, even when the message has exhausted its retries.
+			if missing || status.Status.IsTerminal() {
+				opLogger.Info("finishing stale async operation message", "statusMissing", missing)
 				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
 					opLogger.Error(err, "failed to finish the message")
 				}
@@ -191,24 +265,13 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 			}
 
 			if msgreq.DequeueCount > w.options.MaxOperationRetryCount {
-				// If the operation was already completed on a prior attempt (for example, the panic
-				// recovery recorded the real failure cause) but the message could not be finished then,
-				// just finish it now instead of overwriting the recorded status with a generic
-				// retry-count error.
-				if w.isOperationTerminal(reqCtx, op) {
-					if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
-						opLogger.Error(err, "failed to finish the message")
-					}
-					return
-				}
-
 				errMsg := fmt.Sprintf("exceeded max retry count to process async operation message: %d", msgreq.DequeueCount)
 				opLogger.Error(nil, errMsg)
 				failed := ctrl.NewFailedResult(v1.ErrorDetails{
 					Code:    v1.CodeInternal,
 					Message: errMsg,
 				})
-				w.completeOperation(reqCtx, msgreq, failed, asyncCtrl.DatabaseClient())
+				w.completeOperation(reqCtx, msgreq, failed, asyncCtrl)
 				return
 			}
 
@@ -216,12 +279,7 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 			// 1. The same message is delivered twice in multiple instances.
 			// 2. provisioningState is not matched between resource and operationStatuses
 
-			dup, err := w.isDuplicated(reqCtx, op.ResourceID, op.OperationID)
-			if err != nil {
-				opLogger.Error(err, "failed to check potential deduplication.")
-				return
-			}
-			if dup {
+			if w.recentlyUpdating(status) {
 				opLogger.Info("duplicated message detected")
 				return
 			}
@@ -237,13 +295,13 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 					decision := authz.Decision{Code: code, Action: armReqCtx.OperationType.String(), Target: op.ResourceID}
 					if err := authz.Apply(reqCtx, mode, decision); err != nil {
 						failed := ctrl.NewFailedResult(v1.ErrorDetails{Code: code, Message: err.Error(), Target: op.ResourceID})
-						w.completeOperation(reqCtx, msgreq, failed, asyncCtrl.DatabaseClient())
+						w.completeOperation(reqCtx, msgreq, failed, asyncCtrl)
 						return
 					}
 				}
 			}
 
-			if err = w.updateResourceAndOperationStatus(reqCtx, asyncCtrl.DatabaseClient(), op, v1.ProvisioningStateUpdating, nil); err != nil {
+			if err = w.updateResourceAndOperationStatus(reqCtx, asyncCtrl, op, v1.ProvisioningStateUpdating, nil, nil); err != nil {
 				return
 			}
 
@@ -274,6 +332,18 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 	opDone := make(chan struct{}, 1)
 	opStartAt := time.Now()
 
+	// Lease renewal and terminal completion both conditionally write the bound
+	// operation, so they are serialized: a completion waits for any in-flight
+	// renewal, and no renewal starts after completion.
+	var lifecycle sync.Mutex
+	completed := false
+	complete := func(result ctrl.Result) {
+		lifecycle.Lock()
+		defer lifecycle.Unlock()
+		completed = true
+		w.completeOperation(ctx, message, result, asyncCtrl)
+	}
+
 	// Start new go routine to cancel and timeout async operation.
 	go func() {
 		defer func(done chan struct{}) {
@@ -298,7 +368,7 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 						Code:    v1.CodeInternal,
 						Message: fmt.Sprintf("unexpected error while processing async operation: %v", err),
 					})
-					w.completeOperation(ctx, message, failed, asyncCtrl.DatabaseClient())
+					complete(failed)
 				}
 			}
 		}(opDone)
@@ -325,24 +395,54 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 		// 2. When parent context is canceled or done, we need to requeue the operation to reprocess the request.
 		// Such cases should not call w.completeOperation.
 		if !errors.Is(asyncReqCtx.Err(), context.Canceled) {
-			w.completeOperation(ctx, message, result, asyncCtrl.DatabaseClient())
+			complete(result)
 		}
 		trace.SetAsyncResultStatus(result, span)
 	}()
 
 	operationTimeoutAfter := time.After(asyncReq.Timeout())
-	messageExtendAfter := w.getMessageExtendDuration(message.NextVisibleAt)
+	// The UCP endpoint grants five minutes; renew independently of message
+	// visibility so queue locks never stand in for execution authority.
+	heartbeatInterval := w.leaseHeartbeat
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = time.Minute
+	}
+	leaseHeartbeat := time.NewTicker(heartbeatInterval)
+	defer leaseHeartbeat.Stop()
+	// A persistent timer: the heartbeat must not restart the queue-lock countdown.
+	messageExtend := time.NewTimer(w.getMessageExtendDuration(message.NextVisibleAt))
+	defer messageExtend.Stop()
 
 	for {
 		select {
-		case <-time.After(messageExtendAfter):
+		case <-leaseHeartbeat.C:
+			if asyncReq.Execution != nil {
+				held, ok := dataaccess.OperationFromContext(ctx)
+				if !ok || w.options.DataAccess == nil {
+					opCancel()
+					logger.Error(errors.New("bound operation context missing"), "execution heartbeat denied")
+					return
+				}
+				lifecycle.Lock()
+				var err error
+				if !completed {
+					err = w.options.DataAccess.Extend(ctx, held)
+				}
+				lifecycle.Unlock()
+				if err != nil {
+					opCancel()
+					logger.Error(err, "execution lease extension denied; retaining queue message")
+					return
+				}
+			}
+		case <-messageExtend.C:
 			if err := w.requestQueue.ExtendMessage(ctx, message); err != nil {
 				logger.Error(err, "fails to extend message lock")
 			} else {
 				logger.Info("Extended message lock duration.", "nextVisibleTime", message.NextVisibleAt.UTC().String())
 				metrics.DefaultAsyncOperationMetrics.RecordExtendedAsyncOperation(ctx, asyncReq)
 			}
-			messageExtendAfter = w.getMessageExtendDuration(message.NextVisibleAt)
+			messageExtend.Reset(w.getMessageExtendDuration(message.NextVisibleAt))
 
 		case <-operationTimeoutAfter:
 			logger.Info("Cancelling async operation.")
@@ -351,7 +451,7 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 			errMessage := fmt.Sprintf("Operation (%s) has timed out because it was processing longer than %d s.", asyncReq.OperationType, int(asyncReq.Timeout().Seconds()))
 			result := ctrl.NewCanceledResult(errMessage)
 			result.Error.Target = asyncReq.ResourceID
-			w.completeOperation(ctx, message, result, asyncCtrl.DatabaseClient())
+			complete(result)
 			return
 
 		case <-ctx.Done():
@@ -376,6 +476,12 @@ func extractError(err error) v1.ErrorDetails {
 			return *body.Error
 		}
 	}
+	// A failed call to an internal Radius service reports its status class and closed-set code,
+	// never the downstream message.
+	if downstream, ok := errors.AsType[*v1.DownstreamError](err); ok {
+		_, details := downstream.Public()
+		return details
+	}
 	if clientErr, ok := err.(*v1.ErrClientRP); ok {
 		return v1.ErrorDetails{Code: clientErr.Code, Message: clientErr.Message}
 	} else {
@@ -383,20 +489,25 @@ func extractError(err error) v1.ErrorDetails {
 	}
 }
 
-func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, message *queue.Message, result ctrl.Result, sc database.Client) {
+func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, message *queue.Message, result ctrl.Result, asyncCtrl ctrl.Controller) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	req := &ctrl.Request{}
 	if err := json.Unmarshal(message.Data, req); err != nil {
 		logger.Error(err, "failed to unmarshal queue message.")
 		return
 	}
-
-	var err error
-	if result.KeepResourceState {
-		err = w.updateOperationStatus(ctx, req, result.ProvisioningState(), result.Error)
-	} else {
-		err = w.updateResourceAndOperationStatus(ctx, sc, req, result.ProvisioningState(), result.Error)
+	if req.Execution != nil {
+		if err := w.completeBound(ctx, message, result); err != nil {
+			logger.Error(err, "bound completion failed; no replay or direct cleanup")
+		}
+		return
 	}
+	if w.options.DataAccess != nil {
+		logger.Error(errors.New("bound operation missing"), "worker data-access refuses direct completion")
+		return
+	}
+
+	err := w.updateResourceAndOperationStatus(ctx, asyncCtrl, req, result.ProvisioningState(), result.Error, result.Properties)
 	if err != nil {
 		logger.Error(err, "failed to update resource and/or operation status")
 		return
@@ -409,14 +520,20 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 		}
 	}
 
-	if !result.Requeue {
-		rpcheck.Finish(ctx, sc, req.AuthzOperationID, result.Error == nil)
+	if !result.Requeue && asyncCtrl != nil {
+		rpcheck.Finish(ctx, asyncCtrl.DatabaseClient(), req.AuthzOperationID, result.Error == nil)
 	}
 
 	metrics.DefaultAsyncOperationMetrics.RecordAsyncOperation(ctx, req, &result)
 }
 
-func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, sc database.Client, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
+func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
+	if req.Execution != nil {
+		return w.updateBound(ctx, state, opErr, properties)
+	}
+	if w.options.DataAccess != nil {
+		return errors.New("worker data-access refuses direct status updates")
+	}
 	logger := ucplog.FromContextOrDiscard(ctx)
 
 	rID, err := resources.ParseResource(req.ResourceID)
@@ -425,7 +542,7 @@ func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context
 		return err
 	}
 
-	err = updateResourceState(ctx, sc, rID.String(), state)
+	err = updateResourceState(ctx, asyncCtrl, req, rID.String(), state)
 	if errors.Is(err, &database.ErrNotFound{}) {
 		logger.Info("failed to update the provisioningState in resource because it no longer exists.")
 	} else if err != nil {
@@ -434,67 +551,19 @@ func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context
 	}
 
 	// Otherwise we update the operationStatus to the result.
-	return w.updateOperationStatus(ctx, req, state, opErr)
-}
-
-// updateOperationStatus sets the status of the operation req to state, with opErr.
-func (w *AsyncRequestProcessWorker) updateOperationStatus(ctx context.Context, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
-	rID, err := resources.ParseResource(req.ResourceID)
-	if err != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(err, "failed to parse resource ID")
-		return err
-	}
 	now := time.Now().UTC()
-	err = w.sm.Update(ctx, rID, req.OperationID, state, &now, opErr)
+	err = w.sm.Update(ctx, rID, req.OperationID, state, &now, opErr, properties)
 	if err != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(err, "failed to update operationstatus", "operationID", req.OperationID.String())
+		logger.Error(err, "failed to update operationstatus", "operationID", req.OperationID.String())
 		return err
 	}
+
 	return nil
 }
 
-// isOperationTerminal reports whether the operation status has already reached a terminal
-// provisioning state (for example, it was completed as Failed by the panic recovery on the final
-// attempt). It is used to avoid overwriting an already-recorded terminal status with a generic
-// retry-count error. It returns false if the status cannot be read.
-func (w *AsyncRequestProcessWorker) isOperationTerminal(ctx context.Context, op *ctrl.Request) bool {
-	if w.sm == nil {
-		return false
-	}
-
-	rID, err := resources.ParseResource(op.ResourceID)
-	if err != nil {
-		return false
-	}
-
-	status, err := w.sm.Get(ctx, rID, op.OperationID)
-	if err != nil {
-		return false
-	}
-
-	return status.Status.IsTerminal()
-}
-
-func (w *AsyncRequestProcessWorker) isDuplicated(ctx context.Context, resourceID string, operationID uuid.UUID) (bool, error) {
-	rID, err := resources.ParseResource(resourceID)
-	if err != nil {
-		return false, err
-	}
-
-	status, err := w.sm.Get(ctx, rID, operationID)
-	if err != nil {
-		return false, err
-	}
-
-	// 1. If the operation is in updating state and the last updated time is within the deduplication duration, we consider it as a duplicated operation.
-	// 2. If the operation is in terminal state, we consider it as a duplicated operation.
-	if (status.Status == v1.ProvisioningStateUpdating && !status.LastUpdatedTime.IsZero() &&
-		status.LastUpdatedTime.Add(w.options.DeduplicationDuration).After(time.Now().UTC())) ||
-		status.Status.IsTerminal() {
-		return true, nil
-	}
-
-	return false, nil
+func (w *AsyncRequestProcessWorker) recentlyUpdating(status *manager.Status) bool {
+	return status.Status == v1.ProvisioningStateUpdating && !status.LastUpdatedTime.IsZero() &&
+		status.LastUpdatedTime.Add(w.options.DeduplicationDuration).After(time.Now().UTC())
 }
 
 func (w *AsyncRequestProcessWorker) getMessageExtendDuration(visibleAt time.Time) time.Duration {
@@ -505,10 +574,25 @@ func (w *AsyncRequestProcessWorker) getMessageExtendDuration(visibleAt time.Time
 	return d
 }
 
-func updateResourceState(ctx context.Context, sc database.Client, id string, state v1.ProvisioningState) error {
-	obj, err := sc.Get(ctx, id)
+// updateResourceState sets the provisioningState of the resource id to state. When asyncCtrl is a
+// ctrl.OwnershipChecker and the operation req no longer owns the resource, it leaves the resource alone. The ownership
+// check reads the same version of the resource that is saved, with its ETag, so a newer operation that takes the
+// resource in between makes the save fail, and the retry sees the new owner.
+func updateResourceState(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, id string, state v1.ProvisioningState) error {
+	obj, err := asyncCtrl.DatabaseClient().Get(ctx, id)
 	if err != nil {
 		return err
+	}
+
+	if checker, ok := asyncCtrl.(ctrl.OwnershipChecker); ok {
+		owns, err := checker.OwnsResource(obj, req)
+		if err != nil {
+			return err
+		}
+		if !owns {
+			ucplog.FromContextOrDiscard(ctx).Info("The operation no longer owns the resource, so the resource's provisioningState is left unchanged.", "provisioningState", string(state))
+			return nil
+		}
 	}
 
 	objmap := obj.Data.(map[string]any)
@@ -522,7 +606,7 @@ func updateResourceState(ctx context.Context, sc database.Client, id string, sta
 
 	objmap["provisioningState"] = string(state)
 
-	err = sc.Save(ctx, obj, database.WithETag(obj.ETag))
+	err = asyncCtrl.DatabaseClient().Save(ctx, obj, database.WithETag(obj.ETag))
 	if err != nil {
 		return err
 	}

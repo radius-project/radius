@@ -31,6 +31,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/distribution/reference"
@@ -129,6 +130,28 @@ func Test_ReadFromRegistry_GivesUpAfterRetries(t *testing.T) {
 	err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: ts.TestImageURL}, &data, client)
 	require.ErrorContains(t, err, "connection reset by peer")
 	require.Equal(t, 3, client.requests)
+}
+
+func Test_ReadFromRegistry_StopsRetryingAfterDefaultMaxDuration(t *testing.T) {
+	original := registryFetchBackoff
+	registryFetchBackoff = func() goretry.Backoff {
+		return goretry.WithMaxRetries(10, goretry.NewConstant(10*time.Second))
+	}
+	t.Cleanup(func() { registryFetchBackoff = original })
+
+	synctest.Test(t, func(t *testing.T) {
+		requests := 0
+		client := registryClientFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: connResetErr()}
+		})
+
+		start := time.Now()
+		err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: "ghcr.io/radius-project/recipes/test:1.0"}, &map[string]any{}, client)
+		require.ErrorContains(t, err, "connection reset by peer")
+		require.Equal(t, 7, requests, "attempts start every 10 seconds until 60 seconds have passed")
+		require.Equal(t, 60*time.Second, time.Since(start))
+	})
 }
 
 func Test_ReadFromRegistry_DoesNotRetryNotFound(t *testing.T) {
@@ -376,15 +399,19 @@ func Test_ReadFromRegistry_References(t *testing.T) {
 	setFastRegistryBackoff(t, 0)
 	server, first := newMovedTagRegistry(t)
 
+	secondLayer := digest.FromBytes([]byte(`{"recipe":"second"}`))
+	second := digest.FromBytes([]byte(`{"layers":[{"digest":"` + secondLayer.String() + `"}]}`))
+
 	tests := []struct {
 		name       string
 		path       string
 		wantRecipe string
+		wantDigest digest.Digest
 		wantErr    string
 	}{
-		{name: "tag", path: "/test:v1", wantRecipe: "second"},
-		{name: "digest", path: "/test@" + first.String(), wantRecipe: "first"},
-		{name: "digest wins over moved tag", path: "/test:v1@" + first.String(), wantRecipe: "first"},
+		{name: "tag", path: "/test:v1", wantRecipe: "second", wantDigest: second},
+		{name: "digest", path: "/test@" + first.String(), wantRecipe: "first", wantDigest: first},
+		{name: "digest wins over moved tag", path: "/test:v1@" + first.String(), wantRecipe: "first", wantDigest: first},
 		{name: "missing digest", path: "/test@" + digest.FromString("missing").String(), wantErr: "not found"},
 		{name: "missing digest does not fall back to tag", path: "/test:v1@" + digest.FromString("missing").String(), wantErr: "not found"},
 	}
@@ -392,14 +419,17 @@ func Test_ReadFromRegistry_References(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			data := map[string]any{}
-			err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: server.URL + tc.path, PlainHTTP: true}, &data, server.Client())
+			manifest, err := ReadFromRegistryWithDigest(t.Context(), recipes.EnvironmentDefinition{TemplatePath: server.URL + tc.path, PlainHTTP: true}, &data, server.Client())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Empty(t, data)
+				require.Empty(t, manifest)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantRecipe, data["recipe"])
+			// The manifest digest, not the layer's, names what was read.
+			require.Equal(t, tc.wantDigest.String(), manifest)
 		})
 	}
 }

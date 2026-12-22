@@ -217,7 +217,7 @@ setup() {
             exit 1
         }
     fi
-    openssl req -help 2>&1 | grep -q -- "-addext" || {
+    openssl req -help 2>&1 | grep -- "-addext" >/dev/null || {
         echo "The installed OpenSSL must support 'openssl req -addext'." >&2
         exit 1
     }
@@ -620,11 +620,11 @@ prepare_isolated() {
         local external_ip
         external_ip="$(docker inspect "k3d-${CLUSTER}-external-server-0" \
             --format "{{(index .NetworkSettings.Networks \"${CLUSTER}\").IPAddress}}")"
-        kubectl --kubeconfig "${STATE}/external-pod.kubeconfig" \
-            config unset "clusters.k3d-${CLUSTER}-external.certificate-authority-data"
+        # Keep TLS verification: the k3s server certificate covers the node IP, and
+        # UCP's credential broker refuses an unverified target kubeconfig under enforce.
         kubectl --kubeconfig "${STATE}/external-pod.kubeconfig" \
             config set-cluster "k3d-${CLUSTER}-external" \
-            --server="https://${external_ip}:6443" --insecure-skip-tls-verify=true
+            --server="https://${external_ip}:6443"
         kubectl create namespace radius-system
         kubectl create secret generic target-kubeconfig -n radius-system \
             --from-file="kubeconfig=${STATE}/external-pod.kubeconfig"

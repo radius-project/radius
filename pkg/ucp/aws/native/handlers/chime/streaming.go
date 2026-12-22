@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice/types"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const (
@@ -37,12 +38,12 @@ var _ native.Handler = (*StreamingConfiguration)(nil)
 // settings. A Voice Connector has none until a Put sets them, and a delete deletes them.
 type StreamingConfiguration struct {
 	api  API
-	wait pause
+	wait awsapi.Pause
 }
 
 // NewStreamingConfiguration returns the handler for a Voice Connector's streaming settings.
 func NewStreamingConfiguration(api API) *StreamingConfiguration {
-	return &StreamingConfiguration{api: api, wait: sleep}
+	return &StreamingConfiguration{api: api, wait: awsapi.Sleep}
 }
 
 // TypeName returns AWS::Chime::VoiceConnectorStreamingConfiguration.
@@ -52,7 +53,7 @@ func (h *StreamingConfiguration) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *StreamingConfiguration) Options() native.Options {
-	return options()
+	return createOptions()
 }
 
 // Read returns the Voice Connector's streaming settings, or ErrNotFound when it has none or AWS has no such Voice
@@ -60,7 +61,7 @@ func (h *StreamingConfiguration) Options() native.Options {
 func (h *StreamingConfiguration) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	out, err := h.api.GetVoiceConnectorStreamingConfiguration(ctx, &chimesdkvoice.GetVoiceConnectorStreamingConfigurationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, notFound(err)
+		return nil, awsapi.NotFound(err, notFoundCode)
 	}
 	return properties(identifier, streamingProperty, out.StreamingConfiguration), nil
 }
@@ -93,7 +94,7 @@ func (h *StreamingConfiguration) Update(ctx context.Context, request native.Upda
 	if err := settingsOf(request.Desired, streamingProperty, &types.StreamingConfiguration{}); err != nil {
 		return err
 	}
-	target, err := patched(request)
+	target, err := awsapi.Patched(request, "the settings")
 	if err != nil {
 		return err
 	}
@@ -104,7 +105,7 @@ func (h *StreamingConfiguration) Update(ctx context.Context, request native.Upda
 // an error, and the delete's progress reports them gone. It returns ErrNotFound when AWS has no such Voice Connector.
 func (h *StreamingConfiguration) Delete(ctx context.Context, region string, identifier string) error {
 	_, err := h.api.DeleteVoiceConnectorStreamingConfiguration(ctx, &chimesdkvoice.DeleteVoiceConnectorStreamingConfigurationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
-	return notFoundOrRejected(err)
+	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because the settings can't be listed.
@@ -112,12 +113,15 @@ func (h *StreamingConfiguration) List(ctx context.Context, region string) ([]nat
 	return nil, cantList(streamingType)
 }
 
-// Progress reports a create as done once a read finds the settings, after a few tries, an update as done, because the Put waited until a
-// read showed it, and a delete as done, with ErrNotFound, once a read no longer finds them.
+// Progress reports a create as done once a read finds the settings, and returns ErrNotFound while none does, an update
+// as done, because the Put waited until a read showed it, and a delete as done, with ErrNotFound, once a read no longer
+// finds them.
 func (h *StreamingConfiguration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationCreate:
-		return createProgress(ctx, h.wait, h.Read, region, identifier)
+		if _, err := h.Read(ctx, region, identifier); err != nil {
+			return native.Progress{}, err
+		}
 	case native.OperationDelete:
 		return deleteProgress(ctx, h.Read, region, identifier)
 	}

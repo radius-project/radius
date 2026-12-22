@@ -175,7 +175,10 @@ function fixture() {
     parent: sourceSha,
     files: [{ filename: evidencePath, status: "added" }],
     refWrites: 0,
-    failCreate: false
+    failCreate: false,
+    // Reads that still return 404 for the ref after it is created.
+    lag: 0,
+    staleReads: 0
   };
   const notFound = () => {
     throw Object.assign(new Error("not found"), { status: 404 });
@@ -211,10 +214,15 @@ function fixture() {
         ]
       },
       git: {
-        getRef: async () =>
-          state.evidence ?
-            { data: { object: { sha: "d".repeat(40) } } }
-          : notFound(),
+        getRef: async () => {
+          if (state.staleReads > 0) {
+            state.staleReads--;
+            return notFound();
+          }
+          return state.evidence ?
+              { data: { object: { sha: "d".repeat(40) } } }
+            : notFound();
+        },
         getCommit: async () => ({ data: { tree: { sha: "e".repeat(40) } } }),
         createTree: async ({ tree }) => {
           assert.equal(tree.length, 1);
@@ -238,7 +246,11 @@ function fixture() {
           if (state.evidence)
             throw Object.assign(new Error("exists"), { status: 422 });
           state.evidence = state.pending;
-          if (state.failCreate) throw new Error("uncertain create response");
+          state.staleReads = state.lag;
+          if (state.failCreate)
+            throw Object.assign(new Error("uncertain create response"), {
+              status: state.createStatus
+            });
         }
       },
       repos: {
@@ -397,6 +409,14 @@ test("discovery waits for active matches before choosing an unambiguous publishe
         conclusion: active ? null : conclusion
       }
     ];
+    f.github.rest.actions.getWorkflowRunAttempt = async ({
+      run_id,
+      attempt_number
+    }) => {
+      assert.equal(run_id, 12);
+      assert.equal(attempt_number, 1);
+      return { data: (await f.github.rest.actions.listWorkflowRuns())[1] };
+    };
     const promise = selectAwsPublication(f.github, plan, sourceSha, {
       sleep: async () => {
         active = false;
@@ -593,6 +613,113 @@ test("uncertain state creation recovers only identical committed content", async
   f.state.failCreate = true;
   await persistAwsEvidence(f.github, plan, sourceSha, f.evidence);
   assert.equal(f.state.refWrites, 1);
+});
+
+function persistState(f, kind, client, sleeps = []) {
+  const options = {
+    core: { info() {} },
+    sleep: async (milliseconds) => sleeps.push(milliseconds)
+  };
+  return kind === "evidence" ?
+      persistAwsEvidence(f.github, plan, sourceSha, f.evidence, options)
+    : requestAwsPublication(f.github, client, plan, sourceSha, options);
+}
+
+test("state readback waits for a just-created ref; only the create winner dispatches", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const failCreate of [false, true]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.lag = 2;
+      f.state.failCreate = failCreate;
+      await persistState(f, kind, client, sleeps);
+      assert.deepEqual(sleeps, [1000, 2000]);
+      assert.equal(f.state.refWrites, 1);
+      assert.equal(
+        client.calls.length,
+        kind === "request" && !failCreate ? 1 : 0
+      );
+    }
+  }
+});
+
+test("an HTTP 409 create adopts identical state, and a recovered marker never dispatches", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const lag of [0, 1]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.failCreate = true;
+      f.state.createStatus = 409;
+      f.state.lag = lag;
+      await persistState(f, kind, client, sleeps);
+      assert.deepEqual(sleeps, lag ? [1000] : []);
+      assert.equal(f.state.refWrites, 1);
+      assert.equal(client.calls.length, 0);
+    }
+  }
+});
+
+test("an HTTP 409 create with different verified state fails as a conflict", async () => {
+  for (const kind of ["evidence", "request"]) {
+    const f = fixture();
+    const client = dispatcher();
+    const create = f.github.rest.git.createRef;
+    f.github.rest.git.createRef = async (args) => {
+      await create(args);
+      const other = structuredClone(f.state.evidence);
+      if (kind === "evidence")
+        other.artifact.digest = `sha256:${"e".repeat(64)}`;
+      else other.clientPayload.sourceCommit = sourceSha;
+      f.state.evidence = other;
+      throw Object.assign(new Error("conflict"), { status: 409 });
+    };
+    await assert.rejects(
+      persistState(f, kind, client),
+      kind === "evidence" ?
+        /Concurrent AWS evidence conflicts/
+      : /Concurrent AWS request conflicts/
+    );
+    assert.equal(client.calls.length, 0);
+  }
+});
+
+test("an HTTP 401 or 403 create fails without reading state back", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const status of [401, 403]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.failCreate = true;
+      f.state.createStatus = status;
+      const reads = f.state.contentReads;
+      await assert.rejects(
+        persistState(f, kind, client, sleeps),
+        (error) => error.status === status
+      );
+      assert.equal(f.state.contentReads, reads);
+      assert.deepEqual(sleeps, []);
+      assert.equal(client.calls.length, 0);
+    }
+  }
+});
+
+test("state that never becomes visible fails without dispatch", async () => {
+  for (const kind of ["evidence", "request"]) {
+    const f = fixture();
+    const client = dispatcher();
+    const sleeps = [];
+    f.state.lag = Infinity;
+    await assert.rejects(
+      persistState(f, kind, client, sleeps),
+      new RegExp(
+        `AWS ${kind === "evidence" ? "evidence on automation/bicep-release-state" : "request marker on automation/aws-bicep-request"}-0\\.62\\.0-rc\\.1 was not visible after 5 attempts`
+      )
+    );
+    assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
+    assert.equal(client.calls.length, 0);
+  }
 });
 
 test("state rejects wrong parent, altered files, source and new unknown selector", async () => {
@@ -805,6 +932,138 @@ function dispatcher() {
     }
   };
 }
+
+test("one dispatch survives a long approval and schema refresh and verifies the same receipt", async () => {
+  const f = fixture();
+  const client = dispatcher();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let time = 0;
+  let scans = 0;
+  const messages = [];
+  const observed = () => ({
+    ...publisher,
+    status:
+      time < 5 * 60_000 ? "waiting"
+      : time < 21 * 60_000 ? "in_progress"
+      : "completed"
+  });
+  actions.listWorkflowRuns = async () => {
+    scans++;
+    return client.calls.length ? [observed()] : [];
+  };
+  actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+    assert.equal(run_id, publisher.id);
+    assert.equal(attempt_number, publisher.run_attempt);
+    return { data: observed() };
+  };
+  const result = await selectAwsPublication(f.github, plan, sourceSha, {
+    dispatch: () => requestAwsPublication(f.github, client, plan, sourceSha),
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    },
+    log: (message) => messages.push(message)
+  });
+  assert.equal(client.calls.length, 1);
+  assert.equal(scans, 3);
+  assert.ok(
+    messages.some((m) =>
+      m.includes(
+        "/runs/11/attempts/2: waiting; check pending environment approvals"
+      )
+    )
+  );
+  assert.deepEqual(result, f.evidence.publishing);
+});
+
+test("a publisher timeout retains its request for discovery-only recovery", async () => {
+  const f = fixture();
+  const client = dispatcher();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let status = "waiting";
+  let time = 0;
+  actions.listWorkflowRuns = async () =>
+    client.calls.length ? [{ ...publisher, status }] : [];
+  actions.getWorkflowRunAttempt = async () => ({
+    data: { ...publisher, status }
+  });
+  const options = {
+    dispatch: () => requestAwsPublication(f.github, client, plan, sourceSha),
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    }
+  };
+  await assert.rejects(
+    selectAwsPublication(f.github, plan, sourceSha, options),
+    /Timed out.*runs\/11\/attempts\/2 \(waiting\)/
+  );
+  assert.equal(time, 10_000 + 35 * 60_000);
+  status = "completed";
+  assert.deepEqual(
+    await selectAwsPublication(f.github, plan, sourceSha, options),
+    f.evidence.publishing
+  );
+  assert.equal(client.calls.length, 1);
+  assert.equal(f.state.refWrites, 1);
+});
+
+test("incomplete confirmation history retries without accepting a partial result or redispatching", async () => {
+  for (const reappears of [true, false]) {
+    const f = fixture();
+    const actions = f.github.rest.actions;
+    const [publisher] = await actions.listWorkflowRuns();
+    const other = { ...publisher, id: 12, conclusion: "failure" };
+    let time = 0;
+    let scans = 0;
+    actions.listWorkflowRuns = async () => {
+      scans++;
+      if (scans === 1) return [{ ...publisher, status: "in_progress" }, other];
+      if (scans === 2) return [];
+      return reappears && scans >= 4 ? [publisher, other] : [publisher];
+    };
+    actions.getWorkflowRunAttempt = async () => ({ data: publisher });
+    const receipt = selectAwsPublication(f.github, plan, sourceSha, {
+      dispatch: async () => assert.fail("must not redispatch"),
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      }
+    });
+    if (reappears) {
+      assert.deepEqual(await receipt, f.evidence.publishing);
+      assert.equal(scans, 4);
+    } else {
+      await assert.rejects(
+        receipt,
+        /Timed out confirming AWS publishing attempts/
+      );
+      assert.equal(time, 35 * 60_000);
+    }
+  }
+});
+
+test("a different successful attempt cannot replace the publisher after waiting", async () => {
+  const f = fixture();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let done = false;
+  actions.listWorkflowRuns = async () => [
+    done ?
+      { ...publisher, run_attempt: 3 }
+    : { ...publisher, status: "in_progress" }
+  ];
+  actions.getWorkflowRunAttempt = async () => {
+    done = true;
+    return { data: publisher };
+  };
+  await assert.rejects(
+    selectAwsPublication(f.github, plan, sourceSha, { sleep: async () => {} }),
+    /runs changed/
+  );
+});
 
 test("request winner dispatches once; existing and concurrent markers only discover", async () => {
   const f = fixture();

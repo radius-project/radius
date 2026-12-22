@@ -18,6 +18,7 @@ package awsresources
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -28,13 +29,17 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
+	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/worker"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	"github.com/radius-project/radius/pkg/components/queue"
+	queueinmemory "github.com/radius-project/radius/pkg/components/queue/inmemory"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
@@ -55,10 +60,13 @@ type fixture struct {
 	id    resources.ID
 	// op is the operation ID of the last accepted request: its Cloud Control request token.
 	op uuid.UUID
+	// named makes a create's properties give the VPC's identifier, Name, as a template that names the resource does.
+	named bool
 }
 
 func newFixture(t *testing.T) *fixture {
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond
 	db := inmemory.NewClient()
 	id, err := resources.ParseResource(vpcID)
 	require.NoError(t, err)
@@ -69,15 +77,25 @@ func newFixture(t *testing.T) *fixture {
 // accept starts a create in AWS and saves the record the frontend would.
 func (f *fixture) accept(op string) {
 	f.t.Helper()
-	out, err := f.cc.CreateResource(f.t.Context(), &cloudcontrol.CreateResourceInput{TypeName: aws.String(vpcType), DesiredState: aws.String(`{"CidrBlock":"10.0.0.0/16"}`)})
+	desired := map[string]any{"CidrBlock": "10.0.0.0/16"}
+	if f.named {
+		f.cc.Identifiers[vpcType] = "Name"
+		desired["Name"] = "app-vpc"
+	}
+	state, err := json.Marshal(desired)
+	require.NoError(f.t, err)
+	out, err := f.cc.CreateResource(f.t.Context(), &cloudcontrol.CreateResourceInput{TypeName: aws.String(vpcType), DesiredState: aws.String(string(state))})
 	require.NoError(f.t, err)
 	rec := records.NewRecord(f.id, "owner")
 	rec.Properties.RequestToken = aws.ToString(out.ProgressEvent.RequestToken)
 	f.op = uuid.MustParse(rec.Properties.RequestToken)
 	rec.Properties.PendingOperation = op
-	rec.Properties.PendingLastApplied = map[string]any{"CidrBlock": "10.0.0.0/16"}
+	rec.Properties.PendingLastApplied = desired
 	if op == records.OperationCreate {
 		rec.Properties.ClientToken = "token"
+		if f.named {
+			rec.Properties.AWSIdentifier = "app-vpc"
+		}
 	} else {
 		rec.Properties.AWSIdentifier = "id-1"
 		rec.Properties.LastApplied = map[string]any{}
@@ -96,7 +114,8 @@ func (f *fixture) run(method v1.OperationMethod) ctrl.Result {
 
 func (f *fixture) runWith(ctx context.Context, method v1.OperationMethod, db database.Client) ctrl.Result {
 	f.t.Helper()
-	c, err := NewAwaitController(ctrl.Options{DatabaseClient: db}, ucp_aws.Clients{CloudControl: f.cc}, method)
+	cf := &awsfake.CloudFormation{Schemas: map[string]string{vpcType: `{"primaryIdentifier": ["/properties/VpcId"], "readOnlyProperties": ["/properties/VpcId"]}`}}
+	c, err := NewAwaitController(ctrl.Options{DatabaseClient: db}, ucp_aws.Clients{CloudControl: f.cc, CloudFormation: cf}, method)
 	require.NoError(f.t, err)
 	result, _ := c.Run(ctx, &ctrl.Request{ResourceID: vpcID, OperationID: f.op})
 	return result
@@ -134,13 +153,59 @@ func Test_Await_CreateSucceeds(t *testing.T) {
 }
 
 func Test_Await_Failures(t *testing.T) {
-	t.Run("failed create removes the record", func(t *testing.T) {
+	// The worker result carries the fault Cloud Control reports: Throttled when AWS limited the rate of calls, which
+	// isn't the request's fault, Invalid when the request caused the failure, and Internal only when AWS itself failed.
+	// A create of a VPC, whose identifier AWS assigns, that AWS rejected made nothing, so its record is removed. One
+	// that failed on AWS's side may have made a VPC UCP can't find, so its record stays, marked (see
+	// datamodel.AWSUnconfirmedCreate).
+	for _, tt := range []struct {
+		fault       cctypes.HandlerErrorCode
+		code        string
+		unconfirmed bool
+	}{
+		{cctypes.HandlerErrorCodeInvalidRequest, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeAccessDenied, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeNotFound, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeAlreadyExists, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeServiceLimitExceeded, v1.CodeInvalid, false},
+		{cctypes.HandlerErrorCodeThrottling, v1.CodeThrottled, true},
+		{cctypes.HandlerErrorCodeInternalFailure, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeNetworkFailure, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeServiceInternalError, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeGeneralServiceException, v1.CodeInternal, true},
+		{cctypes.HandlerErrorCodeNotStabilized, v1.CodeInternal, true},
+		{"SomeNewCode", v1.CodeInternal, true},
+	} {
+		t.Run("failed create: "+string(tt.fault), func(t *testing.T) {
+			f := newFixture(t)
+			f.cc.FailNext = tt.fault
+			f.accept(records.OperationCreate)
+			result := f.run(v1.OperationPut)
+			require.Equal(t, tt.code, result.Error.Code)
+			rec := f.record()
+			if !tt.unconfirmed {
+				require.Nil(t, rec)
+				return
+			}
+			require.NotNil(t, rec)
+			require.Equal(t, &datamodel.AWSUnconfirmedCreate{RequestToken: f.op.String(), Code: string(tt.fault)}, rec.Properties.UnconfirmedCreate)
+			require.Empty(t, rec.Properties.AWSIdentifier)
+			require.Empty(t, rec.Properties.ClientToken, "a deploy doesn't send the create again")
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+
+			// The operation, delivered again, reports the same result.
+			require.Equal(t, result.Error, f.run(v1.OperationPut).Error)
+		})
+	}
+
+	t.Run("a named create that failed on AWS's side removes the record", func(t *testing.T) {
 		f := newFixture(t)
-		f.cc.FailNext = "InvalidRequest"
+		f.named = true
+		f.cc.FailNext = cctypes.HandlerErrorCodeInternalFailure
 		f.accept(records.OperationCreate)
-		result := f.run(v1.OperationPut)
-		require.Equal(t, v1.CodeInvalid, result.Error.Code)
-		require.Nil(t, f.record())
+		require.Equal(t, v1.CodeInternal, f.run(v1.OperationPut).Error.Code)
+		require.Nil(t, f.record(), "the next deploy finds a resource the create made by its identifier")
 	})
 
 	t.Run("failed update keeps its values as possibly applied", func(t *testing.T) {
@@ -308,7 +373,7 @@ func Test_NewAwaitController_RequiresCloudControl(t *testing.T) {
 
 func Test_Register(t *testing.T) {
 	registry := worker.NewControllerRegistry()
-	require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: awsfake.NewCloudControl()}, ctrl.Options{DatabaseClient: inmemory.NewClient()}))
+	require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: awsfake.NewCloudControl()}, nil, ctrl.Options{DatabaseClient: inmemory.NewClient()}))
 	for _, operationType := range []string{records.OperationType, records.NativeOperationType} {
 		for _, method := range []v1.OperationMethod{v1.OperationPut, v1.OperationDelete} {
 			c, err := registry.Get(v1.OperationType{Type: operationType, Method: method})
@@ -316,6 +381,107 @@ func Test_Register(t *testing.T) {
 			require.IsType(t, &AwaitController{}, c)
 		}
 	}
+}
+
+// Test_Worker_ReplacedOperation runs the registered controller in the worker, and checks that settling an operation
+// leaves the record alone once the record no longer shows it.
+func Test_Worker_ReplacedOperation(t *testing.T) {
+	const maxRetries = 2
+	cases := map[string]struct {
+		setup        func(f *fixture)
+		dequeueCount int
+		state        v1.ProvisioningState
+		// written is the state the worker saves on the record, or empty when it leaves the record alone.
+		written v1.ProvisioningState
+	}{
+		"retry limit, replaced": {
+			setup:        func(f *fixture) { f.accept(records.OperationUpdate) },
+			dequeueCount: maxRetries + 1,
+			state:        v1.ProvisioningStateFailed,
+		},
+		// UCP stopped after the controller settled the record and before it saved the operation's status.
+		"retry limit, already settled": {
+			setup:        func(f *fixture) { require.Nil(f.t, f.run(v1.OperationPut).Error) },
+			dequeueCount: maxRetries + 1,
+			state:        v1.ProvisioningStateFailed,
+		},
+		"retry limit, still the record's operation": {
+			setup:        func(f *fixture) {},
+			dequeueCount: maxRetries + 1,
+			state:        v1.ProvisioningStateFailed,
+			written:      v1.ProvisioningStateFailed,
+		},
+		"controller finds it replaced": {
+			setup: func(f *fixture) { f.accept(records.OperationUpdate) },
+			state: v1.ProvisioningStateCanceled,
+		},
+		// A request replaced the operation and failed with an unknown outcome, so the record has a pending operation
+		// and no request token (#13964). The worker must not mark the record Updating when it picks up the old one.
+		"replaced by a request that left no request token": {
+			setup: func(f *fixture) {
+				f.saveWith(func(rec *datamodel.AWSResource) {
+					rec.Properties.RequestToken = ""
+					rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+				})
+			},
+			state: v1.ProvisioningStateCanceled,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.accept(records.OperationCreate)
+			opA := f.op
+			sm := statusmanager.New(f.db, queueinmemory.New(queueinmemory.NewInMemQueue(time.Minute)), v1.LocationGlobal)
+			operationType := v1.OperationType{Type: records.OperationType, Method: v1.OperationPut}
+			require.NoError(t, sm.QueueAsyncOperation(t.Context(), &v1.ARMRequestContext{ResourceID: f.id, OperationID: opA, OperationType: operationType}, statusmanager.QueueOperationOptions{}))
+			tc.setup(f)
+			// Polling AWS for a replaced or settled operation would fail it with a different error.
+			f.cc.Errors["GetResourceRequestStatus"] = errors.New("must not poll")
+			before := f.record()
+
+			registry := worker.NewControllerRegistry()
+			require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: f.cc}, nil, ctrl.Options{DatabaseClient: f.db}))
+			internalQ := queueinmemory.NewInMemQueue(time.Minute)
+			q := queueinmemory.New(internalQ)
+			w := worker.New(worker.Options{MaxOperationRetryCount: maxRetries, DequeueIntervalDuration: time.Millisecond}, sm, q, registry)
+			timeout := time.Minute
+			msg := queue.NewMessage(&ctrl.Request{OperationID: opA, OperationType: operationType.String(), ResourceID: vpcID, OperationTimeout: &timeout})
+			require.NoError(t, q.Enqueue(t.Context(), msg))
+			msg.DequeueCount = tc.dequeueCount
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = w.Start(ctx)
+			}()
+			var status *statusmanager.Status
+			require.Eventually(t, func() bool {
+				var err error
+				status, err = sm.Get(t.Context(), f.id, opA)
+				return err == nil && status.Status.IsTerminal() && internalQ.Len() == 0
+			}, 10*time.Second, time.Millisecond)
+			cancel()
+			<-done
+
+			require.Equal(t, tc.state, status.Status)
+			after := f.record()
+			if tc.written == "" {
+				require.Equal(t, before, after)
+			} else {
+				require.Equal(t, tc.written, after.ProvisioningState())
+			}
+		})
+	}
+}
+
+// Test_OwnsResource_UnreadableRecord checks that a record that can't be read is an error, not a different owner.
+func Test_OwnsResource_UnreadableRecord(t *testing.T) {
+	c, err := NewAwaitController(ctrl.Options{DatabaseClient: inmemory.NewClient()}, ucp_aws.Clients{CloudControl: awsfake.NewCloudControl()}, v1.OperationPut)
+	require.NoError(t, err)
+	_, err = c.(ctrl.OwnershipChecker).OwnsResource(&database.Object{Data: map[string]any{"properties": "not an object"}}, &ctrl.Request{OperationID: uuid.New()})
+	require.Error(t, err)
 }
 
 // Test_Await_Redelivery covers a message the worker gets again after it already finished the operation, for example
@@ -387,6 +553,21 @@ func Test_Await_Redelivery(t *testing.T) {
 		require.NotNil(t, result.Error)
 		require.Equal(t, v1.CodeInvalid, result.Error.Code)
 		require.Contains(t, result.Error.Message, "ResourceConflict")
+	})
+
+	// A delete whose first request failed for a temporary reason removed its record only after the worker sent it
+	// again and that call succeeded.
+	t.Run("after a delete the worker sent again removed the record", func(t *testing.T) {
+		f := newFixture(t)
+		f.cc.Put(vpcType, "id-1", map[string]any{"CidrBlock": "10.0.0.0/16"})
+		f.cc.FailNext = cctypes.HandlerErrorCodeNetworkFailure
+		out, err := f.cc.DeleteResource(t.Context(), &cloudcontrol.DeleteResourceInput{TypeName: aws.String(vpcType), Identifier: aws.String("id-1")})
+		require.NoError(t, err)
+		f.op = uuid.MustParse(aws.ToString(out.ProgressEvent.RequestToken))
+
+		result := f.run(v1.OperationDelete)
+		require.Nil(t, result.Error)
+		require.False(t, result.Requeue)
 	})
 
 	t.Run("with no record, polling fails, so the operation is retried", func(t *testing.T) {

@@ -1,4 +1,18 @@
 {{- if .Values.encryption.rotation.enabled }}
+{{- $rotationIdentity := eq (include "radius.authz.mode" .) "enforce" }}
+{{- if $rotationIdentity }}
+# In enforce mode the rotation job has its own identity, so the provider identities can stay
+# read-only on radius-encryption-key (global/provider-secret-policy.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-key-rotation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: radius-key-rotation
+    app.kubernetes.io/part-of: radius
+---
+{{- end }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -23,7 +37,7 @@ spec:
             app.kubernetes.io/name: radius-key-rotation
             app.kubernetes.io/part-of: radius
         spec:
-          serviceAccountName: dynamic-rp
+          serviceAccountName: {{ ternary "radius-key-rotation" "dynamic-rp" $rotationIdentity }}
           restartPolicy: OnFailure
           securityContext:
             runAsNonRoot: true
@@ -152,12 +166,15 @@ spec:
                 }')
 
               echo "Applying patch to secret..."
+              # Pipe the patch through /dev/stdin to keep key material out of kubectl's arguments.
+              # kubectl treats "--patch-file -" as a file named "-", and a here-string can need
+              # a temp file, which the read-only root filesystem blocks.
               # Suppress stderr to prevent potential key leakage in error messages
               # kubectl might output patch content on error
-              if kubectl patch secret "$SECRET_NAME" \
+              if printf '%s' "$PATCH_JSON" | kubectl patch secret "$SECRET_NAME" \
                 -n "$NAMESPACE" \
                 --type merge \
-                --patch-file - <<<"$PATCH_JSON" 2>/dev/null; then
+                --patch-file /dev/stdin 2>/dev/null; then
                 echo "✓ Key rotation completed successfully at $(date)"
                 echo "  - New version: $NEW_VERSION"
                 echo "  - Active keys: $(echo "$NEW_KEYS_JSON" | jq '.keys | keys | length')"

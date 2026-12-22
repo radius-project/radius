@@ -79,6 +79,8 @@ func (h *Project) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *Project) Options() native.Options {
 	return native.Options{
+		// Cloud Control serves it in every region checked, and does what this handler does.
+		Routing:      native.SwitchToCloudControl,
 		List:         native.ListRegion,
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "Name",
@@ -250,6 +252,9 @@ func (h *Project) Create(ctx context.Context, request native.CreateRequest) (str
 		return "", err
 	}
 	input.Tags = awsapi.SDKTags[types.Tag](awsapi.Tags(p))
+	if err := checkVisibility(p, separate); err != nil {
+		return "", err
+	}
 	want, err := webhookOf(p)
 	if err != nil {
 		return "", err
@@ -274,6 +279,19 @@ func (h *Project) Create(ctx context.Context, request native.CreateRequest) (str
 		return "", err
 	}
 	return name, nil
+}
+
+// checkVisibility rejects Visibility or ResourceAccessRole set to "" in p, when names has it. UpdateProjectVisibility
+// can't take "" for either, and leaving one out of the call would make the project private or keep its role, so the
+// template would read as changed on every deploy.
+func checkVisibility(p map[string]any, names []string) error {
+	if slices.Contains(names, "Visibility") && awsapi.SetsEmpty(p, "Visibility") {
+		return awsapi.EmptyEnum[types.ProjectVisibilityType]("Visibility")
+	}
+	if slices.Contains(names, "ResourceAccessRole") && awsapi.SetsEmpty(p, "ResourceAccessRole") {
+		return awsapi.Empty("ResourceAccessRole", "set the ARN of an IAM role, or leave it out")
+	}
+	return nil
 }
 
 // setVisibility sets the project's visibility and resource access role to the values in p. A template that leaves
@@ -462,6 +480,9 @@ func (h *Project) Update(ctx context.Context, request native.UpdateRequest) erro
 		})
 	}
 	if slices.Contains(changed, "Visibility") || slices.Contains(changed, "ResourceAccessRole") {
+		if err := checkVisibility(request.Desired, changed); err != nil {
+			return err
+		}
 		calls = append(calls, func() error { return h.setVisibility(ctx, opt, project.Arn, request.Desired) })
 	}
 	if slices.Contains(changed, "Triggers") {

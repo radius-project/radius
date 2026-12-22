@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "rbac": {
+          "anyOf": [{ "type": ["object", "null"] }, { "enum": [false, 0, ""] }],
+          "properties": {
+            "namespaceMappings": {
+              "type": ["object", "null"],
+              "additionalProperties": {
+                "type": "object",
+                "required": ["revision"],
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "resourceGroups": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "environments": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
+            },
+            "gitopsSources": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "required": [
+                  "namespace",
+                  "name",
+                  "url",
+                  "revision",
+                  "destinations"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "namespace": { "type": "string", "minLength": 1 },
+                  "name": { "type": "string", "minLength": 1 },
+                  "url": { "type": "string", "minLength": 1 },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "destinations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            },
+            "certificates": {
+              "type": ["object", "null"],
+              "properties": {
+                "issuerRef": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string", "maxLength": 253 },
+                    "kind": { "type": "string" },
+                    "group": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

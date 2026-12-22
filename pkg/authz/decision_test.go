@@ -164,3 +164,50 @@ func Test_DeniedError_ErrorDefaultsCode(t *testing.T) {
 	}
 	require.Equal(t, `authorization denied (AuthorizationFailed) for action "Applications.Core/applications/read" on target "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/applications/app"`, err.Error())
 }
+
+func Test_Apply_LogsDenialDetail(t *testing.T) {
+	t.Parallel()
+
+	decision := Decision{
+		Code:   "OperationInputMismatch",
+		Action: "claim",
+		Target: "/operations/op",
+		Caller: "workload:deployment-engine",
+		Reason: "input-differs",
+		Fields: []string{"body", "ifMatch"},
+	}
+	for _, tt := range []struct {
+		mode    Mode
+		message string
+	}{
+		{mode: ModeDryRun, message: "authorization check would deny request"},
+		{mode: ModeEnforce, message: "authorization check denied request"},
+	} {
+		t.Run(string(tt.mode), func(t *testing.T) {
+			t.Parallel()
+			core, logs := observer.New(zap.DebugLevel)
+			ctx := logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core)))
+
+			err := Apply(ctx, tt.mode, decision)
+
+			entries := logs.All()
+			require.Len(t, entries, 1)
+			require.Equal(t, tt.message, entries[0].Message)
+			fields := entries[0].ContextMap()
+			require.Equal(t, decision.Caller, fields[LogFieldCaller])
+			require.Equal(t, decision.Reason, fields[LogFieldReason])
+			require.Equal(t, "body,ifMatch", fields[LogFieldFields])
+			if tt.mode == ModeDryRun {
+				require.NoError(t, err)
+				return
+			}
+			var denied *DeniedError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, decision.Caller, denied.Caller)
+			require.Equal(t, decision.Reason, denied.Reason)
+			require.Equal(t, decision.Fields, denied.Fields)
+			// Error names the reason and fields but never the caller.
+			require.Equal(t, `authorization denied (OperationInputMismatch) for action "claim" on target "/operations/op" (reason "input-differs") (mismatched input fields: body, ifMatch)`, err.Error())
+		})
+	}
+}

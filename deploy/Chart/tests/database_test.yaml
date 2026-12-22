@@ -11,6 +11,15 @@ templates:
   - rp/deployment.yaml
   - dynamic-rp/configmaps.yaml
   - dynamic-rp/deployment.yaml
+release:
+  namespace: radius-test
+kubernetesProvider:
+  scheme:
+    "v1/Secret":
+      gvr:
+        version: v1
+        resource: secrets
+      namespaced: true
 tests:
   # --- database.enabled=false (default) ---
   - it: should not render the database secret when database is disabled
@@ -57,6 +66,23 @@ tests:
         template: dynamic-rp/configmaps.yaml
 
   # --- database.enabled=true ---
+  - it: refuses to replace a missing password in an existing database secret
+    template: database/configmaps.yaml
+    set:
+      database.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: database-secret
+            namespace: radius-test
+          data:
+            POSTGRES_USER: cmFkaXVz
+    asserts:
+      - failedTemplate:
+          errorMessage: "existing database-secret has no POSTGRES_PASSWORD; restore the database credential"
+
   - it: should render the database secret with a literal radius database name
     set:
       database.enabled: true
@@ -67,6 +93,7 @@ tests:
       - equal:
           path: stringData.POSTGRES_DB
           value: "radius"
+        documentIndex: 0
         template: database/configmaps.yaml
 
   - it: should render the initdb configmap when database is enabled
@@ -86,14 +113,16 @@ tests:
       database.enabled: true
     asserts:
       # Guards against the "permission denied for table resources" startup crash: the table is
-      # created by the superuser, so the per-RP user must be granted access.
+      # created by the superuser, so the per-RP user must be granted access. The table has no
+      # sequences, so row access is all the role needs.
       - matchRegex:
           path: data["init-db.sh"]
-          pattern: 'GRANT ALL PRIVILEGES ON TABLE resources TO "\$RESOURCE_PROVIDER"'
+          pattern: 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE resources TO :"role";'
         template: database/configmap-initdb.yaml
+      # Upgrades must drop the ALL PRIVILEGES grants of earlier charts before the restricted grant.
       - matchRegex:
           path: data["init-db.sh"]
-          pattern: 'GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "\$RESOURCE_PROVIDER"'
+          pattern: '(?s)REVOKE ALL ON DATABASE :"role" FROM PUBLIC, :"role";.*REVOKE ALL ON TABLE resources FROM PUBLIC, :"role";\s+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"role";\s+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE resources TO :"role";'
         template: database/configmap-initdb.yaml
 
   - it: should use a pullable postgres image reference
@@ -116,6 +145,7 @@ tests:
             name: initdb-scripts
             configMap:
               name: database-initdb
+              defaultMode: 0755
         template: database/statefulset.yaml
 
   - it: should use the postgresql provider for UCP when database is enabled
@@ -412,7 +442,7 @@ tests:
       - notFailedTemplate: {}
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '@database\.NAMESPACE:5432/ucp\?sslmode=disable'
+          pattern: '@database\.radius-test:5432/ucp\?sslmode=disable'
         template: ucp/configmaps.yaml
 
   - it: should render a numeric-looking secret name as a string

@@ -17,14 +17,18 @@ limitations under the License.
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/sdk"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"k8s.io/client-go/rest"
 )
 
@@ -47,6 +51,9 @@ type UCPOptions struct {
 
 	// Direct describes the connection options for a direct connection.
 	Direct *UCPDirectConnectionOptions `yaml:"direct,omitempty"`
+	// DataAccessEndpoint is the explicit internal UCP origin for token-authenticated
+	// provider state/lease operations, separate from the business/API-server connection.
+	DataAccessEndpoint string `yaml:"dataAccessEndpoint,omitempty"`
 }
 
 // UCPDirectConnectionOptions describes the connection options for a direct connection.
@@ -55,13 +62,46 @@ type UCPDirectConnectionOptions struct {
 	Endpoint string `yaml:"endpoint"`
 }
 
+// WithRPIdentityHandler only uses a direct business connection for UCP identity
+// evidence. Kubernetes connections authenticate to the API server, not to UCP.
+func (o UCPOptions) WithRPIdentityHandler(next http.Handler, authorization authz.Options, component string, conn sdk.Connection) (http.Handler, error) {
+	if o.Kind == UCPConnectionKindDirect && conn != nil {
+		return mtls.WithInternalIdentityClient(next, authorization, component, conn.Client(), conn.Endpoint())
+	}
+	return mtls.WithInternalIdentityClient(next, authorization, component, nil, "")
+}
+
+// StartLoadedTrustReporting reports the component's loaded trust to UCP until ctx
+// ends, over the same direct business connection and transport as its UCP calls.
+// It does nothing in Off. A Kubernetes connection does not reach UCP's internal
+// listener, so nothing is reported and observers read the component as missing.
+func (o UCPOptions) StartLoadedTrustReporting(ctx context.Context, authorization authz.Options, component, podUID string, conn sdk.Connection) error {
+	if authorization.EffectiveMode() == authz.ModeOff {
+		return nil
+	}
+	if o.Kind != UCPConnectionKindDirect || conn == nil {
+		ucplog.FromContextOrDiscard(ctx).Info("Loaded-trust reporting requires a direct UCP connection; this component reads as missing", "component", component)
+		return nil
+	}
+	producer, err := loadedtrust.NewProducer(loadedtrust.ProducerOptions{Component: component, Authorization: authorization, PodUID: podUID})
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust reporting: %w", err)
+	}
+	send, err := loadedtrust.NewHTTPSender(authorization, conn.Client(), conn.Endpoint())
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust reporting: %w", err)
+	}
+	go producer.Run(ctx, send)
+	return nil
+}
+
 // NewConnectionFromUCPConfig creates a Connection for UCP endpoint. It checks if the connection kind is direct and if so,
 // checks if the endpoint is provided and returns a direct connection, otherwise it returns a Kubernetes connection from
 // the provided config. It returns an error if the endpoint is not provided when the connection kind is direct.
 //
-// When the authorization mode is not off, a direct connection must use https, verifies UCP's SPIFFE server
-// certificate, and sends this component's projected ServiceAccount token for the "ucp" audience to UCP's internal
-// endpoint. A Kubernetes connection is unchanged.
+// When authorization is not off, a direct connection sends a projected token for the "ucp" audience.
+// The radius provider requires HTTPS and verifies UCP's SPIFFE server certificate. The external
+// provider requires HTTP and relies on operator-managed transport security. Kubernetes connections are unchanged.
 func NewConnectionFromUCPConfig(option *UCPOptions, k8sConfig *rest.Config, authorization authz.Options) (sdk.Connection, error) {
 	if option.Kind == UCPConnectionKindDirect {
 		if option.Direct == nil || option.Direct.Endpoint == "" {
@@ -75,10 +115,20 @@ func NewConnectionFromUCPConfig(option *UCPOptions, k8sConfig *rest.Config, auth
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse endpoint %q: %w", option.Direct.Endpoint, err)
 		}
-		if endpoint.Scheme != "https" {
+		if err := authorization.ValidateTLSProvider(); err != nil {
+			return nil, err
+		}
+		scheme := "https"
+		if authorization.EffectiveTLSProvider() == authz.TLSProviderExternal {
+			scheme = "http"
+		}
+		if endpoint.Scheme != scheme {
+			if scheme == "http" {
+				return nil, errors.New("the property .ucp.direct.endpoint must use http with the external TLS provider")
+			}
 			return nil, fmt.Errorf("the property .ucp.direct.endpoint must use https when the authorization mode is %q", authorization.EffectiveMode())
 		}
-		transport, err := mtls.NewClientTransport(authorization, "ucp")
+		transport, err := mtls.NewClientTransport(authorization, "ucp", endpoint.Host)
 		if err != nil {
 			return nil, err
 		}

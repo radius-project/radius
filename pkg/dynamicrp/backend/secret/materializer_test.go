@@ -18,6 +18,7 @@ package secret
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -26,8 +27,12 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	azfake "github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/google/uuid"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
 	genfake "github.com/radius-project/radius/pkg/cli/clients_new/generated/fake"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 )
@@ -194,10 +199,40 @@ func Test_Delete(t *testing.T) {
 
 	m := NewMaterializer(&arm.ClientOptions{Transport: transport})
 
-	require.NoError(t, m.Delete(t.Context(), testOwnerID))
+	require.NoError(t, m.Delete(t.Context(), testOwnerID, false))
 	ownerID, err := resources.ParseResource(testOwnerID)
 	require.NoError(t, err)
 	require.Equal(t, ManagedSecretName(ownerID), capturedName)
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+func Test_Delete_PassesForce(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			fake := genfake.NewServerFactoryTransport(&genfake.ServerFactory{
+				GenericResourcesServer: genfake.GenericResourcesServer{
+					BeginDelete: func(ctx context.Context, resourceName string, options *generated.GenericResourcesClientBeginDeleteOptions) (resp azfake.PollerResponder[generated.GenericResourcesClientDeleteResponse], errResp azfake.ErrorResponder) {
+						resp.SetTerminalResponse(http.StatusOK, generated.GenericResourcesClientDeleteResponse{}, nil)
+						return
+					},
+				},
+			})
+			var deleteQuery string
+			transport := transportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodDelete {
+					deleteQuery = req.URL.RawQuery
+				}
+				return fake.Do(req)
+			})
+
+			m := NewMaterializer(&arm.ClientOptions{ClientOptions: policy.ClientOptions{Transport: transport}})
+			require.NoError(t, m.Delete(t.Context(), testOwnerID, force))
+			require.Equal(t, force, strings.Contains(deleteQuery, "force=true"), deleteQuery)
+		})
+	}
 }
 
 func Test_Delete_NotFoundIsIgnored(t *testing.T) {
@@ -212,7 +247,7 @@ func Test_Delete_NotFoundIsIgnored(t *testing.T) {
 
 	m := NewMaterializer(&arm.ClientOptions{Transport: transport})
 
-	require.NoError(t, m.Delete(t.Context(), testOwnerID))
+	require.NoError(t, m.Delete(t.Context(), testOwnerID, false))
 }
 
 func Test_Delete_RetriesOnConflict(t *testing.T) {
@@ -236,7 +271,7 @@ func Test_Delete_RetriesOnConflict(t *testing.T) {
 
 	m := NewMaterializer(&arm.ClientOptions{Transport: transport})
 
-	require.NoError(t, m.Delete(t.Context(), testOwnerID))
+	require.NoError(t, m.Delete(t.Context(), testOwnerID, false))
 	require.Equal(t, 3, calls)
 }
 
@@ -259,5 +294,70 @@ func Test_Delete_ConflictTimesOut(t *testing.T) {
 
 	m := NewMaterializer(&arm.ClientOptions{Transport: transport})
 
-	require.ErrorContains(t, m.Delete(t.Context(), testOwnerID), "failed to delete managed secret")
+	require.ErrorContains(t, m.Delete(t.Context(), testOwnerID, false), "failed to delete managed secret")
+}
+
+func Test_ProviderRequestHeaders(t *testing.T) {
+	op := dataaccess.Operation{
+		Envelope: execution.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  execution.Attempt{ID: uuid.NewString(), Generation: 3, Proof: strings.Repeat("A", 43)},
+	}
+	wantEnvelope, err := op.Envelope.MarshalHeader()
+	require.NoError(t, err)
+	wantAttempt, err := execution.FormatAttemptHeader(op.Attempt)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		ctx  func(*testing.T) context.Context
+		want bool
+	}{
+		{name: "held operation", ctx: func(t *testing.T) context.Context { return dataaccess.WithOperation(t.Context(), op) }, want: true},
+		{name: "no operation", ctx: func(t *testing.T) context.Context { return t.Context() }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := genfake.NewServerFactoryTransport(&genfake.ServerFactory{
+				GenericResourcesServer: genfake.GenericResourcesServer{
+					BeginCreateOrUpdate: func(ctx context.Context, resourceName string, params generated.GenericResource, options *generated.GenericResourcesClientBeginCreateOrUpdateOptions) (resp azfake.PollerResponder[generated.GenericResourcesClientCreateOrUpdateResponse], errResp azfake.ErrorResponder) {
+						resp.SetTerminalResponse(http.StatusOK, generated.GenericResourcesClientCreateOrUpdateResponse{}, nil)
+						return
+					},
+					BeginDelete: func(ctx context.Context, resourceName string, options *generated.GenericResourcesClientBeginDeleteOptions) (resp azfake.PollerResponder[generated.GenericResourcesClientDeleteResponse], errResp azfake.ErrorResponder) {
+						resp.SetTerminalResponse(http.StatusOK, generated.GenericResourcesClientDeleteResponse{}, nil)
+						return
+					},
+				},
+			})
+			seen := map[string]http.Header{}
+			transport := transportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPut || req.Method == http.MethodDelete {
+					seen[req.Method] = req.Header.Clone()
+				}
+				return fake.Do(req)
+			})
+
+			m := NewMaterializer(&arm.ClientOptions{ClientOptions: policy.ClientOptions{Transport: transport}})
+			ctx := tc.ctx(t)
+			_, err := m.Materialize(ctx, Request{
+				OwnerResourceID: testOwnerID,
+				EnvironmentID:   "/planes/radius/local/resourceGroups/test-group/providers/Radius.Core/environments/env",
+				Data:            map[string]string{"k": "v"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, m.Delete(ctx, testOwnerID, false))
+
+			for _, method := range []string{http.MethodPut, http.MethodDelete} {
+				header, ok := seen[method]
+				require.True(t, ok, method)
+				if !tc.want {
+					require.Empty(t, header.Get(execution.EnvelopeHeader), method)
+					require.Empty(t, header.Get(execution.AttemptHeader), method)
+					continue
+				}
+				require.Equal(t, wantEnvelope, header.Get(execution.EnvelopeHeader), method)
+				require.Equal(t, wantAttempt, header.Get(execution.AttemptHeader), method)
+			}
+		})
+	}
 }

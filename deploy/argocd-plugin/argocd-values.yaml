@@ -1,0 +1,192 @@
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+#
+# Helm values for the argo/argo-cd chart configuring Radius Bicep GitOps.
+#
+# This copy is a template that tracks the edge plugin image. Each Radius release attaches a copy
+# with the sidecar image pinned to that release; use the one matching your Radius version:
+#   helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace \
+#     -f https://github.com/radius-project/radius/releases/download/v<version>/argocd-values.yaml
+# Use that version's URL rather than releases/latest, which can run ahead of your installed Radius.
+#
+# To add the plugin to an existing Helm install, pass your own values first and this file last.
+# Helm replaces lists rather than merging them, so copy any repoServer.extraContainers and
+# repoServer.volumes entries you already have into this file's lists.
+#
+# Override the sidecar image when testing custom builds:
+#   --set repoServer.extraContainers[0].image=ghcr.io/<your-registry>/argocd-plugin:<tag>
+
+configs:
+  cm:
+    # Show Radius resource type and provisioning phrase as chips on DeploymentResource tiles.
+    resource.customLabels: radapp.io/resource-type,radapp.io/phrase
+
+    # Lua health check for radapp.io/DeploymentTemplate.
+    resource.customizations.health.radapp.io_DeploymentTemplate: |
+      hs = {}
+      local st = obj.status
+      local obsGen = 0
+      if st ~= nil and st.observedGeneration ~= nil then
+        obsGen = st.observedGeneration
+      end
+
+      local rev = "generation " .. tostring(obsGen)
+      if obj.metadata ~= nil and obj.metadata.annotations ~= nil then
+        local srcRev = obj.metadata.annotations["radapp.io/source-revision"]
+        if srcRev ~= nil and srcRev ~= "" then
+          rev = tostring(srcRev)
+        end
+      end
+
+      local errMsg = ""
+      if st ~= nil and st.coordinator ~= nil and st.coordinator.message ~= nil and st.coordinator.message ~= "" then
+        errMsg = ": " .. st.coordinator.message
+      end
+
+      if obj.metadata ~= nil and obj.metadata.deletionTimestamp ~= nil then
+        if st ~= nil and st.phrase == "Failed" then
+          hs.status = "Degraded"
+          hs.message = "Failed (" .. rev .. ")" .. errMsg
+          return hs
+        end
+        hs.status = "Progressing"
+        hs.message = "Deleting Radius deployment template" .. errMsg
+        return hs
+      end
+
+      local gen = 0
+      if obj.metadata ~= nil and obj.metadata.generation ~= nil then
+        gen = obj.metadata.generation
+      end
+
+      if st == nil or st.observedGeneration == nil or st.observedGeneration == 0 then
+        if st ~= nil and st.phrase == "Failed" then
+          hs.status = "Degraded"
+          hs.message = "Failed (" .. rev .. ")" .. errMsg
+          return hs
+        end
+        hs.status = "Progressing"
+        hs.message = "Waiting for Radius to pick up this revision"
+        return hs
+      end
+
+      if st.observedGeneration < gen then
+        hs.status = "Progressing"
+        hs.message = "Waiting for Radius to pick up this revision"
+        return hs
+      end
+
+      local n = 0
+      if st.coordinator ~= nil and st.coordinator.outputs ~= nil then
+        n = #st.coordinator.outputs
+      elseif st.outputResources ~= nil then
+        n = #st.outputResources
+      end
+
+      if st.phrase == "Ready" then
+        hs.status = "Healthy"
+        hs.message = "Ready (" .. rev .. "): " .. n .. " outputs provisioned"
+      elseif st.phrase == "ReadyPendingCleanup" then
+        hs.status = "Progressing"
+        hs.message = "Cleaning up removed resources (" .. rev .. ")" .. errMsg
+      elseif st.phrase == "Updating" then
+        hs.status = "Progressing"
+        hs.message = "Deploying revision " .. rev .. errMsg
+      elseif st.phrase == "Failed" then
+        hs.status = "Degraded"
+        hs.message = "Failed (" .. rev .. ")" .. errMsg
+      elseif st.phrase == "Deleting" or st.phrase == "Deleted" then
+        hs.status = "Progressing"
+        hs.message = "Deleting Radius deployment template" .. errMsg
+      else
+        hs.status = "Progressing"
+        hs.message = "Radius is " .. tostring(st.phrase) .. errMsg
+      end
+      return hs
+
+    # Lua health check for radapp.io/DeploymentResource.
+    resource.customizations.health.radapp.io_DeploymentResource: |
+      hs = {}
+      local st = obj.status
+      if obj.metadata ~= nil and obj.metadata.deletionTimestamp ~= nil then
+        if st ~= nil and st.phrase == "Failed" then
+          hs.status = "Degraded"
+          hs.message = "Radius operation failed"
+          return hs
+        end
+        hs.status = "Progressing"
+        hs.message = "Cleanup in progress: removed from the desired template"
+        return hs
+      end
+
+      if st == nil or st.phrase == nil or st.phrase == "" then
+        hs.status = "Progressing"
+        hs.message = "Waiting for Radius"
+        return hs
+      end
+
+      if st.phrase == "Deleting" or st.phrase == "Deleted" then
+        hs.status = "Progressing"
+        hs.message = "Cleanup in progress: removed from the desired template"
+        return hs
+      end
+
+      if obj.metadata ~= nil and obj.metadata.annotations ~= nil then
+        local rev = obj.metadata.annotations["radapp.io/deploying-generation"]
+        if rev ~= nil and rev ~= "" then
+          hs.status = "Progressing"
+          hs.message = "Deploying revision " .. tostring(rev)
+          return hs
+        end
+      end
+
+      if st.phrase == "Ready" then
+        hs.status = "Healthy"
+        hs.message = "Output provisioned (not runtime health)"
+      elseif st.phrase == "Failed" then
+        hs.status = "Degraded"
+        hs.message = "Radius operation failed"
+      else
+        hs.status = "Progressing"
+        hs.message = "Radius is " .. tostring(st.phrase)
+      end
+      return hs
+
+repoServer:
+  extraContainers:
+    - name: radius-bicep
+      # Release copies pin this image to the matching Radius release.
+      image: ghcr.io/radius-project/argocd-plugin:edge
+      command:
+        - /var/run/argocd/argocd-cmp-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+      volumeMounts:
+        - name: var-files
+          mountPath: /var/run/argocd
+        - name: plugins
+          mountPath: /home/argocd/cmp-server/plugins
+        - name: cmp-tmp
+          mountPath: /tmp
+  volumes:
+    - name: cmp-tmp
+      emptyDir: {}

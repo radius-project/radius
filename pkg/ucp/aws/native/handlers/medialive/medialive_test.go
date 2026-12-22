@@ -182,6 +182,12 @@ func Test_Suite_Channel(t *testing.T) {
 		ChangedWriteOnly:   channel(t, outputGroups(t, "fedcba9876543210fedcba9876543210", "akamai-salt-two")),
 		Removable:          "Tags",
 		CreateOnlyChange:   with(properties, map[string]any{"Vpc": map[string]any{"SubnetIds": []any{"subnet-3"}, "SecurityGroupIds": []any{"sg-1"}}}),
+		// The AWS SDK leaves an enum set to "" out of the call, so MediaLive would keep its value or use its default.
+		EmptyRejected: []string{
+			"ChannelClass", "LogLevel", "InputSpecification/Codec", "InputSpecification/MaximumBitrate",
+			"InputSpecification/Resolution", "EncoderSettings/TimecodeConfig/Source",
+			"EncoderSettings/VideoDescriptions/*/CodecSettings/H264Settings/RateControlMode",
+		},
 		OtherForm: map[string]any{
 			"ChannelSecurityGroups":             []any{"2222222", "1111111"},
 			"EncoderSettings/VideoDescriptions": defaulted,

@@ -47,9 +47,13 @@ var (
 	deURL = &url.URL{Scheme: "http", Host: "bicep-de.radius-system:6443"}
 )
 
-func setMode(t *testing.T, mode authz.Mode, mappings ...authz.NamespaceMapping) {
+func setMode(t *testing.T, mode authz.Mode, mappings ...authz.NamespaceMappings) {
 	t.Helper()
-	authz.SetProcessOptions(authz.Options{Mode: mode, NamespaceMappings: mappings})
+	options := authz.Options{Mode: mode}
+	if len(mappings) > 0 {
+		options.NamespaceMappings = mappings[0]
+	}
+	authz.SetProcessOptions(options)
 	t.Cleanup(func() { authz.SetProcessOptions(authz.Options{}) })
 }
 
@@ -194,7 +198,7 @@ func TestAuthorizeProxyWrite(t *testing.T) {
 	})
 
 	t.Run("controller mapping", func(t *testing.T) {
-		setMode(t, authz.ModeEnforce, authz.NamespaceMapping{Namespace: "dev", ResourceGroup: devRG})
+		setMode(t, authz.ModeEnforce, authz.NamespaceMappings{"dev": {Revision: 1, ResourceGroups: []string{devRG}}})
 		db := inmemory.NewClient()
 		ctrl := Caller{Kind: CallerComponent, Name: ComponentController}
 

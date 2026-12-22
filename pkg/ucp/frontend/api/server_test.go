@@ -42,10 +42,16 @@ import (
 )
 
 type identityTestModule struct {
-	handler http.Handler
+	handler   http.Handler
+	planeType string
 }
 
-func (m identityTestModule) PlaneType() string { return "identity" }
+func (m identityTestModule) PlaneType() string {
+	if m.planeType != "" {
+		return m.planeType
+	}
+	return "identity"
+}
 
 func (m identityTestModule) Initialize(context.Context) (http.Handler, error) {
 	return m.handler, nil
@@ -93,7 +99,7 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				}
 			}))
-			server, err := NewService(options).Initialize(t.Context())
+			server, err := newIngressTestService(t, options).Initialize(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, tls.RequestClientCert, server.TLSConfig.ClientAuth)
 			listener := httptest.NewUnstartedServer(server.Handler)
@@ -113,6 +119,13 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 				{name: "certificate alone is not caller identity", cert: &clientCertificate, status: http.StatusNoContent},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
+					status := tt.status
+					if mode == authz.ModeEnforce && tt.name == "headerless compatibility" {
+						status = http.StatusUnauthorized
+					}
+					if mode == authz.ModeEnforce && tt.name == "certificate alone is not caller identity" {
+						status = http.StatusUnauthorized
+					}
 					transport := listener.Client().Transport.(*http.Transport).Clone()
 					defer transport.CloseIdleConnections()
 					transport.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -134,8 +147,8 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 					defer response.Body.Close()
 					body, err := io.ReadAll(response.Body)
 					require.NoError(t, err)
-					require.Equal(t, tt.status, response.StatusCode, string(body))
-					if tt.status == http.StatusUnauthorized {
+					require.Equal(t, status, response.StatusCode, string(body))
+					if status == http.StatusUnauthorized {
 						require.Contains(t, string(body), "InvalidAuthenticationInfo")
 					}
 				})
@@ -165,7 +178,7 @@ func TestServiceRequestHeaderConfiguration(t *testing.T) {
 	}
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		t.Run("unconfigured "+string(mode), func(t *testing.T) {
-			server, err := NewService(identityTestOptions(t, &ucp.Config{Authorization: authz.Options{Mode: mode}}, nil)).Initialize(t.Context())
+			server, err := newIngressTestService(t, identityTestOptions(t, &ucp.Config{Authorization: authz.Options{Mode: mode}}, nil)).Initialize(t.Context())
 			require.NoError(t, err)
 			require.Nil(t, server.TLSConfig)
 			for _, headers := range []bool{false, true} {
@@ -175,7 +188,7 @@ func TestServiceRequestHeaderConfiguration(t *testing.T) {
 				}
 				response := httptest.NewRecorder()
 				server.Handler.ServeHTTP(response, request)
-				if headers {
+				if headers || mode == authz.ModeEnforce {
 					require.Equal(t, http.StatusUnauthorized, response.Code)
 				} else {
 					require.Equal(t, http.StatusOK, response.Code)
@@ -240,7 +253,7 @@ func TestServiceRequestHeaderTrailers(t *testing.T) {
 								r.Body = io.NopCloser(strings.NewReader(string(body)))
 								proxy.ServeHTTP(w, r)
 							})
-							server, err := NewService(identityTestOptions(t, config, handler)).Initialize(t.Context())
+							server, err := newIngressTestService(t, identityTestOptions(t, config, handler)).Initialize(t.Context())
 							require.NoError(t, err)
 							type receivedRequest struct {
 								protocol int
@@ -301,7 +314,9 @@ func TestServiceRequestHeaderTrailers(t *testing.T) {
 											if peer.cert != nil {
 												require.Positive(t, observed.peers)
 											}
-											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate")
+											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate") ||
+												(mode == authz.ModeEnforce && peer.name != "verified certificate") ||
+												(mode == authz.ModeEnforce && peer.name == "verified certificate" && !headers)
 											if forbidden {
 												require.Equal(t, http.StatusUnauthorized, response.StatusCode, string(body))
 												require.Contains(t, string(body), "InvalidAuthenticationInfo")
@@ -408,21 +423,58 @@ func newTestService(dir string, mode authz.Mode) *Service {
 	}}}
 }
 
-// TLSCertificateDirectory documents only tls.crt and tls.key, so the server must not require ca.crt in any mode.
+func TestRunOffServesCertificateAndKeyWithoutCAFile(t *testing.T) {
+	dir := t.TempDir()
+	leaf := writeServingCert(t, dir)
+	ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(ca))
+	require.NoError(t, os.Remove(filepath.Join(dir, "ca.crt")))
+
+	config := &ucp.Config{
+		Authorization: authz.Options{Mode: authz.ModeOff},
+		Server:        hostoptions.ServerOptions{Host: "127.0.0.1", Port: freePort(t), TLSCertificateDirectory: dir},
+	}
+	service := NewService(identityTestOptions(t, config, http.NotFoundHandler()))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not stop after cancellation")
+		}
+	})
+	require.Eventually(t, func() bool {
+		conn, err := tls.Dial("tcp", config.Server.Address(), &tls.Config{
+			RootCAs: roots, ServerName: leaf.DNSNames[0], MinVersion: tls.VersionTLS12,
+		})
+		if err != nil {
+			return false
+		}
+		defer conn.Close()
+		return leaf.Equal(conn.ConnectionState().PeerCertificates[0])
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func Test_listenAndServe_ServesCertificateFromDirectory(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		for _, withCA := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/ca.crt=%t", mode, withCA), func(t *testing.T) {
+		for _, provider := range []authz.TLSProvider{authz.TLSProviderRadius, authz.TLSProviderExternal} {
+			t.Run(string(mode)+"/"+string(provider), func(t *testing.T) {
 				dir := t.TempDir()
 				leaf := writeServingCert(t, dir)
-				if !withCA {
-					require.NoError(t, os.Remove(filepath.Join(dir, "ca.crt")))
-				}
+				require.NoError(t, os.Remove(filepath.Join(dir, "ca.crt"))) // Only the serving key pair is required.
 
 				addr := "127.0.0.1:" + strconv.Itoa(freePort(t))
 				server := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 				errs := make(chan error, 1)
-				go func() { errs <- newTestService(dir, mode).listenAndServe(t.Context(), server) }()
+				svc := newTestService(dir, mode)
+				svc.options.Config.Authorization.TLSProvider = provider
+				go func() { errs <- svc.listenAndServe(t.Context(), server) }()
 				t.Cleanup(func() {
 					_ = server.Close()
 					require.ErrorIs(t, <-errs, http.ErrServerClosed)
@@ -446,7 +498,7 @@ func Test_listenAndServe_ServesCertificateFromDirectory(t *testing.T) {
 
 func Test_listenAndServe_FailsWithoutCertificateWhenAuthorizationIsOn(t *testing.T) {
 	err := newTestService(t.TempDir(), authz.ModeEnforce).listenAndServe(t.Context(), &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second})
-	require.ErrorContains(t, err, "failed to load the API server certificate")
+	require.ErrorContains(t, err, "failed to initialize aggregation serving certificate")
 }
 
 // newProxyClientCert returns a CA pool and a client certificate it signs, like the Kubernetes

@@ -20,12 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	armpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/policy"
 	azfake "github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
+	azpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
@@ -481,6 +482,11 @@ func Test_Process(t *testing.T) {
 
 		require.NoError(t, p.Delete(t.Context(), resource, processors.Options{}))
 		require.Equal(t, []string{resourceID}, mat.deleted)
+		require.Equal(t, []bool{false}, mat.forced)
+
+		// A forced owner delete forces the managed secret's delete too.
+		require.NoError(t, p.Delete(t.Context(), resource, processors.Options{Force: true}))
+		require.Equal(t, []bool{false, true}, mat.forced)
 	})
 
 	t.Run("clears a stale managed secret even when the schema no longer declares a secrets block", func(t *testing.T) {
@@ -593,6 +599,7 @@ type fakeMaterializer struct {
 	result  secret.Result
 	err     error
 	deleted []string
+	forced  []bool
 }
 
 func (f *fakeMaterializer) Materialize(ctx context.Context, req secret.Request) (secret.Result, error) {
@@ -601,8 +608,9 @@ func (f *fakeMaterializer) Materialize(ctx context.Context, req secret.Request) 
 	return f.result, f.err
 }
 
-func (f *fakeMaterializer) Delete(ctx context.Context, ownerResourceID string) error {
+func (f *fakeMaterializer) Delete(ctx context.Context, ownerResourceID string, force bool) error {
 	f.deleted = append(f.deleted, ownerResourceID)
+	f.forced = append(f.forced, force)
 	return f.err
 }
 
@@ -725,7 +733,7 @@ func TestGetSchemaForResourceType(t *testing.T) {
 		// Create a client factory that returns 404 for API version requests
 		apiVersionServer := fake.APIVersionsServer{
 			Get: func(ctx context.Context, planeName string, providerNamespace string, resourceTypeName string, apiVersionName string, options *v20231001preview.APIVersionsClientGetOptions) (resp azfake.Responder[v20231001preview.APIVersionsClientGetResponse], errResp azfake.ErrorResponder) {
-				errResp.SetError(fmt.Errorf("API version not found"))
+				errResp.SetResponseError(http.StatusNotFound, "NotFound")
 				return
 			},
 		}
@@ -745,6 +753,38 @@ func TestGetSchemaForResourceType(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, schema)
 		require.ErrorIs(t, err, ErrNoSchemaFound)
+	})
+
+	t.Run("error - schema service unavailable", func(t *testing.T) {
+		apiVersionServer := fake.APIVersionsServer{
+			Get: func(ctx context.Context, planeName string, providerNamespace string, resourceTypeName string, apiVersionName string, options *v20231001preview.APIVersionsClientGetOptions) (resp azfake.Responder[v20231001preview.APIVersionsClientGetResponse], errResp azfake.ErrorResponder) {
+				errResp.SetResponseError(http.StatusServiceUnavailable, "ServiceUnavailable")
+				return
+			},
+		}
+
+		clientFactory, err := v20231001preview.NewClientFactory(&aztoken.AnonymousCredential{}, &armpolicy.ClientOptions{
+			ClientOptions: azpolicy.ClientOptions{
+				Retry: azpolicy.RetryOptions{MaxRetries: -1},
+				Transport: fake.NewServerFactoryTransport(&fake.ServerFactory{
+					APIVersionsServer: apiVersionServer,
+				}),
+			},
+		})
+		require.NoError(t, err)
+
+		ctx := t.Context()
+		resourceType := "/planes/radius/local/resourceGroups/test-group/providers/Applications.Core/containers/test-resource"
+		apiVersion := "2023-10-01-preview"
+
+		schema, err := GetSchemaForResourceType(ctx, clientFactory, resourceType, apiVersion)
+		require.Error(t, err)
+		require.Nil(t, schema)
+		require.NotErrorIs(t, err, ErrNoSchemaFound)
+
+		var respErr *azcore.ResponseError
+		require.ErrorAs(t, err, &respErr)
+		require.Equal(t, http.StatusServiceUnavailable, respErr.StatusCode)
 	})
 
 	t.Run("error - no schema in response", func(t *testing.T) {

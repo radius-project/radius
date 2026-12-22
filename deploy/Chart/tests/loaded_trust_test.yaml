@@ -1,0 +1,81 @@
+suite: test loaded-trust reporting exposure
+templates:
+  - ucp/deployment.yaml
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - controller/deployment.yaml
+  - ucp/service.yaml
+  - rp/service.yaml
+  - dynamic-rp/service.yaml
+  - de/service.yaml
+  - networkpolicies.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: projects no reporting pod identity in Off
+    templates:
+      - ucp/deployment.yaml
+      - rp/deployment.yaml
+      - dynamic-rp/deployment.yaml
+      - controller/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_POD_UID
+          any: true
+
+  - it: projects the reporting pod identity into every Go component in non-Off modes
+    templates:
+      - ucp/deployment.yaml
+      - rp/deployment.yaml
+      - dynamic-rp/deployment.yaml
+      - controller/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+
+  # The loopback observer listens on 127.0.0.1:9446. It is never a declared port and
+  # no Service or NetworkPolicy reaches it; port-forward to the exact pod is the only path.
+  - it: never declares the loopback observer port
+    template: ucp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].ports[?(@.containerPort == 9446)]
+
+  - it: exposes the loopback observer port through no Service
+    templates:
+      - ucp/service.yaml
+      - rp/service.yaml
+      - dynamic-rp/service.yaml
+      - de/service.yaml
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - notExists:
+          path: spec.ports[?(@.port == 9446)]
+      - notExists:
+          path: spec.ports[?(@.targetPort == 9446)]
+
+  - it: admits the loopback observer port in no NetworkPolicy
+    template: networkpolicies.yaml
+    set:
+      global.rbac.enabled: true
+      networkPolicies.enabled: true
+      networkPolicies.controlPlaneCIDRs:
+        - 10.0.0.0/8
+    asserts:
+      - notExists:
+          path: spec.ingress[*].ports[?(@.port == 9446)]
+      - notExists:
+          path: spec.egress[*].ports[?(@.port == 9446)]
