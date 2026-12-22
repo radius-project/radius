@@ -47,6 +47,7 @@ const authzModeSuites = new Set(["authz-noncloud"]);
 const prDryRunSuites = new Set([
   "authz-noncloud",
   "corerp-noncloud",
+  "kubernetes-noncloud",
   "multicluster-noncloud"
 ]);
 

@@ -210,12 +210,13 @@ test("authorization PRs run every suite off and in enforce, and dryRun only wher
   assert.deepEqual(names("off", ""), allSuites);
   assert.deepEqual(names("dryRun", "radius"), [
     "corerp-noncloud",
+    "kubernetes-noncloud",
     "multicluster-noncloud",
     "authz-noncloud"
   ]);
   assert.deepEqual(names("enforce", "radius"), allSuites);
   assert.deepEqual(names("enforce", "external"), ["authz-noncloud"]);
-  assert.equal(prAuthz.length, 32);
+  assert.equal(prAuthz.length, 33);
 });
 
 test("only the dryRun installs of the authz and multicluster suites move to enforce", () => {
