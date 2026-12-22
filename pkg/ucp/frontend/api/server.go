@@ -166,7 +166,11 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app := http.Handler(r)
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
 	// Internal components may call only the routes in their standing permissions.
-	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase)(app)
+	var previewed authorization.PreviewedRequest
+	if s.options.Execution != nil {
+		previewed = s.options.Execution.CoversPreview
+	}
+	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase, previewed)(app)
 	app = middleware.WithLogger(app)
 	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)

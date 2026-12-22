@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -55,7 +56,8 @@ func (r *Runtime) controllerRequest(req *http.Request) bool {
 // bindControllerRequest accepts only a deployment PUT naming, in exactly one
 // RecordHeader, a source record issued for that PUT; only a record carries the
 // source's namespace mapping. Execution headers are always removed. Off
-// forwards unchecked, DryRun logs the would-deny and forwards unbound, and
+// forwards unchecked, DryRun logs the would-deny, unless a source preview
+// covers the request (see PreviewCoverage), and forwards unbound, and
 // Enforce binds with bindSourceRecord.
 func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
 	records := headerValues(req.Header, RecordHeader)
@@ -80,6 +82,13 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 		if err == nil {
 			err = r.previewSourceRecord(req, records[0], escapedPath)
 		}
+		if err != nil && len(records) == 0 && extra == 0 && r.coversController(req, req.URL.Path, escapedPath) {
+			// No record is issued in dryRun; a previewed source covers the
+			// request it would have issued one for.
+			ucplog.FromContextOrDiscard(req.Context()).Info("Execution preview covers request",
+				"method", req.Method, "target", req.URL.Path)
+			return req, nil
+		}
 		if err != nil {
 			// DryRun's Apply logs the standard would-deny entry and allows.
 			_ = authz.Apply(req.Context(), authz.ModeDryRun, authz.Decision{
@@ -103,6 +112,90 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 		return nil, bindErrorResponse(req, err)
 	}
 	return withRoutedPath(req, op), nil
+}
+
+// coversController reports whether a controller request without a record is
+// work a controller preview approved (see PreviewCoverage). path and
+// escapedPath are the request path without UCP's path base.
+func (r *Runtime) coversController(req *http.Request, path, escapedPath string) bool {
+	switch req.Method {
+	case http.MethodPut:
+		var hash string
+		hashed, ok := false, false
+		return r.options.Coverage.coversPut(path, func(approval model.Approval) bool {
+			if !hashed {
+				hash, ok = r.previewInputHash(req, path, escapedPath)
+				hashed = true
+			}
+			return ok && hash == approval.RootInputHash &&
+				checkSource(req.Context(), r.options.Controller, approval, req.Method, path) == nil
+		})
+	case http.MethodDelete:
+		return r.coversDelete(req, path, escapedPath)
+	}
+	return false
+}
+
+// coversDelete reports whether a DELETE of path removes an output a source
+// preview approved writing, once that source's deletion preview succeeded,
+// and the preview's subject may still delete it. Enforce's delete-only
+// records check the same permission (deriveDeleteOnly); a write permission
+// alone does not cover a delete.
+func (r *Runtime) coversDelete(req *http.Request, path, escapedPath string) bool {
+	subjects := r.options.Coverage.deleteSubjects(path)
+	if len(subjects) == 0 {
+		return false
+	}
+	route := Route{Method: http.MethodDelete, Path: escapedPath}
+	mapped, err := planRoute(r.options.Catalog, route)
+	if err != nil || len(mapped) != 1 || !model.IsDeleteAction(mapped[0].Permission) {
+		return false
+	}
+	credentials, err := cloudUserChecks(r.options.Catalog, []Route{route})
+	if err != nil {
+		return false
+	}
+	checks := userChecks(append([]authorization.Check{mapped[0]}, credentials...))
+	ctx := req.Context()
+	for _, subject := range subjects {
+		principal, err := decodeSubject(subject)
+		if err != nil {
+			continue
+		}
+		if _, err := CheckUser(ctx, r.options.Policy, func() (authorization.Identity, error) {
+			return resolveSubject(ctx, r.options.Subjects, principal, subject, http.MethodDelete, path)
+		}, checks, http.MethodDelete, path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// previewInputHash is the input hash enforce would compare with a source
+// record's RootInputHash for req sent as a deployment PUT of path (see
+// checkSourceRecord). req's body stays forwardable.
+func (r *Runtime) previewInputHash(req *http.Request, path, escapedPath string) (string, bool) {
+	// Enforce refuses the PUT without these adapters (bindSourceDeployment),
+	// and deploymentRoute needs the router.
+	if r.Missing(APIIssue) != nil {
+		return "", false
+	}
+	body, ok := peekBody(req, model.MaxRoutedBodyBytes)
+	if !ok {
+		return "", false
+	}
+	check := req.Clone(req.Context())
+	check.Body = io.NopCloser(bytes.NewReader(body))
+	check.URL.Path, check.URL.RawPath = path, escapedPath
+	route, err := r.deploymentRoute(check, escapedPath)
+	if err != nil {
+		return "", false
+	}
+	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)
+	if err != nil {
+		return "", false
+	}
+	return binding.InputHash, true
 }
 
 // bindSourceDeployment runs the request checks bindDeployment makes, then

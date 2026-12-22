@@ -106,7 +106,10 @@ func standingPermission(component string, family routeFamily, req *http.Request)
 // standing permissions. The component comes only from the authenticated
 // authz identity, so user ingress and unverified callers pass through unchanged.
 // Off allows, DryRun logs authzWouldDeny, and Enforce returns 403 AuthorizationFailed.
-func ComponentAllowList(mode authz.Mode, pathBase string) func(http.Handler) http.Handler {
+// In DryRun only, a non-nil previewed reports whether a successful execution
+// preview covers a request that lacks a record; that request is logged as
+// previewed instead of a would-deny. previewed never affects Enforce.
+func ComponentAllowList(mode authz.Mode, pathBase string, previewed PreviewedRequest) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			identity, ok := authz.IdentityFromContext(r.Context())
@@ -120,8 +123,15 @@ func ComponentAllowList(mode authz.Mode, pathBase string) func(http.Handler) htt
 			if mounted {
 				family = classifyComponentRoute(path)
 			}
+			allowed := standingPermission(identity.Component, family, r)
+			if !allowed && mode == authz.ModeDryRun && mounted && previewed != nil && previewed(identity.Component, r, path) {
+				ucplog.FromContextOrDiscard(r.Context()).Info("Execution preview covers request",
+					"component", identity.Component, "method", r.Method, "target", path)
+				next.ServeHTTP(w, r)
+				return
+			}
 			err := authz.Apply(r.Context(), mode, authz.Decision{
-				Allowed: standingPermission(identity.Component, family, r),
+				Allowed: allowed,
 				Code:    authz.CodeAuthorizationFailed,
 				Action:  r.Method,
 				Target:  path,
@@ -147,6 +157,12 @@ func ComponentAllowList(mode authz.Mode, pathBase string) func(http.Handler) htt
 		})
 	}
 }
+
+// PreviewedRequest reports whether a successful DryRun execution preview
+// covers a verified component's request that lacks an execution record. path
+// is the request's escaped path without the server's path base. It may read
+// req's body but must leave it forwardable.
+type PreviewedRequest func(component string, req *http.Request, path string) bool
 
 // classifyComponentRoute maps an escaped, mounted path to a route family.
 // Ambiguous paths (bad escapes, empty, dot, or encoded-slash segments) are unknown.

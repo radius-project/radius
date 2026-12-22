@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -157,6 +159,10 @@ type RuntimeOptions struct {
 	// would derive the wrong broker identity for them and reject their bounds.
 	// Nil leaves provider requests ungated, as outside a Kubernetes cluster.
 	ReleaseGate hashmigration.Gate
+	// Coverage records the work successful dryRun previews approved, so dryRun
+	// reports only requests enforce would reject. The controller host shares
+	// it; nil gives the runtime its own.
+	Coverage *PreviewCoverage
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -174,6 +180,9 @@ func NewRuntime(options RuntimeOptions) *Runtime {
 	}
 	if options.LeaseDuration <= 0 {
 		options.LeaseDuration = DefaultLeaseDuration
+	}
+	if options.Coverage == nil {
+		options.Coverage = NewPreviewCoverage(options.Now)
 	}
 	return &Runtime{options: options, pending: &pendingOutcomes{interval: pendingRetryInterval}}
 }
@@ -257,6 +266,23 @@ func (r *Runtime) Status() Status {
 		}
 	}
 	return status
+}
+
+// CoversPreview reports, in dryRun only, whether a verified component's
+// request without an execution record is work a successful dryRun preview
+// approved (see PreviewCoverage). escapedPath is req's escaped path without
+// UCP's path base. It runs before UCP's router, so the path is first
+// normalized as the router would. It is false in every other mode.
+func (r *Runtime) CoversPreview(component string, req *http.Request, escapedPath string) bool {
+	if r.Mode() != authz.ModeDryRun || r.options.Controller == nil || component != "controller" {
+		return false
+	}
+	// Previewed paths carry no escapes; an escaped request is never covered.
+	if path, err := url.PathUnescape(escapedPath); err != nil || path != escapedPath {
+		return false
+	}
+	path := middleware.NormalizeRoutingPath(escapedPath)
+	return r.coversController(req, path, path)
 }
 
 func (r *Runtime) authority() (*Authority, error) {

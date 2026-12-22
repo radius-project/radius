@@ -299,6 +299,15 @@ func (a *Authority) Preview(ctx context.Context, req *http.Request) (UserCheck, 
 	return user, code
 }
 
+// previewInvalid returns the message enforce would return for an invalid
+// request, which names only a validated cause, and "" for any other err.
+func previewInvalid(err error) string {
+	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
+		return invalid.Error()
+	}
+	return ""
+}
+
 // previewCode returns the response code enforce would return for err.
 func previewCode(err error) string {
 	var denied *authz.DeniedError
@@ -347,15 +356,9 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 	// A deployment PUT pins its canonical input, so the controller's later PUT
 	// under this record (see Runtime.bindSourceRecord) must send exactly the
 	// input that was planned and admitted.
-	var rootInput string
-	if deploymentCandidate(req, req.URL.EscapedPath()) {
-		input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
-		if err == nil {
-			rootInput, err = input.Hash()
-		}
-		if err != nil {
-			return nil, denial(v1.CodeOperationInputMismatch, req, err)
-		}
+	rootInput, err := rootInputHash(req)
+	if err != nil {
+		return nil, denial(v1.CodeOperationInputMismatch, req, err)
 	}
 	approval, expiresAt, _, err := a.plan(ctx, req, controller.Component, &prov)
 	if err != nil {
@@ -385,6 +388,19 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 	default:
 		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
 	}
+}
+
+// rootInputHash is the canonical input hash a deployment PUT pins as its
+// record's RootInputHash; any other request pins none.
+func rootInputHash(req *http.Request) (string, error) {
+	if !deploymentCandidate(req, req.URL.EscapedPath()) {
+		return "", nil
+	}
+	input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
+	if err != nil {
+		return "", err
+	}
+	return input.Hash()
 }
 
 // plan expands req into an authorized approval for submitter and returns the

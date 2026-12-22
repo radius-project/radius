@@ -154,7 +154,17 @@ func NewControllerHost(options ControllerHostOptions) (*ControllerHost, error) {
 	}
 	h.authority.VerifyNamespace = h.verifyNamespace
 	h.authority.groups = controllerGroups{db: options.Store.db}
+	h.authority.coverage = NewPreviewCoverage(options.Now)
 	return h, nil
+}
+
+// Coverage returns the dryRun preview coverage the controller authority
+// records, which the execution runtime shares (RuntimeOptions.Coverage).
+func (h *ControllerHost) Coverage() *PreviewCoverage {
+	if h == nil || h.authority == nil {
+		return nil
+	}
+	return h.authority.coverage
 }
 
 // verifyNamespace rechecks a replacement identity live before C3 revokes a
