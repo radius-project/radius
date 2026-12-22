@@ -481,7 +481,7 @@ The token is not proof of backend isolation. UCP also requires the live [provide
 
 ### Dynamic RP resource type ownership
 
-When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
+When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Dapr`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
 
 ```bash
 rad install kubernetes \

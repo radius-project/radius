@@ -47,6 +47,7 @@ routing:
       namespaces:
         - Radius.AI
         - Radius.Compute
+        - Radius.Dapr
         - Radius.Data
         - Radius.Messaging
         - Radius.Security
@@ -69,7 +70,7 @@ func Test_LoadConfig_ComponentOwners(t *testing.T) {
 		{
 			Component: "dynamic-rp.radius-system.svc",
 			Namespaces: []string{
-				"Radius.AI", "Radius.Compute", "Radius.Data", "Radius.Messaging", "Radius.Security", "Radius.Storage",
+				"Radius.AI", "Radius.Compute", "Radius.Dapr", "Radius.Data", "Radius.Messaging", "Radius.Security", "Radius.Storage",
 			},
 		},
 	}, config.Routing.ComponentOwners)
