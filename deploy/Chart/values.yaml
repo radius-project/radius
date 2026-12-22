@@ -157,6 +157,10 @@ global:
   # application workloads in the namespace Radius is installed in: using a control-plane
   # service account or Secret, or running there at all, is warned and audited (dryRun) or
   # rejected with AdmissionPolicyDenied (enforce). Not rendered when the mode is off.
+  # radius-control-plane-secrets and radius-control-plane-objects likewise keep applications-rp
+  # and dynamic-rp from writing control-plane Secrets, service-account-token Secrets, or anything
+  # other than Secrets, Terraform lock Leases and ucp.dev objects in the control-plane namespaces, and from
+  # writing to global.rbac.admission.protectedNamespaces and the system namespaces.
   # Applications RP also rejects environments and applications in that namespace, and output
   # resources there that reference a control-plane Secret (dryRun: logged; enforce: rejected).
   # In dryRun and enforce, callers send a projected ServiceAccount token to the receiver over TLS;
@@ -187,6 +191,14 @@ global:
       # Deployment, StatefulSet, ReplicaSet, DaemonSet, Job and CronJob these identities create or
       # update is checked, whatever its labels.
       applicationIdentities: []
+      # Namespaces applications-rp and dynamic-rp may not write at all (radius-control-plane-objects
+      # policy), in addition to the template namespace, kube-system, kube-public and
+      # kube-node-lease. List the namespace of every privileged controller a provider could otherwise
+      # run a pod as, such as flux-system. rad install puts cert-manager in cert-manager. Setting
+      # this list replaces the default, so keep cert-manager: [cert-manager, flux-system].
+      # An upgrade with --reuse-values from a release without this key keeps cert-manager.
+      protectedNamespaces:
+        - cert-manager
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
     # unlisted namespaces get none. Raise an entry's revision on every change, and withdraw by
     # clearing both lists explicitly. Rendered only when the authorization mode is not off; see
@@ -228,7 +240,8 @@ global:
     # environment's ServiceAccount. A deleted environment's ServiceAccount and bindings are removed
     # by a periodic sweep, not at deletion. radius-recipe deploys approved recipes.
     identities:
-      # Namespace of the per-environment template ServiceAccounts, created by the chart.
+      # Namespace of the per-environment template ServiceAccounts, created by the chart. Must not be
+      # the release namespace, radius-system, default or a kube-* namespace.
       templateNamespace: radius-deployers
       # ClusterRole bound cluster-wide to the radius-recipe identity. A narrower role must still
       # grant "get" on namespaces, which the Kubernetes provider reads before a namespaced save.

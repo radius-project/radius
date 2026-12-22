@@ -29,10 +29,12 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	k8s "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -121,6 +123,115 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		_, err = client.AppsV1().Deployments(radiusNamespace).Update(ctx, existing, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 		requireAdmissionRule(t, mode, "control-plane-service-account", err, warnings)
 	})
+}
+
+const controlPlaneObjectsPolicyName = "radius-control-plane-objects"
+
+// Test_AdmissionPolicy_ControlPlaneObjects sends server-side dry-run writes as the provider
+// identities and checks that radius-control-plane-objects rejects (enforce) or warns on (dryRun)
+// writes to the control-plane and protected namespaces and service account token Secrets, while
+// Terraform state, locks, migration status and application-namespace writes stay allowed.
+func Test_AdmissionPolicy_ControlPlaneObjects(t *testing.T) {
+	options := rp.NewRPTestOptions(t)
+	ctx := t.Context()
+	mode := expectedInstalledMode(t)
+	skipWithoutAdmissionPolicyAPI(t, options.K8sClient)
+
+	_, err := options.K8sClient.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, controlPlaneObjectsPolicyName, metav1.GetOptions{})
+	if mode == authz.ModeOff {
+		require.True(t, apierrors.IsNotFound(err), "expected no admission policy in off mode, got %v", err)
+		return
+	}
+	require.NoError(t, err)
+
+	dryRunCreate := metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}
+	dryRunDelete := metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}}
+	configMap := func(namespace string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "authz-admission-objects", Namespace: namespace}}
+	}
+
+	tests := []struct {
+		name string
+		user string
+		rule string
+		run  func(client k8s.Interface) error
+	}{
+		{name: "configmap in control-plane namespace", user: applicationsRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().ConfigMaps(radiusNamespace).Create(ctx, configMap(radiusNamespace), dryRunCreate)
+			return err
+		}},
+		{name: "configmap in protected namespace", user: dynamicRPUser, rule: "protected-namespace-write", run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().ConfigMaps("kube-public").Create(ctx, configMap("kube-public"), dryRunCreate)
+			return err
+		}},
+		{name: "delete control-plane namespace", user: applicationsRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			return client.CoreV1().Namespaces().Delete(ctx, radiusNamespace, dryRunDelete)
+		}},
+		{name: "delete protected namespace", user: dynamicRPUser, rule: "protected-namespace-write", run: func(client k8s.Interface) error {
+			// Kubernetes refuses to delete kube-system and kube-public before admission policies run.
+			return client.CoreV1().Namespaces().Delete(ctx, "kube-node-lease", dryRunDelete)
+		}},
+		{name: "delete control-plane workload", user: dynamicRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			// radius-control-plane-isolation does not match deletes, so this policy must reject them.
+			return client.AppsV1().Deployments(radiusNamespace).Delete(ctx, "ucp", dryRunDelete)
+		}},
+		{name: "non-terraform lease in control-plane namespace", user: applicationsRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			_, err := client.CoordinationV1().Leases(radiusNamespace).Create(ctx, &coordinationv1.Lease{
+				// Not lock-tfstate-*, like the radius-identity-operation lock rad takes.
+				ObjectMeta: metav1.ObjectMeta{Name: "authz-admission-objects", Namespace: radiusNamespace},
+			}, dryRunCreate)
+			return err
+		}},
+		{name: "service account token secret", user: dynamicRPUser, rule: "control-plane-service-account-token", run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().Secrets(radiusNamespace).Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "authz-admission-objects-token",
+					Namespace:   radiusNamespace,
+					Annotations: map[string]string{corev1.ServiceAccountNameKey: "ucp"},
+				},
+				Type: corev1.SecretTypeServiceAccountToken,
+			}, dryRunCreate)
+			return err
+		}},
+		{name: "terraform state secret", user: applicationsRPUser, run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().Secrets(radiusNamespace).Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "tfstate-default-authz-admission-objects", Namespace: radiusNamespace},
+			}, dryRunCreate)
+			return err
+		}},
+		{name: "terraform lock lease", user: dynamicRPUser, run: func(client k8s.Interface) error {
+			_, err := client.CoordinationV1().Leases(radiusNamespace).Create(ctx, &coordinationv1.Lease{
+				ObjectMeta: metav1.ObjectMeta{Name: "lock-tfstate-default-authz-admission-objects", Namespace: radiusNamespace},
+			}, dryRunCreate)
+			return err
+		}},
+		{name: "sha256 migration status", user: applicationsRPUser, run: func(client k8s.Interface) error {
+			configMaps := client.CoreV1().ConfigMaps(radiusNamespace)
+			_, err := configMaps.Patch(ctx, "radius-sha256-migration", types.MergePatchType, []byte(`{"data":{"authz-admission-objects":"{}"}}`),
+				metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+			if apierrors.IsNotFound(err) {
+				migration := configMap(radiusNamespace)
+				migration.Name = "radius-sha256-migration"
+				_, err = configMaps.Create(ctx, migration, dryRunCreate)
+			}
+			return err
+		}},
+		{name: "configmap in application namespace", user: applicationsRPUser, run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().ConfigMaps("default").Create(ctx, configMap("default"), dryRunCreate)
+			return err
+		}},
+		{name: "configmap in control-plane namespace as other identity", run: func(client k8s.Interface) error {
+			_, err := client.CoreV1().ConfigMaps(radiusNamespace).Create(ctx, configMap(radiusNamespace), dryRunCreate)
+			return err
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, warnings := admissionTestClient(t, options.K8sConfig, tt.user)
+			requireAdmissionRule(t, mode, tt.rule, tt.run(client), warnings)
+		})
+	}
 }
 
 const admissionTestRBACName = "radius-authz-admission-test-workloads"

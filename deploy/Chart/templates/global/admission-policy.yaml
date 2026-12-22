@@ -21,18 +21,12 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [""]
+    {{- range $group, $resources := include "radius.authz.isolatedWorkloadResources" . | fromJson }}
+      - apiGroups: [{{ $group | quote }}]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["pods", "replicationcontrollers"]
-      - apiGroups: ["apps"]
-        apiVersions: ["v1"]
-        operations: ["CREATE", "UPDATE"]
-        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
-      - apiGroups: ["batch"]
-        apiVersions: ["v1"]
-        operations: ["CREATE", "UPDATE"]
-        resources: ["jobs", "cronjobs"]
+        resources: {{ $resources | toJson }}
+    {{- end }}
   # Every workload a broker-issued template identity, an additional application identity,
   # applications-rp or dynamic-rp writes, labeled or not: applications-rp renders
   # Applications.Core containers and dynamic-rp runs recipes for user-defined types with their own
@@ -55,7 +49,7 @@ spec:
     - name: inControlPlaneNamespace
       expression: "request.namespace == variables.controlPlaneNamespace"
     - name: inSystemNamespace
-      expression: "request.namespace in ['kube-system', 'kube-public', 'kube-node-lease']"
+      expression: {{ printf "request.namespace in %s" (include "radius.authz.systemNamespaces" .) | squote }}
     - name: podSpec
       expression: >-
         object.kind == 'Pod' ? object.spec :
