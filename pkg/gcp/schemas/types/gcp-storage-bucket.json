@@ -85,7 +85,6 @@
         "dataLocations": {
           "type": "array",
           "description": "The list of regional locations in which data is placed.",
-          "insertionOrder": false,
           "items": {
             "type": "string"
           }
@@ -774,7 +773,6 @@
     "/properties/name"
   ],
   "propertyTransform": {
-    "/properties/customPlacementConfig/dataLocations/*": "$uppercase(dataLocations)",
     "/properties/location": "$uppercase(location)"
   },
   "metadata": {
