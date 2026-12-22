@@ -134,13 +134,20 @@ data:
     executionModeFence:
       confirmNonEnforceStopped: {{ . | quote }}
     {{- end }}
-    {{- with dig "gcp" "endpoint" "" .Values.ucp }}
+    {{- $gcpEndpoint := dig "gcp" "endpoint" "" .Values.ucp }}
+    {{- $gcpWorkloadIdentity := include "radius.gcp.workloadIdentity.enabled" . }}
+    {{- if or $gcpEndpoint $gcpWorkloadIdentity }}
 
-    {{- /* Points the GCP plane at the GCP fake (cmd/gcp-fake) instead of Google, for tests and demos. */}}
     gcp:
+      {{- with $gcpEndpoint }}
+      {{- /* Points the GCP plane at the GCP fake (cmd/gcp-fake) instead of Google, for tests and demos. */}}
       endpoint: {{ . | quote }}
       {{- with dig "gcp" "staticToken" "" $.Values.ucp }}
       staticToken: {{ . | quote }}
+      {{- end }}
+      {{- end }}
+      {{- if $gcpWorkloadIdentity }}
+      credentialFile: "{{ include "radius.gcp.workloadIdentity.mountPath" . }}/credential.json"
       {{- end }}
     {{- end }}
 

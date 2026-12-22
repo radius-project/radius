@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 
 	"cloud.google.com/go/auth"
@@ -70,6 +71,21 @@ func newDefaultTokenSource(scopes ...string) gcp.TokenSource {
 	}}
 }
 
+// newFileTokenSource returns a token source for the external_account credential config in path. It reads and checks
+// the file on the first call to Token, so a missing or bad file fails GCP calls, not UCP's start.
+func newFileTokenSource(path string, scopes ...string) gcp.TokenSource {
+	return &providerTokenSource{detect: func() (auth.TokenProvider, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the GCP credential config %s: %w", path, err)
+		}
+		if err := credentialconfig.ValidateWorkloadIdentityFederationConfig(data); err != nil {
+			return nil, fmt.Errorf("invalid GCP credential config %s: %w", path, err)
+		}
+		return credentials.NewCredentialsFromJSON(credentials.ExternalAccount, data, &credentials.DetectOptions{Scopes: scopesOrDefault(scopes)})
+	}}
+}
+
 func scopesOrDefault(scopes []string) []string {
 	if len(scopes) == 0 {
 		return []string{DefaultScope}
@@ -106,7 +122,7 @@ func (s *providerTokenSource) tokenProvider() (auth.TokenProvider, error) {
 	if s.provider == nil {
 		provider, err := s.detect()
 		if err != nil {
-			return nil, fmt.Errorf("failed to find GCP Application Default Credentials: %w", err)
+			return nil, fmt.Errorf("failed to load GCP credentials: %w", err)
 		}
 		s.provider = provider
 	}

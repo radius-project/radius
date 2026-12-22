@@ -128,7 +128,7 @@ func isNotFound(err error) bool {
 }
 
 // NewPlaneTokenSource returns the token source for UCP's GCP plane in the component authorization mode. Off and DryRun
-// use the GCP credential registered with UCP, or Application Default Credentials when identity.authMethod is not
+// use the credential config in gcp.credentialFile when it is set, then the GCP credential registered with UCP, or Application Default Credentials when identity.authMethod is not
 // UCPCredential. Enforce returns a token source that always fails with ErrEnforceNotSupported, so GCP requests fail
 // closed until the credential broker has a GCP issuer.
 func NewPlaneTokenSource(options *ucp.Options) (gcp.TokenSource, error) {
@@ -138,6 +138,9 @@ func NewPlaneTokenSource(options *ucp.Options) (gcp.TokenSource, error) {
 
 	switch mode := options.Config.Authorization.EffectiveMode(); mode {
 	case authz.ModeOff, authz.ModeDryRun:
+		if path := options.Config.GCP.CredentialFile; path != "" {
+			return newFileTokenSource(path), nil
+		}
 		if options.Config.Identity.AuthMethod != ucp.AuthUCPCredential {
 			return newDefaultTokenSource(), nil
 		}

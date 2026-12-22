@@ -36,7 +36,7 @@ spec:
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
         checksum/execution-mode-fence: {{ dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp | sha256sum }}
         {{- /* UCP reads the GCP endpoint only at startup, so changing it must roll UCP. */}}
-        checksum/gcp: {{ dig "gcp" (dict) .Values.ucp | toJson | sha256sum }}
+        checksum/gcp: {{ list (dig "gcp" (dict) .Values.ucp) .Values.global.gcp | toJson | sha256sum }}
         {{- /* UCP reads the ownership table only at startup, so adding or removing a type must roll it. */}}
         {{- if ne (include "radius.authz.mode" .) "off" }}
         {{- with .Values.dynamicrp.ownedResourceTypes }}
@@ -169,6 +169,11 @@ spec:
         - name: aws-fingerprint-key
           mountPath: /var/secrets/aws-fingerprint
           readOnly: true
+        {{- if include "radius.gcp.workloadIdentity.enabled" . }}
+        - name: gcp-workload-identity
+          mountPath: {{ include "radius.gcp.workloadIdentity.mountPath" . }}
+          readOnly: true
+        {{- end }}
         - name: execution-slot-key
           mountPath: /var/secrets/execution-slot
           readOnly: true
@@ -214,6 +219,22 @@ spec:
             secretName: radius-aws-fingerprint-key
             defaultMode: 0444
             optional: true
+        {{- if include "radius.gcp.workloadIdentity.enabled" . }}
+        # UCP's Google credentials: a token Google STS exchanges, and the credential config that reads it.
+        - name: gcp-workload-identity
+          projected:
+            defaultMode: 0444
+            sources:
+            - serviceAccountToken:
+                path: token
+                expirationSeconds: 3600
+                audience: {{ include "radius.gcp.workloadIdentity.tokenAudience" . | quote }}
+            - configMap:
+                name: ucp-gcp-credential
+                items:
+                - key: credential.json
+                  path: credential.json
+        {{- end }}
         # Optional for the same reason; without it only runtime slots that read secret outputs are denied.
         - name: execution-slot-key
           secret:

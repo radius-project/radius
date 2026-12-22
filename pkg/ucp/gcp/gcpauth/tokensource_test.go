@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -182,6 +184,24 @@ func Test_NewPlaneTokenSource(t *testing.T) {
 		source, err := NewPlaneTokenSource(newOptions(authz.ModeOff, ucp.AuthDefault))
 		require.NoError(t, err)
 		require.IsType(t, &providerTokenSource{}, source)
+	})
+
+	t.Run("a credential file comes first", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "credential.json")
+		options := newOptions(authz.ModeOff, ucp.AuthUCPCredential)
+		options.Config.GCP.CredentialFile = path
+		source, err := NewPlaneTokenSource(options)
+		require.NoError(t, err)
+		require.IsType(t, &providerTokenSource{}, source)
+
+		// The file is read when the first token is needed, so a missing or bad file fails the call, not UCP's start.
+		_, err = source.Token(t.Context())
+		require.ErrorContains(t, err, "failed to read the GCP credential config")
+		require.NoError(t, os.WriteFile(path, []byte(`{"type":"service_account"}`), 0o600))
+		source, err = NewPlaneTokenSource(options)
+		require.NoError(t, err)
+		_, err = source.Token(t.Context())
+		require.ErrorContains(t, err, "invalid GCP credential config")
 	})
 
 	t.Run("enforce fails closed", func(t *testing.T) {

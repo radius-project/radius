@@ -67,6 +67,19 @@ global:
     irsa:
       enabled: false
 
+  # Configure global.gcp.workloadIdentity.enabled=true to give UCP Google credentials through workload identity
+  # federation, on any cluster. UCP's pod gets a projected service account token with the pool provider's audience,
+  # and an external_account credential config that reads it, so no key or rad credential register gcp is needed.
+  # The pool and provider must trust the cluster and grant system:serviceaccount:<namespace>:ucp; the gcp-kubernetes
+  # Recipe Pack's setup/gcp-setup.sh in resource-types-contrib creates them.
+  gcp:
+    workloadIdentity:
+      enabled: false
+      # The number of the project that holds the pool, such as 123456789012. Required when enabled.
+      projectNumber: ""
+      pool: radius
+      provider: kubernetes
+
   # Configure terraform binary source for pre-downloading terraform binaries
   # This avoids downloading terraform on each recipe execution
   terraform:

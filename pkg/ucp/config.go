@@ -222,6 +222,11 @@ type GCPConfig struct {
 	// for the GCP fake (cmd/gcp-fake). Leave it empty to call Google.
 	Endpoint string `yaml:"endpoint"`
 
+	// CredentialFile, when set, is an external_account credential config UCP uses for every Google API call, instead of
+	// a credential registered with rad credential register gcp. The Helm chart sets it with
+	// global.gcp.workloadIdentity, which also mounts the projected service account token the config reads.
+	CredentialFile string `yaml:"credentialFile"`
+
 	// StaticToken, when set, is the bearer token of every Google API call, instead of a token from the registered GCP
 	// credential. It is for the GCP fake, which checks only that a token is sent. Never set it with Google.
 	StaticToken string `yaml:"staticToken"`

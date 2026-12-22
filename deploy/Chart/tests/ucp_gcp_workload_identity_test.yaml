@@ -1,0 +1,105 @@
+suite: UCP GCP workload identity
+templates:
+  - ucp/configmaps.yaml
+  - ucp/deployment.yaml
+  - ucp/gcp-credential.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: mounts nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: ucp/gcp-credential.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: gcp-workload-identity
+          any: true
+        template: ucp/deployment.yaml
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: credentialFile
+        template: ucp/configmaps.yaml
+
+  - it: gives UCP a token with the provider's audience and a credential config that reads it
+    set:
+      global.gcp.workloadIdentity.enabled: true
+      global.gcp.workloadIdentity.projectNumber: "123456789012"
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: gcp-workload-identity
+            projected:
+              defaultMode: 0444
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    expirationSeconds: 3600
+                    audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/radius/providers/kubernetes
+                - configMap:
+                    name: ucp-gcp-credential
+                    items:
+                      - key: credential.json
+                        path: credential.json
+        template: ucp/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: gcp-workload-identity
+            mountPath: /var/run/secrets/radapp.io/gcp
+            readOnly: true
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^gcp:\n  credentialFile: "/var/run/secrets/radapp.io/gcp/credential.json"$'
+        template: ucp/configmaps.yaml
+      - matchRegex:
+          path: data["credential.json"]
+          pattern: '"audience": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/radius/providers/kubernetes"'
+        template: ucp/gcp-credential.yaml
+      - matchRegex:
+          path: data["credential.json"]
+          pattern: '"file": "/var/run/secrets/radapp.io/gcp/token"'
+        template: ucp/gcp-credential.yaml
+      - matchRegex:
+          path: data["credential.json"]
+          pattern: '"type": "external_account"'
+        template: ucp/gcp-credential.yaml
+      - notMatchRegex:
+          path: data["credential.json"]
+          pattern: private_key
+        template: ucp/gcp-credential.yaml
+
+  - it: uses the pool and provider names it is given
+    set:
+      global.gcp.workloadIdentity.enabled: true
+      global.gcp.workloadIdentity.projectNumber: "42"
+      global.gcp.workloadIdentity.pool: dev
+      global.gcp.workloadIdentity.provider: kind
+    asserts:
+      - matchRegex:
+          path: data["credential.json"]
+          pattern: projects/42/locations/global/workloadIdentityPools/dev/providers/kind
+        template: ucp/gcp-credential.yaml
+
+  - it: keeps the fake's endpoint next to the credential file
+    set:
+      global.gcp.workloadIdentity.enabled: true
+      global.gcp.workloadIdentity.projectNumber: "123456789012"
+      ucp.gcp.endpoint: http://gcp-fake.radius-system:8080
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^gcp:\n  endpoint: "http://gcp-fake.radius-system:8080"\n  credentialFile: "/var/run/secrets/radapp.io/gcp/credential.json"$'
+        template: ucp/configmaps.yaml
+
+  - it: fails without a project number
+    set:
+      global.gcp.workloadIdentity.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: global.gcp.workloadIdentity.projectNumber must be the project's number
+        template: ucp/gcp-credential.yaml
