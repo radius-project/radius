@@ -105,15 +105,15 @@ func Test_Replay_Errors(t *testing.T) {
 		"MasterUserPassword":   "Abc@12345678",
 	}
 
-	_, err := tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err := tenants.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	requireRejected(t, err, "InvalidParameterValue")
 
-	_, err = tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err = tenants.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	var failure *native.Failure
 	require.Error(t, err)
 	require.False(t, errors.As(err, &failure), "a server error leaves the outcome unknown")
 
-	_, err = streams.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err = streams.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"ResourceArn": s.Input("RADIUS_REC_AURORA_CLUSTER_ARN"), "Mode": "async", "KmsKeyId": keyID,
 	}})
 	requireRejected(t, err, "KMSKeyNotAccessibleFault")
@@ -165,7 +165,7 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	}
 
 	second := map[string]any{"DBInstanceIdentifier": instance, "TenantDBName": "pdbtwo", "MasterUsername": "admin", "ManageMasterUserPassword": true}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: second})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: second})
 	requireNotReady(t, err, fmt.Sprintf("%q", instance))
 	require.Empty(t, id, "RDS made nothing")
 
@@ -178,7 +178,7 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	require.ErrorContains(t, err, "InvalidDBInstanceState", "RDS rejects a create sent while it changes another tenant database")
 
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: awsreplay.Region, Identifier: busy,
+		Scope: native.RegionScope(awsreplay.Region), Identifier: busy,
 		Current: map[string]any{"DBInstanceIdentifier": instance, "TenantDBName": "pdbbusy", "MasterUsername": "admin"},
 		Desired: map[string]any{"DBInstanceIdentifier": instance, "TenantDBName": "pdbbusy", "MasterUsername": "admin", "ManageMasterUserPassword": true},
 		Patch:   jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true}},
@@ -187,10 +187,10 @@ func Test_Replay_BusyTenantDatabase(t *testing.T) {
 	require.False(t, notReadyOf(err).WriteOnly, "the call sends no write-only value, so UCP waits")
 
 	token := instance + "-pdbbusy-final-" + run
-	requireNotReady(t, h.DeleteWithToken(t.Context(), awsreplay.Region, busy, token), fmt.Sprintf("%q", instance))
+	requireNotReady(t, h.DeleteWithToken(t.Context(), native.RegionScope(awsreplay.Region), busy, token), fmt.Sprintf("%q", instance))
 
 	waitBusyTenant(t, s, h, busy, native.OperationCreate)
-	require.NoError(t, h.DeleteWithToken(t.Context(), awsreplay.Region, busy, token), "the instance is free")
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(awsreplay.Region), busy, token), "the instance is free")
 	waitBusyTenant(t, s, h, busy, native.OperationDelete)
 }
 
@@ -220,7 +220,7 @@ func deleteTenantOnFailure(t *testing.T, api *rds.Client, instance string, name 
 func waitBusyTenant(t *testing.T, s *awsreplay.Session, h *TenantDatabase, identifier string, op native.Operation) {
 	t.Helper()
 	for range 90 {
-		p, err := h.Progress(t.Context(), awsreplay.Region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(awsreplay.Region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}

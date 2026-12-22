@@ -104,7 +104,7 @@ func newChannel(t *testing.T) (*Channel, *fakeAPI) {
 // created creates a channel from properties and reads it until it is IDLE.
 func created(t *testing.T, h *Channel, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: "token-" + t.Name()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "token-" + t.Name()})
 	require.NoError(t, err)
 	settle(t, h, id, native.OperationCreate)
 	return id
@@ -113,7 +113,7 @@ func created(t *testing.T, h *Channel, properties map[string]any) string {
 func settle(t *testing.T, h *Channel, id string, op native.Operation) {
 	t.Helper()
 	for range 3 {
-		progress, err := h.Progress(t.Context(), region, id, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), id, op)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -126,7 +126,7 @@ func settle(t *testing.T, h *Channel, id string, op native.Operation) {
 func Test_CreateIdempotent(t *testing.T) {
 	h, api := newChannel(t)
 	properties := channel(t, outputGroups(t, "", ""))
-	request := native.CreateRequest{Region: region, Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
 	first, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	again, err := h.Create(t.Context(), request)
@@ -142,7 +142,7 @@ func Test_Read(t *testing.T) {
 	properties["Maintenance"] = map[string]any{"MaintenanceDay": "MONDAY", "MaintenanceStartTime": "02:00"}
 	id := created(t, h, properties)
 
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, id, got["Id"])
 	require.Equal(t, arnPrefix+id, got["Arn"])
@@ -154,7 +154,7 @@ func Test_Read(t *testing.T) {
 	}
 
 	api.store.Put(channelType, "bare", map[string]any{"Name": "bare"})
-	got, err = h.Read(t.Context(), region, "bare")
+	got, err = h.Read(t.Context(), native.RegionScope(region), "bare")
 	require.NoError(t, err)
 	require.NotContains(t, got, "Inputs")
 	require.NotContains(t, got, "Tags")
@@ -183,11 +183,11 @@ func Test_DryRun(t *testing.T) {
 	properties := channel(t, outputGroups(t, "", ""))
 	properties["DryRun"] = true
 	failure := &native.Failure{}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: "t"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "t"})
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "1", Desired: properties}), &failure)
+	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "1", Desired: properties}), &failure)
 	require.Empty(t, api.calls)
 
 	properties["DryRun"] = false
@@ -206,7 +206,7 @@ func Test_UpdateChannelClass(t *testing.T) {
 	h, api := newChannel(t)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	destinations := object(t, `[
@@ -217,7 +217,7 @@ func Test_UpdateChannelClass(t *testing.T) {
 	desired := with(properties, map[string]any{"ChannelClass": "STANDARD", "Destinations": destinations})
 	api.calls = nil
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: desired,
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired,
 		Patch: patch(t, `[{"op":"replace","path":"/ChannelClass","value":"STANDARD"},{"op":"replace","path":"/Destinations/0/Settings","value":[]},{"op":"replace","path":"/Destinations/2/Settings","value":[]}]`),
 	}))
 	require.Equal(t, []string{"DescribeChannel " + region, "UpdateChannelClass " + region}, api.calls)
@@ -228,7 +228,7 @@ func Test_UpdateChannelClass(t *testing.T) {
 
 	failure := &native.Failure{}
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: with(desired, map[string]any{"ChannelClass": "SINGLE_PIPELINE", "LogLevel": "DEBUG"}),
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: with(desired, map[string]any{"ChannelClass": "SINGLE_PIPELINE", "LogLevel": "DEBUG"}),
 		Patch: patch(t, `[{"op":"replace","path":"/ChannelClass","value":"SINGLE_PIPELINE"},{"op":"replace","path":"/LogLevel","value":"DEBUG"}]`),
 	})
 	require.ErrorAs(t, err, &failure)
@@ -241,7 +241,7 @@ func Test_UpdateChannelClass(t *testing.T) {
 	delete(noRole, "RoleArn")
 	api.calls = nil
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: noRole,
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: noRole,
 		Patch: patch(t, `[{"op":"replace","path":"/ChannelClass","value":"SINGLE_PIPELINE"},{"op":"remove","path":"/RoleArn"}]`),
 	})
 	require.ErrorAs(t, err, &failure)
@@ -272,11 +272,11 @@ func Test_UpdateKeepsRole(t *testing.T) {
 	h := NewChannel(api)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: with(properties, map[string]any{"LogLevel": "DEBUG"}),
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: with(properties, map[string]any{"LogLevel": "DEBUG"}),
 		Patch: patch(t, `[{"op":"replace","path":"/LogLevel","value":"DEBUG"}]`),
 	}))
 	settle(t, h, id, native.OperationUpdate)
@@ -293,13 +293,13 @@ func Test_UpdateKeepsUnmanagedRole(t *testing.T) {
 	h := NewChannel(api)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	adopted := maps.Clone(properties)
 	delete(adopted, "RoleArn")
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: with(adopted, map[string]any{"LogLevel": "DEBUG"}),
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: with(adopted, map[string]any{"LogLevel": "DEBUG"}),
 		Patch: patch(t, `[{"op":"replace","path":"/LogLevel","value":"DEBUG"}]`),
 	}))
 	settle(t, h, id, native.OperationUpdate)
@@ -314,13 +314,13 @@ func Test_UpdateRemovesRole(t *testing.T) {
 	h := NewChannel(api)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	desired := maps.Clone(properties)
 	delete(desired, "RoleArn")
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: desired,
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired,
 		Patch: patch(t, `[{"op":"remove","path":"/RoleArn"}]`),
 	}))
 	settle(t, h, id, native.OperationUpdate)
@@ -332,12 +332,12 @@ func Test_UpdateRemoved(t *testing.T) {
 	h, api := newChannel(t)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	desired := with(properties, map[string]any{"LogLevel": nil, "Name": nil, "ChannelClass": nil})
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: desired,
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired,
 		Patch: patch(t, `[{"op":"remove","path":"/LogLevel"},{"op":"remove","path":"/Name"},{"op":"remove","path":"/ChannelClass"}]`),
 	}))
 	settle(t, h, id, native.OperationUpdate)
@@ -351,19 +351,19 @@ func Test_RunningChannel(t *testing.T) {
 	h, api := newChannel(t)
 	properties := channel(t, outputGroups(t, "", ""))
 	id := created(t, h, properties)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	api.state[id] = types.ChannelStateRunning
 
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: id, Current: current, Desired: with(properties, map[string]any{"LogLevel": "DEBUG"}),
+		Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: with(properties, map[string]any{"LogLevel": "DEBUG"}),
 		Patch: patch(t, `[{"op":"replace","path":"/LogLevel","value":"DEBUG"}]`),
 	})
 	require.ErrorContains(t, err, "ConflictException", "AWS's error is returned as it is")
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "ConflictException")
 
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done, "a channel someone started after the create is done")
 }
@@ -372,22 +372,22 @@ func Test_Delete(t *testing.T) {
 	h, api := newChannel(t)
 	id := created(t, h, channel(t, outputGroups(t, "", "")))
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "DELETING", Waiting: "deleted"}, progress)
 	api.state[id] = types.ChannelStateDeleting
-	require.NoError(t, h.Delete(t.Context(), region, id), "a channel AWS is already deleting")
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id), "a channel AWS is already deleting")
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a DELETED channel AWS still lists is gone")
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, id)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.store.Put(channelType, "gone", map[string]any{})
 	api.state["gone"] = types.ChannelStateDeleted
 	api.errs["DeleteChannel"] = conflict(types.ChannelStateDeleted)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "gone"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "gone"), native.ErrNotFound)
 }
 
 func Test_Progress(t *testing.T) {
@@ -409,7 +409,7 @@ func Test_Progress(t *testing.T) {
 		h, api := newChannel(t)
 		api.store.Put(channelType, "1", map[string]any{})
 		api.state["1"] = types.ChannelState(tt.state)
-		progress, err := h.Progress(t.Context(), region, "1", tt.op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), "1", tt.op)
 		require.NoError(t, err)
 		require.Equal(t, tt.done, progress.Done, "%s %s", tt.op, tt.state)
 		require.Equal(t, tt.failed, progress.Failure != nil, "%s %s", tt.op, tt.state)
@@ -428,7 +428,7 @@ func Test_List(t *testing.T) {
 	api.store.Put(channelType, "deleted", map[string]any{"Name": "deleted"})
 	api.state["deleted"] = types.ChannelStateDeleted
 
-	list, err := h.List(t.Context(), region)
+	list, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	ids := []string{}
 	for _, r := range list {
@@ -447,36 +447,36 @@ func Test_Errors(t *testing.T) {
 		var err error
 		switch method {
 		case "CreateChannel":
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Name": "x"}, ClientToken: "t"})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Name": "x"}, ClientToken: "t"})
 		case "DescribeChannel":
-			_, err = h.Read(t.Context(), region, "1")
+			_, err = h.Read(t.Context(), native.RegionScope(region), "1")
 			require.ErrorIs(t, err, boom)
-			_, err = h.Progress(t.Context(), region, "1", native.OperationCreate)
+			_, err = h.Progress(t.Context(), native.RegionScope(region), "1", native.OperationCreate)
 			require.ErrorIs(t, err, boom)
-			require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "1"}), boom)
-			_, err = h.List(t.Context(), region)
+			require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "1"}), boom)
+			_, err = h.List(t.Context(), native.RegionScope(region))
 		case "ListChannels":
-			_, err = h.List(t.Context(), region)
+			_, err = h.List(t.Context(), native.RegionScope(region))
 		}
 		require.ErrorIs(t, err, boom, method)
 	}
 
 	h, api := newChannel(t)
 	api.errs["DeleteChannel"] = conflict(types.ChannelStateIdle)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "missing"), native.ErrNotFound, "the describe after a conflict finds no channel")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "missing"), native.ErrNotFound, "the describe after a conflict finds no channel")
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"LogLevel": 5}, ClientToken: "t"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"LogLevel": 5}, ClientToken: "t"})
 	require.Error(t, err)
 
 	h = NewChannel(noChannel{api})
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Name": "x"}, ClientToken: "t"})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Name": "x"}, ClientToken: "t"})
 	require.ErrorContains(t, err, "no channel ID")
 
 	h, api = newChannel(t)
 	api.store.Put(channelType, "1", map[string]any{})
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "1", Desired: map[string]any{"LogLevel": 5}, Patch: patch(t, `[{"op":"add","path":"/LogLevel","value":5}]`)})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "1", Desired: map[string]any{"LogLevel": 5}, Patch: patch(t, `[{"op":"add","path":"/LogLevel","value":5}]`)})
 	require.Error(t, err)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "1", Desired: map[string]any{"ChannelClass": "STANDARD", "Destinations": "x"}, Patch: patch(t, `[{"op":"add","path":"/ChannelClass","value":"STANDARD"}]`)})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "1", Desired: map[string]any{"ChannelClass": "STANDARD", "Destinations": "x"}, Patch: patch(t, `[{"op":"add","path":"/ChannelClass","value":"STANDARD"}]`)})
 	require.Error(t, err)
 }
 

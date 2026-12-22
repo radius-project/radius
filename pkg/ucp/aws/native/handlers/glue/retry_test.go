@@ -75,7 +75,7 @@ func Test_CreateNotRetried(t *testing.T) {
 			})
 		},
 	}
-	id, err := NewPartitionIndex(glue.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+	id, err := NewPartitionIndex(glue.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 	require.Error(t, err)
 	require.Equal(t, int32(1), creates.Load(), "the SDK sent the create again")
 	require.Equal(t, int32(3), reads.Load(), "other calls keep the SDK's retries")
@@ -114,7 +114,7 @@ func Test_DeleteBusyAfterRetry(t *testing.T) {
 				})
 			},
 		}
-		err := NewPartitionIndex(glue.NewFromConfig(cfg)).Delete(t.Context(), region, account+"|sales|orders|by_date")
+		err := NewPartitionIndex(glue.NewFromConfig(cfg)).Delete(t.Context(), native.RegionScope(region), account+"|sales|orders|by_date")
 		return deletes.Load(), err
 	}
 	failed := func(w http.ResponseWriter) {

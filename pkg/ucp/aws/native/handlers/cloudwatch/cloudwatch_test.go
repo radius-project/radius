@@ -132,7 +132,7 @@ func anomalyDetectorSuite(t *testing.T, metric map[string]any) {
 		SameResourceNames: []string{otherOrder(t, identifier, ""), otherOrder(t, identifier, fakeAccount)},
 		// The suite's Cloud Control names a detector of the current account as AWS keeps it, without the account.
 		CloudControlCreate: func(properties map[string]any) (string, map[string]any) {
-			resolved, err := newHandler(newFakeAPI(awsfake.NewCloudControl())).ResolveIdentifier(t.Context(), region, identifierOf(t, properties))
+			resolved, err := newHandler(newFakeAPI(awsfake.NewCloudControl())).ResolveIdentifier(t.Context(), native.RegionScope(region), identifierOf(t, properties))
 			require.NoError(t, err)
 			return resolved, properties
 		},
@@ -193,20 +193,20 @@ func Test_MetricMath_ReturnDataDefault(t *testing.T) {
 		with(metric, map[string]any{"ReturnData": false}),
 		map[string]any{"Id": "e1", "Expression": "m1 * 2"},
 	}}}
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, identifierOf(t, properties), identifier)
 
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err, "the detector AWS returns with ReturnData true is the template's")
-	list, err := h.List(t.Context(), region)
+	list, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	require.Equal(t, identifier, list[0].Identifier)
 	require.Equal(t, got, list[0].Properties)
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Desired: with(properties, map[string]any{"Configuration": config("UTC")})}))
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Desired: with(properties, map[string]any{"Configuration": config("UTC")})}))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -215,9 +215,9 @@ func Test_LegacyForm(t *testing.T) {
 	h := newHandler(api)
 	legacy := map[string]any{"Namespace": "AWS/EC2", "MetricName": "CPUUtilization", "Stat": "Average", "Dimensions": dims("a", "1")}
 
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: legacy})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: legacy})
 	require.NoError(t, err)
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	nativetest.RequireSubset(t, legacy, got)
 	nativetest.RequireSubset(t, map[string]any{"Id": identifier, "SingleMetricAnomalyDetector": single("Average", dims("a", "1"))}, got)
@@ -227,8 +227,8 @@ func Test_LegacyForm(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, identifier, other, "the other form names the same detector")
 
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Read(t.Context(), region, identifier)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	for _, call := range api.calls {
 		require.True(t, strings.HasSuffix(call, " "+region), "every call is sent to the request's region: %s", call)
@@ -262,12 +262,12 @@ func Test_NoMetricNameOrStat(t *testing.T) {
 	fake := newFakeAPI(awsfake.NewCloudControl())
 	api := &detectorCalls{fakeAPI: fake}
 	h := NewAnomalyDetector(api, fake)
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"SingleMetricAnomalyDetector": map[string]any{"Namespace": "AWS/EC2"}}})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"SingleMetricAnomalyDetector": map[string]any{"Namespace": "AWS/EC2"}}})
 	require.NoError(t, err)
 
-	_, err = h.Read(t.Context(), region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
 	require.Empty(t, fake.store.List(anomalyDetectorType))
 
 	require.NotEmpty(t, api.describes)
@@ -284,29 +284,29 @@ func Test_MetricMath(t *testing.T) {
 	h := newHandler(api)
 	properties := map[string]any{"MetricMathAnomalyDetector": mathDetector("m1"), "Configuration": config("UTC")}
 
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": mathDetector("m2")}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"MetricMathAnomalyDetector": mathDetector("m2")}})
 	require.NoError(t, err)
 
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, identifier, got["Id"])
 	require.Equal(t, "m1", got["MetricMathAnomalyDetector"].(map[string]any)["MetricDataQueries"].([]any)[0].(map[string]any)["Id"])
 	require.Equal(t, config("UTC"), got["Configuration"])
 	require.NotContains(t, got, "Namespace")
 
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "present", Waiting: "deleted"}, progress)
 
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
 }
 
 // Test_MetricMath_EmptyEnum checks that a metric math detector's Unit set to "" is rejected before any AWS call, while
@@ -317,11 +317,11 @@ func Test_MetricMath_EmptyEnum(t *testing.T) {
 	h := newHandler(api)
 	empty := mathDetector("m1")
 	empty["MetricDataQueries"].([]any)[0].(map[string]any)["MetricStat"].(map[string]any)["Unit"] = ""
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": empty}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"MetricMathAnomalyDetector": empty}})
 	require.ErrorContains(t, err, "MetricMathAnomalyDetector/MetricDataQueries/*/MetricStat/Unit can't be empty")
 	require.Empty(t, api.store.List(anomalyDetectorType), "nothing reaches AWS")
 
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": mathDetector("m1")}})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"MetricMathAnomalyDetector": mathDetector("m1")}})
 	require.NoError(t, err)
 	lookup, err := h.Identifier(map[string]any{"MetricMathAnomalyDetector": empty})
 	require.NoError(t, err, "an existing lookup by properties")
@@ -330,11 +330,11 @@ func Test_MetricMath_EmptyEnum(t *testing.T) {
 	withEmpty, err := json.Marshal(map[string]any{"MetricDataQueries": empty["MetricDataQueries"]})
 	require.NoError(t, err)
 	// UCP resolves the identifier an `existing` lookup sends, by ID or by properties, before it reads AWS.
-	resolved, err := h.ResolveIdentifier(t.Context(), region, string(withEmpty))
+	resolved, err := h.ResolveIdentifier(t.Context(), native.RegionScope(region), string(withEmpty))
 	require.NoError(t, err, "an existing lookup by ID")
 	require.Equal(t, identifier, resolved)
 
-	require.NoError(t, h.Delete(t.Context(), region, string(withEmpty)), "the delete reaches AWS")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), string(withEmpty)), "the delete reaches AWS")
 	require.Empty(t, api.store.List(anomalyDetectorType))
 }
 
@@ -342,12 +342,12 @@ func Test_ReadMatchesExactly(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := newHandler(api)
 	// A detector with more dimensions matches the dimension filter, but is another detector.
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"SingleMetricAnomalyDetector": single("Average", dims("a", "1", "b", "2"))}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"SingleMetricAnomalyDetector": single("Average", dims("a", "1", "b", "2"))}})
 	require.NoError(t, err)
 
-	_, err = h.Read(t.Context(), region, identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Average", dims("a", "1"))}))
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Average", dims("a", "1"))}))
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Sum", dims("a", "1", "b", "2"))}))
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Sum", dims("a", "1", "b", "2"))}))
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -383,40 +383,40 @@ func Test_AccountID(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := newHandler(api)
 	api.errs["GetCallerIdentity"] = fault("AccessDenied")
-	_, err = h.Read(t.Context(), region, identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Average", nil)}))
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Average", nil)}))
 	require.ErrorIs(t, err, native.ErrNotFound, "a read that finds no detector needs no account")
 	explicit := map[string]any{"SingleMetricAnomalyDetector": map[string]any{"AccountId": "123456789012", "Namespace": "AWS/EC2", "MetricName": "CPUUtilization", "Stat": "Average"}}
 	implicit := identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": map[string]any{"Namespace": "AWS/EC2", "MetricName": "CPUUtilization", "Stat": "Average"}})
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: explicit})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: explicit})
 	require.ErrorContains(t, err, "AccessDenied", "the identifier of a template with AccountId needs the current account")
-	_, err = h.ResolveIdentifier(t.Context(), region, identifierOf(t, explicit))
+	_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), identifierOf(t, explicit))
 	require.ErrorContains(t, err, "AccessDenied")
-	resolved, err := h.ResolveIdentifier(t.Context(), region, implicit)
+	resolved, err := h.ResolveIdentifier(t.Context(), native.RegionScope(region), implicit)
 	require.NoError(t, err, "an identifier without AccountId needs no STS call to resolve")
 	require.Equal(t, implicit, resolved)
 	delete(api.errs, "GetCallerIdentity")
 
 	// The current account's detector has one identifier, whether the template names the account or not.
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: explicit})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: explicit})
 	require.NoError(t, err)
 	require.Equal(t, implicit, identifier)
-	resolved, err = h.ResolveIdentifier(t.Context(), region, identifierOf(t, explicit))
+	resolved, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), identifierOf(t, explicit))
 	require.NoError(t, err)
 	require.Equal(t, implicit, resolved)
 	source := identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": map[string]any{"AccountId": sourceAccount, "Namespace": "AWS/EC2", "MetricName": "CPUUtilization", "Stat": "Average"}})
-	resolved, err = h.ResolveIdentifier(t.Context(), region, source)
+	resolved, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), source)
 	require.NoError(t, err)
 	require.Equal(t, source, resolved, "another account's detector keeps its AccountId")
-	_, err = h.ResolveIdentifier(t.Context(), region, "not-json")
+	_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), "not-json")
 	require.ErrorContains(t, err, "is not the identifier of a CloudWatch anomaly detector")
 
 	api.errs["GetCallerIdentity"] = fault("AccessDenied")
-	_, err = h.Read(t.Context(), region, implicit)
+	_, err = h.Read(t.Context(), native.RegionScope(region), implicit)
 	require.ErrorContains(t, err, "AccessDenied", "an identifier without AccountId needs the current account to match AWS's")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "AccessDenied")
 	delete(api.errs, "GetCallerIdentity")
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
 	require.Empty(t, api.store.List(anomalyDetectorType))
 }
 
@@ -431,20 +431,20 @@ func Test_SourceAccountDetector(t *testing.T) {
 			api.omitAccount = omit
 			h := newHandler(api)
 			zone := func(identifier string) any {
-				got, err := h.Read(ctx, region, identifier)
+				got, err := h.Read(ctx, native.RegionScope(region), identifier)
 				require.NoError(t, err)
 				return got["Configuration"].(map[string]any)["MetricTimeZone"]
 			}
 			metric := single("Average", nil)
-			source, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{
+			source, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 				"SingleMetricAnomalyDetector": with(metric, map[string]any{"AccountId": sourceAccount}), "Configuration": config("Europe/London"),
 			}})
 			require.NoError(t, err)
-			local, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"SingleMetricAnomalyDetector": metric, "Configuration": config("UTC")}})
+			local, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"SingleMetricAnomalyDetector": metric, "Configuration": config("UTC")}})
 			require.NoError(t, err)
 			require.Equal(t, "UTC", zone(local))
 
-			list, err := h.List(ctx, region)
+			list, err := h.List(ctx, native.RegionScope(region))
 			require.NoError(t, err)
 			identifiers := []string{}
 			for _, r := range list {
@@ -453,14 +453,14 @@ func Test_SourceAccountDetector(t *testing.T) {
 			require.ElementsMatch(t, []string{local, source}, identifiers, "a detector of the current account has the identifier a template without AccountId gives")
 
 			desired := map[string]any{"SingleMetricAnomalyDetector": metric, "Configuration": config("Asia/Tokyo")}
-			require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: local, Desired: desired}))
+			require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: local, Desired: desired}))
 			require.Equal(t, "Asia/Tokyo", zone(local))
 			require.Equal(t, "Europe/London", zone(source))
 
-			require.NoError(t, h.Delete(ctx, region, local))
-			_, err = h.Progress(ctx, region, local, native.OperationDelete)
+			require.NoError(t, h.Delete(ctx, native.RegionScope(region), local))
+			_, err = h.Progress(ctx, native.RegionScope(region), local, native.OperationDelete)
 			require.ErrorIs(t, err, native.ErrNotFound, "the delete finishes while the source account's detector stays")
-			_, err = h.Read(ctx, region, local)
+			_, err = h.Read(ctx, native.RegionScope(region), local)
 			require.ErrorIs(t, err, native.ErrNotFound)
 			require.Equal(t, "Europe/London", zone(source))
 		})
@@ -476,15 +476,15 @@ func Test_List(t *testing.T) {
 		{"SingleMetricAnomalyDetector": single("Sum", nil)},
 		{"MetricMathAnomalyDetector": mathDetector("m1")},
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: p})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: p})
 		require.NoError(t, err)
 	}
-	list, err := h.List(t.Context(), region)
+	list, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, list, 3)
 	for _, r := range list {
 		require.Equal(t, r.Identifier, r.Properties["Id"])
-		got, err := h.Read(t.Context(), region, r.Identifier)
+		got, err := h.Read(t.Context(), native.RegionScope(region), r.Identifier)
 		require.NoError(t, err)
 		require.Equal(t, r.Properties, got)
 	}
@@ -494,12 +494,12 @@ func Test_Update(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := newHandler(api)
 	properties := map[string]any{"SingleMetricAnomalyDetector": single("Average", nil), "Configuration": config("UTC"), "MetricCharacteristics": map[string]any{"PeriodicSpikes": true}}
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 
 	desired := with(properties, map[string]any{"Configuration": nil})
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Desired: desired}))
-	got, err := h.Read(t.Context(), region, identifier)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Desired: desired}))
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.NotContains(t, got, "Configuration", "a configuration the template removed goes back to AWS's default")
 	require.Equal(t, map[string]any{"PeriodicSpikes": true}, got["MetricCharacteristics"])
@@ -510,11 +510,11 @@ func Test_Errors(t *testing.T) {
 
 	h := newHandler(newFakeAPI(awsfake.NewCloudControl()))
 	for _, identifier := range []string{"not-json", `{"Stat":"Average"}`} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.ClientError)
-		require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), &failure)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure)
 	}
 
@@ -522,12 +522,12 @@ func Test_Errors(t *testing.T) {
 		"SingleMetricAnomalyDetector": single("Average", nil),
 		"Configuration":               map[string]any{"ExcludedTimeRanges": []any{map[string]any{"StartTime": "yesterday", "EndTime": "2026-01-02T00:00:00"}}},
 	}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: badTime})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: badTime})
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.NotContains(t, failure.Message, "yesterday", "the message names the property, never its value")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Stat": 5}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Stat": 5}})
 	require.Error(t, err)
 
 	for _, both := range []map[string]any{
@@ -535,24 +535,24 @@ func Test_Errors(t *testing.T) {
 		{"MetricMathAnomalyDetector": mathDetector("m1"), "Stat": "Average"},
 		{"MetricMathAnomalyDetector": mathDetector("m1"), "SingleMetricAnomalyDetector": single("Average", nil)},
 	} {
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: both})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: both})
 		require.ErrorAs(t, err, &failure, "AWS takes one form of a detector")
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	}
 
-	require.Error(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Desired: map[string]any{"Stat": 5}}))
-	require.Error(t, h.Delete(t.Context(), region, `{"MetricDataQueries":[{"Id":"m1","Period":"often"}]}`))
+	require.Error(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Desired: map[string]any{"Stat": 5}}))
+	require.Error(t, h.Delete(t.Context(), native.RegionScope(region), `{"MetricDataQueries":[{"Id":"m1","Period":"often"}]}`))
 
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h = newHandler(api)
 	boom := errors.New("boom")
 	api.errs["DescribeAnomalyDetectors"] = boom
 	identifier := identifierOf(t, map[string]any{"SingleMetricAnomalyDetector": single("Average", nil)})
-	_, err = h.Read(t.Context(), region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorIs(t, err, boom)
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorIs(t, err, boom)
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationUpdate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationUpdate)
 	require.ErrorIs(t, err, boom)
 }
 

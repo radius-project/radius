@@ -34,15 +34,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // update reads the resource with the identifier and sends an update to desired, with the patch UCP computes from the
 // template and the last deploy, lastApplied, under the schema in file.
 func update(t *testing.T, h native.Handler, file string, identifier string, lastApplied map[string]any, desired map[string]any) error {
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	c, err := json.Marshal(current)
 	require.NoError(t, err)
@@ -54,9 +54,9 @@ func update(t *testing.T, h native.Handler, file string, identifier string, last
 			removed = append(removed, k)
 		}
 	}
-	patch, err := awsoperations.GeneratePatchWithOptions(c, d, []byte(readFile(t, file)), awsoperations.PatchOptions{LastApplied: lastApplied, Removed: removed})
+	patch, err := propertypatch.GeneratePatchWithOptions(c, d, []byte(readFile(t, file)), propertypatch.PatchOptions{LastApplied: lastApplied, Removed: removed})
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 }
 
 // requireFailure checks that err is a native.Failure with the outcome, and a client error and a conflict as wanted.
@@ -80,7 +80,7 @@ const limitFile = "aws-redshiftserverless-usagelimit.json"
 
 // createdLimit creates the usage limit properties give and waits until the create is done.
 func createdLimit(t *testing.T, h *UsageLimit, properties map[string]any) string {
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	waitDone(t, h, id, native.OperationCreate)
 	return id
@@ -91,7 +91,7 @@ func createdLimit(t *testing.T, h *UsageLimit, properties map[string]any) string
 func waitDone(t *testing.T, h native.Handler, id string, op native.Operation) {
 	t.Helper()
 	for i := range 10 {
-		progress, err := h.Progress(t.Context(), region, id, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), id, op)
 		require.NoError(t, err)
 		if progress.Done {
 			require.NotZero(t, i, "AWS is still changing the workgroup when the code first looks")
@@ -122,7 +122,7 @@ func Test_UsageLimit_Update(t *testing.T) {
 	require.Equal(t, "deactivate", api.store.Resource(usageLimitType, id)["BreachAction"])
 	require.EqualValues(t, 10, api.store.Resource(usageLimitType, id)["Amount"])
 
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(limit, map[string]any{"Amount": "lots"})})
+	err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(limit, map[string]any{"Amount": "lots"})})
 	_ = requireFailure(t, err, native.OutcomeRejected, false)
 }
 
@@ -131,33 +131,33 @@ func Test_UsageLimit_Errors(t *testing.T) {
 	h := NewUsageLimit(api)
 	id := createdLimit(t, h, limit)
 
-	_, err := h.Read(t.Context(), region, "missing")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound, "GetUsageLimit answers a missing ID with ValidationException")
-	require.ErrorIs(t, h.Delete(t.Context(), region, "missing"), native.ErrNotFound)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "missing", Desired: limit, Patch: patchOf(t, "/Amount", 5)})
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "missing"), native.ErrNotFound)
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "missing", Desired: limit, Patch: patchOf(t, "/Amount", 5)})
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["UpdateUsageLimit"] = fault(conflict, "busy")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: limit, Patch: patchOf(t, "/Amount", 5)})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: limit, Patch: patchOf(t, "/Amount", 5)})
 	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "dependsOn")
 	delete(api.errs, "UpdateUsageLimit")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(limit, map[string]any{"ResourceArn": namespaceArn})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(limit, map[string]any{"ResourceArn": namespaceArn})})
 	require.ErrorContains(t, err, validation, "AWS's error is returned as it is; the real SDK's is a 400, which awsapi.Rejected reports as rejected")
 
 	for _, bad := range []map[string]any{with(limit, map[string]any{"Amount": nil}), with(limit, map[string]any{"Period": "yearly"})} {
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: bad})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: bad})
 		_ = requireFailure(t, err, native.OutcomeRejected, false)
 	}
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(limit, map[string]any{"Amount": nil}), Patch: patchOf(t, "/Amount", nil)})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(limit, map[string]any{"Amount": nil}), Patch: patchOf(t, "/Amount", nil)})
 	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, false), "Amount", "a limit always has an amount")
 
 	api.errs["GetUsageLimit"] = fault("ThrottlingException", "slow down")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 	delete(api.errs, "GetUsageLimit")
 	api.errs["ListWorkgroups"] = fault("ThrottlingException", "slow down")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -174,11 +174,11 @@ func (n noID) CreateUsageLimit(ctx context.Context, in *redshiftserverless.Creat
 func Test_UsageLimit_CreateWithoutID(t *testing.T) {
 	api := newAPI()
 	h := NewUsageLimit(noID{api})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: limit})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: limit})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "AWS made the limit, so the next deploy finds it")
-	id, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: limit})
+	id, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: limit})
 	require.NoError(t, err)
 	require.NotEmpty(t, id)
 }
@@ -193,10 +193,10 @@ func Test_UsageLimit_Find(t *testing.T) {
 	createdLimit(t, h, with(minimal, map[string]any{"ResourceArn": workgroupArn("reports")}))
 	createdLimit(t, h, with(minimal, map[string]any{"UsageType": "cross-region-datasharing"}))
 
-	found, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: minimal})
+	found, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: minimal})
 	require.NoError(t, err)
 	require.Equal(t, id, found)
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: with(limit, map[string]any{"Period": "monthly", "BreachAction": "log"})})
+	found, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(limit, map[string]any{"Period": "monthly", "BreachAction": "log"})})
 	require.NoError(t, err)
 	require.Equal(t, id, found, "the defaults AWS filled in match")
 
@@ -206,29 +206,29 @@ func Test_UsageLimit_Find(t *testing.T) {
 		with(minimal, map[string]any{"Amount": float64(12)}),
 		with(minimal, map[string]any{"ResourceArn": "arn:aws:redshift-serverless:us-west-2:123456789012:workgroup/gone"}),
 	} {
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: other})
+		found, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: other})
 		require.NoError(t, err)
 		require.Empty(t, found, "%v", other)
 	}
 
 	second := createdLimit(t, h, minimal)
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: minimal})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: minimal})
 	require.ErrorContains(t, err, "2 usage limits")
 	heldBy := func(held string) func(context.Context, string) (bool, error) {
 		return func(_ context.Context, identifier string) (bool, error) { return identifier == held, nil }
 	}
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: minimal, Held: heldBy(id)})
+	found, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: minimal, Held: heldBy(id)})
 	require.NoError(t, err)
 	require.Equal(t, second, found, "a limit another alias holds isn't the lost create's")
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: minimal, Held: func(context.Context, string) (bool, error) {
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: minimal, Held: func(context.Context, string) (bool, error) {
 		return false, errors.New("the store failed")
 	}})
 	require.ErrorContains(t, err, "the store failed")
 
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: with(minimal, map[string]any{"Amount": "ten"})})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(minimal, map[string]any{"Amount": "ten"})})
 	_ = requireFailure(t, err, native.OutcomeRejected, false)
 	api.errs["ListUsageLimits"] = fault("ThrottlingException", "slow down")
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: minimal})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: minimal})
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -236,11 +236,11 @@ func Test_UsageLimit_DeleteProgress(t *testing.T) {
 	api := newAPI()
 	h := NewUsageLimit(api)
 	id := createdLimit(t, h, limit)
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "deleting", Waiting: "deleted"}, progress, "AWS may still return a deleted limit")
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -248,10 +248,10 @@ func Test_UsageLimit_DeleteProgress(t *testing.T) {
 func Test_UsageLimit_WorkgroupGone(t *testing.T) {
 	api := newAPI()
 	h := NewUsageLimit(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: limit})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: limit})
 	require.NoError(t, err)
 	api.store.Remove(workgroupType, "analytics")
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -259,13 +259,13 @@ func Test_UsageLimit_WorkgroupGone(t *testing.T) {
 func Test_UsageLimit_List(t *testing.T) {
 	api := newAPI()
 	putLimits(api.store, 150)
-	resources, err := NewUsageLimit(api).List(t.Context(), region)
+	resources, err := NewUsageLimit(api).List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 150)
 	require.Equal(t, workgroupArn("analytics"), resources[0].Properties["ResourceArn"])
 
 	api.errs["ListUsageLimits"] = fault("ThrottlingException", "slow down")
-	_, err = NewUsageLimit(api).List(t.Context(), region)
+	_, err = NewUsageLimit(api).List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -337,7 +337,7 @@ func Test_UsageLimit_CreateSentOnce(t *testing.T) {
 		Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""),
 		HTTPClient:  transport,
 	})
-	_, err := NewUsageLimit(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: limit})
+	_, err := NewUsageLimit(client).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: limit})
 	require.Error(t, err)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected, "the create may have reached AWS")
@@ -385,7 +385,7 @@ func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
 // changed returns the update request that changes property of current to value.
 func changed(t *testing.T, identifier string, current map[string]any, property string, value any) native.UpdateRequest {
 	return native.UpdateRequest{
-		Region:     region,
+		Scope:      native.RegionScope(region),
 		Identifier: identifier,
 		Current:    current,
 		Desired:    with(current, map[string]any{property: value}),
@@ -409,14 +409,14 @@ func Test_ChangesSentOnce(t *testing.T) {
 		{
 			name: "endpoint create",
 			call: func(client *redshiftserverless.Client) (string, error) {
-				return NewEndpointAccess(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: ownEndpoint})
+				return NewEndpointAccess(client).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ownEndpoint})
 			},
 			want: "reads",
 		},
 		{
 			name: "custom domain association create",
 			call: func(client *redshiftserverless.Client) (string, error) {
-				return NewCustomDomainAssociation(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: domain})
+				return NewCustomDomainAssociation(client).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: domain})
 			},
 			want: domainID,
 		},
@@ -471,20 +471,20 @@ func Test_DeleteRetriedConflict(t *testing.T) {
 		{
 			name: "usage limit",
 			delete: func(client *redshiftserverless.Client) error {
-				return NewUsageLimit(client).Delete(t.Context(), region, "limit-1")
+				return NewUsageLimit(client).Delete(t.Context(), native.RegionScope(region), "limit-1")
 			},
 		},
 		{
 			name: "endpoint",
 			read: endpointRead,
 			delete: func(client *redshiftserverless.Client) error {
-				return NewEndpointAccess(client).Delete(t.Context(), region, "reads")
+				return NewEndpointAccess(client).Delete(t.Context(), native.RegionScope(region), "reads")
 			},
 		},
 		{
 			name: "custom domain association",
 			delete: func(client *redshiftserverless.Client) error {
-				return NewCustomDomainAssociation(client).Delete(t.Context(), region, domainID)
+				return NewCustomDomainAssociation(client).Delete(t.Context(), native.RegionScope(region), domainID)
 			},
 		},
 	}

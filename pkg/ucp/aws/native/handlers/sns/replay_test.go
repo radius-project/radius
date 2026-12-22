@@ -142,7 +142,7 @@ func Test_Replay_Errors(t *testing.T) {
 	ctx := t.Context()
 	signingKey, _, _ := apnsCredentials(t, s)
 
-	_, err := h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"Platform": "GCM", "Name": recordedName, "PlatformCredential": "not-a-firebase-key",
 	}})
 	requireRejected(t, err, "Platform credentials are invalid")
@@ -151,25 +151,25 @@ func Test_Replay_Errors(t *testing.T) {
 		"Platform": "APNS_SANDBOX", "Name": recordedName, "PlatformPrincipal": "ABC123DEFG", "PlatformCredential": signingKey,
 		"ApplePlatformTeamID": "ABCDE12345", "ApplePlatformBundleID": "com.example.radius",
 	}
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: token})
 	require.NoError(t, err)
 	other := map[string]any{}
 	for k, v := range token {
 		other[k] = v
 	}
 	other["ApplePlatformBundleID"] = "com.example.other"
-	_, err = h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: other})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: other})
 	requireRejected(t, err, "same name but different properties")
-	require.NoError(t, h.Delete(ctx, awsreplay.Region, identifier))
+	require.NoError(t, h.Delete(ctx, native.RegionScope(awsreplay.Region), identifier))
 
 	missing := "GCM|radius-rec-missing-app"
-	_, err = h.Read(ctx, awsreplay.Region, missing)
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), missing)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	current := map[string]any{"Platform": "GCM", "Name": "radius-rec-missing-app", "EventEndpointCreated": "arn:aws:sns:us-west-2:123456789012:topic"}
 	desired := map[string]any{"Platform": "GCM", "Name": "radius-rec-missing-app"}
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	err = h.Update(ctx, native.UpdateRequest{Region: awsreplay.Region, Identifier: missing, Current: current, Desired: desired, Patch: patch})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: missing, Current: current, Desired: desired, Patch: patch})
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(ctx, awsreplay.Region, missing), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(awsreplay.Region), missing), native.ErrNotFound)
 }

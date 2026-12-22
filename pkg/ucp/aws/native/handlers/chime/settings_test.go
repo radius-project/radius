@@ -31,9 +31,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // requireRejected requires err to be a client failure AWS applied none of, whose message contains text.
@@ -51,7 +52,7 @@ func update(t *testing.T, current map[string]any, desired map[string]any) native
 	t.Helper()
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: testVC, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testVC, Current: current, Desired: desired, Patch: patch}
 }
 
 func Test_LoggingConfiguration_MissingVoiceConnector(t *testing.T) {
@@ -60,13 +61,13 @@ func Test_LoggingConfiguration_MissingVoiceConnector(t *testing.T) {
 	ctx := t.Context()
 
 	// AWS returns both logs off for a Voice Connector it doesn't have, so only the Voice Connector check finds it gone.
-	_, err := h.Read(ctx, region, missingVC)
+	_, err := h.Read(ctx, native.RegionScope(region), missingVC)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Reset(ctx, region, missingVC), native.ErrNotFound, "a delete of a deleted Voice Connector's setting finishes")
-	_, err = h.Progress(ctx, region, missingVC, native.OperationDelete)
+	require.ErrorIs(t, h.Reset(ctx, native.RegionScope(region), missingVC), native.ErrNotFound, "a delete of a deleted Voice Connector's setting finishes")
+	_, err = h.Progress(ctx, native.RegionScope(region), missingVC, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: logging(missingVC, true, false)})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: logging(missingVC, true, false)})
 	requireRejected(t, err, notFoundCode)
 }
 
@@ -75,9 +76,9 @@ func Test_LoggingConfiguration_Update(t *testing.T) {
 	h := withoutWait(NewLoggingConfiguration(api))
 	ctx := t.Context()
 
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: logging(testVC, true, true)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: logging(testVC, true, true)})
 	require.NoError(t, err)
-	current, err := h.Read(ctx, region, testVC)
+	current, err := h.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 
 	t.Run("a log the template no longer sets is turned off", func(t *testing.T) {
@@ -85,29 +86,29 @@ func Test_LoggingConfiguration_Update(t *testing.T) {
 		request := update(t, current, desired)
 		request.Patch = jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/LoggingConfiguration/EnableMediaMetricLogs"}}
 		require.NoError(t, h.Update(ctx, request))
-		got, err := h.Read(ctx, region, testVC)
+		got, err := h.Read(ctx, native.RegionScope(region), testVC)
 		require.NoError(t, err)
 		require.Equal(t, logging(testVC, true, false), got)
 	})
 
 	t.Run("a log only AWS set stays as AWS has it", func(t *testing.T) {
 		api.store.Put(loggingType, testVC, logging(testVC, false, true))
-		current, err := h.Read(ctx, region, testVC)
+		current, err := h.Read(ctx, native.RegionScope(region), testVC)
 		require.NoError(t, err)
 		desired := map[string]any{"VoiceConnectorId": testVC, "LoggingConfiguration": map[string]any{"EnableSIPLogs": true}}
 		request := update(t, current, desired)
 		request.Patch = jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/LoggingConfiguration/EnableSIPLogs", Value: true}}
 		require.NoError(t, h.Update(ctx, request))
-		got, err := h.Read(ctx, region, testVC)
+		got, err := h.Read(ctx, native.RegionScope(region), testVC)
 		require.NoError(t, err)
 		require.Equal(t, logging(testVC, true, true), got)
 	})
 
 	t.Run("a template without settings is rejected before any call", func(t *testing.T) {
 		api.calls = nil
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"VoiceConnectorId": testVC}})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"VoiceConnectorId": testVC}})
 		requireRejected(t, err, "set LoggingConfiguration")
-		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testVC, Desired: map[string]any{"VoiceConnectorId": testVC}})
+		err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testVC, Desired: map[string]any{"VoiceConnectorId": testVC}})
 		requireRejected(t, err, "set LoggingConfiguration")
 		require.Empty(t, api.calls)
 	})
@@ -119,13 +120,13 @@ func Test_LoggingConfiguration_ResetWaitsForOff(t *testing.T) {
 	ctx := t.Context()
 	api.store.Put(loggingType, testVC, logging(testVC, true, true))
 
-	progress, err := h.Progress(ctx, region, testVC, native.OperationDelete)
+	progress, err := h.Progress(ctx, native.RegionScope(region), testVC, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "a log is still on")
 	require.Equal(t, "off", progress.Waiting)
 
-	require.NoError(t, h.Reset(ctx, region, testVC))
-	progress, err = h.Progress(ctx, region, testVC, native.OperationDelete)
+	require.NoError(t, h.Reset(ctx, native.RegionScope(region), testVC))
+	progress, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationDelete)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Equal(t, logging(testVC, false, false), api.store.Resource(loggingType, testVC))
@@ -136,9 +137,9 @@ func Test_Termination_UpdateKeepsWhatAWSFilledIn(t *testing.T) {
 	h := withoutWait(NewTermination(api))
 	ctx := t.Context()
 	settings := map[string]any{"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/27"}, "DefaultPhoneNumber": "+12065550100"}
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: termination(testVC, settings)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: termination(testVC, settings)})
 	require.NoError(t, err)
-	current, err := h.Read(ctx, region, testVC)
+	current, err := h.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, current["Termination"].(map[string]any)["CpsLimit"], "AWS fills in CpsLimit")
 
@@ -165,7 +166,7 @@ func Test_Termination_UpdateKeepsWhatAWSFilledIn(t *testing.T) {
 	require.NoError(t, h.Update(ctx, request))
 	_, kept := api.store.Resource(terminationType, testVC)["Termination"].(map[string]any)["DefaultPhoneNumber"]
 	require.False(t, kept)
-	got, err := h.Read(ctx, region, testVC)
+	got, err := h.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 
 	t.Run("a patch that doesn't apply to what AWS has is rejected", func(t *testing.T) {
@@ -195,31 +196,31 @@ func Test_Settings_Delete(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			h := tt.handler(api)
 			ctx := t.Context()
-			_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: tt.props})
+			_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: tt.props})
 			require.NoError(t, err)
 
-			require.NoError(t, h.Delete(ctx, region, testVC))
-			progress, err := h.Progress(ctx, region, testVC, native.OperationDelete)
+			require.NoError(t, h.Delete(ctx, native.RegionScope(region), testVC))
+			progress, err := h.Progress(ctx, native.RegionScope(region), testVC, native.OperationDelete)
 			require.NoError(t, err)
 			require.False(t, progress.Done, "AWS still shows the settings right after the delete")
 			require.Equal(t, "absent", progress.Waiting)
 			for range staleReads {
-				_, err = h.Progress(ctx, region, testVC, native.OperationDelete)
+				_, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationDelete)
 			}
 			require.ErrorIs(t, err, native.ErrNotFound)
-			require.NoError(t, h.Delete(ctx, region, testVC), "AWS deletes settings a Voice Connector doesn't have")
+			require.NoError(t, h.Delete(ctx, native.RegionScope(region), testVC), "AWS deletes settings a Voice Connector doesn't have")
 
-			_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+			_, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationCreate)
 			require.ErrorIs(t, err, native.ErrNotFound, "a lost create that never reached AWS is sent again")
 
-			require.ErrorIs(t, h.Delete(ctx, region, missingVC), native.ErrNotFound)
-			_, err = h.List(ctx, region)
+			require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), missingVC), native.ErrNotFound)
+			_, err = h.List(ctx, native.RegionScope(region))
 			require.ErrorContains(t, err, "can't be listed")
-			progress, err = h.Progress(ctx, region, testVC, native.OperationUpdate)
+			progress, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationUpdate)
 			require.NoError(t, err)
 			require.True(t, progress.Done)
 
-			_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"VoiceConnectorId": testVC}})
+			_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"VoiceConnectorId": testVC}})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
@@ -230,7 +231,7 @@ func Test_Settings_Delete(t *testing.T) {
 func Test_Settings_EmergencyCallingBlocksDelete(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	for _, h := range []native.Handler{NewOrigination(api), NewTermination(api)} {
-		err := h.Delete(t.Context(), region, emergencyVC)
+		err := h.Delete(t.Context(), native.RegionScope(region), emergencyVC)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, native.ErrNotFound, "a delete AWS rejected keeps the record")
 		var failure *native.Failure
@@ -261,7 +262,7 @@ func Test_Confirm(t *testing.T) {
 
 	t.Run("stops once a read shows the Put", func(t *testing.T) {
 		reads, waits = 0, nil
-		require.NoError(t, confirm(t.Context(), wait, func(context.Context, string, string) (map[string]any, error) {
+		require.NoError(t, confirm(t.Context(), wait, func(context.Context, cloudresource.Scope, string) (map[string]any, error) {
 			reads++
 			if reads < 3 {
 				return nil, native.ErrNotFound
@@ -274,7 +275,7 @@ func Test_Confirm(t *testing.T) {
 
 	t.Run("fails with an unknown outcome after confirmReads reads", func(t *testing.T) {
 		reads = 0
-		err := confirm(t.Context(), noWait, func(context.Context, string, string) (map[string]any, error) {
+		err := confirm(t.Context(), noWait, func(context.Context, cloudresource.Scope, string) (map[string]any, error) {
 			reads++
 			return map[string]any{"VoiceConnectorId": "other"}, nil
 		}, region, testVC, want)
@@ -283,7 +284,7 @@ func Test_Confirm(t *testing.T) {
 	})
 
 	t.Run("names the Voice Connector", func(t *testing.T) {
-		err := confirm(t.Context(), noWait, func(context.Context, string, string) (map[string]any, error) {
+		err := confirm(t.Context(), noWait, func(context.Context, cloudresource.Scope, string) (map[string]any, error) {
 			return nil, native.ErrNotFound
 		}, region, testVC, want)
 		requireUnconfirmed(t, err, false, fmt.Sprintf("the settings of Voice Connector %q", testVC))
@@ -295,7 +296,7 @@ func Test_Settings_UnconfirmedPut(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := withoutWait(NewLoggingConfiguration(api))
 	api.store.Put(loggingType, testVC, logging(testVC, true, false))
-	current, err := h.Read(ctx, region, testVC)
+	current, err := h.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 
 	// The template drops SIP logs. AWS accepts the Put, but every read after it still shows them on, so a later deploy
@@ -309,7 +310,7 @@ func Test_Settings_UnconfirmedPut(t *testing.T) {
 
 	// A create whose settings no read shows keeps its record, so the next deploy finds them.
 	api.errs["GetVoiceConnectorTermination"] = apiError(429, "ThrottledClientException", "slow down")
-	_, err = withoutWait(NewTermination(api)).Create(ctx, native.CreateRequest{Region: region, Properties: termination(testVC, map[string]any{"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/27"}})})
+	_, err = withoutWait(NewTermination(api)).Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: termination(testVC, map[string]any{"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/27"}})})
 	requireUnconfirmed(t, err, true, "ThrottledClientException")
 }
 
@@ -317,22 +318,22 @@ func Test_Fake_ObservedBehavior(t *testing.T) {
 	ctx := t.Context()
 	store := awsfake.NewCloudControl()
 	h := withoutWait(NewStreamingConfiguration(newFakeAPI(store)))
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1, "Disabled": false})})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1, "Disabled": false})})
 	require.NoError(t, err)
-	got, err := h.Read(ctx, region, testVC)
+	got, err := h.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 	b, _ := json.Marshal(got["StreamingConfiguration"].(map[string]any)["StreamingNotificationTargets"])
 	require.JSONEq(t, `[{"NotificationTarget":"EventBridge"}]`, string(b), "AWS sends notifications to EventBridge when the Put leaves the targets out")
 
 	o := withoutWait(NewOrigination(newFakeAPI(store)))
 	props := origination(testVC, map[string]any{"Host": "sip.example.com", "Priority": 1, "Weight": 1})
-	_, err = o.Create(ctx, native.CreateRequest{Region: region, Properties: props})
+	_, err = o.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: props})
 	require.NoError(t, err)
-	got, err = o.Read(ctx, region, testVC)
+	got, err = o.Read(ctx, native.RegionScope(region), testVC)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, got["Origination"].(map[string]any)["Routes"].([]any)[0].(map[string]any)["Port"], "AWS reports a port the Put left out as 0")
 
-	_, err = o.Read(ctx, region, "not-an-id")
+	_, err = o.Read(ctx, native.RegionScope(region), "not-an-id")
 	require.ErrorContains(t, err, validationCode)
 }
 
@@ -344,24 +345,24 @@ func Test_Settings_Errors(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := withoutWait(NewLoggingConfiguration(api))
 		api.errs["GetVoiceConnector"] = throttled
-		_, err := h.Read(ctx, region, testVC)
+		_, err := h.Read(ctx, native.RegionScope(region), testVC)
 		require.ErrorContains(t, err, "ThrottledClientException")
 		require.NotErrorIs(t, err, native.ErrNotFound)
-		_, err = h.Progress(ctx, region, testVC, native.OperationDelete)
+		_, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationDelete)
 		require.ErrorContains(t, err, "ThrottledClientException")
 
 		delete(api.errs, "GetVoiceConnector")
 		api.errs["GetVoiceConnectorLoggingConfiguration"] = throttled
-		_, err = h.Read(ctx, region, testVC)
+		_, err = h.Read(ctx, native.RegionScope(region), testVC)
 		require.ErrorContains(t, err, "ThrottledClientException")
-		_, err = h.List(ctx, region)
+		_, err = h.List(ctx, native.RegionScope(region))
 		require.ErrorContains(t, err, "can't be listed")
 	})
 
 	t.Run("a value of the wrong type is rejected before any call", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := withoutWait(NewStreamingConfiguration(api))
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": "a day", "Disabled": false})})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: streaming(testVC, map[string]any{"DataRetentionInHours": "a day", "Disabled": false})})
 		requireRejected(t, err, "StreamingConfiguration")
 		require.Empty(t, api.calls)
 	})
@@ -373,7 +374,7 @@ func Test_Settings_Errors(t *testing.T) {
 		withoutWait(NewTermination(newFakeAPI(awsfake.NewCloudControl()))),
 	} {
 		t.Run(h.TypeName()+": an update without settings, or one AWS rejects", func(t *testing.T) {
-			err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testVC, Desired: map[string]any{"VoiceConnectorId": testVC}})
+			err := h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testVC, Desired: map[string]any{"VoiceConnectorId": testVC}})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
@@ -387,9 +388,9 @@ func Test_Settings_Errors(t *testing.T) {
 	}
 
 	t.Run("a Put AWS rejects", func(t *testing.T) {
-		_, err := withoutWait(NewOrigination(newFakeAPI(awsfake.NewCloudControl()))).Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"VoiceConnectorId": testVC, "Origination": map[string]any{"Disabled": true}}})
+		_, err := withoutWait(NewOrigination(newFakeAPI(awsfake.NewCloudControl()))).Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"VoiceConnectorId": testVC, "Origination": map[string]any{"Disabled": true}}})
 		requireRejected(t, err, badRequestCode)
-		_, err = withoutWait(NewStreamingConfiguration(newFakeAPI(awsfake.NewCloudControl()))).Create(ctx, native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": -1, "Disabled": false})})
+		_, err = withoutWait(NewStreamingConfiguration(newFakeAPI(awsfake.NewCloudControl()))).Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: streaming(testVC, map[string]any{"DataRetentionInHours": -1, "Disabled": false})})
 		requireRejected(t, err, validationCode)
 	})
 
@@ -398,19 +399,19 @@ func Test_Settings_Errors(t *testing.T) {
 		h := withoutWait(NewLoggingConfiguration(api))
 		lastApplied := logging(testVC, true, true)
 		api.store.Put(loggingType, testVC, lastApplied)
-		current, err := h.Read(ctx, region, testVC)
+		current, err := h.Read(ctx, native.RegionScope(region), testVC)
 		require.NoError(t, err)
 		desired := map[string]any{"VoiceConnectorId": testVC, "LoggingConfiguration": map[string]any{}}
 
 		// The patch UCP computes, as the engine does.
 		currentJSON, _ := json.Marshal(current)
 		desiredJSON, _ := json.Marshal(desired)
-		patch, err := awsoperations.GeneratePatchWithOptions(currentJSON, desiredJSON, []byte(readFile(t, "aws-chime-voiceconnectorloggingconfiguration.json")), awsoperations.PatchOptions{
-			Removed:     awsoperations.RemovedPaths(lastApplied, desired),
+		patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, []byte(readFile(t, "aws-chime-voiceconnectorloggingconfiguration.json")), propertypatch.PatchOptions{
+			Removed:     propertypatch.RemovedPaths(lastApplied, desired),
 			LastApplied: lastApplied,
 		})
 		require.NoError(t, err)
-		require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testVC, Current: current, Desired: desired, Patch: patch}))
+		require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testVC, Current: current, Desired: desired, Patch: patch}))
 		require.Equal(t, logging(testVC, false, false), api.store.Resource(loggingType, testVC))
 	})
 }
@@ -446,23 +447,23 @@ func Test_Settings_LostCreateResponse(t *testing.T) {
 	_, err := api.PutVoiceConnectorOrigination(ctx, &chimesdkvoice.PutVoiceConnectorOriginationInput{VoiceConnectorId: aws.String(testVC), Origination: &types.Origination{Routes: []types.OriginationRoute{sdkRoute(nil)}}})
 	require.NoError(t, err)
 	api.calls = nil
-	_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+	_, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, []string{"GetVoiceConnectorOrigination"}, api.calls, "Progress reads once")
 
 	// Once the reads AWS lags by pass, Progress finds the settings.
 	for range staleReads - 1 {
-		_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+		_, err = h.Progress(ctx, native.RegionScope(region), testVC, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	}
-	progress, err := h.Progress(ctx, region, testVC, native.OperationCreate)
+	progress, err := h.Progress(ctx, native.RegionScope(region), testVC, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
 
 func Test_Settings_MissingRequiredParameter(t *testing.T) {
 	h := withoutWait(NewStreamingConfiguration(newFakeAPI(awsfake.NewCloudControl())))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1})})
 	requireRejected(t, err, "Disabled")
 }
 
@@ -484,7 +485,7 @@ func Test_Settings_ThrottledReadDuringProgress(t *testing.T) {
 		t.Run(tt.handler.TypeName(), func(t *testing.T) {
 			fakeOf(tt.handler).errs[tt.get] = throttled
 			for _, op := range tt.ops {
-				_, err := tt.handler.Progress(ctx, region, testVC, op)
+				_, err := tt.handler.Progress(ctx, native.RegionScope(region), testVC, op)
 				require.ErrorContains(t, err, "ThrottledClientException")
 				var failure *native.Failure
 				require.False(t, errors.As(err, &failure), "a throttled read leaves the %s waiting instead of ending it", op)

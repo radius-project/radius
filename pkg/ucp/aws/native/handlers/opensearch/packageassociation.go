@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const packageAssociationType = "AWS::OpenSearchService::PackageAssociation"
@@ -203,7 +204,8 @@ func (h *PackageAssociation) find(ctx context.Context, region string, id associa
 }
 
 // Read returns the association's properties.
-func (h *PackageAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *PackageAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseAssociationID(identifier)
 	if err != nil {
 		return nil, err
@@ -281,7 +283,7 @@ func (h *PackageAssociation) Create(ctx context.Context, request native.CreateRe
 	if err != nil {
 		return "", err
 	}
-	switch d, err := h.find(ctx, request.Region, id); {
+	switch d, err := h.find(ctx, request.Region(), id); {
 	case err == nil:
 		switch d.DomainPackageStatus {
 		case types.DomainPackageStatusActive, types.DomainPackageStatusAssociating:
@@ -296,7 +298,7 @@ func (h *PackageAssociation) Create(ctx context.Context, request native.CreateRe
 		return "", beforeChange(err)
 	}
 	in.DomainName, in.PackageID = aws.String(id.domain), aws.String(id.packageID)
-	if _, err := h.api.AssociatePackage(ctx, in, inRegion(request.Region), sendOnce); err != nil {
+	if _, err := h.api.AssociatePackage(ctx, in, inRegion(request.Region()), sendOnce); err != nil {
 		if awsapi.HasCode(err, "ConflictException") {
 			return "", associationBusy(fmt.Sprintf("the domain %q or another of its packages", id.domain), err)
 		}
@@ -319,7 +321,8 @@ func (h *PackageAssociation) Update(ctx context.Context, request native.UpdateRe
 // Delete dissociates the package from the domain. An association AWS is already dissociating had a delete reach AWS
 // before, so the delete succeeds. One AWS is still associating gets a conflict, and nothing is sent. It returns
 // ErrNotFound when the domain doesn't list the package.
-func (h *PackageAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *PackageAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseAssociationID(identifier)
 	if err != nil {
 		return err
@@ -344,7 +347,7 @@ func (h *PackageAssociation) Delete(ctx context.Context, region string, identifi
 }
 
 // List returns nothing, because AWS lists associations only by domain or by package.
-func (h *PackageAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *PackageAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
@@ -354,7 +357,8 @@ func (h *PackageAssociation) List(ctx context.Context, region string) ([]native.
 // again. A delete waits until the
 // domain no longer lists the package, when Progress returns ErrNotFound, and fails at DISSOCIATION_FAILED. An update
 // changes nothing.
-func (h *PackageAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *PackageAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

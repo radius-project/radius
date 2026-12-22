@@ -106,10 +106,10 @@ func Test_Suite_PartnerIntegration(t *testing.T) {
 func Test_PartnerIntegration_ReadStatus(t *testing.T) {
 	api := newPartnerAPI()
 	h := NewPartnerIntegration(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(nil)})
 	require.NoError(t, err)
 	require.Equal(t, partnerTestID, id)
-	properties, err := h.Read(t.Context(), partnerTestRegion, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(partnerTestRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, partnerProps(nil), properties, "AWS returns no status until the partner reports one")
 
@@ -117,10 +117,10 @@ func Test_PartnerIntegration_ReadStatus(t *testing.T) {
 	stored := maps.Clone(api.store.Resource(partnerType, id))
 	stored["Status"], stored["StatusMessage"] = "RuntimeFailure", "the sync failed"
 	api.store.Put(partnerType, id, stored)
-	properties, err = h.Read(t.Context(), partnerTestRegion, id)
+	properties, err = h.Read(t.Context(), native.RegionScope(partnerTestRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, partnerProps(map[string]any{"Status": "RuntimeFailure", "StatusMessage": "the sync failed"}), properties)
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: partnerTestRegion, Identifier: id, Desired: partnerProps(nil)}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(partnerTestRegion), Identifier: id, Desired: partnerProps(nil)}))
 	require.Equal(t, 1, api.calls["AddPartner"], "an update sends nothing")
 }
 
@@ -134,12 +134,12 @@ func Test_PartnerIntegration_OtherIntegrations(t *testing.T) {
 		partnerProps(map[string]any{"DatabaseName": "sales"}),
 		partnerProps(map[string]any{"ClusterIdentifier": "reports"}),
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: properties})
 		require.NoError(t, err)
 	}
-	_, err := h.Read(t.Context(), partnerTestRegion, partnerTestID)
+	_, err := h.Read(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	progress, err := h.Progress(t.Context(), partnerTestRegion, partnerTestID, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a create AWS doesn't list is gone: %v", progress)
 }
 
@@ -147,15 +147,15 @@ func Test_PartnerIntegration_Errors(t *testing.T) {
 	api := newPartnerAPI()
 	h := NewPartnerIntegration(api)
 
-	require.ErrorIs(t, h.Delete(t.Context(), partnerTestRegion, partnerTestID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID), native.ErrNotFound)
 	missingCluster := partnerAccount + "|missing|dev|Fivetran"
-	_, err := h.Read(t.Context(), partnerTestRegion, missingCluster)
+	_, err := h.Read(t.Context(), native.RegionScope(partnerTestRegion), missingCluster)
 	require.ErrorIs(t, err, native.ErrNotFound, "a cluster AWS doesn't have has no integrations")
-	require.ErrorIs(t, h.Delete(t.Context(), partnerTestRegion, missingCluster), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(partnerTestRegion), missingCluster), native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(map[string]any{"PartnerName": "Sisu"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(map[string]any{"PartnerName": "Sisu"})})
 	require.ErrorContains(t, err, partnerNotFound, "AWS's error is returned as it is; the real SDK's is a 404, which awsapi.Rejected reports as rejected")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(map[string]any{"PartnerName": "Five tran"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(map[string]any{"PartnerName": "Five tran"})})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -163,39 +163,39 @@ func Test_PartnerIntegration_Errors(t *testing.T) {
 	id, err := h.Identifier(partnerProps(map[string]any{"DatabaseName": nil}))
 	require.NoError(t, err)
 	require.Empty(t, id, "a template without every value gives no identifier")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(map[string]any{"DatabaseName": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(map[string]any{"DatabaseName": nil})})
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Equal(t, 1, api.calls["AddPartner"])
 
 	for _, identifier := range []string{"", "a|b", partnerAccount + "|Analytics|dev|Fivetran", partnerTestID + "|extra"} {
-		_, err = h.Read(t.Context(), partnerTestRegion, identifier)
+		_, err = h.Read(t.Context(), native.RegionScope(partnerTestRegion), identifier)
 		require.ErrorAs(t, err, &failure, identifier)
-		require.ErrorAs(t, h.Delete(t.Context(), partnerTestRegion, identifier), &failure, identifier)
-		_, err = h.Progress(t.Context(), partnerTestRegion, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(partnerTestRegion), identifier), &failure, identifier)
+		_, err = h.Progress(t.Context(), native.RegionScope(partnerTestRegion), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure, identifier)
 	}
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(nil)})
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), partnerTestRegion, partnerTestID))
-	progress, err := h.Progress(t.Context(), partnerTestRegion, partnerTestID, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID))
+	progress, err := h.Progress(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "listed", Waiting: "deleted"}, progress, "AWS may still list a deleted integration")
-	_, err = h.Progress(t.Context(), partnerTestRegion, partnerTestID, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["DescribePartners"] = partnerFault("Throttling", "slow down")
-	_, err = h.Progress(t.Context(), partnerTestRegion, partnerTestID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(partnerTestRegion), partnerTestID, native.OperationCreate)
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.List(t.Context(), partnerTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(partnerTestRegion))
 	require.Error(t, err, "AWS lists integrations only per cluster")
 }
 
 // Test_PartnerIntegration_CreateLostResponse checks that an add AWS may have applied, whose response was lost, returns
 // the integration's identifier with the unknown outcome, so UCP and a recording's cleanup know what AWS may have.
 func Test_PartnerIntegration_CreateLostResponse(t *testing.T) {
-	id, err := NewPartnerIntegration(redshift.NewFromConfig(allResponsesLost())).Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+	id, err := NewPartnerIntegration(redshift.NewFromConfig(allResponsesLost())).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(nil)})
 	require.Error(t, err)
 	require.False(t, errors.As(err, new(*native.Failure)), "a lost response is an unknown outcome")
 	require.Equal(t, partnerTestID, id)
@@ -226,7 +226,7 @@ func appliedThenThrottled() (aws.Config, *int) {
 // which would leave an integration AWS made unmanaged.
 func Test_PartnerIntegration_AppliedThenThrottled(t *testing.T) {
 	cfg, calls := appliedThenThrottled()
-	id, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+	id, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(nil)})
 	require.Error(t, err)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure), "AWS may have applied the add, so the outcome is unknown, not %v", failure)
@@ -241,30 +241,30 @@ func Test_ChangesSentOnce(t *testing.T) {
 	profileUpdate := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AuthenticationProfileContent", Value: `{"a":"2"}`}}
 	for name, call := range map[string]func(ctx context.Context, cfg aws.Config) error{
 		"AddPartner": func(ctx context.Context, cfg aws.Config) error {
-			_, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+			_, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Scope: native.RegionScope(partnerTestRegion), Properties: partnerProps(nil)})
 			return err
 		},
 		"DeletePartner": func(ctx context.Context, cfg aws.Config) error {
-			return NewPartnerIntegration(redshift.NewFromConfig(cfg)).Delete(ctx, partnerTestRegion, partnerTestID)
+			return NewPartnerIntegration(redshift.NewFromConfig(cfg)).Delete(ctx, native.RegionScope(partnerTestRegion), partnerTestID)
 		},
 		"CreateAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
-			_, err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Region: profileTestRegion, Properties: profileProps("odbc", `{"a":"1"}`)})
+			_, err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: profileProps("odbc", `{"a":"1"}`)})
 			return err
 		},
 		"ModifyAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
 			return NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Update(ctx, native.UpdateRequest{
-				Region: profileTestRegion, Identifier: "odbc", Desired: profileProps("odbc", `{"a":"2"}`), Patch: profileUpdate,
+				Scope: native.RegionScope(profileTestRegion), Identifier: "odbc", Desired: profileProps("odbc", `{"a":"2"}`), Patch: profileUpdate,
 			})
 		},
 		"DeleteAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
-			return NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Delete(ctx, profileTestRegion, "odbc")
+			return NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Delete(ctx, native.RegionScope(profileTestRegion), "odbc")
 		},
 		"RegisterNamespace": func(ctx context.Context, cfg aws.Config) error {
-			_, err := NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Create(ctx, native.CreateRequest{Region: registrationTestRegion, Properties: provisionedRegistration("warehouse", registrationConsumer)})
+			_, err := NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Create(ctx, native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: provisionedRegistration("warehouse", registrationConsumer)})
 			return err
 		},
 		"DeregisterNamespace": func(ctx context.Context, cfg aws.Config) error {
-			return NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Delete(ctx, registrationTestRegion, "warehouse|"+registrationConsumer)
+			return NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Delete(ctx, native.RegionScope(registrationTestRegion), "warehouse|"+registrationConsumer)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

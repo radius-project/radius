@@ -30,6 +30,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -135,7 +136,8 @@ func (h *IdentityNotificationTopic) attributes(ctx context.Context, region strin
 
 // Read returns the topic and the headers setting, or ErrNotFound when the identity has no topic for the type or SES
 // has no such identity.
-func (h *IdentityNotificationTopic) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *IdentityNotificationTopic) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	identity, kind, err := notification(identifier)
 	if err != nil {
 		return nil, err
@@ -220,13 +222,13 @@ func (h *IdentityNotificationTopic) Create(ctx context.Context, request native.C
 		return "", err
 	}
 	err = awsapi.Calls(later(
-		func() error { return h.setTopic(ctx, request.Region, identifier, topic) },
+		func() error { return h.setTopic(ctx, request.Region(), identifier, topic) },
 		func() error {
-			current, err := h.Read(ctx, request.Region, identifier)
+			current, err := h.Read(ctx, request.Scope, identifier)
 			if err != nil || current[headersProperty] == headers {
 				return err
 			}
-			return h.lastHeaders(ctx, request.Region, identifier, headers)
+			return h.lastHeaders(ctx, request.Region(), identifier, headers)
 		},
 	)...)
 	if err != nil {
@@ -247,10 +249,10 @@ func (h *IdentityNotificationTopic) Update(ctx context.Context, request native.U
 	changed := awsapi.Changed(request)
 	calls := []func() error{}
 	if slices.Contains(changed, "SnsTopic") {
-		calls = append(calls, func() error { return h.setTopic(ctx, request.Region, request.Identifier, topic) })
+		calls = append(calls, func() error { return h.setTopic(ctx, request.Region(), request.Identifier, topic) })
 	}
 	if slices.Contains(changed, headersProperty) {
-		calls = append(calls, func() error { return h.lastHeaders(ctx, request.Region, request.Identifier, headers) })
+		calls = append(calls, func() error { return h.lastHeaders(ctx, request.Region(), request.Identifier, headers) })
 	}
 	return awsapi.Rejected(awsapi.Calls(later(calls...)...))
 }
@@ -258,7 +260,8 @@ func (h *IdentityNotificationTopic) Update(ctx context.Context, request native.U
 // Delete turns headers off when they are on, and then clears the topic. It returns ErrNotFound when the identity has
 // no topic for the type or SES has no such identity. When SES rejects clearing a Bounce or Complaint topic while email
 // feedback forwarding is off, the error says to turn forwarding on first.
-func (h *IdentityNotificationTopic) Delete(ctx context.Context, region string, identifier string) error {
+func (h *IdentityNotificationTopic) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	identity, kind, err := notification(identifier)
 	if err != nil {
 		return err
@@ -292,13 +295,14 @@ func (h *IdentityNotificationTopic) Delete(ctx context.Context, region string, i
 }
 
 // List fails, because the topics can't be listed without reading every identity.
-func (h *IdentityNotificationTopic) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *IdentityNotificationTopic) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, cantList(notificationTopicType)
 }
 
 // Progress reports a create as done once a read finds the topic, an update as done, because each call waited until a
 // read showed it, and a delete as done, with ErrNotFound, once a read no longer finds the topic.
-func (h *IdentityNotificationTopic) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *IdentityNotificationTopic) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	switch op {
 	case native.OperationCreate:
 		return createProgress(ctx, h.Read, region, identifier)

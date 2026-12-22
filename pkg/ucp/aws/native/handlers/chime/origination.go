@@ -25,6 +25,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -59,7 +60,8 @@ func (h *Origination) Options() native.Options {
 
 // Read returns the Voice Connector's origination settings, or ErrNotFound when it has none or AWS has no such Voice
 // Connector.
-func (h *Origination) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Origination) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.api.GetVoiceConnectorOrigination(ctx, &chimesdkvoice.GetVoiceConnectorOriginationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	if err != nil {
 		return nil, awsapi.NotFound(err, notFoundCode)
@@ -86,7 +88,7 @@ func (h *Origination) put(ctx context.Context, region string, identifier string,
 // Create sets the Voice Connector's origination settings to the template's and returns the Voice Connector's ID.
 func (h *Origination) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, _ := request.Properties[voiceConnectorIDProperty].(string)
-	return created(identifier, h.put(ctx, request.Region, identifier, request.Properties))
+	return created(identifier, h.put(ctx, request.Region(), identifier, request.Properties))
 }
 
 // Update sets the Voice Connector's origination settings to the template's. A value the template no longer sets is left
@@ -99,28 +101,30 @@ func (h *Origination) Update(ctx context.Context, request native.UpdateRequest) 
 	if err != nil {
 		return err
 	}
-	return h.put(ctx, request.Region, request.Identifier, target)
+	return h.put(ctx, request.Region(), request.Identifier, target)
 }
 
 // Delete deletes the Voice Connector's origination settings. AWS deletes settings a Voice Connector doesn't have without
 // an error, and the delete's progress reports them gone. It returns ErrNotFound when AWS has no such Voice Connector.
-func (h *Origination) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Origination) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteVoiceConnectorOrigination(ctx, &chimesdkvoice.DeleteVoiceConnectorOriginationInput{VoiceConnectorId: aws.String(identifier)}, inRegion(region))
 	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
 // List fails, because the settings can't be listed.
-func (h *Origination) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Origination) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, cantList(originationType)
 }
 
 // Progress reports a create as done once a read finds the settings, and returns ErrNotFound while none does, an update
 // as done, because the Put waited until a read showed it, and a delete as done, with ErrNotFound, once a read no longer
 // finds them.
-func (h *Origination) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Origination) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	switch op {
 	case native.OperationCreate:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
+		if _, err := h.Read(ctx, scope, identifier); err != nil {
 			return native.Progress{}, err
 		}
 	case native.OperationDelete:

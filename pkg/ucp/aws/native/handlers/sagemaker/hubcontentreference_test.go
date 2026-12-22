@@ -123,16 +123,16 @@ func Test_HubContentReference_Identifier(t *testing.T) {
 	require.Equal(t, hubTestName+"|long", id, "a name in the template fits a public model with a longer name")
 
 	for _, bad := range []string{"", hubTestName, hubTestName + "|", "|" + publicTestModel, hubTestID + "|x", "bad_hub|x"} {
-		_, err := h.Read(t.Context(), region, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(region), bad)
 		requireHubFailure(t, err, native.OutcomeRejected, "must be HubName|HubContentName")
-		requireHubFailure(t, h.Delete(t.Context(), region, bad), native.OutcomeRejected, "must be HubName|HubContentName")
-		_, err = h.Progress(t.Context(), region, bad, native.OperationCreate)
+		requireHubFailure(t, h.Delete(t.Context(), native.RegionScope(region), bad), native.OutcomeRejected, "must be HubName|HubContentName")
+		_, err = h.Progress(t.Context(), native.RegionScope(region), bad, native.OperationCreate)
 		requireHubFailure(t, err, native.OutcomeRejected, "must be HubName|HubContentName")
-		requireHubFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: bad, Desired: reference}), native.OutcomeRejected, "must be HubName|HubContentName")
+		requireHubFailure(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: bad, Desired: reference}), native.OutcomeRejected, "must be HubName|HubContentName")
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(reference, map[string]any{"HubName": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(reference, map[string]any{"HubName": nil})})
 	requireHubFailure(t, err, native.OutcomeRejected, "must be set")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "can't be listed")
 }
 
@@ -149,20 +149,20 @@ func requireHubFailure(t *testing.T, err error, outcome native.Outcome, message 
 func Test_HubContentReference_Create(t *testing.T) {
 	api := newHubTestAPI()
 	h := NewHubContentReference(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.NoError(t, err)
 	require.Equal(t, hubTestID, id)
 	for range hubShowsAfter {
-		progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.NoError(t, err)
 		require.False(t, progress.Done)
 		require.Equal(t, "Available", progress.Waiting)
 	}
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"HubName":                      hubTestName,
@@ -177,7 +177,7 @@ func Test_HubContentReference_Create(t *testing.T) {
 	}, properties)
 
 	// A reference with the name exists, such as one an earlier attempt of this create made.
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.Equal(t, hubTestID, id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
@@ -219,7 +219,7 @@ func Test_HubContentReference_CreateAnswers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := newHubTestAPI()
 			api.errs["CreateHubContentReference"] = tc.err
-			id, err := NewHubContentReference(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+			id, err := NewHubContentReference(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 			if tc.wantID {
 				require.Equal(t, hubTestID, id)
 			} else {
@@ -233,15 +233,15 @@ func Test_HubContentReference_CreateAnswers(t *testing.T) {
 func Test_HubContentReference_Update(t *testing.T) {
 	api := newHubTestAPI()
 	h := NewHubContentReference(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 
 	update := func(desired map[string]any) error {
 		patch, err := jsondiff.Compare(current, desired)
 		require.NoError(t, err)
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: desired, Patch: patch})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired, Patch: patch})
 	}
 
 	requireHubFailure(t, update(with(reference, map[string]any{"MinVersion": nil})), native.OutcomeRejected, "AWS has no call that removes it")
@@ -251,7 +251,7 @@ func Test_HubContentReference_Update(t *testing.T) {
 	require.Equal(t, 1, api.calls["DeleteTags"])
 	require.Zero(t, api.calls["UpdateHubContentReference"], "only the tags changed")
 
-	current, err = h.Read(t.Context(), region, id)
+	current, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	api.errs["AddTags"] = fault("ValidationError")
 	err = update(with(reference, map[string]any{"MinVersion": "1.0.0", "Tags": tags("a", "b")}))
@@ -269,7 +269,7 @@ func Test_HubContentReference_Update(t *testing.T) {
 func Test_HubContentReference_Progress(t *testing.T) {
 	api := newHubTestAPI()
 	h := NewHubContentReference(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.NoError(t, err)
 
 	setStatus := func(status types.HubContentStatus, reason string) {
@@ -280,7 +280,7 @@ func Test_HubContentReference_Progress(t *testing.T) {
 		api.failure = reason
 	}
 	setStatus(types.HubContentStatusImportFailed, "the public model is retired")
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.NotNil(t, progress.Failure)
@@ -288,20 +288,20 @@ func Test_HubContentReference_Progress(t *testing.T) {
 	require.Contains(t, progress.Failure.Message, "the public model is retired")
 
 	setStatus(types.HubContentStatusDeleteFailed, "AWS couldn't remove it")
-	progress, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Contains(t, progress.Failure.Message, "AWS couldn't remove it")
 
 	setStatus(types.HubContentStatusAvailable, "")
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done)
 	require.Equal(t, "deleted", progress.Waiting)
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound, "a reference AWS is deleting reads as gone to a second delete")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound, "a reference AWS is deleting reads as gone to a second delete")
 
-	_, err = h.Progress(t.Context(), region, hubTestName+"|missing", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), hubTestName+"|missing", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -312,14 +312,14 @@ func Test_HubContentReference_ThrottledPoll(t *testing.T) {
 		t.Run(string(op), func(t *testing.T) {
 			api := newHubTestAPI()
 			h := NewHubContentReference(api)
-			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+			id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 			require.NoError(t, err)
 			if op == native.OperationDelete {
-				require.NoError(t, h.Delete(t.Context(), region, id))
+				require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 			}
 
 			api.errs["DescribeHubContent"] = &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}
-			_, err = h.Progress(t.Context(), region, id, op)
+			_, err = h.Progress(t.Context(), native.RegionScope(region), id, op)
 			var failure *native.Failure
 			require.Error(t, err)
 			require.False(t, errors.As(err, &failure), "the worker fails an operation on a native.Failure, so a throttled poll must not be one")
@@ -327,7 +327,7 @@ func Test_HubContentReference_ThrottledPoll(t *testing.T) {
 
 			delete(api.errs, "DescribeHubContent")
 			for range hubShowsAfter + 1 {
-				progress, err := h.Progress(t.Context(), region, id, op)
+				progress, err := h.Progress(t.Context(), native.RegionScope(region), id, op)
 				if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 					return
 				}
@@ -345,17 +345,17 @@ func Test_HubContentReference_ThrottledPoll(t *testing.T) {
 func Test_HubContentReference_ReadErrors(t *testing.T) {
 	api := newHubTestAPI()
 	h := NewHubContentReference(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.NoError(t, err)
 
 	api.errs["ListTags"] = &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure), "a read returns a throttle as the SDK did, which UCP answers with 429")
 	require.True(t, ucp_aws.IsThrottled(err))
 
 	api.errs["DescribeHubContent"] = errors.New("connection reset")
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "connection reset")
 	require.False(t, errors.Is(err, native.ErrNotFound))
 }
@@ -399,7 +399,7 @@ func Test_HubContentReference_InUseAfterRetry(t *testing.T) {
 			})
 		},
 	})
-	id, err := NewHubContentReference(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+	id, err := NewHubContentReference(client).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: reference})
 	require.Equal(t, hubTestID, id, "the first attempt may have made the reference")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
@@ -418,14 +418,14 @@ func Test_HubContentReference_ChecksBeforeCalls(t *testing.T) {
 	require.NoError(t, err, "an `existing` lookup takes \"\" as a value left out")
 	require.Equal(t, hubTestID, id)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(reference, map[string]any{"MinVersion": ""})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(reference, map[string]any{"MinVersion": ""})})
 	requireHubFailure(t, err, native.OutcomeRejected, "MinVersion can't be empty")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(reference, map[string]any{"SageMakerPublicHubContentArn": publicTestArn(strings.Repeat("a", 64))})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(reference, map[string]any{"SageMakerPublicHubContentArn": publicTestArn(strings.Repeat("a", 64))})})
 	requireHubFailure(t, err, native.OutcomeRejected, "HubContentName")
-	requireHubFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: hubTestID, Desired: with(reference, map[string]any{"MinVersion": "2"})}), native.OutcomeRejected, "MinVersion")
+	requireHubFailure(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: hubTestID, Desired: with(reference, map[string]any{"MinVersion": "2"})}), native.OutcomeRejected, "MinVersion")
 	require.Zero(t, api.calls["CreateHubContentReference"]+api.calls["UpdateHubContentReference"])
 
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(reference, map[string]any{"MinVersion": ""}), FromRecord: true})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(reference, map[string]any{"MinVersion": ""}), FromRecord: true})
 	require.NoError(t, err, "a lost create is sent again with its saved values")
 	require.Equal(t, hubTestID, id)
 	require.NotContains(t, api.store.Resource(hubReferenceType, id), "MinVersion")

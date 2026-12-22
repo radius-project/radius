@@ -123,21 +123,21 @@ func Test_ChangesNotRetried(t *testing.T) {
 		call   func(t *testing.T, api *rds.Client) error
 	}{
 		{"CreateTenantDatabase", func(t *testing.T, api *rds.Client) error {
-			_, err := NewTenantDatabase(api).Create(t.Context(), native.CreateRequest{Region: retryRegion, Properties: tenant})
+			_, err := NewTenantDatabase(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(retryRegion), Properties: tenant})
 			return err
 		}},
 		{"ModifyTenantDatabase", func(t *testing.T, api *rds.Client) error {
 			return NewTenantDatabase(api).Update(t.Context(), native.UpdateRequest{
-				Region: retryRegion, Identifier: "app-cdb|pdb1", Current: tenant,
+				Scope: native.RegionScope(retryRegion), Identifier: "app-cdb|pdb1", Current: tenant,
 				Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
 				Patch:   jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/MasterUserPassword", Value: "pass-two-5678"}},
 			})
 		}},
 		{"DeleteTenantDatabase", func(t *testing.T, api *rds.Client) error {
-			return NewTenantDatabase(api).Delete(t.Context(), retryRegion, "app-cdb|pdb1")
+			return NewTenantDatabase(api).Delete(t.Context(), native.RegionScope(retryRegion), "app-cdb|pdb1")
 		}},
 		{"StartActivityStream", func(t *testing.T, api *rds.Client) error {
-			_, err := NewActivityStream(api).Create(t.Context(), native.CreateRequest{Region: retryRegion, Properties: stream})
+			_, err := NewActivityStream(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(retryRegion), Properties: stream})
 			return err
 		}},
 	}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -66,7 +67,8 @@ func (h *LoggingConfiguration) Options() native.Options {
 }
 
 // Read returns the Voice Connector's logging setting, or ErrNotFound when AWS has no such Voice Connector.
-func (h *LoggingConfiguration) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *LoggingConfiguration) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	exists, err := voiceConnectorExists(ctx, h.api, region, identifier)
 	if err != nil {
 		return nil, err
@@ -118,7 +120,7 @@ func (h *LoggingConfiguration) Create(ctx context.Context, request native.Create
 		return "", err
 	}
 	identifier, _ := request.Properties[voiceConnectorIDProperty].(string)
-	return created(identifier, sendFailed(h.put(ctx, request.Region, identifier, settings)))
+	return created(identifier, sendFailed(h.put(ctx, request.Region(), identifier, settings)))
 }
 
 // Update sets the Voice Connector's logging to the template's. A log the template no longer sets is turned off.
@@ -139,31 +141,32 @@ func (h *LoggingConfiguration) Update(ctx context.Context, request native.Update
 			return err
 		}
 	}
-	return sendFailed(h.put(ctx, request.Region, request.Identifier, settings))
+	return sendFailed(h.put(ctx, request.Region(), request.Identifier, settings))
 }
 
 // Reset turns both logs off, AWS's default. It returns ErrNotFound when AWS has no such Voice Connector.
-func (h *LoggingConfiguration) Reset(ctx context.Context, region string, identifier string) error {
+func (h *LoggingConfiguration) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	return awsapi.Rejected(awsapi.NotFound(h.put(ctx, region, identifier, types.LoggingConfiguration{}), notFoundCode))
 }
 
 // Delete resets the setting, as Reset does. The type's metadata makes UCP call Reset.
-func (h *LoggingConfiguration) Delete(ctx context.Context, region string, identifier string) error {
-	return h.Reset(ctx, region, identifier)
+func (h *LoggingConfiguration) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	return h.Reset(ctx, scope, identifier)
 }
 
 // List fails, because the setting can't be listed.
-func (h *LoggingConfiguration) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *LoggingConfiguration) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, cantList(loggingType)
 }
 
 // Progress reports a create or update as done, because the Put waited until a read showed it. A delete, a reset, is
 // done once both logs read as off, and returns ErrNotFound when the Voice Connector is gone.
-func (h *LoggingConfiguration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *LoggingConfiguration) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op != native.OperationDelete {
 		return native.Progress{Done: true}, nil
 	}
-	current, err := h.Read(ctx, region, identifier)
+	current, err := h.Read(ctx, scope, identifier)
 	if err != nil {
 		return native.Progress{}, err
 	}

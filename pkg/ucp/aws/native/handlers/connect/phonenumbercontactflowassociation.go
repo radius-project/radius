@@ -32,6 +32,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -179,7 +180,8 @@ func (h *PhoneNumberContactFlowAssociation) Identifier(properties map[string]any
 // Read returns the association of the phone number with the identifier, or ErrNotFound when the number has no flow,
 // or AWS has no such instance or number. It returns any other error as it is, never as a rejected failure, because
 // Progress calls it after AWS applied an operation.
-func (h *PhoneNumberContactFlowAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *PhoneNumberContactFlowAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	phoneNumber, instance, err := parseIdentifier(identifier)
 	if err != nil {
 		return nil, err
@@ -241,7 +243,7 @@ func (h *PhoneNumberContactFlowAssociation) confirm(ctx context.Context, region 
 			break
 		}
 		var got map[string]any
-		if got, err = h.Read(ctx, region, identifier); err == nil && equivalent(contactFlowIDProperty, flow, got[contactFlowIDProperty]) {
+		if got, err = h.Read(ctx, native.RegionScope(region), identifier); err == nil && equivalent(contactFlowIDProperty, flow, got[contactFlowIDProperty]) {
 			return nil
 		}
 	}
@@ -259,7 +261,7 @@ func (h *PhoneNumberContactFlowAssociation) Create(ctx context.Context, request 
 	if err != nil {
 		return "", err
 	}
-	return identifier, awsapi.Rejected(h.associate(ctx, request.Region, identifier, awsapi.String(request.Properties, contactFlowIDProperty)))
+	return identifier, awsapi.Rejected(h.associate(ctx, request.Region(), identifier, awsapi.String(request.Properties, contactFlowIDProperty)))
 }
 
 // Update associates the template's flow with the phone number, in place of the flow it has.
@@ -267,11 +269,12 @@ func (h *PhoneNumberContactFlowAssociation) Update(ctx context.Context, request 
 	if !slices.Contains(awsapi.Changed(request), contactFlowIDProperty) {
 		return nil
 	}
-	return awsapi.Rejected(awsapi.NotFound(h.associate(ctx, request.Region, request.Identifier, awsapi.String(request.Desired, contactFlowIDProperty)), notFoundCode))
+	return awsapi.Rejected(awsapi.NotFound(h.associate(ctx, request.Region(), request.Identifier, awsapi.String(request.Desired, contactFlowIDProperty)), notFoundCode))
 }
 
 // Delete removes the phone number's flow. It returns ErrNotFound when AWS has no such instance or number.
-func (h *PhoneNumberContactFlowAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *PhoneNumberContactFlowAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	phoneNumber, instance, err := parseIdentifier(identifier)
 	if err != nil {
 		return err
@@ -284,7 +287,7 @@ func (h *PhoneNumberContactFlowAssociation) Delete(ctx context.Context, region s
 }
 
 // List fails, because associations can be listed only under their instance.
-func (h *PhoneNumberContactFlowAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *PhoneNumberContactFlowAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", associationType)
 }
 
@@ -292,17 +295,17 @@ func (h *PhoneNumberContactFlowAssociation) List(ctx context.Context, region str
 // update as done, because the update already waited until a read showed it. A create whose response UCP lost never
 // waited, so a read may not find the association yet; UCP takes that as not shown for up to createVisibility
 // (native.Options.CreateVisibility). A delete is done once a read no longer finds the association.
-func (h *PhoneNumberContactFlowAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *PhoneNumberContactFlowAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationUpdate:
 		return native.Progress{Done: true}, nil
 	case native.OperationDelete:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
+		if _, err := h.Read(ctx, scope, identifier); err != nil {
 			return native.Progress{}, err
 		}
 		return native.Progress{State: "associated", Waiting: "disassociated"}, nil
 	}
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{Done: true}, nil

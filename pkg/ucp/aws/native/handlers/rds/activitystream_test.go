@@ -86,12 +86,12 @@ func startedStream(t *testing.T) (*ActivityStream, *fakeAPI) {
 	addCluster(store, "app-aurora")
 	api := newFakeAPI(store)
 	h := NewActivityStream(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: stream})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: stream})
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), region, clusterArn, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "starting", Waiting: "started"}, progress)
-	progress, err = h.Progress(t.Context(), region, clusterArn, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	return h, api
@@ -104,39 +104,39 @@ func setCluster(api *fakeAPI, status string) {
 func Test_ActivityStream_Reset(t *testing.T) {
 	t.Run("stops the stream and waits until it is stopped", func(t *testing.T) {
 		h, _ := startedStream(t)
-		require.NoError(t, h.Delete(t.Context(), region, clusterArn))
-		progress, err := h.Progress(t.Context(), region, clusterArn, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), clusterArn))
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "stopping", Waiting: "stopped"}, progress)
-		_, err = h.Progress(t.Context(), region, clusterArn, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		require.ErrorIs(t, h.Reset(t.Context(), region, clusterArn), native.ErrNotFound, "a stopped stream is not found")
+		require.ErrorIs(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), native.ErrNotFound, "a stopped stream is not found")
 	})
 
 	t.Run("a stream AWS is already stopping needs no call", func(t *testing.T) {
 		h, api := startedStream(t)
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 		api.errs["StopActivityStream"] = fmt.Errorf("unexpected call")
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 	})
 
 	t.Run("a cluster AWS is deleting stops its stream, so no call is needed", func(t *testing.T) {
 		h, api := startedStream(t)
 		setCluster(api, "deleting")
 		api.errs["StopActivityStream"] = fmt.Errorf("unexpected call")
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
-		progress, err := h.Progress(t.Context(), region, clusterArn, native.OperationDelete)
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationDelete)
 		require.NoError(t, err)
 		require.False(t, progress.Done, "the delete waits until the cluster is gone")
 		api.store.Remove(clusterType, "app-aurora")
-		_, err = h.Progress(t.Context(), region, clusterArn, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("a cluster that won't be available on its own fails the delete", func(t *testing.T) {
 		h, api := startedStream(t)
 		setCluster(api, "stopped")
-		require.ErrorContains(t, h.Reset(t.Context(), region, clusterArn), "InvalidDBClusterStateFault")
+		require.ErrorContains(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), "InvalidDBClusterStateFault")
 	})
 
 	t.Run("a stop AWS rejects for a stop that started since the read succeeds", func(t *testing.T) {
@@ -146,7 +146,7 @@ func Test_ActivityStream_Reset(t *testing.T) {
 		s["Status"] = "stopping"
 		describe := h.api
 		h.api = stopRace{API: describe, before: func() { api.store.Put(activityStreamType, clusterArn, s) }}
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 	})
 
 	t.Run("a retried stop whose check read is throttled has an unknown outcome", func(t *testing.T) {
@@ -154,7 +154,7 @@ func Test_ActivityStream_Reset(t *testing.T) {
 		api.errs["StopActivityStream"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBClusterStateFault")}
 		h.api = throttledClusterReread{API: api, reads: new(int)}
 		var failure *native.Failure
-		require.ErrorAs(t, h.Reset(t.Context(), region, clusterArn), &failure)
+		require.ErrorAs(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), &failure)
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have started the stop")
 		require.True(t, failure.Throttled)
 		require.Contains(t, failure.Message, "whether an earlier attempt started the stop")
@@ -163,8 +163,8 @@ func Test_ActivityStream_Reset(t *testing.T) {
 	t.Run("a cluster that is gone is not found", func(t *testing.T) {
 		h, api := startedStream(t)
 		api.store.Remove(clusterType, "app-aurora")
-		require.ErrorIs(t, h.Reset(t.Context(), region, clusterArn), native.ErrNotFound)
-		_, err := h.Read(t.Context(), region, clusterArn)
+		require.ErrorIs(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), native.ErrNotFound)
+		_, err := h.Read(t.Context(), native.RegionScope(region), clusterArn)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -199,16 +199,16 @@ func Test_ActivityStream_Progress(t *testing.T) {
 	h, api := startedStream(t)
 	stopped := api.store.Resource(activityStreamType, clusterArn)
 	api.store.Remove(activityStreamType, clusterArn)
-	_, err := h.Progress(t.Context(), region, clusterArn, native.OperationCreate)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a stream that didn't start reads as absent, so the next deploy starts it")
 
 	stopped["Status"] = "stopping"
 	api.store.Put(activityStreamType, clusterArn, stopped)
-	_, err = h.Progress(t.Context(), region, clusterArn, native.OperationUpdate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationUpdate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a stream something is stopping reads as absent")
 
 	api.errs["DescribeDBClusters"] = fault("ThrottlingException")
-	_, err = h.Progress(t.Context(), region, clusterArn, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), clusterArn, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -218,15 +218,15 @@ func Test_ActivityStream_CreateAndUpdate(t *testing.T) {
 	api := newFakeAPI(store)
 	h := NewActivityStream(api)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(stream, map[string]any{"ResourceArn": arnPrefix + "db:app"})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(stream, map[string]any{"ResourceArn": arnPrefix + "db:app"})})
 	require.Error(t, err, "a DB instance's ARN is rejected before any call")
 	require.Zero(t, store.Count(activityStreamType))
 
 	setCluster(api, "stopped")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: stream})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: stream})
 	require.ErrorContains(t, err, "InvalidDBClusterStateFault", "AWS's error reaches the user")
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: clusterArn, Desired: stream}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: clusterArn, Desired: stream}))
 }
 
 func Test_ActivityStream_List(t *testing.T) {
@@ -234,7 +234,7 @@ func Test_ActivityStream_List(t *testing.T) {
 	for i := range 120 {
 		addCluster(api.store, fmt.Sprintf("other-%03d", i))
 	}
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 1, "only clusters with a started stream are listed")
 	require.Equal(t, clusterArn, resources[0].Identifier)
@@ -246,7 +246,7 @@ func Test_ActivityStream_List(t *testing.T) {
 	}, resources[0].Properties)
 
 	api.errs["DescribeDBClusters"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -264,12 +264,12 @@ func Test_ActivityStream_ReadEdges(t *testing.T) {
 	require.Empty(t, streamProperties(&types.DBCluster{}), "fields AWS leaves empty are left out")
 
 	h.api = emptyDescribe{API: api}
-	_, err := h.Read(t.Context(), region, clusterArn)
+	_, err := h.Read(t.Context(), native.RegionScope(region), clusterArn)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	h.api = stopRace{API: api, before: func() { api.store.Remove(clusterType, "app-aurora") }}
 	api.errs["StopActivityStream"] = fault("InvalidDBClusterStateFault")
-	require.ErrorIs(t, h.Reset(t.Context(), region, clusterArn), native.ErrNotFound, "a cluster deleted since the read is not found")
+	require.ErrorIs(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), native.ErrNotFound, "a cluster deleted since the read is not found")
 }
 
 // busyClusterStatuses are statuses of an Aurora cluster that become available again on their own, from "Viewing DB
@@ -337,7 +337,7 @@ func newStreamCluster() (*ActivityStream, *fakeAPI) {
 }
 
 func createStream(t *testing.T, h *ActivityStream) (string, error) {
-	return h.Create(t.Context(), native.CreateRequest{Region: region, Properties: stream})
+	return h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: stream})
 }
 
 func Test_ActivityStream_ReadyTimeout(t *testing.T) {
@@ -354,7 +354,7 @@ func Test_ActivityStream_Busy(t *testing.T) {
 			counted, calls := countStreamCalls(api)
 			h.api = counted
 			setCluster(api, status)
-			requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), `the Aurora DB cluster "app-aurora" is `+status)
+			requireStreamNotReady(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), `the Aurora DB cluster "app-aurora" is `+status)
 
 			h, api = newStreamCluster()
 			h.api = counted
@@ -371,7 +371,7 @@ func Test_ActivityStream_Busy(t *testing.T) {
 		t.Run("a cluster that is "+status+" keeps AWS's error", func(t *testing.T) {
 			h, api := startedStream(t)
 			setCluster(api, status)
-			requireStreamAWSError(t, h.Reset(t.Context(), region, clusterArn))
+			requireStreamAWSError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 
 			h, api = newStreamCluster()
 			setCluster(api, status)
@@ -383,21 +383,21 @@ func Test_ActivityStream_Busy(t *testing.T) {
 	t.Run("a stream that is starting waits for the stop", func(t *testing.T) {
 		h, api := newStreamCluster()
 		free := api.holdStream(clusterArn, types.ActivityStreamStatusStarting)
-		requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), `the activity stream of the Aurora DB cluster "app-aurora" is starting, and RDS stops it only once that finishes`)
+		requireStreamNotReady(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), `the activity stream of the Aurora DB cluster "app-aurora" is starting, and RDS stops it only once that finishes`)
 		free()
-		_, err := h.Read(t.Context(), region, clusterArn)
+		_, err := h.Read(t.Context(), native.RegionScope(region), clusterArn)
 		require.NoError(t, err)
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn), "the stream started, so the stop goes ahead")
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), "the stream started, so the stop goes ahead")
 	})
 
 	t.Run("a stream that is stopping waits for the start", func(t *testing.T) {
 		h, api := startedStream(t)
-		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
+		require.NoError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 		free := api.holdStream(clusterArn, types.ActivityStreamStatusStopping)
 		_, err := createStream(t, h)
 		requireStreamNotReady(t, err, `the activity stream of the Aurora DB cluster "app-aurora" is stopping, and RDS starts it only once that finishes`)
 		free()
-		_, err = h.Read(t.Context(), region, clusterArn)
+		_, err = h.Read(t.Context(), native.RegionScope(region), clusterArn)
 		require.ErrorIs(t, err, native.ErrNotFound, "the stream stopped")
 		_, err = createStream(t, h)
 		require.NoError(t, err, "the stream stopped, so the start goes ahead")
@@ -408,7 +408,7 @@ func Test_ActivityStream_Busy(t *testing.T) {
 		counted, calls := countStreamCalls(api)
 		counted.before = func() { setCluster(api, "backing-up") }
 		h.api = counted
-		requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), "is backing-up")
+		requireStreamNotReady(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn), "is backing-up")
 		require.Equal(t, []string{"StopActivityStream"}, *calls, "AWS rejected the stop")
 
 		h, api = newStreamCluster()
@@ -427,7 +427,7 @@ func Test_ActivityStream_Busy(t *testing.T) {
 		counted, _ := countStreamCalls(api)
 		counted.before = func() { setCluster(api, "modifying") }
 		h.api = counted
-		requireStreamAWSError(t, h.Reset(t.Context(), region, clusterArn))
+		requireStreamAWSError(t, h.Reset(t.Context(), native.RegionScope(region), clusterArn))
 
 		h, api = newStreamCluster()
 		api.errs["StartActivityStream"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBClusterStateFault")}

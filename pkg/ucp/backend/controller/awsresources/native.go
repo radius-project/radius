@@ -68,7 +68,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *
 		return native.Progress{}, &native.Failure{Message: fmt.Sprintf("UCP has no AWS identifier for the AWS resource %q, so it cannot wait for it. Deploy again.", id.Name())}
 	}
 
-	region := id.FindScope(resources_aws.ScopeRegions)
+	scope := native.ScopeOf(id)
 	nativeOp := native.Operation(op)
 	timeout := t.Handler.Options().Timeout(nativeOp)
 	deadline := Now().Add(timeout)
@@ -79,9 +79,9 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *
 		var progress native.Progress
 		var err error
 		if preparer, ok := t.Handler.(native.UpdatePreparer); ok && nativeOp == native.OperationUpdate {
-			progress, err = preparer.UpdateProgress(ctx, region, identifier, state)
+			progress, err = preparer.UpdateProgress(ctx, scope, identifier, state)
 		} else {
-			progress, err = t.Handler.Progress(ctx, region, identifier, nativeOp)
+			progress, err = t.Handler.Progress(ctx, scope, identifier, nativeOp)
 		}
 		var other *native.OtherProductError
 		wait := interval
@@ -142,7 +142,7 @@ func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, rec *dat
 		return
 	}
 	identifier, createToken := rec.Properties.AWSIdentifier, rec.Properties.ClientToken
-	if err := cleaner.Cleanup(bound, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
+	if err := cleaner.Cleanup(bound, native.ScopeOf(id), identifier, createToken); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to clean up the AWS resource after its create; the next deploy tries again", "alias", id.Name(), "awsIdentifier", identifier)
 	}
 }

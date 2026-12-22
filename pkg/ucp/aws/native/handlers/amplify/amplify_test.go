@@ -114,7 +114,7 @@ func Test_Identifier(t *testing.T) {
 			_, err := h.Identifier(properties)
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.ErrorAs(t, err, &failure, "Create rejects it too")
 		})
 	}
@@ -123,7 +123,7 @@ func Test_Identifier(t *testing.T) {
 func Test_CreateNeedsNames(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"AppId": gen1App}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"AppId": gen1App}})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -132,9 +132,9 @@ func Test_CreateNeedsNames(t *testing.T) {
 
 func Test_CreateOptional(t *testing.T) {
 	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"AppId": gen1App, "EnvironmentName": "dev", "StackName": nil}})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"AppId": gen1App, "EnvironmentName": "dev", "StackName": nil}})
 	require.NoError(t, err)
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"AppId":                 gen1App,
@@ -142,9 +142,9 @@ func Test_CreateOptional(t *testing.T) {
 		"BackendEnvironmentArn": "arn:aws:amplify:us-west-2:123456789012:apps/" + gen1App + "/backendenvironments/dev",
 	}, properties, "properties the template leaves out aren't sent or read")
 
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(map[string]any{"DeploymentArtifacts": "amplify-app-deployment"})})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(map[string]any{"DeploymentArtifacts": "amplify-app-deployment"})})
 	require.NoError(t, err)
-	properties, err = h.Read(t.Context(), region, id)
+	properties, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, "amplify-app-staging", properties["StackName"])
 	require.Equal(t, "amplify-app-deployment", properties["DeploymentArtifacts"])
@@ -152,7 +152,7 @@ func Test_CreateOptional(t *testing.T) {
 
 func Test_CreateRejected(t *testing.T) {
 	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(map[string]any{"AppId": gen2App})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(map[string]any{"AppId": gen2App})})
 	require.ErrorContains(t, err, badRequestCode, "AWS's error is returned")
 	var failure *native.Failure
 	require.NotErrorAs(t, err, &failure, "AWS has no environment, so the create is rejected")
@@ -179,11 +179,11 @@ func retried(err error) error {
 func Test_CreateAlreadyExists(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	require.NoError(t, err)
 
 	api.errs["CreateBackendEnvironment"] = retried(rejectedCreate())
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the environment, so UCP keeps the record")
@@ -191,7 +191,7 @@ func Test_CreateAlreadyExists(t *testing.T) {
 
 	api.errs["CreateBackendEnvironment"] = rejectedCreate()
 	api.errs["GetBackendEnvironment"] = errors.New("the handler must not read after a create the SDK sent once")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	require.ErrorContains(t, err, badRequestCode)
 	require.Equal(t, native.OutcomeRejected, records.OutcomeOf(err), "the environment is another's")
 }
@@ -213,7 +213,7 @@ func Test_CreateRejectedReadFails(t *testing.T) {
 			h := NewBackendEnvironment(api)
 			api.errs["CreateBackendEnvironment"] = retried(rejectedCreate())
 			api.errs["GetBackendEnvironment"] = tc.readErr
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the environment")
@@ -276,7 +276,7 @@ func Test_CreateLimitExceeded(t *testing.T) {
 		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusTooManyRequests}},
 		Err:      &smithy.GenericAPIError{Code: limitExceeded, Message: "Rate exceeded", Fault: smithy.FaultClient},
 	}}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Throttled)
@@ -290,7 +290,7 @@ func Test_CreateServerError(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
 	api.errs["CreateBackendEnvironment"] = &smithy.GenericAPIError{Code: "InternalFailureException", Fault: smithy.FaultServer}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	require.ErrorContains(t, err, "InternalFailureException")
 	var failure *native.Failure
 	require.NotErrorAs(t, err, &failure, "UCP treats a server error as unknown on its own")
@@ -300,11 +300,11 @@ func Test_BadIdentifier(t *testing.T) {
 	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
 	for _, identifier := range []string{"staging", "|staging", gen1App + "|", gen1App + "|a|b"} {
 		var failure *native.Failure
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		require.ErrorAs(t, err, &failure, identifier)
 		require.True(t, failure.ClientError)
-		require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), &failure)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure)
 	}
 }
@@ -313,28 +313,28 @@ func Test_DeleteAndProgress(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
 	identifier := gen1App + "|staging"
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
-	_, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: staging(nil)})
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true}, progress)
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Waiting: "deleted"}, progress, "a delete waits while AWS still has the environment")
 
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_Update(t *testing.T) {
 	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region}))
-	progress, err := h.Progress(t.Context(), region, "anything", native.OperationUpdate)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region)}))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "anything", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -343,18 +343,18 @@ func Test_ReadFails(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBackendEnvironment(api)
 	api.errs["GetBackendEnvironment"] = fault("UnauthorizedException")
-	_, err := h.Read(t.Context(), region, gen1App+"|staging")
+	_, err := h.Read(t.Context(), native.RegionScope(region), gen1App+"|staging")
 	require.ErrorContains(t, err, "UnauthorizedException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
 	api.errs = map[string]error{}
-	_, err = h.Read(t.Context(), region, "d0000000000000|staging")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "d0000000000000|staging")
 	require.ErrorIs(t, err, native.ErrNotFound, "an app that doesn't exist has no environment")
 }
 
 func Test_List(t *testing.T) {
 	h := NewBackendEnvironment(newFakeAPI(awsfake.NewCloudControl()))
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }

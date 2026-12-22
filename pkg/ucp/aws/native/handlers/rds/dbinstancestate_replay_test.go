@@ -39,12 +39,12 @@ func Test_Replay_DBInstanceState(t *testing.T) {
 	for _, step := range []struct{ state, status string }{{"stopped", "stopped"}, {"running", "available"}} {
 		state := step.state
 		properties := map[string]any{"DBInstanceIdentifier": id, "State": state}
-		before, err := h.UpdateState(t.Context(), awsreplay.Region, id, nil)
+		before, err := h.UpdateState(t.Context(), native.RegionScope(awsreplay.Region), id, nil)
 		require.NoError(t, err)
-		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: properties, State: before}))
+		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: id, Desired: properties, State: before}))
 		for polls := 0; ; polls++ {
 			require.Less(t, polls, 240, "the DB instance didn't get to %s", state)
-			progress, err := h.UpdateProgress(t.Context(), awsreplay.Region, id, before)
+			progress, err := h.UpdateProgress(t.Context(), native.RegionScope(awsreplay.Region), id, before)
 			require.NoError(t, err)
 			require.Nil(t, progress.Failure)
 			if progress.Done {
@@ -52,7 +52,7 @@ func Test_Replay_DBInstanceState(t *testing.T) {
 			}
 			s.Wait(30 * time.Second)
 		}
-		got, err := h.Read(t.Context(), awsreplay.Region, id)
+		got, err := h.Read(t.Context(), native.RegionScope(awsreplay.Region), id)
 		require.NoError(t, err)
 		nativetest.RequireSubset(t, map[string]any{"DBInstanceIdentifier": id, "State": state, "DBInstanceStatus": step.status}, got)
 	}

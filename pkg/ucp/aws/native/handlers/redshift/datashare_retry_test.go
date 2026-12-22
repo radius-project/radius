@@ -157,7 +157,7 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 			op:        "AuthorizeDataShare",
 			responses: map[string][]dataShareRetryResponse{"AuthorizeDataShare": {reset}},
 			call: func(api *redshift.Client) error {
-				_, err := NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+				_, err := NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer}})
 				return err
 			},
@@ -171,7 +171,7 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 					body: dataShareFaultXML("You can't remove authorization because you have already removed authorization from the data share.")}},
 			},
 			call: func(api *redshift.Client) error {
-				return NewDataShareAuthorization(api).Delete(t.Context(), dataShareRegionName, authorization)
+				return NewDataShareAuthorization(api).Delete(t.Context(), native.RegionScope(dataShareRegionName), authorization)
 			},
 		},
 		{
@@ -182,7 +182,7 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 				"AssociateDataShareConsumer":    {reset},
 			},
 			call: func(api *redshift.Client) error {
-				_, err := NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+				_, err := NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerArn": dataShareRetryNs}})
 				return err
 			},
@@ -196,7 +196,7 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 					body: dataShareFaultXML("You can't disassociate the data share because you have already disassociated the data share.")}},
 			},
 			call: func(api *redshift.Client) error {
-				return NewDataShareConsumerAssociation(api).Delete(t.Context(), dataShareRegionName, association)
+				return NewDataShareConsumerAssociation(api).Delete(t.Context(), native.RegionScope(dataShareRegionName), association)
 			},
 		},
 	}
@@ -238,7 +238,7 @@ func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 			op:        "AuthorizeDataShare",
 			responses: map[string][]dataShareRetryResponse{"AuthorizeDataShare": {lost, throttled, throttled}},
 			create: func(api *redshift.Client) (string, error) {
-				return NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+				return NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer}})
 			},
 		},
@@ -250,7 +250,7 @@ func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 				"AuthorizeDataShare": {lost, throttled, throttled},
 			},
 			create: func(api *redshift.Client) (string, error) {
-				return "-", NewDataShareAuthorization(api).Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName,
+				return "-", NewDataShareAuthorization(api).Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Identifier: dataShareRetryArn + "|" + dataShareRetryConsumer,
 					Desired:    map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer, "AllowWrites": true},
 					Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}}})
@@ -265,7 +265,7 @@ func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 				"AssociateDataShareConsumer": {lost, throttled, throttled},
 			},
 			create: func(api *redshift.Client) (string, error) {
-				return "-", NewDataShareConsumerAssociation(api).Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName,
+				return "-", NewDataShareConsumerAssociation(api).Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Identifier: dataShareRetryArn + "|" + dataShareRetryNs,
 					Desired:    map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerArn": dataShareRetryNs, "AllowWrites": true},
 					Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}}})
@@ -279,7 +279,7 @@ func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 				"AssociateDataShareConsumer":    {lost, throttled, throttled},
 			},
 			create: func(api *redshift.Client) (string, error) {
-				return NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+				return NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName),
 					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerArn": dataShareRetryNs}})
 			},
 		},
@@ -307,10 +307,10 @@ func Test_DataShare_DeleteOutcomes(t *testing.T) {
 	associated := dataShareRetryResponse{status: http.StatusOK, body: dataShareXML("DescribeDataSharesForConsumer", true,
 		dataShareMember(dataShareRetryConsumer, "", "AVAILABLE")+dataShareMember(dataShareRetryNs, "us-west-2", "ACTIVE"))}
 	deauthorize := func(api *redshift.Client) error {
-		return NewDataShareAuthorization(api).Delete(t.Context(), dataShareRegionName, dataShareRetryArn+"|"+dataShareRetryConsumer)
+		return NewDataShareAuthorization(api).Delete(t.Context(), native.RegionScope(dataShareRegionName), dataShareRetryArn+"|"+dataShareRetryConsumer)
 	}
 	disassociate := func(api *redshift.Client) error {
-		return NewDataShareConsumerAssociation(api).Delete(t.Context(), dataShareRegionName, dataShareRetryArn+"|"+dataShareRetryNs)
+		return NewDataShareConsumerAssociation(api).Delete(t.Context(), native.RegionScope(dataShareRegionName), dataShareRetryArn+"|"+dataShareRetryNs)
 	}
 
 	for _, tt := range []struct {

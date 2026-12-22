@@ -44,7 +44,7 @@ func byBucket(bucket string, dial int) map[string]any {
 func Test_Routes_Apply(t *testing.T) {
 	ctx := t.Context()
 	update := func(h *MultiRegionAccessPointRoutes, properties map[string]any) error {
-		return h.Update(ctx, native.UpdateRequest{Region: region, Identifier: mrapARN(testMrap), Desired: properties})
+		return h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: mrapARN(testMrap), Desired: properties})
 	}
 
 	t.Run("routes named by bucket or Region, in one call", func(t *testing.T) {
@@ -54,7 +54,7 @@ func Test_Routes_Apply(t *testing.T) {
 			map[string]any{"Bucket": "bucket-eu", "Region": "eu-west-1", "TrafficDialPercentage": 0})
 		require.NoError(t, update(h, properties))
 		require.Equal(t, []string{"GetMultiRegionAccessPointRoutes", "SubmitMultiRegionAccessPointRoutes"}, api.calls)
-		props, err := h.Read(ctx, region, mrapARN(testMrap))
+		props, err := h.Read(ctx, native.RegionScope(region), mrapARN(testMrap))
 		require.NoError(t, err)
 		require.Equal(t, routesProperties(testMrap, 0, 100, 0), props)
 	})
@@ -90,23 +90,23 @@ func Test_Routes_Apply(t *testing.T) {
 	t.Run("a Multi-Region Access Point AWS doesn't have", func(t *testing.T) {
 		h := NewMultiRegionAccessPointRoutes(newFakeAPI(awsfake.NewCloudControl()))
 		missing := mrapARN(missingPrefix + ".mrap")
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"Mrap": missing, "Routes": routeItems(byBucket("bucket-east", 100))["Routes"]}})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Mrap": missing, "Routes": routeItems(byBucket("bucket-east", 100))["Routes"]}})
 		require.ErrorContains(t, err, noSuchMrapCode)
-		_, err = h.Read(ctx, region, missing)
+		_, err = h.Read(ctx, native.RegionScope(region), missing)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		require.ErrorIs(t, h.Reset(ctx, region, missing), native.ErrNotFound)
+		require.ErrorIs(t, h.Reset(ctx, native.RegionScope(region), missing), native.ErrNotFound)
 	})
 
 	t.Run("a read AWS answers with a 4xx after an SDK retry sends nothing and is a client failure", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewMultiRegionAccessPointRoutes(api)
 		api.errs["GetMultiRegionAccessPointRoutes"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("AccessDenied")}
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: routesProperties(testMrap, 100, 0, 0)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: routesProperties(testMrap, 100, 0, 0)})
 		requireRejected(t, err, "AccessDenied")
 		require.NotContains(t, api.calls, "SubmitMultiRegionAccessPointRoutes")
-		_, err = h.Read(ctx, region, mrapARN(testMrap))
+		_, err = h.Read(ctx, native.RegionScope(region), mrapARN(testMrap))
 		requireRejected(t, err, "AccessDenied")
-		requireRejected(t, h.Reset(ctx, region, mrapARN(testMrap)), "AccessDenied")
+		requireRejected(t, h.Reset(ctx, native.RegionScope(region), mrapARN(testMrap)), "AccessDenied")
 		require.NotContains(t, api.calls, "SubmitMultiRegionAccessPointRoutes")
 	})
 
@@ -121,19 +121,19 @@ func Test_Routes_Reset(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewMultiRegionAccessPointRoutes(api)
 
-	require.NoError(t, h.Reset(ctx, region, mrapARN(testMrap)))
+	require.NoError(t, h.Reset(ctx, native.RegionScope(region), mrapARN(testMrap)))
 	require.Equal(t, []string{"GetMultiRegionAccessPointRoutes"}, api.calls, "every route is already active, so nothing is sent")
 
-	require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: mrapARN(testMrap), Desired: routesProperties(testMrap, 100, 0, 0)}))
+	require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: mrapARN(testMrap), Desired: routesProperties(testMrap, 100, 0, 0)}))
 	api.calls = nil
-	require.NoError(t, h.Delete(ctx, region, mrapARN(testMrap)))
+	require.NoError(t, h.Delete(ctx, native.RegionScope(region), mrapARN(testMrap)))
 	require.Equal(t, []string{"GetMultiRegionAccessPointRoutes", "SubmitMultiRegionAccessPointRoutes"}, api.calls)
-	props, err := h.Read(ctx, region, mrapARN(testMrap))
+	props, err := h.Read(ctx, native.RegionScope(region), mrapARN(testMrap))
 	require.NoError(t, err)
 	require.Equal(t, routesProperties(testMrap, 100, 100, 100), props)
 
 	t.Run("a Multi-Region Access Point with one bucket is already active", func(t *testing.T) {
-		require.NoError(t, h.Reset(ctx, region, mrapARN(singlePrefix+".mrap")))
+		require.NoError(t, h.Reset(ctx, native.RegionScope(region), mrapARN(singlePrefix+".mrap")))
 	})
 }
 
@@ -160,10 +160,10 @@ func Test_Routes_Identifier(t *testing.T) {
 func Test_Routes_IdentifierOfAnotherForm(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewMultiRegionAccessPointRoutes(api)
-	_, err := h.Read(t.Context(), region, testMrap)
+	_, err := h.Read(t.Context(), native.RegionScope(region), testMrap)
 	requireRejected(t, err, "Mrap must be the ARN")
-	requireRejected(t, h.Reset(t.Context(), region, testMrap), "Mrap must be the ARN")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Mrap": testMrap, "Routes": routeItems(byBucket("bucket-east", 100))["Routes"]}})
+	requireRejected(t, h.Reset(t.Context(), native.RegionScope(region), testMrap), "Mrap must be the ARN")
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Mrap": testMrap, "Routes": routeItems(byBucket("bucket-east", 100))["Routes"]}})
 	requireRejected(t, err, "Mrap must be the ARN")
 	require.Empty(t, api.calls, "nothing reaches AWS")
 }

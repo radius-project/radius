@@ -37,7 +37,7 @@ func newAssociationHandler() (*PackageAssociation, *pkgFake) {
 // createAssociation associates a package with the handler and waits until it is ACTIVE.
 func createAssociation(t *testing.T, h *PackageAssociation, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 	require.NoError(t, err)
 	require.Nil(t, pkgWait(t, h, id, native.OperationCreate).Failure)
 	return id
@@ -81,10 +81,10 @@ func Test_PackageAssociation_Identifier(t *testing.T) {
 		requirePkgRejected(t, err)
 	}
 	for _, identifier := range []string{"logs", "logs|", "Logs|" + plugin, "logs|plugin", "|" + plugin} {
-		_, err := h.Read(t.Context(), pkgRegion, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), identifier)
 		requirePkgRejected(t, err)
-		requirePkgRejected(t, h.Delete(t.Context(), pkgRegion, identifier))
-		_, err = h.Progress(t.Context(), pkgRegion, identifier, native.OperationCreate)
+		requirePkgRejected(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), identifier))
+		_, err = h.Progress(t.Context(), native.RegionScope(pkgRegion), identifier, native.OperationCreate)
 		requirePkgRejected(t, err)
 	}
 	for _, properties := range []map[string]any{
@@ -92,7 +92,7 @@ func Test_PackageAssociation_Identifier(t *testing.T) {
 		{"DomainName": "Logs", "PackageID": plugin},
 		{"DomainName": "logs", "PackageID": plugin, "PrerequisitePackageIDList": "F111111111"},
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 		requirePkgRejected(t, err)
 	}
 }
@@ -102,21 +102,21 @@ func Test_PackageAssociation_Identifier(t *testing.T) {
 func Test_PackageAssociation_FirstLook(t *testing.T) {
 	h, _ := newAssociationHandler()
 	properties := map[string]any{"DomainName": "logs", "PackageID": "F111111111"}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 	require.NoError(t, err)
-	p, err := h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(pkgRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done)
 	require.Equal(t, "ACTIVE", p.Waiting)
 
 	pkgWait(t, h, id, native.OperationCreate)
-	read, err := h.Read(t.Context(), pkgRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, withProps(properties, map[string]any{
 		"DomainPackageStatus": "ACTIVE", "PackageName": "synonyms", "PackageType": "TXT-DICTIONARY", "PackageVersion": "v1",
 		"ReferencePath": "analyzers/F111111111",
 	}), read)
-	p, err = h.Progress(t.Context(), pkgRegion, id, native.OperationUpdate)
+	p, err = h.Progress(t.Context(), native.RegionScope(pkgRegion), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{}))
@@ -130,7 +130,7 @@ func Test_PackageAssociation_CreateFindsExisting(t *testing.T) {
 	api.echoOptional = true
 	createAssociation(t, h, pluginTemplate)
 	id := createAssociation(t, h, licenseTemplate)
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: licenseTemplate})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: licenseTemplate})
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	require.Equal(t, 2, api.calls["AssociatePackage"])
@@ -143,7 +143,7 @@ func Test_PackageAssociation_CreateFindsExisting(t *testing.T) {
 		{"DomainName": "logs", "PackageID": license},
 		withProps(licenseTemplate, map[string]any{"AssociationConfiguration": map[string]any{"KeyStoreAccessOption": map[string]any{"KeyStoreAccessEnabled": true}}}),
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: other})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: other})
 		requirePkgRejectedBefore(t, err, "PrerequisitePackageIDList or AssociationConfiguration")
 	}
 	require.Equal(t, 2, api.calls["AssociatePackage"])
@@ -151,7 +151,7 @@ func Test_PackageAssociation_CreateFindsExisting(t *testing.T) {
 	// The same prerequisites in another order are the same association, and so is a configuration AWS doesn't return.
 	api.store.Put(packageAssociationType, id, stored)
 	reordered := withProps(licenseTemplate, map[string]any{"PrerequisitePackageIDList": []any{plugin}})
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: reordered})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: reordered})
 	require.NoError(t, err)
 }
 
@@ -160,25 +160,25 @@ func Test_PackageAssociation_CreateFindsExisting(t *testing.T) {
 func Test_PackageAssociation_DomainBusy(t *testing.T) {
 	h, api := newAssociationHandler()
 	api.processing["logs"] = 3
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: pluginTemplate})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: pluginTemplate})
 	requirePkgConflict(t, err, "dependsOn")
 	require.Empty(t, api.store.List(packageAssociationType))
 	delete(api.processing, "logs")
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: pluginTemplate})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: pluginTemplate})
 	require.NoError(t, err)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
 	requirePkgConflict(t, err, "dependsOn")
-	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "ASSOCIATING")
+	requirePkgConflict(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "ASSOCIATING")
 	require.Zero(t, api.calls["DissociatePackage"])
 	pkgWait(t, h, id, native.OperationCreate)
 
 	api.processing["logs"] = 3
-	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "dependsOn")
+	requirePkgConflict(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "dependsOn")
 	delete(api.processing, "logs")
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id), "a dissociation AWS already started succeeds")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: pluginTemplate})
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "a dissociation AWS already started succeeds")
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: pluginTemplate})
 	requirePkgConflict(t, err, "DISSOCIATING")
 	require.Equal(t, 2, api.calls["DissociatePackage"], "the dissociation AWS rejected while the domain was busy, and the one it took")
 	pkgWait(t, h, id, native.OperationDelete)
@@ -191,7 +191,7 @@ func Test_PackageAssociation_Failures(t *testing.T) {
 	h, api := newAssociationHandler()
 	properties := map[string]any{"DomainName": "logs", "PackageID": "F111111111"}
 	api.failAssociate = true
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 	require.NoError(t, err)
 	p := pkgWait(t, h, id, native.OperationCreate)
 	require.NotNil(t, p.Failure)
@@ -203,14 +203,14 @@ func Test_PackageAssociation_Failures(t *testing.T) {
 	require.Equal(t, 2, api.calls["AssociatePackage"])
 
 	api.failDissociate = true
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
 	p = pkgWait(t, h, id, native.OperationDelete)
 	require.NotNil(t, p.Failure)
 	require.Contains(t, p.Failure.Message, "Remove the package from every index")
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
 	pkgWait(t, h, id, native.OperationDelete)
 	require.Empty(t, api.store.List(packageAssociationType))
-	require.ErrorIs(t, h.Delete(t.Context(), pkgRegion, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), native.ErrNotFound)
 }
 
 // Test_PackageAssociation_AWSRejects checks that AWS's rejections of an association are returned as rejected, never as
@@ -223,18 +223,18 @@ func Test_PackageAssociation_AWSRejects(t *testing.T) {
 		{"DomainName": "metrics", "PackageID": plugin},
 		licenseTemplate,
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 		requirePkgRejected(t, err)
 		require.NotErrorIs(t, err, native.ErrNotFound)
 	}
 	require.Empty(t, api.store.List(packageAssociationType))
 
-	_, err := h.Read(t.Context(), pkgRegion, "gone|F111111111")
+	_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), "gone|F111111111")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), pkgRegion, "logs|F111111111")
+	_, err = h.Read(t.Context(), native.RegionScope(pkgRegion), "logs|F111111111")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), pkgRegion, "gone|F111111111"), native.ErrNotFound)
-	resources, err := h.List(t.Context(), pkgRegion)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), "gone|F111111111"), native.ErrNotFound)
+	resources, err := h.List(t.Context(), native.RegionScope(pkgRegion))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -246,7 +246,7 @@ func Test_PackageAssociation_Pages(t *testing.T) {
 	for _, id := range []string{"F111111111", "F222222222", "G333333333"} {
 		ids = append(ids, createAssociation(t, h, map[string]any{"DomainName": "logs", "PackageID": id}))
 	}
-	read, err := h.Read(t.Context(), pkgRegion, ids[2])
+	read, err := h.Read(t.Context(), native.RegionScope(pkgRegion), ids[2])
 	require.NoError(t, err)
 	require.Equal(t, "analysis-icu", read["PackageName"])
 }
@@ -257,9 +257,9 @@ func Test_PackageAssociation_PluginRemovesLicense(t *testing.T) {
 	h, _ := newAssociationHandler()
 	pluginID := createAssociation(t, h, pluginTemplate)
 	licenseID := createAssociation(t, h, licenseTemplate)
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, pluginID))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), pluginID))
 	pkgWait(t, h, pluginID, native.OperationDelete)
-	require.ErrorIs(t, h.Delete(t.Context(), pkgRegion, licenseID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), licenseID), native.ErrNotFound)
 }
 
 // Test_PackageAssociation_FailsBeforeChange checks that a list that fails before a create or delete sends anything is
@@ -268,9 +268,9 @@ func Test_PackageAssociation_FailsBeforeChange(t *testing.T) {
 	h, api := newAssociationHandler()
 	id := createAssociation(t, h, pluginTemplate)
 	api.errs["ListPackagesForDomain"] = errors.New("list down")
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
 	requirePkgRejectedBefore(t, err, "list down")
-	requirePkgRejectedBefore(t, h.Delete(t.Context(), pkgRegion, id), "list down")
+	requirePkgRejectedBefore(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "list down")
 	require.Equal(t, 1, api.calls["AssociatePackage"])
 	require.Zero(t, api.calls["DissociatePackage"])
 }
@@ -297,8 +297,8 @@ func Test_PackageAssociation_ServerErrors(t *testing.T) {
 	id := createAssociation(t, NewPackageAssociation(api), pluginTemplate)
 	boom := fmt.Errorf("connection reset")
 	h := NewPackageAssociation(associateErrors{pkgFake: api, err: boom})
-	created, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
+	created, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: map[string]any{"DomainName": "logs", "PackageID": "F111111111"}})
 	require.ErrorIs(t, err, boom)
 	require.Equal(t, "logs|F111111111", created)
-	require.ErrorIs(t, h.Delete(t.Context(), pkgRegion, id), boom)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), boom)
 }

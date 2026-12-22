@@ -62,7 +62,7 @@ func Test_Replay_VpcEndpointErrors(t *testing.T) {
 	h := NewVpcEndpoint(opensearch.NewFromConfig(cfg), ec2.NewFromConfig(cfg))
 	subnet := s.Input("RADIUS_REC_SUBNET_ID")
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, ClientToken: "token-1", Properties: map[string]any{
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), ClientToken: "token-1", Properties: map[string]any{
 		"DomainArn":  s.Input("RADIUS_REC_OPENSEARCH_DOMAIN_ARN"),
 		"VpcOptions": map[string]any{"SubnetIds": []any{subnet}},
 	}})
@@ -72,7 +72,7 @@ func Test_Replay_VpcEndpointErrors(t *testing.T) {
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Identifier: "aos-0a1b2c3d4e5f6a7b8",
 		Desired:    map[string]any{"VpcOptions": map[string]any{}},
 		Patch:      jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/VpcOptions/SubnetIds"}},
@@ -108,13 +108,13 @@ func Test_Replay_VpcEndpointAccessErrors(t *testing.T) {
 	h := NewVpcEndpointAccess(opensearch.NewFromConfig(s.Config(t.Context())))
 	account := s.Input("RADIUS_REC_OTHER_ACCOUNT_ID")
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"DomainName": "radius-rec-missing", "Account": account}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"DomainName": "radius-rec-missing", "Account": account}})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.False(t, errors.Is(err, native.ErrNotFound))
 
-	_, err = h.Read(t.Context(), awsreplay.Region, "radius-rec-missing|"+account)
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), "radius-rec-missing|"+account)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

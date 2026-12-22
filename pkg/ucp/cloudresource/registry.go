@@ -45,6 +45,9 @@ func NewRegistry(types ...*Type) (*Registry, error) {
 		if !strings.EqualFold(t.Schema.TypeName, t.Handler.TypeName()) {
 			return nil, fmt.Errorf("the handler for %s serves %s", t.Schema.TypeName, t.Handler.TypeName())
 		}
+		if name := engineOnlyInterface(t.Handler); name != "" {
+			return nil, fmt.Errorf("the handler for %s implements %s, which only the AWS engine calls", t.Schema.TypeName, name)
+		}
 		key := strings.ToLower(t.Schema.TypeName)
 		if _, ok := r.types[key]; ok {
 			return nil, fmt.Errorf("the type %s is registered twice", t.Schema.TypeName)
@@ -52,6 +55,21 @@ func NewRegistry(types ...*Type) (*Registry, error) {
 		r.types[key] = t
 	}
 	return r, nil
+}
+
+// engineOnlyInterface returns the name of an optional interface h implements that the core engine doesn't call, or "".
+func engineOnlyInterface(h Handler) string {
+	switch h.(type) {
+	case IdentifierEncoder:
+		return "IdentifierEncoder"
+	case Cleaner:
+		return "Cleaner"
+	case RecordReader:
+		return "RecordReader"
+	case IdentifierResolver:
+		return "IdentifierResolver"
+	}
+	return ""
 }
 
 // Get returns the type with the name, ignoring case, or nil.

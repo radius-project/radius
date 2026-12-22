@@ -43,7 +43,7 @@ func newAliasHandler() (*TemplateAlias, *fakeAPI) {
 
 func makeAlias(t *testing.T, h *TemplateAlias, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	wait(t, h, id, native.OperationCreate)
 	return id
@@ -57,7 +57,7 @@ func Test_TemplateAlias_Identifier(t *testing.T) {
 	for _, partial := range []string{"AwsAccountId", "TemplateId", "AliasName", "TemplateVersionNumber"} {
 		properties := aliasTemplate()
 		delete(properties, partial)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		requireRejected(t, err)
 	}
 	for _, change := range []map[string]any{
@@ -72,18 +72,18 @@ func Test_TemplateAlias_Identifier(t *testing.T) {
 	} {
 		_, err := h.Identifier(with(aliasTemplate(), change))
 		requireRejected(t, err)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(aliasTemplate(), change)})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(aliasTemplate(), change)})
 		requireRejected(t, err)
 		if _, ok := change["TemplateVersionNumber"]; ok {
-			requireRejected(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: account + "|report|live", Desired: with(aliasTemplate(), change)}))
+			requireRejected(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: account + "|report|live", Desired: with(aliasTemplate(), change)}))
 		}
 	}
 	for _, identifier := range []string{"", account + "|report", account + "|report|$LATEST", "1234|report|live", account + "|report|live|x"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRejected(t, err)
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireRejected(t, err)
-		requireRejected(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Desired: aliasTemplate()}))
+		requireRejected(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Desired: aliasTemplate()}))
 	}
 	require.Empty(t, api.calls, "a bad template or identifier never reaches AWS")
 
@@ -103,16 +103,16 @@ func Test_TemplateAlias_Identifier(t *testing.T) {
 func Test_TemplateAlias_CreateFindsExisting(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)}))
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	require.Equal(t, 1, api.calls["UpdateTemplateAlias"])
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, with(aliasTemplate(), map[string]any{"Arn": aliasArn("report", "live")}), read)
 
 	// The same version is sent again, so the alias ends as the template sets it.
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.NoError(t, err)
 	require.Equal(t, 2, api.calls["UpdateTemplateAlias"])
 }
@@ -121,22 +121,22 @@ func Test_TemplateAlias_CreateFindsExisting(t *testing.T) {
 // rejection and not as a missing alias, and that an update points it to another version.
 func Test_TemplateAlias_Versions(t *testing.T) {
 	h, _ := newAliasHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(4)})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(4)})})
 	requireRejected(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
 	id := makeAlias(t, h, aliasTemplate())
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(9)})})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(9)})})
 	requireRejected(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})}))
 	wait(t, h, id, native.OperationUpdate)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, float64(3), read["TemplateVersionNumber"])
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(aliasTemplate(), map[string]any{"TemplateId": "missing"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(aliasTemplate(), map[string]any{"TemplateId": "missing"})})
 	requireRejected(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound)
 }
@@ -146,14 +146,14 @@ func Test_TemplateAlias_Versions(t *testing.T) {
 func Test_TemplateAlias_TemplateBusy(t *testing.T) {
 	h, api := newAliasHandler()
 	api.building["report"] = 2
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	requireConflict(t, err)
 	require.Empty(t, api.store.List(templateAliasType))
 	id := makeAlias(t, h, aliasTemplate())
 
 	api.building["report"] = 2
-	requireConflict(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: aliasTemplate()}))
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: aliasTemplate()}))
+	requireConflict(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: aliasTemplate()}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: aliasTemplate()}))
 }
 
 // Test_TemplateAlias_Progress checks that every operation is done once the alias reads, and that an alias AWS doesn't
@@ -161,20 +161,20 @@ func Test_TemplateAlias_TemplateBusy(t *testing.T) {
 func Test_TemplateAlias_Progress(t *testing.T) {
 	h, api := newAliasHandler()
 	for _, op := range []native.Operation{native.OperationCreate, native.OperationUpdate} {
-		_, err := h.Progress(t.Context(), region, account+"|report|live", op)
+		_, err := h.Progress(t.Context(), native.RegionScope(region), account+"|report|live", op)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	}
 	id := makeAlias(t, h, aliasTemplate())
-	p, err := h.Progress(t.Context(), region, id, native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 
 	api.standard = true
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	requireRejected(t, err)
 }
 
@@ -184,7 +184,7 @@ func Test_TemplateAlias_DeleteLeavesAlias(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
 	calls := maps.Clone(api.calls)
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	require.Equal(t, calls, api.calls)
 	require.Len(t, api.store.List(templateAliasType), 1)
 }
@@ -194,10 +194,10 @@ func Test_TemplateAlias_DeleteLeavesAlias(t *testing.T) {
 func Test_TemplateAlias_EmptyAnswer(t *testing.T) {
 	h := NewTemplateAlias(emptyDescribe{newFakeAPI(awsfake.NewCloudControl())})
 	h.wait = noWait
-	_, err := h.Read(t.Context(), region, account+"|report|live")
+	_, err := h.Read(t.Context(), native.RegionScope(region), account+"|report|live")
 	require.ErrorContains(t, err, "without the alias")
 	require.NotErrorIs(t, err, native.ErrNotFound, "an answer that leaves out the alias doesn't show it is gone")
-	_, err = h.Progress(t.Context(), region, account+"|report|live", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), account+"|report|live", native.OperationCreate)
 	require.NotErrorIs(t, err, native.ErrNotFound, "UCP would send the create again")
 	require.Error(t, err)
 }
@@ -218,19 +218,19 @@ func Test_TemplateAlias_SparseAnswer(t *testing.T) {
 	id := makeAlias(t, h, aliasTemplate())
 	api.noVersion, api.noAliasArn = true, true
 
-	read, unknown, err := h.ReadRecorded(t.Context(), region, id, nil)
+	read, unknown, err := h.ReadRecorded(t.Context(), native.RegionScope(region), id, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"TemplateVersionNumber"}, unknown)
 	require.Equal(t, map[string]any{"AwsAccountId": account, "TemplateId": "report", "AliasName": "live"}, read)
 
-	read, unknown, err = h.ReadRecorded(t.Context(), region, id, aliasTemplate())
+	read, unknown, err = h.ReadRecorded(t.Context(), native.RegionScope(region), id, aliasTemplate())
 	require.NoError(t, err)
 	require.Empty(t, unknown)
 	require.Equal(t, float64(2), read["TemplateVersionNumber"])
 
 	// AWS's version wins over the record's.
 	api.noVersion = false
-	read, _, err = h.ReadRecorded(t.Context(), region, id, with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)}))
+	read, _, err = h.ReadRecorded(t.Context(), native.RegionScope(region), id, with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)}))
 	require.NoError(t, err)
 	require.Equal(t, float64(2), read["TemplateVersionNumber"])
 }
@@ -240,9 +240,9 @@ func Test_TemplateAlias_SparseAnswer(t *testing.T) {
 func Test_TemplateAlias_UpdateShown(t *testing.T) {
 	h, _ := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})}))
 	wait(t, h, id, native.OperationUpdate)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, float64(3), read["TemplateVersionNumber"])
 }
@@ -252,9 +252,9 @@ func Test_TemplateAlias_UpdateShown(t *testing.T) {
 func Test_TemplateAlias_CreateExistingShown(t *testing.T) {
 	h, _ := newAliasHandler()
 	makeAlias(t, h, with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)}))
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.NoError(t, err)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, float64(2), read["TemplateVersionNumber"])
 }
@@ -264,18 +264,18 @@ func Test_TemplateAlias_CreateExistingShown(t *testing.T) {
 func Test_TemplateAlias_CreateKeepsIdentifier(t *testing.T) {
 	h, api := newAliasHandler()
 	api.errs["CreateTemplateAlias"] = &smithy.GenericAPIError{Code: "InternalFailureException", Message: "lost", Fault: smithy.FaultServer}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.Error(t, err)
 	require.Equal(t, account+"|report|live", id)
 
 	api.errs["CreateTemplateAlias"] = fault("InvalidParameterValueException", "bad value")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	requireRejected(t, err)
 	require.Empty(t, id)
 
 	// A throttle applied nothing too, but UCP answers it with 429, not 400.
 	api.errs["CreateTemplateAlias"] = fault("ThrottlingException", "slow down")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Throttled)
@@ -289,7 +289,7 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
 	api.holdVersion = true
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
@@ -302,7 +302,7 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	// is Throttled, which UCP answers with 429.
 	api.holdVersion = false
 	api.errs["DescribeTemplateAlias"] = fault("ThrottlingException", "slow down")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)})})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)})})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.True(t, failure.Throttled)
@@ -323,7 +323,7 @@ func Test_TemplateAlias_VersionNotConfirmed(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
 	api.noVersion = true
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
@@ -335,14 +335,14 @@ func Test_TemplateAlias_VersionNotConfirmed(t *testing.T) {
 // and once AWS shows it, the create is done.
 func Test_TemplateAlias_CreateLooksOnce(t *testing.T) {
 	h, api := newAliasHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.NoError(t, err)
 	for i := range settleReads {
-		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, i+1, api.calls["DescribeTemplateAlias"], "one read per progress")
 	}
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Equal(t, settleReads+1, api.calls["DescribeTemplateAlias"])
@@ -352,10 +352,10 @@ func Test_TemplateAlias_CreateLooksOnce(t *testing.T) {
 // not ErrNotFound, so UCP doesn't take it as an alias AWS doesn't show.
 func Test_TemplateAlias_CreateReadError(t *testing.T) {
 	h, api := newAliasHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	require.NoError(t, err)
 	api.errs["DescribeTemplateAlias"] = fault("ThrottlingException", "slow down")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, 1, api.calls["DescribeTemplateAlias"])
@@ -403,19 +403,19 @@ func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
 	desired := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
-	state, err := h.UpdateState(t.Context(), region, id, desired)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(region), id, desired)
 	require.NoError(t, err)
 	api.describeNoVersion = true
 	api.afterUpdate = []int64{3, 2}
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state}))
-	p, err := h.UpdateProgress(t.Context(), region, id, state)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: desired, State: state}))
+	p, err := h.UpdateProgress(t.Context(), native.RegionScope(region), id, state)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.NotNil(t, p.Failure, "a read showed version 2")
 	require.Equal(t, native.OutcomeUnknown, p.Failure.Outcome)
 
-	p, err = h.UpdateProgress(t.Context(), region, id, state)
+	p, err = h.UpdateProgress(t.Context(), native.RegionScope(region), id, state)
 	require.NoError(t, err)
 	require.Nil(t, p.Failure, "a read without a version doesn't fail the update")
 }
@@ -429,13 +429,13 @@ func Test_TemplateAlias_VersionlessForOldWorker(t *testing.T) {
 	h, api := newAliasHandler()
 	id := makeAlias(t, h, aliasTemplate())
 	desired := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
-	state, err := h.UpdateState(t.Context(), region, id, desired)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(region), id, desired)
 	require.NoError(t, err)
 	require.Equal(t, "3", state)
 	api.describeNoVersion = true
 	api.afterUpdate = []int64{0, 2}
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: desired, State: state})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure, "a versionless read doesn't confirm the update")
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
@@ -449,7 +449,7 @@ func Test_TemplateAlias_CreateExistingVersionless(t *testing.T) {
 	h, api := newAliasHandler()
 	makeAlias(t, h, aliasTemplate())
 	api.describeNoVersion = true
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
 	require.Equal(t, account+"|report|live", id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)

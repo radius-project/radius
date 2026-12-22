@@ -30,6 +30,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const instanceStateType = "AWS::EC2::InstanceState"
@@ -117,7 +118,8 @@ func (h *InstanceState) instance(ctx context.Context, region string, id string) 
 }
 
 // Read returns the instance's ID and state, as EC2 reports it.
-func (h *InstanceState) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *InstanceState) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	instance, err := h.instance(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -136,7 +138,7 @@ func (h *InstanceState) Create(ctx context.Context, request native.CreateRequest
 	if _, err := awsapi.RunningState(request.Properties, instanceStateType); err != nil {
 		return "", err
 	}
-	if _, err := h.instance(ctx, request.Region, id); errors.Is(err, native.ErrNotFound) {
+	if _, err := h.instance(ctx, request.Region(), id); errors.Is(err, native.ErrNotFound) {
 		return "", instanceGone(id)
 	} else if err != nil {
 		return "", err
@@ -177,7 +179,7 @@ func (h *InstanceState) Update(ctx context.Context, request native.UpdateRequest
 			return &native.Failure{Message: message, ClientError: true, Outcome: native.OutcomeRejected}
 		}
 	}
-	return h.apply(ctx, request.Region, request.Identifier, desired, before)
+	return h.apply(ctx, request.Region(), request.Identifier, desired, before)
 }
 
 // apply starts or stops the instance when it isn't in, or on its way to, the desired state. A call EC2 rejects, such
@@ -246,19 +248,20 @@ func updateTarget(before types.InstanceStateName) string {
 }
 
 // Delete changes nothing. The type's metadata makes a delete leave the instance as it is, so UCP never calls it.
-func (h *InstanceState) Delete(ctx context.Context, region string, identifier string) error {
+func (h *InstanceState) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // List is not supported.
-func (h *InstanceState) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *InstanceState) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reports the operation as finished once the instance is running or stopped. UCP waits for an update with
 // UpdateProgress, and Create never starts an operation, so UpdateProgress calls it only for an update whose state it
 // can't read.
-func (h *InstanceState) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *InstanceState) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	instance, err := h.instance(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err
@@ -301,7 +304,8 @@ func endedAttempt(before instanceBefore, now instanceBefore) bool {
 }
 
 // UpdateState returns the instance as it is before the update, as JSON.
-func (h *InstanceState) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+func (h *InstanceState) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, _ map[string]any) (string, error) {
+	region := native.Region(scope)
 	instance, err := h.instance(ctx, region, identifier)
 	if err != nil {
 		return "", err
@@ -314,10 +318,11 @@ func (h *InstanceState) UpdateState(ctx context.Context, region string, identifi
 // was before the update in state. A read that still shows the state from before, with no sign of an ended attempt
 // (see endedAttempt), doesn't show the change yet. Any other running or stopped instance means the update failed,
 // such as a start that ran out of capacity, or whose operating system shut down at once, and stopped again.
-func (h *InstanceState) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (h *InstanceState) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
+	region := native.Region(scope)
 	var before instanceBefore
 	if err := json.Unmarshal([]byte(state), &before); err != nil {
-		return h.Progress(ctx, region, identifier, native.OperationUpdate)
+		return h.Progress(ctx, scope, identifier, native.OperationUpdate)
 	}
 	instance, err := h.instance(ctx, region, identifier)
 	if err != nil {

@@ -67,11 +67,11 @@ func Test_CreateProgress_ReadsOnce(t *testing.T) {
 			h, identifier := c.create(t, api)
 			for range staleReads {
 				api.calls = nil
-				_, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+				_, err := h.Progress(ctx, native.RegionScope(region), identifier, native.OperationCreate)
 				require.ErrorIs(t, err, native.ErrNotFound)
 				require.Equal(t, []string{c.read}, api.calls, "progress reads once")
 			}
-			progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+			progress, err := h.Progress(ctx, native.RegionScope(region), identifier, native.OperationCreate)
 			require.NoError(t, err)
 			require.True(t, progress.Done)
 		})
@@ -100,14 +100,14 @@ func Test_EmailIdentityPolicy_UpdateRejected(t *testing.T) {
 	h := NewEmailIdentityPolicy(newFakeAPI(awsfake.NewCloudControl()))
 	h.wait = noWait
 	current := identityPolicy("p1", testPolicy(testIdentity))
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: current})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: current})
 	require.NoError(t, err)
 
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: identityPolicy("p1", "not json")})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: identityPolicy("p1", "not json")})
 	requireRejected(t, err, "Unable to parse policy")
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: with(current, map[string]any{"Policy": nil})})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: with(current, map[string]any{"Policy": nil})})
 	requireRejected(t, err, "set Policy")
-	got, err := h.Read(ctx, region, identifier)
+	got, err := h.Read(ctx, native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, current, got)
 }
@@ -115,7 +115,7 @@ func Test_EmailIdentityPolicy_UpdateRejected(t *testing.T) {
 func Test_Handlers_CantList(t *testing.T) {
 	for _, h := range []native.Handler{NewEmailIdentityPolicy(nil), NewIdentityNotificationTopic(nil), NewDedicatedIPAssignment(nil)} {
 		require.Equal(t, native.ListNone, h.Options().List)
-		_, err := h.List(t.Context(), region)
+		_, err := h.List(t.Context(), native.RegionScope(region))
 		require.ErrorContains(t, err, h.TypeName())
 	}
 }

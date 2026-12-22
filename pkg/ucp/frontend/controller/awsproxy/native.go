@@ -41,13 +41,14 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
@@ -336,7 +337,7 @@ func identifierFor(t *native.Type, properties map[string]any, schema string) (st
 // resolveIdentifier returns the one form of identifier that the native handler of t declares (native.IdentifierResolver),
 // with either handler, as an identifier encoding applies with either handler. It returns identifier when the type has
 // no native handler, or one form, or there is no identifier.
-func resolveIdentifier(ctx context.Context, t *native.Type, region string, identifier string) (string, error) {
+func resolveIdentifier(ctx context.Context, t *native.Type, scope cloudresource.Scope, identifier string) (string, error) {
 	if t == nil || identifier == "" {
 		return identifier, nil
 	}
@@ -344,7 +345,7 @@ func resolveIdentifier(ctx context.Context, t *native.Type, region string, ident
 	if !ok {
 		return identifier, nil
 	}
-	return resolver.ResolveIdentifier(ctx, region, identifier)
+	return resolver.ResolveIdentifier(ctx, scope, identifier)
 }
 
 // segmentEscaper escapes the characters that would split a resource ID segment, and "%", so the escaping can be
@@ -412,23 +413,23 @@ func identifierRequired(r *request, schema string) (armrpc_rest.Response, error)
 	if err != nil {
 		return nil, err
 	}
-	return badRequest(fmt.Sprintf("Set %s of the AWS resource %q. UCP needs the identifier of an AWS resource of type %s before it creates one, so it can find the resource if the create is interrupted.", strings.Join(awsoperations.PropertyPaths(paths), ", "), r.id.Name(), r.typeName)), nil
+	return badRequest(fmt.Sprintf("Set %s of the AWS resource %q. UCP needs the identifier of an AWS resource of type %s before it creates one, so it can find the resource if the create is interrupted.", strings.Join(propertypatch.PropertyPaths(paths), ", "), r.id.Name(), r.typeName)), nil
 }
 
 // readNative reads a resource through the native handler. It returns the result in Cloud Control's shape, so the
 // rest of the engine treats both handlers the same, and nil when AWS has no such resource. A handler that reads only
 // the members it manages (native.ScopedReader) gets managed, and one that can't read some properties in some states
 // (native.RecordReader) gets recorded.
-func readNative(ctx context.Context, h native.Handler, region string, identifier string, managed []map[string]any, recorded map[string]any) (*cloudcontrol.GetResourceOutput, []string, error) {
+func readNative(ctx context.Context, h native.Handler, scope cloudresource.Scope, identifier string, managed []map[string]any, recorded map[string]any) (*cloudcontrol.GetResourceOutput, []string, error) {
 	var properties map[string]any
 	var unknown []string
 	var err error
 	if scoped, ok := h.(native.ScopedReader); ok {
-		properties, err = scoped.ReadScoped(ctx, region, identifier, managed)
+		properties, err = scoped.ReadScoped(ctx, scope, identifier, managed)
 	} else if reader, ok := h.(native.RecordReader); ok {
-		properties, unknown, err = reader.ReadRecorded(ctx, region, identifier, recorded)
+		properties, unknown, err = reader.ReadRecorded(ctx, scope, identifier, recorded)
 	} else {
-		properties, err = h.Read(ctx, region, identifier)
+		properties, err = h.Read(ctx, scope, identifier)
 	}
 	if errors.Is(err, native.ErrNotFound) {
 		return nil, nil, nil
@@ -471,7 +472,7 @@ func cleanup(ctx context.Context, r *request, rec *datamodel.AWSResource, identi
 	if !ok || rec.Properties.CleanedUpAt != nil {
 		return
 	}
-	if err := cleaner.Cleanup(ctx, r.region, identifier, rec.Properties.CreateToken); err != nil {
+	if err := cleaner.Cleanup(ctx, r.scope, identifier, rec.Properties.CreateToken); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to clean up the AWS resource; the next deploy tries again", "alias", r.id.Name(), "awsIdentifier", identifier)
 		return
 	}
@@ -497,7 +498,7 @@ func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, 
 	state := ""
 	if preparer, ok := r.handler.(native.UpdatePreparer); ok {
 		var err error
-		if state, err = preparer.UpdateState(ctx, r.region, identifier, desired); err != nil {
+		if state, err = preparer.UpdateState(ctx, r.scope, identifier, desired); err != nil {
 			return err
 		}
 	}
@@ -526,7 +527,7 @@ func updateIntent(a applied) string {
 func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch, owned []map[string]any, checkpoint func([]map[string]any) error) (string, error) {
 	if r.handler != nil {
 		err := r.handler.Update(ctx, native.UpdateRequest{
-			Region: r.region, Identifier: identifier, Current: current, Desired: desired, Patch: patch,
+			Scope: r.scope, Identifier: identifier, Current: current, Desired: desired, Patch: patch,
 			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState, Owned: owned, Checkpoint: checkpoint,
 		})
 		if err != nil {
@@ -593,12 +594,12 @@ func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWS
 // members it owns on rec with *etag (see memberCheckpoint). A failed read returns its error as an *unsentError, and
 // nothing is sent.
 func (e *engine) createRequest(ctx context.Context, r *request, rec *datamodel.AWSResource, etag *string, identifier string, properties map[string]any, owned []map[string]any, fromRecord bool) (native.CreateRequest, error) {
-	request := native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord}
+	request := native.CreateRequest{Scope: r.scope, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord}
 	scoped, ok := r.handler.(native.ScopedReader)
 	if !ok {
 		return request, nil
 	}
-	current, err := scoped.ReadScoped(ctx, r.region, identifier, []map[string]any{withoutKeys(properties, ownedKeysOf(r))})
+	current, err := scoped.ReadScoped(ctx, r.scope, identifier, []map[string]any{withoutKeys(properties, ownedKeysOf(r))})
 	if errors.Is(err, native.ErrNotFound) {
 		current = nil
 	} else if err != nil {
@@ -617,7 +618,7 @@ func (e *engine) prepareDelete(ctx context.Context, r *request, rec *datamodel.A
 	if !ok || scoped || rec.Properties.DeleteToken != "" || onDelete(r) == schemas.OnDeleteReset {
 		return etag, nil
 	}
-	token, err := preparer.DeleteToken(ctx, r.region, identifier)
+	token, err := preparer.DeleteToken(ctx, r.scope, identifier)
 	if err != nil || token == "" {
 		return etag, err
 	}
@@ -635,7 +636,7 @@ func (e *engine) prepareDelete(ctx context.Context, r *request, rec *datamodel.A
 // the type, Cloud Control deletes it as CloudFormation defines.
 func (e *engine) startDeleteCall(ctx context.Context, r *request, identifier string, deleteToken string) (string, error) {
 	if r.handler != nil {
-		if err := r.native.StartDelete(ctx, r.region, identifier, r.managed, deleteToken); err != nil {
+		if err := r.native.StartDelete(ctx, r.scope, identifier, r.managed, deleteToken); err != nil {
 			return "", awsapi.StartError(err)
 		}
 		return uuid.New().String(), nil
@@ -783,7 +784,7 @@ func (e *engine) readShown(ctx context.Context, r *request, rec *datamodel.AWSRe
 func createProgress(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (progress native.Progress, found bool, unseen time.Duration, err error) {
 	found, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
 		var err error
-		progress, err = r.handler.Progress(ctx, r.region, identifier, native.OperationCreate)
+		progress, err = r.handler.Progress(ctx, r.scope, identifier, native.OperationCreate)
 		if errors.Is(err, native.ErrNotFound) {
 			return false, nil
 		}
@@ -808,7 +809,7 @@ func (e *engine) findCreate(ctx context.Context, r *request, rec *datamodel.AWSR
 		holder, err := e.holderOf(ctx, r, identifier)
 		return holder != "", err
 	}
-	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, Held: held})
+	return finder.Find(ctx, native.CreateRequest{Scope: r.scope, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, Held: held})
 }
 
 // searches reports whether r's native handler finds a lost create with its Find.

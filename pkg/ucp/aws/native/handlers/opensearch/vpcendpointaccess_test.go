@@ -41,7 +41,7 @@ func newAccessHandler() (*VpcEndpointAccess, *fakeAPI) {
 
 func createAccess(t *testing.T, h *VpcEndpointAccess, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.True(t, wait(t, h, id, native.OperationCreate).Done)
 	return id
@@ -92,10 +92,10 @@ func Test_VpcEndpointAccess_Identifier(t *testing.T) {
 		requireRejected(t, err)
 	}
 	for _, identifier := range []string{"logs", "logs|", "Logs|" + otherAccount, "logs|es.amazonaws.com", "logs|arn:aws:iam::1:root"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRejected(t, err)
-		requireRejected(t, h.Delete(t.Context(), region, identifier))
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireRejected(t, err)
 	}
 }
@@ -106,7 +106,7 @@ func Test_VpcEndpointAccess_CreateFindsExisting(t *testing.T) {
 	h, api := newAccessHandler()
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
 	id := createAccess(t, h, properties)
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	require.Equal(t, 1, api.calls["AuthorizeVpcEndpointAccess"])
@@ -122,14 +122,14 @@ func Test_VpcEndpointAccess_RootARN(t *testing.T) {
 	listed, err := api.ListVpcEndpointAccess(t.Context(), &opensearch.ListVpcEndpointAccessInput{DomainName: aws.String("logs")})
 	require.NoError(t, err)
 	require.Equal(t, "arn:aws:iam::"+otherAccount+":root", aws.ToString(listed.AuthorizedPrincipalList[0].Principal), "the fake lists the root ARN")
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"DomainName": "logs", "Account": otherAccount, "Principal": otherAccount, "PrincipalType": "AWS_ACCOUNT"}, read)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, 1, api.calls["AuthorizeVpcEndpointAccess"])
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	wait(t, h, id, native.OperationDelete)
 	require.Empty(t, api.store.List(vpcEndpointAccessType))
 
@@ -147,18 +147,18 @@ func Test_VpcEndpointAccess_Service(t *testing.T) {
 	h, api := newAccessHandler()
 	properties := map[string]any{"DomainName": "logs", "Service": service, "ServiceOptions": map[string]any{"SupportedRegions": list("us-east-1", "eu-west-1")}}
 	id := createAccess(t, h, properties)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, with(properties, map[string]any{"Principal": service, "PrincipalType": "AWS_SERVICE"}), read)
 
 	revoked := &revokeInputs{fakeAPI: api}
 	h = NewVpcEndpointAccess(revoked)
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	require.Len(t, revoked.inputs, 1)
 	require.Equal(t, []string{"us-east-1", "eu-west-1"}, revoked.inputs[0].ServiceOptions.SupportedRegions)
 	require.Nil(t, revoked.inputs[0].Account)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(properties, map[string]any{"ServiceOptions": "us-east-1"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(properties, map[string]any{"ServiceOptions": "us-east-1"})})
 	requireRejected(t, err)
 }
 
@@ -179,7 +179,7 @@ func Test_VpcEndpointAccess_DomainBusy(t *testing.T) {
 	h, api := newAccessHandler()
 	api.processing["logs"] = 2
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	requireRejected(t, err)
 	require.Empty(t, api.store.List(vpcEndpointAccessType))
 	createAccess(t, h, properties)
@@ -193,19 +193,19 @@ func Test_VpcEndpointAccess_Pages(t *testing.T) {
 	for i := range 3 {
 		ids = append(ids, createAccess(t, h, map[string]any{"DomainName": "logs", "Account": fmt.Sprintf("10000000000%d", i)}))
 	}
-	_, err := h.Read(t.Context(), region, ids[2])
+	_, err := h.Read(t.Context(), native.RegionScope(region), ids[2])
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, "logs|999999999999")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "logs|999999999999")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, "gone|"+otherAccount)
+	_, err = h.Read(t.Context(), native.RegionScope(region), "gone|"+otherAccount)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "gone|"+otherAccount), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "gone|"+otherAccount), native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DomainName": "gone", "Account": otherAccount}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DomainName": "gone", "Account": otherAccount}})
 	requireRejected(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound, "a create of a missing domain is AWS's rejection, not a missing resource")
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -215,18 +215,18 @@ func Test_VpcEndpointAccess_Pages(t *testing.T) {
 func Test_VpcEndpointAccess_Progress(t *testing.T) {
 	h, _ := newAccessHandler()
 	id := createAccess(t, h, map[string]any{"DomainName": "logs", "Account": otherAccount})
-	p, err := h.Progress(t.Context(), region, id, native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{}))
 
-	p, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	p, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, p.Done, "the principal is still listed")
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "UCP sends a create again for an identifier AWS doesn't list")
 }
 
@@ -239,12 +239,12 @@ func Test_VpcEndpointAccess_CreateInput(t *testing.T) {
 		{"Account": otherAccount},
 		{"DomainName": "logs", "Account": 7},
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		requireRejected(t, err)
 	}
 	boom := errors.New("boom")
 	api.errs["ListVpcEndpointAccess"] = boom
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DomainName": "logs", "Account": otherAccount}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DomainName": "logs", "Account": otherAccount}})
 	requireRejectedBefore(t, err, boom.Error())
 	require.Zero(t, api.calls["AuthorizeVpcEndpointAccess"])
 }
@@ -256,7 +256,7 @@ func Test_VpcEndpointAccess_OtherServiceOptions(t *testing.T) {
 	properties := map[string]any{"DomainName": "logs", "Service": service, "ServiceOptions": map[string]any{"SupportedRegions": list("us-east-1")}}
 	createAccess(t, h, with(properties, map[string]any{"ServiceOptions": map[string]any{"SupportedRegions": list("eu-west-1")}}))
 	for _, template := range []map[string]any{properties, {"DomainName": "logs", "Service": service}} {
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template})
 		requireRejectedBefore(t, err, "SupportedRegions")
 		require.Empty(t, id, "UCP must not take the other authorization as this create's")
 	}
@@ -272,9 +272,9 @@ func Test_VpcEndpointAccess_FailsBeforeChange(t *testing.T) {
 	h, api := newAccessHandler()
 	id := createAccess(t, h, map[string]any{"DomainName": "logs", "Account": otherAccount})
 	api.errs["ListVpcEndpointAccess"] = errors.New("list down")
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DomainName": "logs", "Account": account}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DomainName": "logs", "Account": account}})
 	requireRejectedBefore(t, err, "list down")
-	requireRejectedBefore(t, h.Delete(t.Context(), region, id), "list down")
+	requireRejectedBefore(t, h.Delete(t.Context(), native.RegionScope(region), id), "list down")
 }
 
 // Test_VpcEndpointAccess_PrincipalTypes checks that a principal matches whichever form of PrincipalType AWS returns:
@@ -295,10 +295,10 @@ func Test_VpcEndpointAccess_PrincipalTypes(t *testing.T) {
 	api.documentedTypes = true
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
 	id := createAccess(t, h, properties)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, 1, api.calls["AuthorizeVpcEndpointAccess"])
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 }
 
 // Test_VpcEndpointAccess_IncompleteListing checks the optional fields of AWS's list. A principal without
@@ -319,23 +319,23 @@ func Test_VpcEndpointAccess_IncompleteListing(t *testing.T) {
 	api.omitType = true
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
 	id := createAccess(t, h, properties)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, 1, api.calls["AuthorizeVpcEndpointAccess"], "the listed principal is found without PrincipalType")
 
 	api.unnamed = true
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err, "the principal is listed, so the unnamed entry isn't it")
 	api.unnamed = false
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	wait(t, h, id, native.OperationDelete)
 
 	api.unnamed = true
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound, "the unnamed entry may still be the authorization")
 	require.ErrorContains(t, err, "no Principal")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound)
 }
@@ -346,19 +346,19 @@ func Test_VpcEndpointAccess_CreateUnknown(t *testing.T) {
 	h, api := newAccessHandler()
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
 	api.failer.FailOn(0, &smithy.GenericAPIError{Code: "InternalException", Message: "lost", Fault: smithy.FaultServer}, true)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.Error(t, err)
 	require.Equal(t, "logs|"+otherAccount, id)
 	require.NotEmpty(t, api.store.List(vpcEndpointAccessType), "AWS applied the authorization")
 
 	h, api = newAccessHandler()
 	api.errs["AuthorizeVpcEndpointAccess"] = &smithy.GenericAPIError{Code: "InternalException", Message: "down", Fault: smithy.FaultServer}
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.Error(t, err)
 	require.Equal(t, "logs|"+otherAccount, id, "a server error can't tell whether AWS applied it")
 
 	api.errs["AuthorizeVpcEndpointAccess"] = fault("LimitExceededException", "too many")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.Error(t, err)
 	require.Empty(t, id, "AWS rejected the authorization")
 }

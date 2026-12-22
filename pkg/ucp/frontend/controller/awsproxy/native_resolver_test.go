@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // resolvingFake is nativeType's fake handler with a Name in any case as one identifier: its one form is lowercase.
@@ -43,7 +44,7 @@ type resolvingFake struct {
 	err error
 }
 
-func (r resolvingFake) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (r resolvingFake) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	*r.log = append(*r.log, "Resolve "+identifier)
 	if r.err != nil {
 		return "", r.err

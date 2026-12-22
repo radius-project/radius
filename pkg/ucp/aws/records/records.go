@@ -32,11 +32,11 @@ import (
 	"github.com/wI2L/jsondiff"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
@@ -367,8 +367,8 @@ func KeepPending(rec *datamodel.AWSResource) {
 // how it ended. A path only one side has counts too, such as a list the pending values change into an object.
 func markUnresolved(rec *datamodel.AWSResource) {
 	paths := rec.Properties.UnresolvedPaths
-	applied := awsoperations.FlattenProperties(rec.Properties.LastApplied)
-	pending := awsoperations.FlattenProperties(rec.Properties.PendingLastApplied)
+	applied := propertypatch.FlattenProperties(rec.Properties.LastApplied)
+	pending := propertypatch.FlattenProperties(rec.Properties.PendingLastApplied)
 	for _, values := range []map[string]any{applied, pending} {
 		for path := range values {
 			if !reflect.DeepEqual(applied[path], pending[path]) {
@@ -698,7 +698,7 @@ func convert(in any, out any) error {
 // them, to desired, and the create-only properties the patch would have to remove, which AWS can't clear. The frontend
 // calls it for a deploy, and the worker to send an update again after AWS failed it, so both compute the same patch
 // from the same record. It reads rec's last-applied properties and unresolved paths, which stay the same until the
-// operation settles. equivalent and failUncertain are as in awsoperations.PatchOptions.
+// operation settles. equivalent and failUncertain are as in propertypatch.PatchOptions.
 func UpdatePatch(rec *datamodel.AWSResource, current []byte, desired map[string]any, schema []byte, equivalent func(path string, template any, aws any) bool, failUncertain bool) (jsondiff.Patch, []string, error) {
 	currentProperties := map[string]any{}
 	if err := json.Unmarshal(current, &currentProperties); err != nil {
@@ -706,9 +706,9 @@ func UpdatePatch(rec *datamodel.AWSResource, current []byte, desired map[string]
 	}
 	removed := []string{}
 	if HasApplied(rec) {
-		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, desired)
+		removed = propertypatch.RemovedPaths(rec.Properties.LastApplied, desired)
 	}
-	createOnly, err := awsoperations.RemovedCreateOnly(currentProperties, schema, removed)
+	createOnly, err := propertypatch.RemovedCreateOnly(currentProperties, schema, removed)
 	if err != nil || len(createOnly) > 0 {
 		return nil, createOnly, err
 	}
@@ -716,7 +716,7 @@ func UpdatePatch(rec *datamodel.AWSResource, current []byte, desired map[string]
 	if err != nil {
 		return nil, nil, err
 	}
-	patch, err := awsoperations.GeneratePatchWithOptions(current, desiredState, schema, awsoperations.PatchOptions{
+	patch, err := propertypatch.GeneratePatchWithOptions(current, desiredState, schema, propertypatch.PatchOptions{
 		Removed:          removed,
 		Equivalent:       equivalent,
 		LastApplied:      rec.Properties.LastApplied,

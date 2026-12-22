@@ -27,11 +27,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lambdamicrovms/types"
 	"github.com/stretchr/testify/require"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 func readFile(t *testing.T, file string) string {
@@ -122,7 +122,7 @@ func Test_Identifier(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Contains(t, failure.Message, "MaximumDurationInSeconds")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MicrovmId": firstID, "ImageIdentifier": image}, ClientToken: "token"})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"MicrovmId": firstID, "ImageIdentifier": image}, ClientToken: "token"})
 	require.ErrorAs(t, err, &failure, "Create rejects it too")
 }
 
@@ -149,7 +149,7 @@ func Test_ValueTypes(t *testing.T) {
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
 			require.Contains(t, failure.Message, c.message)
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: c.properties, ClientToken: "token"})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: c.properties, ClientToken: "token"})
 			require.ErrorAs(t, err, &failure, "Create rejects it too")
 			require.Zero(t, api.runs, "nothing is run")
 		})
@@ -159,7 +159,7 @@ func Test_ValueTypes(t *testing.T) {
 
 func Test_CreateNeedsImage(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MaximumDurationInSeconds": 60}, ClientToken: "token"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"MaximumDurationInSeconds": 60}, ClientToken: "token"})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -168,13 +168,13 @@ func Test_CreateNeedsImage(t *testing.T) {
 
 func Test_CreateAndRead(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token-a"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token-a"})
 	require.NoError(t, err)
 	stored := api.store.Resource(microvmType, id)
 	require.Equal(t, map[string]any{"CloudWatch": map[string]any{"LogGroup": "/microvm/web-app"}}, stored["Logging"], "AWS got the logging")
 	require.Equal(t, "session=4f1c", stored["RunHookPayload"])
 
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"MicrovmId":                id,
@@ -190,70 +190,70 @@ func Test_CreateAndRead(t *testing.T) {
 		"State":                    "PENDING",
 	}, properties, "AWS returns neither Logging nor RunHookPayload, and the empty list the template set")
 
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token-a"})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token-a"})
 	require.NoError(t, err)
 	require.Equal(t, id, again, "a create sent again with the same token returns the first MicroVM")
 	require.Equal(t, 1, api.runs)
 
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(map[string]any{"Logging": map[string]any{"Disabled": map[string]any{}}}), ClientToken: "token-b"})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(map[string]any{"Logging": map[string]any{"Disabled": map[string]any{}}}), ClientToken: "token-b"})
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Disabled": map[string]any{}}, api.store.Resource(microvmType, id)["Logging"])
 }
 
 func Test_CreateRejected(t *testing.T) {
 	h, _ := newHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(map[string]any{"ImageIdentifier": "missing"}), ClientToken: "token"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(map[string]any{"ImageIdentifier": "missing"}), ClientToken: "token"})
 	require.ErrorContains(t, err, notFoundCode, "AWS's error is returned")
 }
 
 func Test_ReadGone(t *testing.T) {
 	h, _ := newHandler()
-	_, err := h.Read(t.Context(), region, "mvm-missing")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "mvm-missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token"})
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	_, err = h.Read(t.Context(), region, id)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound, "a TERMINATING MicroVM is not found")
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound, "a TERMINATED MicroVM is not found")
-	require.NoError(t, h.Delete(t.Context(), region, id), "AWS terminates a terminated MicroVM again without error")
-	require.ErrorIs(t, h.Delete(t.Context(), region, "mvm-missing"), native.ErrNotFound)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id), "AWS terminates a terminated MicroVM again without error")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "mvm-missing"), native.ErrNotFound)
 }
 
 func Test_ReadFails(t *testing.T) {
 	h, api := newHandler()
 	api.errs["GetMicrovm"] = fault("ThrottlingException")
-	_, err := h.Read(t.Context(), region, firstID)
+	_, err := h.Read(t.Context(), native.RegionScope(region), firstID)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Progress(t.Context(), region, firstID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), firstID, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
 func Test_ProgressCreate(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token"})
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "PENDING", Waiting: "RUNNING"}, progress)
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "RUNNING"}, progress)
 
 	api.state[id] = types.MicrovmStateSuspended
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "SUSPENDED"}, progress, "a MicroVM AWS suspended for lack of traffic ran")
 
 	api.state[id] = types.MicrovmState("STARTING")
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "STARTING", Waiting: "RUNNING"}, progress, "a state the handler doesn't know isn't done")
 
-	_, err = h.Progress(t.Context(), region, "mvm-missing", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "mvm-missing", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -262,11 +262,11 @@ func Test_ProgressCreate(t *testing.T) {
 func Test_ProgressCreateTerminated(t *testing.T) {
 	h, api := newHandler()
 	api.failNext = true
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token"})
 	require.NoError(t, err)
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Equal(t, &native.Failure{
@@ -277,34 +277,34 @@ func Test_ProgressCreateTerminated(t *testing.T) {
 
 	api.state[id] = types.MicrovmStateTerminating
 	delete(api.reason, id)
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, `AWS reports the Lambda MicroVM "`+id+`" as TERMINATING before it ran. Delete the resource, then deploy again to run a new MicroVM`, progress.Failure.Message)
 }
 
 func Test_ProgressDelete(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: "token"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: "token"})
 	require.NoError(t, err)
 	delete(api.state, id)
-	progress, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "RUNNING", Waiting: "TERMINATED"}, progress, "a read before AWS shows the delete waits")
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "TERMINATING", Waiting: "TERMINATED"}, progress)
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a TERMINATED MicroVM is deleted")
-	_, err = h.Progress(t.Context(), region, "mvm-missing", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "mvm-missing", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_Update(t *testing.T) {
 	h, _ := newHandler()
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region}))
-	progress, err := h.Progress(t.Context(), region, "anything", native.OperationUpdate)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region)}))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "anything", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -313,13 +313,13 @@ func Test_List(t *testing.T) {
 	h, api := newHandler()
 	ids := []string{}
 	for _, token := range []string{"a", "b", "c"} {
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: webApp(nil), ClientToken: token})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: webApp(nil), ClientToken: token})
 		require.NoError(t, err)
 		ids = append(ids, id)
 	}
-	require.NoError(t, h.Delete(t.Context(), region, ids[1]))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), ids[1]))
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Equal(t, []native.Resource{
 		{Identifier: ids[0], Properties: map[string]any{"MicrovmId": ids[0], "ImageIdentifier": imageArn, "ImageArn": imageArn, "ImageVersion": latestVersion, "State": "PENDING"}},
@@ -327,7 +327,7 @@ func Test_List(t *testing.T) {
 	}, resources, "the third MicroVM is on the second page, and the terminated one is left out")
 
 	api.errs["ListMicrovms"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -340,15 +340,15 @@ func Test_EmptyConnectors(t *testing.T) {
 			for _, template := range []map[string]any{webApp(map[string]any{name: []any{}}), awsapi.Without(webApp(nil), name)} {
 				h, api := newHandler()
 				api.omitEmpty = omitEmpty
-				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: "token"})
+				id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: "token"})
 				require.NoError(t, err)
-				read, err := h.Read(t.Context(), region, id)
+				read, err := h.Read(t.Context(), native.RegionScope(region), id)
 				require.NoError(t, err)
 				current, err := json.Marshal(read)
 				require.NoError(t, err)
 				desired, err := json.Marshal(awsapi.Without(template, "Logging", "RunHookPayload"))
 				require.NoError(t, err)
-				patch, err := awsoperations.GeneratePatchWithOptions(current, desired, schema, awsoperations.PatchOptions{})
+				patch, err := propertypatch.GeneratePatchWithOptions(current, desired, schema, propertypatch.PatchOptions{})
 				require.NoError(t, err)
 				require.Empty(t, patch, "%s %v, omitted when empty: %t", name, template[name], omitEmpty)
 			}
@@ -362,7 +362,7 @@ func Test_ImageTransform(t *testing.T) {
 	schema := []byte(readFile(t, "aws-lambda-microvm.json"))
 	current := []byte(`{"ImageIdentifier": "` + imageArn + `"}`)
 	for template, want := range map[string]int{image: 0, imageArn: 0, "app": 1, "api-app": 1} {
-		patch, err := awsoperations.GeneratePatchWithOptions(current, []byte(`{"ImageIdentifier": "`+template+`"}`), schema, awsoperations.PatchOptions{Unresolved: []string{"ImageIdentifier"}})
+		patch, err := propertypatch.GeneratePatchWithOptions(current, []byte(`{"ImageIdentifier": "`+template+`"}`), schema, propertypatch.PatchOptions{Unresolved: []string{"ImageIdentifier"}})
 		require.NoError(t, err)
 		require.Len(t, patch, want, template)
 	}

@@ -136,16 +136,16 @@ func Test_Replay_Errors(t *testing.T) {
 		h.setWait(wait)
 	}
 
-	_, err := logs.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: logging(missing, true, false)})
+	_, err := logs.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: logging(missing, true, false)})
 	requireRejected(t, err, notFoundCode)
-	_, err = logs.Read(ctx, awsreplay.Region, missing)
+	_, err = logs.Read(ctx, native.RegionScope(awsreplay.Region), missing)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = terms.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: termination(vc, map[string]any{
+	_, err = terms.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: termination(vc, map[string]any{
 		"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/27"}, "CpsLimit": 0,
 	})})
 	requireRejected(t, err, validationCode)
-	_, err = terms.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: termination(vc, map[string]any{
+	_, err = terms.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: termination(vc, map[string]any{
 		"CallingRegions": []any{"US"}, "CidrAllowedList": []any{"203.0.113.0/24"},
 	})})
 	requireRejected(t, err, badRequestCode)
@@ -154,19 +154,19 @@ func Test_Replay_Errors(t *testing.T) {
 	for range maxRoutes + 1 {
 		routeList = append(routeList, route("sip.example.com", 1, 1))
 	}
-	_, err = routes.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: origination(vc, routeList...)})
+	_, err = routes.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: origination(vc, routeList...)})
 	requireRejected(t, err, "more than 10")
 
-	_, err = routes.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: origination(vc, route("203.0.113.10", 1, 1))})
+	_, err = routes.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: origination(vc, route("203.0.113.10", 1, 1))})
 	requireRejected(t, err, "not permitted")
-	_, err = streams.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: streaming(vc, map[string]any{
+	_, err = streams.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: streaming(vc, map[string]any{
 		"DataRetentionInHours": 1, "Disabled": false, "MediaInsightsConfiguration": map[string]any{"ConfigurationArn": "bogus"},
 	})})
 	requireRejected(t, err, accessDeniedCode)
 
-	_, err = streams.Read(ctx, awsreplay.Region, vc)
+	_, err = streams.Read(ctx, native.RegionScope(awsreplay.Region), vc)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	err = terms.Delete(ctx, awsreplay.Region, missing)
+	err = terms.Delete(ctx, native.RegionScope(awsreplay.Region), missing)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.False(t, errors.Is(routes.Delete(ctx, awsreplay.Region, vc), native.ErrNotFound), "AWS deletes settings a Voice Connector doesn't have")
+	require.False(t, errors.Is(routes.Delete(ctx, native.RegionScope(awsreplay.Region), vc), native.ErrNotFound), "AWS deletes settings a Voice Connector doesn't have")
 }

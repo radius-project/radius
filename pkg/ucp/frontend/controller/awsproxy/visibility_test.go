@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -235,7 +236,7 @@ type readsLate struct {
 	*nativefake.Handler
 }
 
-func (h readsLate) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h readsLate) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	return nil, native.ErrNotFound
 }
 
@@ -329,7 +330,7 @@ type deleteLate struct {
 	after time.Duration
 }
 
-func (h deleteLate) Delete(ctx context.Context, region string, identifier string) error {
+func (h deleteLate) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	h.clock.mu.Lock()
 	h.clock.at = h.clock.at.Add(h.after)
 	h.clock.mu.Unlock()

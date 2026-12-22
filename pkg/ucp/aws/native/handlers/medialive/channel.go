@@ -32,6 +32,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const channelType = "AWS::MediaLive::Channel"
@@ -181,7 +182,8 @@ func (h *Channel) describe(ctx context.Context, region string, identifier string
 }
 
 // Read returns the channel's properties, including the secrets DescribeChannel returns, which UCP removes.
-func (h *Channel) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Channel) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -329,7 +331,7 @@ func (h *Channel) Create(ctx context.Context, request native.CreateRequest) (str
 		return "", err
 	}
 	input.RequestId = aws.String(request.ClientToken)
-	out, err := h.api.CreateChannel(ctx, input, inRegion(request.Region))
+	out, err := h.api.CreateChannel(ctx, input, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -357,11 +359,11 @@ func (h *Channel) Update(ctx context.Context, request native.UpdateRequest) erro
 	if err := rejectDryRun(request.Desired); err != nil {
 		return err
 	}
-	channel, err := h.describe(ctx, request.Region, request.Identifier)
+	channel, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	values := map[string]any{}
 	removesRole := false
@@ -475,7 +477,8 @@ func (h *Channel) tagCalls(ctx context.Context, arn *string, request native.Upda
 }
 
 // Delete deletes the channel. A channel AWS is already deleting had a delete reach AWS before, so the delete succeeds.
-func (h *Channel) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Channel) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteChannel(ctx, &medialive.DeleteChannelInput{ChannelId: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, "ConflictException") {
 		channel, describeErr := h.describe(ctx, region, identifier)
@@ -490,7 +493,8 @@ func (h *Channel) Delete(ctx context.Context, region string, identifier string) 
 }
 
 // List returns every channel in the region. ListChannels leaves out the encoder settings, so each channel is read.
-func (h *Channel) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Channel) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	input := &medialive.ListChannelsInput{}
 	for {
@@ -500,7 +504,7 @@ func (h *Channel) List(ctx context.Context, region string) ([]native.Resource, e
 		}
 		for _, summary := range page.Channels {
 			id := aws.ToString(summary.Id)
-			p, err := h.Read(ctx, region, id)
+			p, err := h.Read(ctx, scope, id)
 			if errors.Is(err, native.ErrNotFound) {
 				continue
 			} else if err != nil {
@@ -517,7 +521,8 @@ func (h *Channel) List(ctx context.Context, region string) ([]native.Resource, e
 
 // Progress reads the channel's state. A create or update waits for the channel to be IDLE, and a delete for it to be
 // gone.
-func (h *Channel) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Channel) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	channel, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

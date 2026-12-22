@@ -35,6 +35,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -149,7 +150,8 @@ func state(c *types.Cluster) types.ClusterState {
 }
 
 // Read returns the cluster's properties.
-func (h *Cluster) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Cluster) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	cluster, err := h.active(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -488,7 +490,7 @@ func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (str
 		}
 	}
 	input.Tags = append(awsapi.SDKTags[types.Tag](awsapi.Tags(p)), types.Tag{Key: aws.String(awsapi.OperationTag), Value: aws.String(request.ClientToken)})
-	out, err := h.api.RunJobFlow(ctx, input, inRegion(request.Region))
+	out, err := h.api.RunJobFlow(ctx, input, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -578,7 +580,7 @@ func (h *Cluster) Find(ctx context.Context, request native.CreateRequest) (strin
 	found := []string{}
 	var marker *string
 	for {
-		page, err := h.api.ListClusters(ctx, &emr.ListClustersInput{ClusterStates: activeStates, Marker: marker}, inRegion(request.Region))
+		page, err := h.api.ListClusters(ctx, &emr.ListClustersInput{ClusterStates: activeStates, Marker: marker}, inRegion(request.Region()))
 		if err != nil {
 			return "", err
 		}
@@ -586,7 +588,7 @@ func (h *Cluster) Find(ctx context.Context, request native.CreateRequest) (strin
 			if aws.ToString(s.Name) != name {
 				continue
 			}
-			c, err := h.describe(ctx, request.Region, aws.ToString(s.Id))
+			c, err := h.describe(ctx, request.Region(), aws.ToString(s.Id))
 			if errors.Is(err, native.ErrNotFound) {
 				continue
 			}
@@ -625,7 +627,8 @@ func operationTags(tags []types.Tag) int {
 
 // Cleanup removes the operation tag, which only Find needs, to find a create UCP lost, so the cluster carries no tag
 // of Radius's. It removes the tag only when it holds createToken, so never the tag of a create another alias lost.
-func (h *Cluster) Cleanup(ctx context.Context, region string, identifier string, createToken string) error {
+func (h *Cluster) Cleanup(ctx context.Context, scope cloudresource.Scope, identifier string, createToken string) error {
+	region := native.Region(scope)
 	cluster, err := h.active(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -656,11 +659,11 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 	if err := awsapi.ReservedTags(request.Desired, awsapi.OperationTag); err != nil {
 		return err
 	}
-	cluster, err := h.active(ctx, request.Region, request.Identifier)
+	cluster, err := h.active(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	id := aws.String(request.Identifier)
 	desired := request.Desired
 	calls := []func() error{}
@@ -783,7 +786,7 @@ func (h *Cluster) tagCalls(ctx context.Context, request native.UpdateRequest, op
 // termination protection and unhealthy node replacement. Everything else in Instances is fixed once the cluster
 // starts.
 func (h *Cluster) instanceCalls(ctx context.Context, request native.UpdateRequest) ([]func() error, []string, error) {
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	current := asMap(request.Current["Instances"])
 	desired := asMap(request.Desired["Instances"])
 	calls := []func() error{}
@@ -829,7 +832,7 @@ func (h *Cluster) instanceCalls(ctx context.Context, request native.UpdateReques
 			}
 			if groups == nil {
 				var err error
-				if groups, err = h.groups(ctx, request.Region, request.Identifier); err != nil {
+				if groups, err = h.groups(ctx, request.Region(), request.Identifier); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -1088,7 +1091,8 @@ func without(v any, names ...string) any {
 }
 
 // Delete starts terminating the cluster. AWS rejects it when termination protection is on.
-func (h *Cluster) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Cluster) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	if _, err := h.active(ctx, region, identifier); err != nil {
 		return err
 	}
@@ -1097,7 +1101,8 @@ func (h *Cluster) Delete(ctx context.Context, region string, identifier string) 
 }
 
 // List returns every active cluster in the region.
-func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Cluster) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -1107,7 +1112,7 @@ func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, e
 		}
 		for _, s := range page.Clusters {
 			id := aws.ToString(s.Id)
-			properties, err := h.Read(ctx, region, id)
+			properties, err := h.Read(ctx, scope, id)
 			if errors.Is(err, native.ErrNotFound) {
 				continue
 			}
@@ -1124,7 +1129,8 @@ func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, e
 
 // Progress reads the cluster's state. A create waits for the cluster to run, an update also for its instance groups
 // and fleets to finish resizing, and a delete for the cluster to end.
-func (h *Cluster) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Cluster) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

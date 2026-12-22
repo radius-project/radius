@@ -41,6 +41,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -860,11 +861,11 @@ func typedProperties() map[string]any {
 	}
 }
 
-func (h typedHandler) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h typedHandler) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	return typedProperties(), nil
 }
 
-func (h typedHandler) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h typedHandler) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return []native.Resource{{Identifier: "app-native", Properties: typedProperties()}}, nil
 }
 
@@ -963,7 +964,7 @@ type unencodable struct {
 	*nativefake.Handler
 }
 
-func (h unencodable) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h unencodable) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return []native.Resource{{Identifier: "app-native", Properties: map[string]any{"Callback": func() {}}}}, nil
 }
 

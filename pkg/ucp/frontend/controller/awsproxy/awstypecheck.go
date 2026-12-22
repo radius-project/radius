@@ -30,7 +30,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/aws/awstypes"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // Error messages name the type and properties, never property values, because values can hold secrets.
@@ -90,7 +90,7 @@ func createOnlyChanged(r *request, schema *typeSchema, patch jsondiff.Patch) arm
 	}
 	changed := []string{}
 	for _, op := range patch {
-		for _, path := range awsoperations.PropertyPaths(schema.CreateOnlyProperties) {
+		for _, path := range propertypatch.PropertyPaths(schema.CreateOnlyProperties) {
 			prefix := "/" + path
 			at := op.Path == prefix || strings.HasPrefix(op.Path, prefix+"/")
 			if (at || setsInside(op, prefix)) && !slices.Contains(changed, path) {

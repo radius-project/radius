@@ -35,6 +35,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -155,7 +156,8 @@ func (h *Cluster) describe(ctx context.Context, region string, identifier string
 }
 
 // Read returns the cluster's properties.
-func (h *Cluster) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Cluster) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -217,7 +219,7 @@ func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (str
 		return "", awsapi.Empty("SourceDBClusterIdentifier", "set the cluster to restore, or leave it out (null) to create a new cluster")
 	}
 	identifier, _ := h.Identifier(p)
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	var err error
 	switch {
 	case awsapi.String(p, "SnapshotIdentifier") != "":
@@ -296,11 +298,11 @@ var removedDefaults = map[string]any{
 // modifies a cluster only while it is available, so a busy cluster returns NotReady and AWS changes nothing (see
 // busyCluster).
 func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) error {
-	cluster, err := h.describe(ctx, request.Region, request.Identifier)
+	cluster, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	values := map[string]any{}
 	for _, name := range changed {
@@ -334,7 +336,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 		}
 		calls = append(calls, func() error {
 			_, err := h.api.ModifyDBCluster(ctx, input, opt)
-			return h.busyCluster(ctx, request.Region, request.Identifier, err)
+			return h.busyCluster(ctx, request.Region(), request.Identifier, err)
 		})
 	}
 	if slices.Contains(changed, "Tags") {
@@ -404,17 +406,17 @@ func logChanges(current []string, desired any) *types.CloudwatchLogsExportConfig
 
 // Delete deletes the cluster with a final snapshot named by DeleteToken. UCP calls DeleteWithToken instead, with the
 // name it saved on the record.
-func (h *Cluster) Delete(ctx context.Context, region string, identifier string) error {
-	token, err := h.DeleteToken(ctx, region, identifier)
+func (h *Cluster) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	token, err := h.DeleteToken(ctx, scope, identifier)
 	if err != nil {
 		return err
 	}
-	return h.DeleteWithToken(ctx, region, identifier, token)
+	return h.DeleteWithToken(ctx, scope, identifier, token)
 }
 
 // DeleteToken returns the name of the final snapshot: the identifier, "-final-", and the UTC time, such as
 // app-docdb-final-20261104-212751, shortened to fit a snapshot name (see snapshotName).
-func (h *Cluster) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (h *Cluster) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return snapshotName(fmt.Sprintf("%s-final-%s", identifier, h.now().UTC().Format("20060102-150405"))), nil
 }
 
@@ -449,7 +451,8 @@ func snapshotName(name string) string {
 // delete reach AWS before, so the delete succeeds. DocumentDB deletes a cluster only while it is available, so a busy
 // cluster, such as one backing-up right after its create, returns NotReady, and AWS changes nothing (see
 // busyCluster). If AWS can't take the snapshot for another reason, it rejects the delete, and the cluster stays.
-func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+func (h *Cluster) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -484,7 +487,8 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 }
 
 // List returns every DocumentDB cluster in the region. Clusters of other products are left out.
-func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Cluster) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -514,7 +518,8 @@ func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, e
 
 // Progress reads the cluster's status. A create or update waits for available, and a delete for the cluster to be
 // gone.
-func (h *Cluster) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Cluster) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

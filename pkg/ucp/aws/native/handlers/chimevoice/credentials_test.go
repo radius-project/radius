@@ -83,7 +83,7 @@ func update(t *testing.T, identifier string, current map[string]any, desired map
 	}
 	patch, err := jsondiff.Compare(current, withoutPassword(desired, unsent...))
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
 func Test_Identifier(t *testing.T) {
@@ -124,23 +124,23 @@ func Test_Create(t *testing.T) {
 
 	t.Run("one Put, which a list shows before it returns", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
 		require.NoError(t, err)
 		require.Equal(t, identifier, got)
 		require.Equal(t, []string{"PutVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials"}, h.api.calls, "the first lists return the earlier usernames")
-		props, err := h.Read(ctx, region, got)
+		props, err := h.Read(ctx, native.RegionScope(region), got)
 		require.NoError(t, err)
 		require.Equal(t, read(identifier, testVC, "ana", "bo"), props)
 		require.Equal(t, "secret-bo", h.api.password(testVC, "bo"))
 
-		again, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
+		again, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
 		require.NoError(t, err)
 		require.Equal(t, identifier, again, "a create sent again finds the same resource")
 	})
 
 	t.Run("sent again before a delete, without passwords", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: withoutPassword(creds(testVC, "ana", "secret-ana"), "ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: withoutPassword(creds(testVC, "ana", "secret-ana"), "ana"), ClientToken: token})
 		require.NoError(t, err)
 		require.Equal(t, identifier, got)
 		require.Empty(t, h.api.calls, "nothing can be sent without the passwords")
@@ -148,28 +148,28 @@ func Test_Create(t *testing.T) {
 
 	t.Run("no credentials", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC), ClientToken: token})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, h.api.calls)
 	})
 
 	t.Run("some passwords missing", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: withoutPassword(creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), "bo"), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: withoutPassword(creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), "bo"), ClientToken: token})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, h.api.calls)
 	})
 
 	t.Run("no such Voice Connector", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(missingVC, "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(missingVC, "ana", "secret-ana"), ClientToken: token})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, got, "a Voice Connector AWS doesn't have holds no credentials")
 	})
 
 	t.Run("a Voice Connector ID AWS doesn't take", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds("BAD_ID", "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds("BAD_ID", "ana", "secret-ana"), ClientToken: token})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, got)
 		require.Empty(t, h.api.calls, "rejected before any call")
@@ -179,7 +179,7 @@ func Test_Create(t *testing.T) {
 	// client error is unknown, and the create keeps the identifier.
 	t.Run("no termination settings", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(noTerminationVC, "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(noTerminationVC, "ana", "secret-ana"), ClientToken: token})
 		requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Equal(t, noTerminationVC+"|"+native.GenerateName(token), got)
 	})
@@ -187,7 +187,7 @@ func Test_Create(t *testing.T) {
 	t.Run("a client error after AWS applied part of the Put", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.failer.FailOn(0, badRequest("Could not put termination credentials"), true)
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Equal(t, identifier, got)
 		require.Equal(t, []string{"ana"}, h.api.usernames(testVC))
@@ -199,7 +199,7 @@ func Test_Create(t *testing.T) {
 		for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"} {
 			pairs = append(pairs, name, "secret-"+name)
 		}
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, pairs...), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, pairs...), ClientToken: token})
 		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Contains(t, message, "limits: 10")
 	})
@@ -207,7 +207,7 @@ func Test_Create(t *testing.T) {
 	t.Run("an error that repeats a password", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = invalid("Value 'secret-ana' at 'credentials.1.member.password' failed to satisfy constraint")
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.NotContains(t, message, "secret-ana")
 		require.Contains(t, message, "credentials.1.member.password")
@@ -216,7 +216,7 @@ func Test_Create(t *testing.T) {
 	t.Run("an error that repeats passwords that contain or overlap others", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = invalid("Values 'prefix-RemainingSIPSecret42', 'abcXYZ', and 'prefix' were rejected")
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "prefix", "bo", "prefix-RemainingSIPSecret42", "cy", "abc", "di", "cXYZ"), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "prefix", "bo", "prefix-RemainingSIPSecret42", "cy", "abc", "di", "cXYZ"), ClientToken: token})
 		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Equal(t, "Values '***', '***', and '***' were rejected", message[len(message)-len("Values '***', '***', and '***' were rejected"):])
 		for _, part := range []string{"prefix", "Remaining", "Secret42", "abc", "XYZ"} {
@@ -227,7 +227,7 @@ func Test_Create(t *testing.T) {
 	t.Run("a Put no list shows", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		message := requireFailure(t, err, native.OutcomeUnknown, false)
 		require.Contains(t, message, "Deploy again")
 		require.Contains(t, message, "ThrottledClientException")
@@ -238,7 +238,7 @@ func Test_Create(t *testing.T) {
 	t.Run("a server error that repeats a password", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = apiError(http.StatusInternalServerError, "ServiceFailureException", "failed for secret-ana")
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "AWS may have applied it")
@@ -248,7 +248,7 @@ func Test_Create(t *testing.T) {
 	t.Run("a throttle that repeats a password", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down for secret-ana")
-		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		got, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		require.Empty(t, got, "AWS throttled the Put, so it set no credentials")
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
@@ -263,40 +263,40 @@ func Test_ReadScoped(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	h := newTracked(store)
 	ctx := t.Context()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
 	require.NoError(t, err)
 	store.Put(outsideType, testVC, creds(testVC, outsider, "secret-outsider"))
 
-	props, err := h.Read(ctx, region, identifier)
+	props, err := h.Read(ctx, native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, read(identifier, testVC, "ana", "bo", outsider), props, "a read without a record returns every username")
 
-	props, err = h.ReadScoped(ctx, region, identifier, []map[string]any{creds(testVC, "Ana", "x", "bo", "x"), creds(testVC, "zed", "x")})
+	props, err = h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "Ana", "x", "bo", "x"), creds(testVC, "zed", "x")})
 	require.NoError(t, err)
 	require.Equal(t, read(identifier, testVC, "bo"), props, "usernames are case sensitive, so Ana isn't ana")
 
-	props, err = h.ReadScoped(ctx, region, identifier, []map[string]any{creds(testVC, "zed", "x")})
+	props, err = h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "zed", "x")})
 	require.NoError(t, err)
 	require.Equal(t, read(identifier, testVC), props, "the Voice Connector has none of the managed usernames, which a list may not show yet")
-	_, err = h.ReadScoped(ctx, region, identifier, []map[string]any{{voiceConnectorIDProperty: testVC, credentialsProperty: []any{}}})
+	_, err = h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{{voiceConnectorIDProperty: testVC, credentialsProperty: []any{}}})
 	require.ErrorIs(t, err, native.ErrNotFound, "managed lists no username")
-	_, err = h.Read(ctx, region, missingVC+"|x")
+	_, err = h.Read(ctx, native.RegionScope(region), missingVC+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound, "no such Voice Connector")
 
-	props, err = h.ReadScoped(ctx, region, "id-1", []map[string]any{{credentialsProperty: []any{}}, creds(testVC, "ana", "x")})
+	props, err = h.ReadScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{{credentialsProperty: []any{}}, creds(testVC, "ana", "x")})
 	require.NoError(t, err)
 	require.Equal(t, testVC, props[voiceConnectorIDProperty], "an identifier without a Voice Connector takes it from the managed properties")
 
-	_, err = h.Read(ctx, region, "id-1")
+	_, err = h.Read(ctx, native.RegionScope(region), "id-1")
 	requireFailure(t, err, native.OutcomeRejected, true)
 
-	_, err = h.Read(ctx, region, "BAD|x")
+	_, err = h.Read(ctx, native.RegionScope(region), "BAD|x")
 	requireReadError(t, err, validationCode)
 
 	t.Run("a throttled list is an error UCP retries, not a failure", func(t *testing.T) {
 		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
 		defer delete(h.api.errs, "ListVoiceConnectorTerminationCredentials")
-		_, err := h.ReadScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x")})
+		_, err := h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x")})
 		requireReadError(t, err, "ThrottledClientException")
 	})
 }
@@ -315,7 +315,7 @@ func Test_Update(t *testing.T) {
 	ctx := t.Context()
 	setup := func(t *testing.T) (*tracked, string) {
 		h := newTracked(awsfake.NewCloudControl())
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
 		require.NoError(t, err)
 		h.api.calls = nil
 		return h, identifier
@@ -349,7 +349,7 @@ func Test_Update(t *testing.T) {
 
 	t.Run("a username AWS doesn't list is sent, even when the patch lines it up with another", func(t *testing.T) {
 		h, identifier := setup(t)
-		require.NoError(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x")}))
+		require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x")}))
 		h.api.calls = nil
 		// AWS lists bo only, so the patch turns bo's item into ana's and adds bo's item, without unsent passwords.
 		desired := creds(testVC, "ana", "secret-ana", "bo", "secret-bo")
@@ -490,21 +490,21 @@ func Test_Update(t *testing.T) {
 
 	t.Run("a template without a password", func(t *testing.T) {
 		h, identifier := setup(t)
-		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: read(identifier, testVC, "ana"), Desired: withoutPassword(creds(testVC, "ana", "x"), "ana")})
+		err := h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: read(identifier, testVC, "ana"), Desired: withoutPassword(creds(testVC, "ana", "x"), "ana")})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, h.api.calls)
 	})
 
 	t.Run("an identifier with no Voice Connector", func(t *testing.T) {
 		h, _ := setup(t)
-		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
+		err := h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
 		requireFailure(t, err, native.OutcomeRejected, true)
 		require.Empty(t, h.api.calls)
 	})
 
 	t.Run("a patch that doesn't apply", func(t *testing.T) {
 		h, identifier := setup(t)
-		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: read(identifier, testVC, "ana"), Desired: creds(testVC, "ana", "x"), Patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/Missing/0"}}})
+		err := h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: read(identifier, testVC, "ana"), Desired: creds(testVC, "ana", "x"), Patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/Missing/0"}}})
 		requireFailure(t, err, native.OutcomeRejected, false)
 		require.True(t, strings.HasPrefix(err.Error(), "UCP's update doesn't apply to the credentials AWS has: "), err.Error())
 		require.Empty(t, h.api.calls)
@@ -515,34 +515,34 @@ func Test_Delete(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	h := newTracked(store)
 	ctx := t.Context()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana", "bo", "secret-bo"), ClientToken: token})
 	require.NoError(t, err)
 	store.Put(outsideType, testVC, creds(testVC, outsider, "secret-outsider"))
 
-	require.ErrorContains(t, h.Delete(ctx, region, identifier), "DeleteScoped")
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, identifier, nil), native.ErrNotFound, "no managed properties lists no usernames")
+	require.ErrorContains(t, h.Delete(ctx, native.RegionScope(region), identifier), "DeleteScoped")
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, nil), native.ErrNotFound, "no managed properties lists no usernames")
 
 	h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = apiError(http.StatusServiceUnavailable, "ServiceUnavailableException", "down")
-	err = h.DeleteScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x", "bo", "x")})
+	err = h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x", "bo", "x")})
 	require.ErrorContains(t, err, "ServiceUnavailableException")
 	require.False(t, errors.Is(err, native.ErrNotFound))
 	delete(h.api.errs, "DeleteVoiceConnectorTerminationCredentials")
 
 	h.api.calls = nil
-	require.NoError(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x", "bo", "x")}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x", "bo", "x")}))
 	require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials", "ListVoiceConnectorTerminationCredentials"}, h.api.calls, "the delete waits until a list no longer shows the usernames")
 	require.Equal(t, []string{outsider}, h.api.usernames(testVC), "a credential added outside Radius stays")
 
-	require.NoError(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x")}), "AWS deletes a username it doesn't have")
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, missingVC+"|x", []map[string]any{creds(missingVC, "ana", "x")}), native.ErrNotFound)
-	requireFailure(t, h.DeleteScoped(ctx, region, "id-1", nil), native.OutcomeRejected, true)
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x")}), "AWS deletes a username it doesn't have")
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), missingVC+"|x", []map[string]any{creds(missingVC, "ana", "x")}), native.ErrNotFound)
+	requireFailure(t, h.DeleteScoped(ctx, native.RegionScope(region), "id-1", nil), native.OutcomeRejected, true)
 
 	t.Run("a delete no list shows", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		require.NoError(t, err)
 		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
-		message := requireFailure(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{creds(testVC, "ana", "x")}), native.OutcomeUnknown, false)
+		message := requireFailure(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{creds(testVC, "ana", "x")}), native.OutcomeUnknown, false)
 		require.Contains(t, message, "Deploy again")
 		require.Empty(t, h.api.usernames(testVC), "AWS applied the delete")
 	})
@@ -550,12 +550,12 @@ func Test_Delete(t *testing.T) {
 	t.Run("right after a Put whose response was lost", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.failer.FailOn(0, apiError(http.StatusInternalServerError, "ServiceFailureException", "lost"), true)
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
 		require.Error(t, err)
 		// UCP sends the lost create again without passwords, then deletes. A list still misses ana.
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: withoutPassword(creds(testVC, "ana", "x"), "ana"), ClientToken: token})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: withoutPassword(creds(testVC, "ana", "x"), "ana"), ClientToken: token})
 		require.NoError(t, err)
-		require.NoError(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{withoutPassword(creds(testVC, "ana", "x"), "ana")}))
+		require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{withoutPassword(creds(testVC, "ana", "x"), "ana")}))
 		require.Empty(t, h.api.usernames(testVC), "the delete doesn't trust a list that misses the Put")
 	})
 }

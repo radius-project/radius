@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
@@ -53,7 +54,7 @@ type stateful struct {
 	cleanErr *error
 }
 
-func (s stateful) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+func (s stateful) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, _ map[string]any) (string, error) {
 	if *s.stateErr != nil {
 		return "", *s.stateErr
 	}
@@ -61,12 +62,12 @@ func (s stateful) UpdateState(ctx context.Context, region string, identifier str
 	return fmt.Sprintf("state-%d", *s.states), nil
 }
 
-func (s stateful) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (s stateful) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
 	*s.progress = append(*s.progress, state)
-	return s.Progress(ctx, region, identifier, native.OperationUpdate)
+	return s.Progress(ctx, scope, identifier, native.OperationUpdate)
 }
 
-func (s stateful) Cleanup(ctx context.Context, region string, identifier string, createToken string) error {
+func (s stateful) Cleanup(ctx context.Context, scope cloudresource.Scope, identifier string, createToken string) error {
 	*s.cleanups = append(*s.cleanups, cleanupCall{saved: s.h.record(nativePath).Properties, createToken: createToken})
 	return *s.cleanErr
 }

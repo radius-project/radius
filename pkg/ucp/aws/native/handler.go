@@ -23,30 +23,44 @@ limitations under the License.
 // the operation finishes. Progress only reads AWS, so a restarted worker can call it again. A handler whose start call
 // AWS can't take yet, because something the resource depends on is busy, returns NotReady, and the worker sends the
 // call once AWS can take it (see Options.ReadyTimeout).
+//
+// The handler contract is shared with UCP's cloud-neutral core (pkg/ucp/cloudresource): handlers take a
+// cloudresource.Scope, and the types and optional interfaces that mean the same for every cloud are cloudresource's,
+// under the names below. What only AWS has, and what still has AWS's shape, is defined here.
 package native
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/wI2L/jsondiff"
 )
 
 // Operation is an operation on a resource. The values match records.OperationCreate, OperationUpdate, and
 // OperationDelete.
-type Operation string
+type Operation = cloudresource.Operation
 
 const (
-	OperationCreate Operation = "CREATE"
-	OperationUpdate Operation = "UPDATE"
-	OperationDelete Operation = "DELETE"
+	OperationCreate = cloudresource.OperationCreate
+	OperationUpdate = cloudresource.OperationUpdate
+	OperationDelete = cloudresource.OperationDelete
 )
 
 // ErrNotFound is returned, or wrapped, by Read, Update, Delete, and Progress when AWS has no resource with the
-// identifier.
-var ErrNotFound = errors.New("the AWS resource does not exist")
+// identifier. It matches cloudresource.ErrNotFound with errors.Is, and keeps its own message.
+var ErrNotFound error = notFound{}
+
+type notFound struct{}
+
+func (notFound) Error() string {
+	return "the AWS resource does not exist"
+}
+
+func (notFound) Is(target error) bool {
+	return target == cloudresource.ErrNotFound
+}
 
 // OtherProductError is returned, or wrapped, by a handler whose service API also serves other products, when the
 // identifier names a resource of another product, such as an Aurora cluster for a DocumentDB handler. The handler
@@ -73,36 +87,13 @@ func (e *OtherProductError) Error() string {
 //
 // When the handler sets Options.ReadyTimeout, UCP accepts the request and its worker sends the call again until AWS
 // takes it or ReadyTimeout passes. UCP does that only for a call that carries no write-only or secret value, because
-// it never stores them, and only for the first attempt of an operation. Otherwise the request gets 409 with Reason.
-type NotReady struct {
-	// Reason says what is busy, such as `the DB instance "cdb1" is backing-up`. It is shown to the user, so it names
-	// resources and states, never property values.
-	Reason string
-
-	// WriteOnly is true when the call sends a write-only value that the update's patch doesn't hold, such as a setting
-	// that says how AWS applies another change. UCP never stores write-only values, so its worker would send the call
-	// without it, and UCP answers 409 instead of waiting (see MarkWriteOnly).
-	WriteOnly bool
-}
-
-// Error returns the reason.
-func (e *NotReady) Error() string {
-	return e.Reason
-}
-
-// MarkWriteOnly returns err, with any NotReady in it marked as a call that sends a write-only value (see
-// NotReady.WriteOnly). A handler whose operation reads a write-only value from the template that the patch doesn't
-// hold returns its NotReady through it.
-func MarkWriteOnly(err error) error {
-	var notReady *NotReady
-	if errors.As(err, &notReady) {
-		notReady.WriteOnly = true
-	}
-	return err
-}
+// it never stores them, and only for the first attempt of an operation, and never for a call whose NotReady sets
+// WriteOnly (see cloudresource.MarkWriteOnly). Otherwise the request gets 409 with Reason.
+type NotReady = cloudresource.NotReady
 
 // Handler serves one AWS resource type through the service's own API. Properties use the names in the type's schema,
-// in CloudFormation format. region is the AWS region of the request.
+// in CloudFormation format. scope is the scope of the request, /planes/aws/{plane}/accounts/{account}/regions/{region},
+// and handlers read its region with Region.
 type Handler interface {
 	// TypeName returns the type the handler serves, such as AWS::DocDB::DBCluster.
 	TypeName() string
@@ -113,7 +104,7 @@ type Handler interface {
 	// Read returns the properties of the resource with the identifier, or ErrNotFound. Some service APIs return
 	// secrets, so UCP removes the schema's write-only values from what Read and List return before it uses or returns
 	// them.
-	Read(ctx context.Context, region string, identifier string) (map[string]any, error)
+	Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error)
 
 	// Create starts creating a resource and returns its identifier. It may return "" when the identifier is known
 	// before the create, because UCP already has it. Options().Recovery says how a handler makes a create safe to
@@ -125,38 +116,28 @@ type Handler interface {
 	Update(ctx context.Context, request UpdateRequest) error
 
 	// Delete starts deleting the resource with the identifier. It returns ErrNotFound when AWS has no such resource.
-	Delete(ctx context.Context, region string, identifier string) error
+	Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error
 
 	// List returns every resource of the type in the region. UCP calls it only when Options().List is ListRegion.
-	List(ctx context.Context, region string) ([]Resource, error)
+	List(ctx context.Context, scope cloudresource.Scope) ([]Resource, error)
 
 	// Progress reads how far op on the resource has got. It returns ErrNotFound when AWS has no such resource, which
 	// finishes a delete.
-	Progress(ctx context.Context, region string, identifier string, op Operation) (Progress, error)
+	Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op Operation) (Progress, error)
 }
 
 // IdentifierEncoder is implemented by a handler whose identifier is not its primary identifier values joined with
-// "|", such as a type whose identifier values can contain "|". UCP uses it for create, take-over, `existing`,
-// recovery, and delete, with either handler, so every path finds the resource by the same identifier.
-type IdentifierEncoder interface {
-	// Identifier returns the identifier the properties give, or "" when they don't give all of it. A property value
-	// it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message. It is the AWS
-	// identifier itself and may contain any character, such as the "/" of an S3 ARN; UCP escapes it only where it is
-	// the last segment of a resource ID. For a type that has a CloudFormation type, it must be the identifier Cloud
-	// Control accepts, because Cloud Control serves the type in some regions.
-	Identifier(properties map[string]any) (string, error)
-}
+// "|". For a type that has a CloudFormation type, Identifier must return the identifier Cloud Control accepts, because
+// Cloud Control serves the type in some regions.
+type IdentifierEncoder = cloudresource.IdentifierEncoder
 
 // Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP reads the
 // record, picks the handler that serves the PUT (the one that started a pending operation), and, when that handler
 // implements Validator, calls Validate with the template's properties before it recovers, reserves, or takes over
 // anything, so a template it rejects is never saved for a later DELETE to send again, such as a lost create UCP sends
 // again (see CreateRequest.FromRecord) or a scoped resend's members, and never takes a resource over. UCP doesn't call
-// it for an `existing` lookup, an identifier, or a lost create's saved values. A value it can't use is a *Failure with
-// ClientError set, which the caller gets as 400 with its message.
-type Validator interface {
-	Validate(properties map[string]any) error
-}
+// it for an `existing` lookup, an identifier, or a lost create's saved values.
+type Validator = cloudresource.Validator
 
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset, such as an account setting. On
 // DELETE, UCP calls Reset instead of Delete, then waits with Progress for OperationDelete, which reports Done when the
@@ -164,7 +145,7 @@ type Validator interface {
 type Resetter interface {
 	// Reset starts setting the resource with the identifier back to AWS's default. It returns ErrNotFound when AWS has
 	// no such resource.
-	Reset(ctx context.Context, region string, identifier string) error
+	Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error
 }
 
 // DeletePreparer is implemented by a handler whose delete must send the same value on every attempt, so a retried
@@ -176,10 +157,10 @@ type Resetter interface {
 type DeletePreparer interface {
 	// DeleteToken returns the value to send with every attempt to delete the resource with the identifier. UCP calls
 	// it once per delete, so it may use the current time.
-	DeleteToken(ctx context.Context, region string, identifier string) (string, error)
+	DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error)
 
 	// DeleteWithToken starts deleting the resource with the identifier, as Delete does, sending token.
-	DeleteWithToken(ctx context.Context, region string, identifier string, token string) error
+	DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error
 }
 
 // UpdatePreparer is implemented by a handler that keeps state of its own for an update on UCP's record instead of in
@@ -191,26 +172,17 @@ type DeletePreparer interface {
 type UpdatePreparer interface {
 	// UpdateState returns the state to keep for an update of the resource with the identifier to desired, the
 	// properties the update applies. UCP calls it once per update, before any update call.
-	UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error)
+	UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, desired map[string]any) (string, error)
 
 	// UpdateProgress reads how far the update of the resource has got, as Progress does for OperationUpdate, given
 	// the state UpdateState returned for it.
-	UpdateProgress(ctx context.Context, region string, identifier string, state string) (Progress, error)
+	UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (Progress, error)
 }
 
 // Cleaner is implemented by a handler that puts on a resource what it needs only for a while, such as a tag that
 // finds a create UCP lost (see RecoverBySearch), or what older versions kept in AWS, so the resource ends up carrying
-// nothing of Radius's. UCP calls Cleanup once a create finished and the record is saved with the identifier and
-// without the client token, so a restart before that save can still find the create. A failure is only logged: UCP
-// calls Cleanup again at the next deploy of the record, and at each later one until it succeeds. A resource UCP took
-// over may carry the marks of a create another alias lost and still has to find, so the handler removes a mark only
-// when it holds createToken.
-type Cleaner interface {
-	// Cleanup removes from the resource with the identifier what the handler no longer needs. createToken is the
-	// client token of the create that made the resource, or "" when UCP took it over. It returns nil when there is
-	// nothing to remove.
-	Cleanup(ctx context.Context, region string, identifier string, createToken string) error
-}
+// nothing of Radius's.
+type Cleaner = cloudresource.Cleaner
 
 // ScopedReader is implemented by a handler whose resource is some members of a parent that others can add members to
 // as well, such as users a template adds to an existing IAM group. Read alone sees every member of the parent, so a
@@ -232,7 +204,7 @@ type ScopedReader interface {
 	// ReadScoped returns the properties of the resource with the identifier, with only the members that one of
 	// managed lists, or ErrNotFound when the parent has none of them. managed is nil when UCP has no record of the
 	// resource, such as for `existing`, and then every member is returned.
-	ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error)
+	ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error)
 }
 
 // ScopedDeleter is implemented by a handler that implements ScopedReader. UCP calls DeleteScoped instead of Delete,
@@ -241,33 +213,16 @@ type ScopedReader interface {
 type ScopedDeleter interface {
 	// DeleteScoped starts removing the members managed lists from the resource with the identifier. It returns
 	// ErrNotFound when the parent has none of them.
-	DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error
+	DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error
 }
 
 // RecordReader is implemented by a handler that can't read some properties while the resource is in some states, such
-// as the tags of a DAX cluster, which DAX returns only while the cluster is available. UCP calls ReadRecorded instead
-// of Read, with the properties its record shows the resource has: the last-applied properties, when no operation left
-// values unconfirmed. recorded is nil when UCP has no record of the resource, such as for `existing` and a take-over,
-// or its values aren't confirmed. The handler takes the properties it can't read from recorded. When recorded is nil,
-// it leaves them out and returns their names as unknown, so UCP doesn't take them as absent: a deploy that no longer
-// sets one that the record may own gets 409 and changes nothing, because UCP can't tell what to remove, and a later
-// deploy removes it once AWS returns it.
-type RecordReader interface {
-	// ReadRecorded returns the properties of the resource with the identifier, as Read does, and the names of the
-	// top-level properties it couldn't read and left out, such as Tags.
-	ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (properties map[string]any, unknown []string, err error)
-}
+// as the tags of a DAX cluster, which DAX returns only while the cluster is available.
+type RecordReader = cloudresource.RecordReader
 
 // IdentifierResolver is implemented by a handler whose identifier has more than one form for one resource, such as one
-// that names a default value, like the current account, or leaves it out. UCP resolves every identifier it takes from
-// a template or a name to the handler's one form, before it looks up the alias that holds it, reserves it, or saves
-// it. The identifiers the handler returns, from Create, Find, and List, must already be in that form. A record holds
-// the resolved form, so a request by alias needs no resolving.
-type IdentifierResolver interface {
-	// ResolveIdentifier returns the handler's one form of identifier. An error is reported as handleError reports a
-	// handler's error, such as 400 for a client failure.
-	ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error)
-}
+// that names the current account or leaves it out.
+type IdentifierResolver = cloudresource.IdentifierResolver
 
 // Finder is implemented by a handler whose Options().Recovery is RecoverBySearch.
 type Finder interface {
@@ -277,9 +232,10 @@ type Finder interface {
 	Find(ctx context.Context, request CreateRequest) (string, error)
 }
 
-// CreateRequest is a create to start.
+// CreateRequest is a create to start. Its Scope, Properties, ClientToken, and FromRecord mean what they mean in
+// cloudresource.CreateRequest.
 type CreateRequest struct {
-	Region string
+	Scope cloudresource.Scope
 
 	// Properties are the template's properties, including write-only values, and the name UCP generated when the
 	// template leaves out Options().NameProperty. When UCP sends a create again to find a resource before a delete,
@@ -318,30 +274,31 @@ type CreateRequest struct {
 
 // Recovery is how UCP finds a create it lost after AWS accepted it, such as when UCP stopped before it saved the
 // result. The next PUT, or a DELETE, finds the resource instead of creating a second one.
-type Recovery int
+type Recovery = cloudresource.Recovery
 
 const (
 	// RecoverByIdentifier means the identifier is known before the create, because the template sets it or UCP
 	// generates it (see Options.NameProperty). UCP saves it on the record before the create and reads AWS by it: if
 	// AWS has the resource, UCP waits for it, and otherwise it sends the create again. A create whose identifier the
 	// template doesn't give fails with 400 before UCP calls AWS.
-	RecoverByIdentifier Recovery = iota
+	RecoverByIdentifier = cloudresource.RecoverByIdentifier
 
 	// RecoverByResend means sending the create again returns the first resource: AWS assigns the identifier and the
 	// API takes an idempotency token, which the handler sets to CreateRequest.ClientToken, or the call is safe to
 	// repeat, such as adding a user to a group. UCP sends the create again, possibly from two requests at once, before
 	// it reserves the record, so Create with the same ClientToken must return the same resource every time.
-	RecoverByResend
+	RecoverByResend = cloudresource.RecoverByResend
 
 	// RecoverBySearch means AWS assigns the identifier and the API takes no idempotency token. The handler tags the
 	// create with CreateRequest.ClientToken, or relies on values AWS keeps unique, and implements Finder. UCP calls
 	// Find, and sends the create again only when AWS has no such resource.
-	RecoverBySearch
+	RecoverBySearch = cloudresource.RecoverBySearch
 )
 
-// UpdateRequest is an update to start.
+// UpdateRequest is an update to start. Its Scope, Identifier, Current, Desired, Patch, and Token mean what they mean
+// in cloudresource.UpdateRequest.
 type UpdateRequest struct {
-	Region     string
+	Scope      cloudresource.Scope
 	Identifier string
 
 	// Current is what Read returned, without write-only values, and Desired is the template's properties, including
@@ -379,24 +336,11 @@ type UpdateRequest struct {
 }
 
 // Resource is a resource List returns.
-type Resource struct {
-	Identifier string
-	Properties map[string]any
-}
+type Resource = cloudresource.Resource
 
-// Progress is how far an operation has got.
-type Progress struct {
-	// Done is true when the operation finished.
-	Done bool
-
-	// Failure describes why a finished operation failed, or is nil when it succeeded.
-	Failure *Failure
-
-	// State is what AWS reports now, such as "creating", and Waiting is the state UCP waits for, such as "available".
-	// Both name the states in the error when UCP stops waiting at the timeout.
-	State   string
-	Waiting string
-}
+// Progress is how far an operation has got. UCP's AWS worker doesn't read Progress.Identifier: a create returns its
+// identifier from Create.
+type Progress = cloudresource.Progress
 
 // Outcome is how much of a failed operation AWS applied. UCP sets the record's pending values by it:
 //
@@ -407,72 +351,38 @@ type Progress struct {
 //   - OutcomeUnknown: UCP stopped before it saw the result, or AWS's answer doesn't say. The same as OutcomePartial.
 //   - OutcomeApplied: AWS applied all of it, but the operation still failed, such as a call after the last change.
 //     The pending values become last-applied.
-type Outcome int
+type Outcome = cloudresource.Outcome
 
 const (
-	OutcomeUnknown Outcome = iota
-	OutcomeRejected
-	OutcomePartial
-	OutcomeApplied
+	OutcomeUnknown  = cloudresource.OutcomeUnknown
+	OutcomeRejected = cloudresource.OutcomeRejected
+	OutcomePartial  = cloudresource.OutcomePartial
+	OutcomeApplied  = cloudresource.OutcomeApplied
 )
 
 // Failure is why an operation failed. A handler returns it from Progress, or as the error of a start call (Create,
 // Update, Delete, or Reset) to say how much of the operation AWS applied. A start call that returns another error is
 // OutcomeRejected when AWS rejected the call as a client fault, and OutcomeUnknown otherwise.
-type Failure struct {
-	// Message is shown to the user. It names properties, never their values, because values can hold secrets.
-	Message string
-
-	// ClientError is true when the request caused the failure, such as an invalid property value, rather than AWS.
-	ClientError bool
-
-	// Conflict is true when AWS can't make the change now because the resource, or the one it belongs to, is busy
-	// with another change that ends on its own, such as an RDS instance changing another tenant database. UCP
-	// answers a start call's Conflict failure with 409, so the caller deploys again later.
-	Conflict bool
-
-	// Throttled is true when AWS limited the rate of calls, which isn't the request's fault. UCP answers a start
-	// call's Throttled failure with 429 and the code Throttled, so the caller deploys again later. Outcome still says
-	// how much of the operation AWS applied.
-	Throttled bool
-
-	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
-	// possibly applied.
-	Outcome Outcome
-
-	// Owned, for a failed Create or Update of a handler that implements ScopedReader, are the members the alias owns
-	// after the failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't
-	// say: UCP keeps what the last Checkpoint saved, or what the alias owned before when Outcome is OutcomeRejected.
-	Owned []map[string]any
-}
-
-// Error returns the message.
-func (f *Failure) Error() string {
-	return f.Message
-}
-
-// IsClientError reports whether the request caused the failure.
-func (f *Failure) IsClientError() bool {
-	return f.ClientError
-}
-
-// IsThrottled reports whether AWS limited the rate of calls.
-func (f *Failure) IsThrottled() bool {
-	return f.Throttled
-}
+//
+// Conflict is for AWS a resource, or the one it belongs to, busy with another change that ends on its own, such as an
+// RDS instance changing another tenant database. Failure.Owned, for a failed Create or Update of a handler that
+// implements ScopedReader, are the members the alias owns after the failure, as property sets in the form ReadScoped
+// takes (see ScopedReader). nil means the handler doesn't say: UCP keeps what the last Checkpoint saved, or what the
+// alias owned before when Outcome is OutcomeRejected.
+type Failure = cloudresource.Failure
 
 // ListSupport is how a type can be listed.
-type ListSupport int
+type ListSupport = cloudresource.ListSupport
 
 const (
 	// ListNone means the type can't be listed.
-	ListNone ListSupport = iota
+	ListNone = cloudresource.ListNone
 
 	// ListRegion means every resource of the type in a region can be listed.
-	ListRegion
+	ListRegion = cloudresource.ListScope
 
 	// ListParent means the type can be listed only under a parent resource, such as the objects in an S3 bucket.
-	ListParent
+	ListParent = cloudresource.ListParent
 )
 
 // Routing is what UCP does with a type a native handler serves in a region where Cloud Control can create it.
@@ -492,7 +402,7 @@ const (
 )
 
 // DefaultTimeout is how long UCP waits for an operation when the handler sets no timeout for it.
-const DefaultTimeout = 2 * time.Hour
+const DefaultTimeout = cloudresource.DefaultTimeout
 
 // Options describe how UCP uses a handler.
 type Options struct {
@@ -522,7 +432,7 @@ type Options struct {
 	// returns in another form that the schema's propertyTransform can't express, such as an engine version 5.0 that
 	// comes back as 5.0.0. Such values don't count as changes. path is the property's path relative to the properties
 	// object, with "/" between segments, such as EngineVersion or Config/Version. A map key that holds "/" or "~" is
-	// escaped as in a JSON Pointer (see awsoperations.PathSegments). UCP uses the schema's
+	// escaped as in a JSON Pointer (see propertypatch.PathSegments). UCP uses the schema's
 	// propertyTransform first, so prefer it where it can express the rule. UCP doesn't call Equivalent for a value that
 	// leaves out something the last deploy set, such as a field inside a list item, so a rule that lets AWS's value
 	// hold more than the template, such as defaults AWS fills in, never hides a removal.

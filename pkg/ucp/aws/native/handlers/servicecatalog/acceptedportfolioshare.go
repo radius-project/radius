@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const acceptedPortfolioShareType = "AWS::ServiceCatalog::AcceptedPortfolioShare"
@@ -92,7 +93,8 @@ func (h *AcceptedPortfolioShare) accepted(ctx context.Context, region string) ([
 }
 
 // Read returns the share's properties. AcceptLanguage is an input only, so it is left out.
-func (h *AcceptedPortfolioShare) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *AcceptedPortfolioShare) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	ids, err := h.accepted(ctx, region)
 	if err != nil {
 		return nil, err
@@ -115,7 +117,7 @@ func (h *AcceptedPortfolioShare) Create(ctx context.Context, request native.Crea
 	if language := awsapi.String(request.Properties, "AcceptLanguage"); language != "" {
 		input.AcceptLanguage = aws.String(language)
 	}
-	if _, err := h.api.AcceptPortfolioShare(ctx, input, inRegion(request.Region)); err != nil {
+	if _, err := h.api.AcceptPortfolioShare(ctx, input, inRegion(request.Region())); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -127,8 +129,9 @@ func (h *AcceptedPortfolioShare) Update(ctx context.Context, request native.Upda
 }
 
 // Delete rejects the share, which removes the portfolio from the account. The other account can share it again.
-func (h *AcceptedPortfolioShare) Delete(ctx context.Context, region string, identifier string) error {
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+func (h *AcceptedPortfolioShare) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return err
 	}
 	_, err := h.api.RejectPortfolioShare(ctx, &servicecatalog.RejectPortfolioShareInput{
@@ -139,7 +142,8 @@ func (h *AcceptedPortfolioShare) Delete(ctx context.Context, region string, iden
 }
 
 // List returns every share the account accepted from another account in the region.
-func (h *AcceptedPortfolioShare) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *AcceptedPortfolioShare) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	ids, err := h.accepted(ctx, region)
 	if err != nil {
 		return nil, err
@@ -153,11 +157,11 @@ func (h *AcceptedPortfolioShare) List(ctx context.Context, region string) ([]nat
 
 // Progress reports a create or update as done, because both take effect at once. A delete waits until AWS no longer
 // lists the share.
-func (h *AcceptedPortfolioShare) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *AcceptedPortfolioShare) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op != native.OperationDelete {
 		return native.Progress{Done: true}, nil
 	}
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{State: "accepted", Waiting: "deleted"}, nil

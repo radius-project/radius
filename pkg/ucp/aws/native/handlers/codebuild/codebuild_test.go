@@ -29,10 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const region = "us-west-2"
@@ -199,7 +199,7 @@ func Test_Suite_ProjectWebhook(t *testing.T) {
 func deployed(t *testing.T, properties map[string]any) (*Project, *fakeAPI) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewProject(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	api.takeCalls()
 	return h, api
@@ -209,28 +209,28 @@ func deployed(t *testing.T, properties map[string]any) (*Project, *fakeAPI) {
 // removes what lastApplied set and desired doesn't, and calls Update when the patch changes anything.
 func deploy(t *testing.T, h *Project, lastApplied map[string]any, desired map[string]any) error {
 	name := awsString(desired, "Name")
-	current, err := h.Read(t.Context(), region, name)
+	current, err := h.Read(t.Context(), native.RegionScope(region), name)
 	require.NoError(t, err)
 	currentJSON, err := json.Marshal(current)
 	require.NoError(t, err)
 	desiredJSON, err := json.Marshal(desired)
 	require.NoError(t, err)
-	patch, err := awsoperations.GeneratePatchWithOptions(currentJSON, desiredJSON, []byte(schema(t)), awsoperations.PatchOptions{
-		Removed:    awsoperations.RemovedPaths(lastApplied, desired),
+	patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, []byte(schema(t)), propertypatch.PatchOptions{
+		Removed:    propertypatch.RemovedPaths(lastApplied, desired),
 		Equivalent: h.Options().Equivalent,
 	})
 	require.NoError(t, err)
 	if len(patch) == 0 {
 		return nil
 	}
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: name, Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: name, Current: current, Desired: desired, Patch: patch})
 }
 
 // update calls Update with the patch from current to desired, for an update whose read fails.
 func update(t *testing.T, h *Project, current map[string]any, desired map[string]any) error {
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: awsString(desired, "Name"), Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: awsString(desired, "Name"), Current: current, Desired: desired, Patch: patch})
 }
 
 func awsString(p map[string]any, name string) string {
@@ -296,25 +296,25 @@ func Test_Read(t *testing.T) {
 	})
 
 	t.Run("a project without a webhook has it off", func(t *testing.T) {
-		p, err := h.Read(t.Context(), region, "app-build")
+		p, err := h.Read(t.Context(), native.RegionScope(region), "app-build")
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"Webhook": false}, p["Triggers"])
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := h.Read(t.Context(), region, "missing")
+		_, err := h.Read(t.Context(), native.RegionScope(region), "missing")
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("AWS fails", func(t *testing.T) {
 		api.errs["BatchGetProjects"] = fault("AccessDeniedException")
 		defer delete(api.errs, "BatchGetProjects")
-		_, err := h.Read(t.Context(), region, "app-build")
+		_, err := h.Read(t.Context(), native.RegionScope(region), "app-build")
 		require.ErrorContains(t, err, "AccessDeniedException")
-		_, err = h.Progress(t.Context(), region, "app-build", native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), "app-build", native.OperationCreate)
 		require.ErrorContains(t, err, "AccessDeniedException")
 		require.ErrorContains(t, update(t, h, map[string]any{"Name": "app-build"}, map[string]any{"Name": "app-build", "Description": "x"}), "AccessDeniedException")
-		require.ErrorContains(t, h.Delete(t.Context(), region, "app-build"), "AccessDeniedException")
+		require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), "app-build"), "AccessDeniedException")
 	})
 }
 
@@ -328,7 +328,7 @@ func Test_Create(t *testing.T) {
 		require.Equal(t, "PUBLIC_READ", stored["Visibility"])
 		require.Equal(t, "arn:aws:iam::123456789012:role/logs", stored["ResourceAccessRole"])
 		require.Equal(t, map[string]any{"Webhook": true, "BuildType": "BUILD"}, stored["Triggers"])
-		read, err := h.Read(t.Context(), region, "app-build")
+		read, err := h.Read(t.Context(), native.RegionScope(region), "app-build")
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"Webhook": true, "BuildType": "BUILD"}, read["Triggers"])
 	})
@@ -336,7 +336,7 @@ func Test_Create(t *testing.T) {
 	t.Run("a private project and a webhook that is off make one call", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewProject(api)
-		name, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Visibility": "PRIVATE", "Triggers": map[string]any{"Webhook": false}})})
+		name, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{"Visibility": "PRIVATE", "Triggers": map[string]any{"Webhook": false}})})
 		require.NoError(t, err)
 		require.Equal(t, "app-build", name)
 		require.Equal(t, []string{"CreateProject"}, api.takeCalls())
@@ -346,7 +346,7 @@ func Test_Create(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["CreateWebhook"] = fault("OAuthProviderException")
 		h := NewProject(api)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Triggers": triggers("PUSH")})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{"Triggers": triggers("PUSH")})})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomePartial, failure.Outcome)
@@ -355,9 +355,9 @@ func Test_Create(t *testing.T) {
 
 	t.Run("invalid properties", func(t *testing.T) {
 		h := NewProject(newFakeAPI(awsfake.NewCloudControl()))
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"TimeoutInMinutes": "an hour"})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{"TimeoutInMinutes": "an hour"})})
 		require.ErrorContains(t, err, "failed to read the properties")
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Triggers": map[string]any{"Webhook": "yes"}})})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{"Triggers": map[string]any{"Webhook": "yes"}})})
 		require.ErrorContains(t, err, "failed to read the properties")
 	})
 }
@@ -436,7 +436,7 @@ func Test_EmptyVisibility(t *testing.T) {
 	for _, name := range []string{"Visibility", "ResourceAccessRole"} {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
-			_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{name: ""})})
+			_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{name: ""})})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.Contains(t, failure.Message, name+" can't be empty")
@@ -473,7 +473,7 @@ func Test_EmptyWebhookFilterType(t *testing.T) {
 	message := "FilterGroups/*/*/Type can't be empty"
 
 	api := newFakeAPI(awsfake.NewCloudControl())
-	_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Triggers": emptyType("example")})})
+	_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(base, map[string]any{"Triggers": emptyType("example")})})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, message)
@@ -495,13 +495,13 @@ func Test_Delete(t *testing.T) {
 
 	t.Run("deletes the webhook first", func(t *testing.T) {
 		h, api := deployed(t, with(base, map[string]any{"Triggers": triggers("PUSH")}))
-		require.NoError(t, h.Delete(t.Context(), region, "app-build"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "app-build"))
 		require.Equal(t, []string{"BatchGetProjects", "DeleteWebhook", "DeleteProject"}, api.takeCalls())
 
-		progress, err := h.Progress(t.Context(), region, "app-build", native.OperationDelete)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), "app-build", native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "exists", Waiting: "deleted"}, progress)
-		_, err = h.Progress(t.Context(), region, "app-build", native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), "app-build", native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
@@ -509,20 +509,20 @@ func Test_Delete(t *testing.T) {
 		h, api := deployed(t, with(base, map[string]any{"Triggers": triggers("PUSH")}))
 		api.errs["DeleteWebhook"] = fault(notFound)
 		api.errs["DeleteProject"] = fault(notFound)
-		require.NoError(t, h.Delete(t.Context(), region, "app-build"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "app-build"))
 	})
 
 	t.Run("a failed project delete after the webhook's is partly applied", func(t *testing.T) {
 		h, api := deployed(t, with(base, map[string]any{"Triggers": triggers("PUSH")}))
 		api.errs["DeleteProject"] = fault("InvalidInputException")
 		var failure *native.Failure
-		require.ErrorAs(t, h.Delete(t.Context(), region, "app-build"), &failure)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), "app-build"), &failure)
 		require.Equal(t, native.OutcomePartial, failure.Outcome)
 	})
 
 	t.Run("not found", func(t *testing.T) {
 		h := NewProject(newFakeAPI(awsfake.NewCloudControl()))
-		require.ErrorIs(t, h.Delete(t.Context(), region, "app-build"), native.ErrNotFound)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "app-build"), native.ErrNotFound)
 	})
 }
 
@@ -532,12 +532,12 @@ func Test_List(t *testing.T) {
 	h := NewProject(api)
 	for i := range batchSize + 1 {
 		name := "project-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Name": name}})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Name": name}})
 		require.NoError(t, err)
 	}
 	api.takeCalls()
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, batchSize+1)
 	require.Equal(t, "project-aa", resources[0].Identifier)
@@ -548,7 +548,7 @@ func Test_List(t *testing.T) {
 
 	for _, method := range []string{"ListProjects", "BatchGetProjects"} {
 		api.errs[method] = errors.New(method + " failed")
-		_, err := h.List(t.Context(), region)
+		_, err := h.List(t.Context(), native.RegionScope(region))
 		require.ErrorContains(t, err, method+" failed")
 		delete(api.errs, method)
 	}

@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const partitionIndexType = "AWS::Glue::PartitionIndex"
@@ -207,7 +208,7 @@ func (h *PartitionIndex) Identifier(properties map[string]any) (string, error) {
 
 // ResolveIdentifier returns the identifier with the database and table names in lowercase, so a name that gives them
 // in another case names the same index.
-func (h *PartitionIndex) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *PartitionIndex) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	id, err := parseID(identifier)
 	if err != nil {
 		return "", err
@@ -299,7 +300,8 @@ func buildsOneAtATime(err error) bool {
 }
 
 // Read returns the index's properties. An index AWS failed to build reads as absent, so a deploy creates a new one.
-func (h *PartitionIndex) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *PartitionIndex) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseID(identifier)
 	if err != nil {
 		return nil, err
@@ -336,7 +338,7 @@ func (h *PartitionIndex) Create(ctx context.Context, request native.CreateReques
 			Outcome:     native.OutcomeRejected,
 		}
 	}
-	found, err := h.scan(ctx, request.Region, id)
+	found, err := h.scan(ctx, request.Region(), id)
 	if err != nil {
 		return "", err
 	}
@@ -348,7 +350,7 @@ func (h *PartitionIndex) Create(ctx context.Context, request native.CreateReques
 		DatabaseName:   aws.String(id.database),
 		TableName:      aws.String(id.table),
 		PartitionIndex: &types.PartitionIndex{IndexName: aws.String(id.name), Keys: keys},
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if buildsOneAtATime(err) {
 		return "", tableBusy(id, "")
 	}
@@ -379,7 +381,8 @@ func (h *PartitionIndex) Update(ctx context.Context, request native.UpdateReques
 // succeeds. AWS doesn't delete an index it is still creating, and then its error is returned. Two deletes on one table
 // at the same time both succeed against real AWS, so Delete checks nothing first, and answers a conflict only when Glue
 // says another index on the table is being built or deleted.
-func (h *PartitionIndex) Delete(ctx context.Context, region string, identifier string) error {
+func (h *PartitionIndex) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseID(identifier)
 	if err != nil {
 		return err
@@ -406,14 +409,15 @@ func (h *PartitionIndex) Delete(ctx context.Context, region string, identifier s
 }
 
 // List returns nothing, because AWS lists partition indexes only by table.
-func (h *PartitionIndex) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *PartitionIndex) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads the index's status. A create waits for ACTIVE, and fails when AWS failed to build the index, naming
 // AWS's backfill error codes. A delete waits for the index to be gone; a failed index with the name doesn't count. An
 // update changes nothing, so it is done.
-func (h *PartitionIndex) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *PartitionIndex) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

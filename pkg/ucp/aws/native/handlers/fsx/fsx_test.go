@@ -37,11 +37,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const testRegion = "us-west-2"
@@ -282,7 +282,7 @@ func Test_Suite_WindowsFileSystem(t *testing.T) {
 
 // create creates a file system from properties through the handler and returns its ID, once it is available.
 func create(t *testing.T, h *FileSystem, properties map[string]any) string {
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, properties), ClientToken: uuid.New().String()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, properties), ClientToken: uuid.New().String()})
 	require.NoError(t, err)
 	require.True(t, finish(t, h, id, native.OperationCreate).Done)
 	return id
@@ -300,9 +300,9 @@ func finish(t *testing.T, h *FileSystem, id string, op native.Operation) native.
 		if op == native.OperationUpdate {
 			state, _ := updateStates.Load(id)
 			text, _ := state.(string)
-			progress, err = h.UpdateProgress(t.Context(), testRegion, id, text)
+			progress, err = h.UpdateProgress(t.Context(), native.RegionScope(testRegion), id, text)
 		} else {
-			progress, err = h.Progress(t.Context(), testRegion, id, op)
+			progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, op)
 		}
 		require.NoError(t, err)
 		if progress.Done {
@@ -317,10 +317,10 @@ func finish(t *testing.T, h *FileSystem, id string, op native.Operation) native.
 // token, and the patch UCP computes. UCP leaves out the write-only values in unsent, whose fingerprints show they
 // didn't change.
 func update(t *testing.T, h *FileSystem, id string, base map[string]any, desired map[string]any, unsent ...string) error {
-	state, err := h.UpdateState(t.Context(), testRegion, id, nil)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), id, nil)
 	require.NoError(t, err)
 	updateStates.Store(id, state)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	desired = jsonValue(t, desired)
 	compared := jsonValue(t, desired)
@@ -336,16 +336,16 @@ func update(t *testing.T, h *FileSystem, id string, base map[string]any, desired
 	require.NoError(t, err)
 	b, err := json.Marshal(compared)
 	require.NoError(t, err)
-	removed := awsoperations.RemovedPaths(jsonValue(t, base), desired)
-	patch, err := awsoperations.GeneratePatchWithOptions(a, b, []byte(schema(t)), awsoperations.PatchOptions{Removed: removed, Equivalent: equivalent})
+	removed := propertypatch.RemovedPaths(jsonValue(t, base), desired)
+	patch, err := propertypatch.GeneratePatchWithOptions(a, b, []byte(schema(t)), propertypatch.PatchOptions{Removed: removed, Equivalent: equivalent})
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Current: current, Desired: desired, Patch: patch, Token: uuid.New().String(), State: state})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: desired, Patch: patch, Token: uuid.New().String(), State: state})
 }
 
 // requireDeleted reads the progress of a delete until FSx no longer has the file system.
 func requireDeleted(t *testing.T, h *FileSystem, id string) {
 	for range 5 {
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 		if err != nil {
 			require.ErrorIs(t, err, native.ErrNotFound)
 			return
@@ -363,23 +363,23 @@ func Test_DeleteRetryTakesOneBackup(t *testing.T) {
 		"OpenZFSConfiguration": map[string]any{"DeploymentType": "SINGLE_AZ_1", "ThroughputCapacity": 64},
 		"Tags":                 tags("team", "a"),
 	})
-	token, err := h.DeleteToken(t.Context(), testRegion, id)
+	token, err := h.DeleteToken(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
-	other, err := h.DeleteToken(t.Context(), testRegion, id)
+	other, err := h.DeleteToken(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.NotEqual(t, token, other, "each delete gets its own token")
 
-	require.NoError(t, h.DeleteWithToken(t.Context(), testRegion, id, token))
-	require.NoError(t, h.DeleteWithToken(t.Context(), testRegion, id, token), "a retry after a lost response is the same delete")
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, token))
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, token), "a retry after a lost response is the same delete")
 	require.Equal(t, 1, api.backupsOf(id))
 	require.Equal(t, []types.Tag{{Key: aws.String("team"), Value: aws.String("a")}}, api.backups[0].tags, "the backup has the file system's tags, without the operation tag")
 
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "DELETING", Waiting: "deleted"}, progress)
-	_, err = h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.DeleteWithToken(t.Context(), testRegion, id, token), native.ErrNotFound)
+	require.ErrorIs(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, token), native.ErrNotFound)
 	require.Equal(t, 1, api.backupsOf(id), "Radius never deletes the backup")
 }
 
@@ -414,7 +414,7 @@ func Test_FinalBackupByType(t *testing.T) {
 			h := NewFileSystem(api)
 			id := create(t, h, tt.properties)
 			api.associations[id] = tt.associations
-			require.NoError(t, h.Delete(t.Context(), testRegion, id))
+			require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id))
 			want := 0
 			if tt.backup {
 				want = 1
@@ -431,12 +431,12 @@ func Test_FinalBackupByType(t *testing.T) {
 		withOptions := create(t, h, with(base, map[string]any{"FileSystemType": "OPENZFS", "OpenZFSConfiguration": zfs, "Tags": tags("team", "a")}))
 		without := create(t, h, with(base, map[string]any{"FileSystemType": "OPENZFS", "OpenZFSConfiguration": map[string]any{"DeploymentType": "SINGLE_AZ_1", "ThroughputCapacity": 64}}))
 
-		read, err := h.Read(t.Context(), testRegion, withOptions)
+		read, err := h.Read(t.Context(), native.RegionScope(testRegion), withOptions)
 		require.NoError(t, err)
 		require.Equal(t, tags("team", "a"), read["Tags"], "Read leaves the delete options tag out")
 
-		require.NoError(t, h.Delete(t.Context(), testRegion, withOptions))
-		require.NoError(t, h.Delete(t.Context(), testRegion, without))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), withOptions))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), without))
 		require.Equal(t, []types.DeleteFileSystemOpenZFSOption{types.DeleteFileSystemOpenZFSOptionDeleteChildVolumesAndSnapshots}, api.deleteOptions[withOptions])
 		require.Nil(t, api.deleteOptions[without], "a template without Options sends none")
 		for _, b := range api.backups {
@@ -451,7 +451,7 @@ func Test_FinalBackupByType(t *testing.T) {
 		h := NewFileSystem(api)
 		id := create(t, h, lustre("PERSISTENT_2", nil))
 		api.errs["DescribeDataRepositoryAssociations"] = fault("AccessDenied", "denied")
-		require.ErrorContains(t, h.Delete(t.Context(), testRegion, id), "denied")
+		require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), "denied")
 		require.NotContains(t, api.calls, "DeleteFileSystem")
 	})
 }
@@ -461,26 +461,26 @@ func Test_FinalBackupFails(t *testing.T) {
 	h := NewFileSystem(api)
 	id := create(t, h, lustre("1:05:00"))
 	api.failBackup = true
-	token, err := h.DeleteToken(t.Context(), testRegion, id)
+	token, err := h.DeleteToken(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
-	require.NoError(t, h.DeleteWithToken(t.Context(), testRegion, id, token))
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, token))
 
 	progress := finish(t, h, id, native.OperationDelete)
 	require.Equal(t, "AVAILABLE", progress.State)
 	require.Equal(t, "FSx stopped deleting the file system, which is AVAILABLE: The final backup failed.", progress.Failure.Message)
-	_, err = h.Read(t.Context(), testRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err, "the file system stays")
 
-	require.NoError(t, h.DeleteWithToken(t.Context(), testRegion, id, token), "FSx answers the same token with its first response")
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, token), "FSx answers the same token with its first response")
 	require.Equal(t, "FSx stopped deleting the file system, which is AVAILABLE: The final backup failed.", finish(t, h, id, native.OperationDelete).Failure.Message,
 		"and doesn't delete again")
 	require.Zero(t, api.backupsOf(id))
 
 	// UCP clears the record's delete token after a failed delete, so the next DELETE sends a new one.
-	retry, err := h.DeleteToken(t.Context(), testRegion, id)
+	retry, err := h.DeleteToken(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.NotEqual(t, token, retry)
-	require.NoError(t, h.DeleteWithToken(t.Context(), testRegion, id, retry))
+	require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(testRegion), id, retry))
 	require.Equal(t, 1, api.backupsOf(id))
 	requireDeleted(t, h, id)
 }
@@ -509,7 +509,7 @@ func Test_Create_RestoreFileSystemType(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			api.sources["backup-0a1b2c3d4"] = openZFSBackup()
-			_, err := NewFileSystem(api).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, restore(tc.fileSystemType)), ClientToken: "token-a", FromRecord: tc.fromRecord})
+			_, err := NewFileSystem(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, restore(tc.fileSystemType)), ClientToken: "token-a", FromRecord: tc.fromRecord})
 			if !tc.rejected {
 				require.NoError(t, err)
 				require.Contains(t, api.calls, "CreateFileSystemFromBackup")
@@ -529,7 +529,7 @@ func Test_Create(t *testing.T) {
 		"FileSystemType": "ONTAP", "StorageCapacity": 1024, "SubnetIds": []any{"subnet-0a1b2c3d4"},
 		"OntapConfiguration": map[string]any{"DeploymentType": "SINGLE_AZ_1", "ThroughputCapacity": 128, "FsxAdminPassword": "Fsx-admin-one"},
 	}
-	request := native.CreateRequest{Region: testRegion, Properties: jsonValue(t, ontap), ClientToken: "token-a"}
+	request := native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, ontap), ClientToken: "token-a"}
 
 	t.Run("a resent create returns the first file system", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
@@ -582,7 +582,7 @@ func Test_Create(t *testing.T) {
 		both := with(ontap, map[string]any{"OntapConfiguration": map[string]any{
 			"DeploymentType": "SINGLE_AZ_1", "ThroughputCapacity": 256, "ThroughputCapacityPerHAPair": 256, "HAPairs": 1, "FsxAdminPassword": "Fsx-admin-one",
 		}})
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, both), ClientToken: "token-both"})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, both), ClientToken: "token-both"})
 		require.NoError(t, err)
 		// FSx takes ThroughputCapacity or ThroughputCapacityPerHAPair on create, not both.
 		require.Len(t, api.inputs, 1)
@@ -599,10 +599,10 @@ func Test_Create(t *testing.T) {
 		h := NewFileSystem(api)
 		api.addBackup("backup-0a1b2c3d4", jsonValue(t, lustre("1:05:00")))
 		restore := map[string]any{"FileSystemType": "LUSTRE", "BackupId": "backup-0a1b2c3d4", "SubnetIds": []any{"subnet-0a1b2c3d4"}, "Tags": tags("team", "a")}
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, restore), ClientToken: "token-r"})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, restore), ClientToken: "token-r"})
 		require.NoError(t, err)
 		require.Contains(t, api.calls, "CreateFileSystemFromBackup")
-		again, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, restore), ClientToken: "token-r"})
+		again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, restore), ClientToken: "token-r"})
 		require.NoError(t, err)
 		require.Equal(t, id, again)
 
@@ -612,35 +612,35 @@ func Test_Create(t *testing.T) {
 		withoutBackup := maps.Clone(restore)
 		delete(withoutBackup, "BackupId")
 		api.calls = nil
-		resent, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, withoutBackup), ClientToken: "token-r"})
+		resent, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, withoutBackup), ClientToken: "token-r"})
 		require.NoError(t, err)
 		require.Equal(t, id, resent, "the resend finds the restored file system")
 		require.Contains(t, api.calls, "CreateFileSystem")
 		require.Equal(t, 1, api.store.Count(fileSystemType), "no second file system")
 
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, with(restore, map[string]any{"OntapConfiguration": map[string]any{}})), ClientToken: "t"})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, with(restore, map[string]any{"OntapConfiguration": map[string]any{}})), ClientToken: "t"})
 		failure := &native.Failure{}
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, "An FSx file system restored from BackupId can't also set OntapConfiguration.", failure.Message)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
 
 		api.errs["CreateFileSystemFromBackup"] = fault("BackupNotFound", "no backup")
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, restore), ClientToken: "token-s"})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, restore), ClientToken: "token-s"})
 		require.ErrorContains(t, err, "no backup")
 	})
 
 	t.Run("errors", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewFileSystem(api)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: map[string]any{"StorageCapacity": "big"}, ClientToken: "t"})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: map[string]any{"StorageCapacity": "big"}, ClientToken: "t"})
 		require.Error(t, err)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: map[string]any{"BackupId": "b", "StorageCapacity": "big"}, ClientToken: "t"})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: map[string]any{"BackupId": "b", "StorageCapacity": "big"}, ClientToken: "t"})
 		require.Error(t, err)
 		api.errs["CreateFileSystem"] = fault("BadRequest", "invalid subnet")
 		_, err = h.Create(t.Context(), request)
 		require.ErrorContains(t, err, "invalid subnet")
 
-		_, err = NewFileSystem(noFileSystem{api}).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: map[string]any{}, ClientToken: "t"})
+		_, err = NewFileSystem(noFileSystem{api}).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: map[string]any{}, ClientToken: "t"})
 		require.ErrorContains(t, err, "returned no file system ID")
 	})
 }
@@ -668,11 +668,11 @@ func Test_Read_Passwords(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "ontap-admin-secret", aws.ToString(fs.OntapConfiguration.FsxAdminPassword), "the fake returns the password, as if AWS did")
 
-	listed, err := h.List(t.Context(), testRegion)
+	listed, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Len(t, listed, 2)
 	for _, id := range ids {
-		read, err := h.Read(t.Context(), testRegion, id)
+		read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		for _, v := range []any{read, listed} {
 			b, err := json.Marshal(v)
@@ -681,7 +681,7 @@ func Test_Read_Passwords(t *testing.T) {
 			require.NotContains(t, string(b), "ad-join-secret")
 		}
 	}
-	windows, err := h.Read(t.Context(), testRegion, ids[1])
+	windows, err := h.Read(t.Context(), native.RegionScope(testRegion), ids[1])
 	require.NoError(t, err)
 	ad := asMap(asMap(windows["WindowsConfiguration"])["SelfManagedActiveDirectoryConfiguration"])
 	require.Equal(t, "arn:aws:secretsmanager:us-west-2:111122223333:secret:join", ad["DomainJoinServiceAccountSecret"], "a pointer to a secret is not a secret")
@@ -706,7 +706,7 @@ func Test_Read_Configurations(t *testing.T) {
 	}
 	for _, p := range properties {
 		id := create(t, h, p)
-		read, err := h.Read(t.Context(), testRegion, id)
+		read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		for k, v := range awsapi.Without(jsonValue(t, p), "OpenZFSConfiguration") {
 			config, ok := v.(map[string]any)
@@ -721,7 +721,7 @@ func Test_Read_Configurations(t *testing.T) {
 		require.Equal(t, id, read["Id"])
 		require.Equal(t, arnPrefix+id, read["ResourceARN"])
 	}
-	listed, err := h.List(t.Context(), testRegion)
+	listed, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	zfs := listed[1].Properties
 	require.Equal(t, "fsvol-0123", zfs["RootVolumeId"])
@@ -838,9 +838,9 @@ func Test_Update(t *testing.T) {
 	t.Run("errors", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewFileSystem(api)
-		require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: "fs-00000000deadbeef"}), native.ErrNotFound)
+		require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: "fs-00000000deadbeef"}), native.ErrNotFound)
 		id := create(t, h, lustre("1:05:00"))
-		err := h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Desired: map[string]any{"StorageCapacity": "big"},
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Desired: map[string]any{"StorageCapacity": "big"},
 			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/StorageCapacity"}}})
 		require.Error(t, err)
 	})
@@ -853,10 +853,10 @@ func Test_Progress(t *testing.T) {
 		base := map[string]any{"FileSystemType": "WINDOWS", "StorageCapacity": 32, "SubnetIds": []any{"subnet-0a1b2c3d4"}, "WindowsConfiguration": map[string]any{"ThroughputCapacity": 32}}
 		id := create(t, h, base)
 		require.NoError(t, update(t, h, id, base, with(base, map[string]any{"StorageCapacity": 64})))
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "FILE_SYSTEM_UPDATE IN_PROGRESS", Waiting: "COMPLETED"}, progress)
-		progress, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{Done: true, State: "AVAILABLE"}, progress, "the storage optimization still runs")
 	})
@@ -925,7 +925,7 @@ func Test_Progress(t *testing.T) {
 		h := NewFileSystem(api)
 		id := create(t, h, lustre("1:05:00"))
 		require.NoError(t, update(t, h, id, lustre("1:05:00"), lustre("2:05:00")))
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "UPDATING", Waiting: "AVAILABLE"}, progress)
 	})
@@ -936,17 +936,17 @@ func Test_Progress(t *testing.T) {
 		id := create(t, h, lustre("1:05:00"))
 		api.lifecycle[id] = types.FileSystemLifecycleFailed
 		api.failures[id] = "The subnet has no free IP addresses."
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 		require.NoError(t, err)
 		require.Equal(t, `AWS reports the resource as "FAILED": The subnet has no free IP addresses.`, progress.Failure.Message)
 
 		api.lifecycle[id] = types.FileSystemLifecycleMisconfigured
 		delete(api.failures, id)
-		progress, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, `AWS reports the file system as "MISCONFIGURED"`, progress.Failure.Message)
 
-		_, err = h.Progress(t.Context(), testRegion, "fs-00000000deadbeef", native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(testRegion), "fs-00000000deadbeef", native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -956,11 +956,11 @@ func Test_ReadErrors(t *testing.T) {
 	h := NewFileSystem(api)
 	create(t, h, lustre("1:05:00"))
 	api.errs["DescribeFileSystems"] = fault("ThrottlingException", "slow down")
-	_, err := h.Read(t.Context(), testRegion, "fs-00000000000000001")
+	_, err := h.Read(t.Context(), native.RegionScope(testRegion), "fs-00000000000000001")
 	require.ErrorContains(t, err, "slow down")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), native.RegionScope(testRegion))
 	require.ErrorContains(t, err, "slow down")
-	_, err = NewFileSystem(noFileSystem{api}).Read(t.Context(), testRegion, "fs-00000000000000001")
+	_, err = NewFileSystem(noFileSystem{api}).Read(t.Context(), native.RegionScope(testRegion), "fs-00000000000000001")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -1051,7 +1051,7 @@ func Test_ReservedTags(t *testing.T) {
 		t.Run("create with "+key, func(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			h := NewFileSystem(api)
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, with(base, map[string]any{"Tags": tags(key, "x")})), ClientToken: uuid.New().String()})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, with(base, map[string]any{"Tags": tags(key, "x")})), ClientToken: uuid.New().String()})
 			requireRejected(t, err, key)
 			require.Empty(t, api.calls, "nothing reached AWS")
 		})
@@ -1079,7 +1079,7 @@ func Test_ReservedTags(t *testing.T) {
 		api.calls = nil
 		requireRejected(t, update(t, h, id, base, with(base, map[string]any{"Tags": tags(deleteOptionsTag, "DELETE_CHILD_VOLUMES_AND_SNAPSHOTS")})), deleteOptionsTag)
 		require.NotContains(t, api.calls, "TagResource")
-		require.NoError(t, h.Delete(t.Context(), testRegion, id))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id))
 		require.Nil(t, api.deleteOptions[id], "the delete sends no options the template didn't set as Options")
 	})
 }
@@ -1119,7 +1119,7 @@ func Test_TagLimit(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				api := newFakeAPI(awsfake.NewCloudControl())
 				h := NewFileSystem(api)
-				_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, tt.properties), ClientToken: uuid.New().String()})
+				_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, tt.properties), ClientToken: uuid.New().String()})
 				if tt.message == "" {
 					require.NoError(t, err)
 					return
@@ -1148,10 +1148,10 @@ func Test_TagLimit(t *testing.T) {
 		require.Contains(t, failure.Message, "Radius needs 1 of them, so Tags can have at most 49. The template sets 50.", "the operation tag is still there")
 		require.Empty(t, slices.DeleteFunc(api.calls, func(c string) bool { return c == "DescribeFileSystems" }), "no call changes AWS")
 
-		require.NoError(t, h.Cleanup(t.Context(), testRegion, id, api.tokens[id]))
+		require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, api.tokens[id]))
 		require.NoError(t, update(t, h, id, base, full), "once the operation tag is gone, the template gets all 50")
 		require.True(t, finish(t, h, id, native.OperationUpdate).Done)
-		read, err := h.Read(t.Context(), testRegion, id)
+		read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		require.Len(t, read["Tags"], 50)
 	})
@@ -1168,25 +1168,25 @@ func Test_Cleanup(t *testing.T) {
 	fs, _ := api.fileSystem(id)
 	_, err := api.TagResource(t.Context(), &fsx.TagResourceInput{ResourceARN: fs.ResourceARN, Tags: []types.Tag{{Key: aws.String(updateBaselineTag), Value: aws.String("2026-11-05T05:27:51Z")}}})
 	require.NoError(t, err)
-	before, err := h.Read(t.Context(), testRegion, id)
+	before, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, "another-create"))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, "another-create"))
 	fs, _ = api.fileSystem(id)
 	require.Equal(t, []string{awsapi.OperationTag, deleteOptionsTag}, presentTags(fs.Tags, reservedTags), "another alias's create still needs its tag")
 
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, token))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, token))
 	fs, _ = api.fileSystem(id)
 	require.Equal(t, []string{deleteOptionsTag}, presentTags(fs.Tags, reservedTags), "a delete still needs the options")
-	after, err := h.Read(t.Context(), testRegion, id)
+	after, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "Read never showed the tags")
 
 	api.calls = nil
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, token))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, token))
 	require.Equal(t, []string{"DescribeFileSystems"}, api.calls, "nothing left to remove")
 
-	require.ErrorIs(t, h.Cleanup(t.Context(), testRegion, unknownFileSystem, token), native.ErrNotFound)
+	require.ErrorIs(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), unknownFileSystem, token), native.ErrNotFound)
 }
 
 // Test_UpdateToken checks that an update sent again with the same token and input is the same request to FSx, so FSx
@@ -1198,11 +1198,11 @@ func Test_UpdateToken(t *testing.T) {
 	base := lustre("1:05:00")
 	id := create(t, h, base)
 	desired := jsonValue(t, lustre("2:05:00"))
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	request := native.UpdateRequest{Region: testRegion, Identifier: id, Current: current, Desired: desired, Patch: patch, Token: uuid.New().String()}
+	request := native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: desired, Patch: patch, Token: uuid.New().String()}
 
 	require.NoError(t, h.Update(t.Context(), request))
 	require.NoError(t, h.Update(t.Context(), request), "a resent update")
@@ -1241,19 +1241,19 @@ func Test_UpdateProgress_OlderBaselineTag(t *testing.T) {
 	require.NoError(t, update(t, h, id, base, with(base, map[string]any{"WindowsConfiguration": map[string]any{"ThroughputCapacity": 64}})))
 	require.NotNil(t, finish(t, h, id, native.OperationUpdate).Failure)
 
-	baseline, err := h.UpdateState(t.Context(), testRegion, id, nil)
+	baseline, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), id, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, baseline)
 	fs, _ := api.fileSystem(id)
 	_, err = api.TagResource(t.Context(), &fsx.TagResourceInput{ResourceARN: fs.ResourceARN, Tags: []types.Tag{{Key: aws.String(updateBaselineTag), Value: aws.String(baseline)}}})
 	require.NoError(t, err)
 
-	progress, err := h.UpdateProgress(t.Context(), testRegion, id, "")
+	progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), id, "")
 	require.NoError(t, err)
 	require.Nil(t, progress.Failure, "the tag names the earlier failure")
-	_, err = h.UpdateState(t.Context(), testRegion, unknownFileSystem, nil)
+	_, err = h.UpdateState(t.Context(), native.RegionScope(testRegion), unknownFileSystem, nil)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Nil(t, progress.Failure)
 }

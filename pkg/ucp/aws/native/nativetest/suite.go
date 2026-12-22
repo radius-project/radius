@@ -52,7 +52,6 @@ import (
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/authz"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
@@ -66,6 +65,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
@@ -743,7 +744,7 @@ func (s Suite) changedOutside(t *testing.T, takeOver bool) {
 		identifier := h.identifier()
 		if !s.CreateFails {
 			var err error
-			identifier, err = h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: c.Properties, ClientToken: uuid.NewString()})
+			identifier, err = h.handler.Handler.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: c.Properties, ClientToken: uuid.NewString()})
 			require.NoError(t, err)
 		}
 		h.cc.Put(s.TypeName, identifier, c.Change(h.cc.Resource(s.TypeName, identifier)))
@@ -815,14 +816,14 @@ func (s Suite) takeOverWriteOnly(t *testing.T) {
 		t.Skip("the type has no write-only value a deploy can change")
 	}
 	h := s.newHarness(t)
-	identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: s.Properties, ClientToken: uuid.NewString()})
+	identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: s.Properties, ClientToken: uuid.NewString()})
 	require.NoError(t, err)
 	if identifier == "" {
 		identifier, err = h.handler.Handler.(native.IdentifierEncoder).Identifier(s.Properties)
 		require.NoError(t, err)
 	}
 	for range maxPolls {
-		if progress, err := h.handler.Handler.Progress(t.Context(), region, identifier, native.OperationCreate); err == nil && progress.Done {
+		if progress, err := h.handler.Handler.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate); err == nil && progress.Done {
 			break
 		}
 	}
@@ -930,11 +931,11 @@ func (s Suite) readTypes(t *testing.T) {
 	h.deploy(s.Properties)
 
 	reads := map[string]map[string]any{}
-	read, err := h.handler.Handler.Read(t.Context(), region, h.identifier())
+	read, err := h.handler.Handler.Read(t.Context(), native.RegionScope(region), h.identifier())
 	require.NoError(t, err)
 	reads["Read"] = read
 	if h.handler.Options().List == native.ListRegion {
-		listed, err := h.handler.Handler.List(t.Context(), region)
+		listed, err := h.handler.Handler.List(t.Context(), native.RegionScope(region))
 		require.NoError(t, err)
 		for _, r := range listed {
 			reads["List "+r.Identifier] = r.Properties
@@ -1241,7 +1242,7 @@ func (s Suite) lostCreateDuplicates(t *testing.T) {
 	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
 	first := h.cc.List(s.TypeName)
 	require.Len(t, first, 1)
-	second, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: s.Properties, ClientToken: uuid.NewString()})
+	second, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: s.Properties, ClientToken: uuid.NewString()})
 	require.NoError(t, err)
 
 	requireAmbiguous := func(resp response) {
@@ -1550,7 +1551,7 @@ func (s Suite) setsWriteOnly(properties map[string]any) bool {
 	var copied, without map[string]any
 	_ = json.Unmarshal(b, &copied)
 	_ = json.Unmarshal(b, &without)
-	awsoperations.RemovePaths(without, s.WriteOnly)
+	propertypatch.RemovePaths(without, s.WriteOnly)
 	return !reflect.DeepEqual(without, copied)
 }
 
@@ -1853,7 +1854,7 @@ func (s Suite) emptyRecovery(t *testing.T, path []string) {
 		create := func(edit func(map[string]any)) error {
 			sent := normalizeValue(properties).(map[string]any)
 			edit(sent)
-			_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Region: region, Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
+			_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
 			return err
 		}
 		if err := create(empty); create(omit) == nil && err != nil && !strings.Contains(err.Error(), "can't be empty") {
@@ -2235,10 +2236,10 @@ func (s Suite) notEquivalent(t *testing.T) {
 	}
 	for _, properties := range s.NotEquivalent {
 		h := s.newHarness(t)
-		identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: s.Properties, ClientToken: uuid.NewString()})
+		identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: s.Properties, ClientToken: uuid.NewString()})
 		require.NoError(t, err)
 		for range maxPolls {
-			if progress, err := h.handler.Handler.Progress(t.Context(), region, identifier, native.OperationCreate); err == nil && progress.Done {
+			if progress, err := h.handler.Handler.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate); err == nil && progress.Done {
 				break
 			}
 		}
@@ -2787,7 +2788,7 @@ func (h *harness) identifierFor(properties map[string]any) string {
 // readAt returns the value the handler reads from AWS at the path segments, or nil when it reads none.
 func (h *harness) readAt(path []string) any {
 	h.t.Helper()
-	read, err := h.handler.Handler.Read(h.t.Context(), region, h.identifier())
+	read, err := h.handler.Handler.Read(h.t.Context(), native.RegionScope(region), h.identifier())
 	require.NoError(h.t, err)
 	if values := valuesAt(normalizeValue(read), path); len(values) > 0 {
 		return values[0]
@@ -3301,27 +3302,27 @@ func (r *recorder) Validate(properties map[string]any) error {
 	return nil
 }
 
-func (r *recorder) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (r *recorder) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	r.note("Read")
 	if r.lagged() {
 		r.hide()
 		return nil, native.ErrNotFound
 	}
-	return r.Handler.Read(ctx, region, identifier)
+	return r.Handler.Read(ctx, scope, identifier)
 }
 
 // ReadRecorded passes UCP's recorded values to a handler that can't read some properties (native.RecordReader), and
 // reads as Read does for any other handler, as UCP does when a handler doesn't implement it.
-func (r *recorder) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+func (r *recorder) ReadRecorded(ctx context.Context, scope cloudresource.Scope, identifier string, recorded map[string]any) (map[string]any, []string, error) {
 	r.note("Read")
 	if r.lagged() {
 		r.hide()
 		return nil, nil, native.ErrNotFound
 	}
 	if reader, ok := r.Handler.(native.RecordReader); ok {
-		return reader.ReadRecorded(ctx, region, identifier, recorded)
+		return reader.ReadRecorded(ctx, scope, identifier, recorded)
 	}
-	properties, err := r.Handler.Read(ctx, region, identifier)
+	properties, err := r.Handler.Read(ctx, scope, identifier)
 	return properties, nil, err
 }
 
@@ -3388,13 +3389,13 @@ func (r *recorder) Update(ctx context.Context, request native.UpdateRequest) err
 	return err
 }
 
-func (r *recorder) Delete(ctx context.Context, region string, identifier string) error {
+func (r *recorder) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	r.note("Delete")
 	if r.lagged() {
 		r.hide()
 		return native.ErrNotFound
 	}
-	return r.lostCall("Delete", func() error { return r.Handler.Delete(ctx, region, identifier) })
+	return r.lostCall("Delete", func() error { return r.Handler.Delete(ctx, scope, identifier) })
 }
 
 // lostCall makes a call to method, losing its response as lose set.
@@ -3416,7 +3417,7 @@ type scoped struct {
 }
 
 // ReadScoped fails with a server error when lose set a loss for "Read", which never reaches the handler.
-func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (s scoped) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	s.r.note("Read")
 	if _, lost := s.r.takeLoss("Read"); lost {
 		return nil, errLost
@@ -3425,17 +3426,17 @@ func (s scoped) ReadScoped(ctx context.Context, region string, identifier string
 		s.r.hide()
 		return nil, native.ErrNotFound
 	}
-	return s.r.Handler.(native.ScopedReader).ReadScoped(ctx, region, identifier, managed)
+	return s.r.Handler.(native.ScopedReader).ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (s scoped) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (s scoped) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	s.r.note("Delete")
 	if s.r.lagged() {
 		s.r.hide()
 		return native.ErrNotFound
 	}
 	return s.r.lostCall("Delete", func() error {
-		return s.r.Handler.(native.ScopedDeleter).DeleteScoped(ctx, region, identifier, managed)
+		return s.r.Handler.(native.ScopedDeleter).DeleteScoped(ctx, scope, identifier, managed)
 	})
 }
 
@@ -3444,21 +3445,21 @@ func (s scoped) DeleteScoped(ctx context.Context, region string, identifier stri
 
 // ResolveIdentifier passes the identifier to the handler under test when it resolves identifiers
 // (native.IdentifierResolver), and otherwise returns it as UCP uses it for a handler that doesn't.
-func (r *recorder) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (r *recorder) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	if resolver, ok := r.Handler.(native.IdentifierResolver); ok {
-		return resolver.ResolveIdentifier(ctx, region, identifier)
+		return resolver.ResolveIdentifier(ctx, scope, identifier)
 	}
 	return identifier, nil
 }
 
-func (r *recorder) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (r *recorder) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	if preparer, ok := r.Handler.(native.DeletePreparer); ok {
-		return preparer.DeleteToken(ctx, region, identifier)
+		return preparer.DeleteToken(ctx, scope, identifier)
 	}
 	return "", nil
 }
 
-func (r *recorder) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+func (r *recorder) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
 	r.note("Delete")
 	r.mu.Lock()
 	r.tokens = append(r.tokens, token)
@@ -3472,33 +3473,33 @@ func (r *recorder) DeleteWithToken(ctx context.Context, region string, identifie
 		return native.ErrNotFound
 	}
 	return r.lostCall("Delete", func() error {
-		return r.Handler.(native.DeletePreparer).DeleteWithToken(ctx, region, identifier, token)
+		return r.Handler.(native.DeletePreparer).DeleteWithToken(ctx, scope, identifier, token)
 	})
 }
 
 // Reset passes a reset to the handler under test. The recorder always has Reset, so the registry accepts it for a type
 // whose onDelete is reset, and a handler under test without Reset fails here.
-func (r *recorder) Reset(ctx context.Context, region string, identifier string) error {
+func (r *recorder) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	r.note("Reset")
 	resetter, ok := r.Handler.(native.Resetter)
 	if !ok {
 		return fmt.Errorf("the native handler for %s has no Reset method", r.TypeName())
 	}
-	return resetter.Reset(ctx, region, identifier)
+	return resetter.Reset(ctx, scope, identifier)
 }
 
-func (r *recorder) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (r *recorder) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	r.note("List")
-	return r.Handler.List(ctx, region)
+	return r.Handler.List(ctx, scope)
 }
 
-func (r *recorder) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (r *recorder) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return r.progress(func() (native.Progress, error) {
 		if op == native.OperationCreate && r.lookupLagged() {
 			r.hide()
 			return native.Progress{}, native.ErrNotFound
 		}
-		return r.Handler.Progress(ctx, region, identifier, op)
+		return r.Handler.Progress(ctx, scope, identifier, op)
 	})
 }
 
@@ -3524,25 +3525,25 @@ func (r *recorder) progress(read func() (native.Progress, error)) (native.Progre
 // handler under test has. For a handler without them, UpdateState returns "", UpdateProgress calls Progress, and
 // Cleanup does nothing.
 
-func (r *recorder) UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error) {
+func (r *recorder) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, desired map[string]any) (string, error) {
 	if preparer, ok := r.Handler.(native.UpdatePreparer); ok {
-		return preparer.UpdateState(ctx, region, identifier, desired)
+		return preparer.UpdateState(ctx, scope, identifier, desired)
 	}
 	return "", nil
 }
 
-func (r *recorder) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (r *recorder) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
 	return r.progress(func() (native.Progress, error) {
 		if preparer, ok := r.Handler.(native.UpdatePreparer); ok {
-			return preparer.UpdateProgress(ctx, region, identifier, state)
+			return preparer.UpdateProgress(ctx, scope, identifier, state)
 		}
-		return r.Handler.Progress(ctx, region, identifier, native.OperationUpdate)
+		return r.Handler.Progress(ctx, scope, identifier, native.OperationUpdate)
 	})
 }
 
-func (r *recorder) Cleanup(ctx context.Context, region string, identifier string, createToken string) error {
+func (r *recorder) Cleanup(ctx context.Context, scope cloudresource.Scope, identifier string, createToken string) error {
 	if cleaner, ok := r.Handler.(native.Cleaner); ok {
-		return cleaner.Cleanup(ctx, region, identifier, createToken)
+		return cleaner.Cleanup(ctx, scope, identifier, createToken)
 	}
 	return nil
 }

@@ -29,6 +29,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -195,7 +196,8 @@ func (h *EndpointAccess) get(ctx context.Context, region string, name string) (*
 }
 
 // Read returns the endpoint's properties.
-func (h *EndpointAccess) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *EndpointAccess) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	e, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -227,7 +229,7 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 	if owner := awsapi.String(p, "OwnerAccount"); owner != "" {
 		input.OwnerAccount = aws.String(owner)
 	}
-	_, err := h.api.CreateEndpointAccess(ctx, input, inRegion(request.Region), noRetry)
+	_, err := h.api.CreateEndpointAccess(ctx, input, inRegion(request.Region()), noRetry)
 	if err != nil {
 		return created(name, endpointCreateError(awsapi.String(p, "WorkgroupName"), err))
 	}
@@ -262,7 +264,7 @@ func (h *EndpointAccess) Update(ctx context.Context, request native.UpdateReques
 	if len(groups) == 0 {
 		return awsapi.Invalid(endpointAccessType, "VpcSecurityGroupIds", "at least one security group, because AWS can't remove the last one")
 	}
-	e, err := h.get(ctx, request.Region, request.Identifier)
+	e, err := h.get(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -272,11 +274,11 @@ func (h *EndpointAccess) Update(ctx context.Context, request native.UpdateReques
 	_, err = h.api.UpdateEndpointAccess(ctx, &redshiftserverless.UpdateEndpointAccessInput{
 		EndpointName:        aws.String(request.Identifier),
 		VpcSecurityGroupIds: groups,
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if awsapi.HasCode(err, conflict) {
 		// AWS changes only an ACTIVE endpoint. After an earlier attempt whose response was lost, AWS may still have
 		// the endpoint MODIFYING to the groups that attempt sent, so the update reached AWS.
-		e, getErr := h.get(ctx, request.Region, request.Identifier)
+		e, getErr := h.get(ctx, request.Region(), request.Identifier)
 		if getErr != nil {
 			return unconfirmed(err, getErr)
 		}
@@ -289,7 +291,8 @@ func (h *EndpointAccess) Update(ctx context.Context, request native.UpdateReques
 
 // Delete deletes the endpoint. An endpoint AWS is already deleting had a delete reach AWS before, so the delete
 // succeeds.
-func (h *EndpointAccess) Delete(ctx context.Context, region string, identifier string) error {
+func (h *EndpointAccess) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	e, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -312,7 +315,8 @@ func (h *EndpointAccess) Delete(ctx context.Context, region string, identifier s
 }
 
 // List returns every endpoint in the region.
-func (h *EndpointAccess) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *EndpointAccess) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshiftserverless.NewListEndpointAccessPaginator(h.api, &redshiftserverless.ListEndpointAccessInput{})
 	for pages.HasMorePages() {
@@ -330,7 +334,8 @@ func (h *EndpointAccess) List(ctx context.Context, region string) ([]native.Reso
 
 // Progress reads the endpoint's status. A create or an update waits for ACTIVE, and a delete for the endpoint to be
 // gone.
-func (h *EndpointAccess) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *EndpointAccess) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	e, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

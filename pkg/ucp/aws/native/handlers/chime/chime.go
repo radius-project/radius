@@ -42,6 +42,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -83,8 +84,9 @@ type API interface {
 
 var inRegion = awsapi.InRegion[chimesdkvoice.Options]
 
-// reader reads the settings of the Voice Connector with the identifier, as a handler's Read does.
-type reader func(ctx context.Context, region string, identifier string) (map[string]any, error)
+// reader reads the settings of the Voice Connector with the identifier, as a handler's Read does. The helpers below
+// call it with native.RegionScope, because a handler reads only the region of its scope.
+type reader func(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error)
 
 // sendFailed returns the error of a call that changes AWS. An error the SDK returns before it sends the call, for a
 // required parameter the call leaves out, is a client failure AWS applied none of, as awsapi.Rejected makes a 4xx.
@@ -136,7 +138,9 @@ func properties(identifier string, name string, settings any) map[string]any {
 // awsapi.Confirm does.
 func confirm(ctx context.Context, wait awsapi.Pause, read reader, region string, identifier string, want map[string]any) error {
 	return awsapi.Confirm(ctx, wait, confirmReads, confirmPause, fmt.Sprintf("the settings of Voice Connector %q", identifier),
-		func(ctx context.Context) (map[string]any, error) { return read(ctx, region, identifier) },
+		func(ctx context.Context) (map[string]any, error) {
+			return read(ctx, native.RegionScope(region), identifier)
+		},
 		func(got map[string]any) bool { return reflect.DeepEqual(got, want) })
 }
 
@@ -153,7 +157,7 @@ func voiceConnectorExists(ctx context.Context, api API, region string, id string
 // deleteProgress reads how far a delete of settings has got. It returns ErrNotFound, which finishes the delete, once
 // read no longer finds them.
 func deleteProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
-	if _, err := read(ctx, region, identifier); err != nil {
+	if _, err := read(ctx, native.RegionScope(region), identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{State: "present", Waiting: "absent"}, nil

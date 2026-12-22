@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const domainType = "AWS::Redshift::CustomDomainAssociation"
@@ -235,7 +236,8 @@ func clusterBusy(cluster *types.Cluster) string {
 }
 
 // Read returns the association's properties, or ErrNotFound when the cluster has another domain or none.
-func (h *CustomDomainAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *CustomDomainAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	name, domain, err := h.splitDomain(identifier)
 	if err != nil {
 		return nil, err
@@ -311,7 +313,7 @@ func (h *CustomDomainAssociation) Create(ctx context.Context, request native.Cre
 		return "", invalidDomain("ClusterIdentifier, CustomDomainName, and CustomDomainCertificateArn", "set")
 	}
 	name, domain, _ := strings.Cut(identifier, "|")
-	cluster, err := h.readyCluster(ctx, request.Region, name)
+	cluster, err := h.readyCluster(ctx, request.Region(), name)
 	if errors.Is(err, native.ErrNotFound) {
 		return "", invalidDomain("ClusterIdentifier", "a cluster AWS has")
 	}
@@ -340,13 +342,13 @@ func (h *CustomDomainAssociation) Create(ctx context.Context, request native.Cre
 		ClusterIdentifier:          aws.String(name),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(certificate),
-	}, domainRegion(request.Region), domainOnce)
+	}, domainRegion(request.Region()), domainOnce)
 	if err == nil {
 		return identifier, nil
 	}
 	// AWS may have made the association when it didn't reject the call, such as when the response was lost, so
 	// Create returns the identifier with the error.
-	err = h.sent(ctx, request.Region, name, err, func(c *types.Cluster) bool { return false })
+	err = h.sent(ctx, request.Region(), name, err, func(c *types.Cluster) bool { return false })
 	var failure *native.Failure
 	switch {
 	case errors.As(err, new(*native.NotReady)), ucp_aws.IsClientFault(err) && !errors.As(err, &failure):
@@ -373,7 +375,7 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 	if err != nil {
 		return err
 	}
-	cluster, err := h.readyCluster(ctx, request.Region, name)
+	cluster, err := h.readyCluster(ctx, request.Region(), name)
 	if err != nil {
 		return err
 	}
@@ -384,17 +386,18 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 		ClusterIdentifier:          aws.String(name),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(certificate),
-	}, domainRegion(request.Region), domainOnce)
+	}, domainRegion(request.Region()), domainOnce)
 	if err == nil {
 		return nil
 	}
-	return h.sent(ctx, request.Region, name, err, func(c *types.Cluster) bool {
+	return h.sent(ctx, request.Region(), name, err, func(c *types.Cluster) bool {
 		return aws.ToString(c.CustomDomainName) == domain && aws.ToString(c.CustomDomainCertificateArn) == certificate
 	})
 }
 
 // Delete removes the domain from the cluster, once the cluster is free.
-func (h *CustomDomainAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *CustomDomainAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	name, domain, err := h.splitDomain(identifier)
 	if err != nil {
 		return err
@@ -417,7 +420,8 @@ func (h *CustomDomainAssociation) Delete(ctx context.Context, region string, ide
 }
 
 // List returns the custom domain of every cluster in the region that has one.
-func (h *CustomDomainAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *CustomDomainAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshift.NewDescribeClustersPaginator(h.api, &redshift.DescribeClustersInput{})
 	for pages.HasMorePages() {
@@ -438,7 +442,8 @@ func (h *CustomDomainAssociation) List(ctx context.Context, region string) ([]na
 // Progress reads the cluster. A create or an update is done once the cluster has the domain and is free again, and a
 // delete once the cluster no longer has the domain and is free, so the next change to the cluster isn't rejected. A
 // create or an update whose domain the cluster no longer has, or a cluster AWS no longer has, is gone.
-func (h *CustomDomainAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *CustomDomainAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	name, domain, err := h.splitDomain(identifier)
 	if err != nil {
 		return native.Progress{}, err

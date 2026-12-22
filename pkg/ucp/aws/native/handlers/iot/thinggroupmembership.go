@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const membershipType = "AWS::IoT::ThingGroupMembership"
@@ -149,7 +150,8 @@ func (h *ThingGroupMembership) member(ctx context.Context, region string, identi
 }
 
 // Read returns the membership's properties, or ErrNotFound when the thing isn't in the group or doesn't exist.
-func (h *ThingGroupMembership) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ThingGroupMembership) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, member, err := h.member(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -172,7 +174,7 @@ func (h *ThingGroupMembership) Create(ctx context.Context, request native.Create
 	_, err = h.api.AddThingToThingGroup(ctx, &iot.AddThingToThingGroupInput{
 		ThingGroupName: aws.String(id.group),
 		ThingName:      aws.String(id.thing),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -186,7 +188,8 @@ func (h *ThingGroupMembership) Update(ctx context.Context, request native.Update
 
 // Delete removes the thing from the group. It returns ErrNotFound, without calling AWS to remove it, when the thing
 // is no longer in the group.
-func (h *ThingGroupMembership) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ThingGroupMembership) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, member, err := h.member(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -202,18 +205,18 @@ func (h *ThingGroupMembership) Delete(ctx context.Context, region string, identi
 }
 
 // List returns nothing, because AWS lists memberships only by thing or by group.
-func (h *ThingGroupMembership) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ThingGroupMembership) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads whether AWS lists the thing in the group. AWS adds and removes a thing in the call, so a create is
 // done once AWS lists the thing in the group, and a delete once it doesn't, which is ErrNotFound. An update changes
 // nothing, so it is done.
-func (h *ThingGroupMembership) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ThingGroupMembership) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	if op == native.OperationDelete {

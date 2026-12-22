@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const snapshotAuthType = "AWS::Redshift::SnapshotAuthorization"
@@ -205,7 +206,8 @@ func authorizes(snapshot *types.Snapshot, account string) bool {
 }
 
 // Read returns the authorization's properties, or ErrNotFound when the snapshot isn't authorized for the account.
-func (h *SnapshotAuthorization) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *SnapshotAuthorization) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	arn, account, err := h.splitSnapshotAuth(identifier)
 	if err != nil {
 		return nil, err
@@ -241,7 +243,7 @@ func (h *SnapshotAuthorization) Create(ctx context.Context, request native.Creat
 		return "", invalidSnapshotAuth("SnapshotArn and AccountWithRestoreAccess", "set")
 	}
 	arn, account, _ := strings.Cut(identifier, "|")
-	snapshot, err := h.snapshot(ctx, request.Region, arn)
+	snapshot, err := h.snapshot(ctx, request.Region(), arn)
 	switch {
 	case errors.Is(err, native.ErrNotFound):
 		return "", invalidSnapshotAuth("SnapshotArn", "a snapshot AWS has")
@@ -255,7 +257,7 @@ func (h *SnapshotAuthorization) Create(ctx context.Context, request native.Creat
 	_, err = h.api.AuthorizeSnapshotAccess(ctx, &redshift.AuthorizeSnapshotAccessInput{
 		SnapshotArn:              aws.String(arn),
 		AccountWithRestoreAccess: aws.String(account),
-	}, snapshotRegion(request.Region), snapshotOnce)
+	}, snapshotRegion(request.Region()), snapshotOnce)
 	switch {
 	case err == nil:
 		return identifier, nil
@@ -264,7 +266,7 @@ func (h *SnapshotAuthorization) Create(ctx context.Context, request native.Creat
 	case awsapi.HasCode(err, snapshotState) && !awsapi.Retried(err):
 		// AWS takes no authorization while it is still taking the snapshot. In any other state, such as failed, AWS's
 		// answer stands.
-		if snapshot, readErr := h.snapshot(ctx, request.Region, arn); readErr == nil && aws.ToString(snapshot.Status) == snapshotCreating {
+		if snapshot, readErr := h.snapshot(ctx, request.Region(), arn); readErr == nil && aws.ToString(snapshot.Status) == snapshotCreating {
 			return "", &native.NotReady{Reason: fmt.Sprintf("the Redshift snapshot %q is %s", arn, snapshotCreating)}
 		}
 	}
@@ -285,7 +287,8 @@ func (h *SnapshotAuthorization) Update(ctx context.Context, request native.Updat
 }
 
 // Delete revokes the account's access to the snapshot.
-func (h *SnapshotAuthorization) Delete(ctx context.Context, region string, identifier string) error {
+func (h *SnapshotAuthorization) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	arn, account, err := h.splitSnapshotAuth(identifier)
 	if err != nil {
 		return err
@@ -298,7 +301,8 @@ func (h *SnapshotAuthorization) Delete(ctx context.Context, region string, ident
 }
 
 // List returns the authorizations of every manual snapshot in the region.
-func (h *SnapshotAuthorization) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *SnapshotAuthorization) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshift.NewDescribeClusterSnapshotsPaginator(h.api, &redshift.DescribeClusterSnapshotsInput{SnapshotType: aws.String("manual")})
 	for pages.HasMorePages() {
@@ -324,8 +328,8 @@ func (h *SnapshotAuthorization) List(ctx context.Context, region string) ([]nati
 }
 
 // Progress reads the authorization. A create is done once AWS lists the account, and a delete once it no longer does.
-func (h *SnapshotAuthorization) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+func (h *SnapshotAuthorization) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	if op == native.OperationDelete {

@@ -105,13 +105,13 @@ func Test_CreateGrantSentOnce(t *testing.T) {
 				Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""),
 				HTTPClient:  transport,
 			})
-			err := send(NewGrant(api), native.CreateRequest{Region: region, Properties: properties, ClientToken: "token"})
+			err := send(NewGrant(api), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "token"})
 			require.Error(t, err)
 			var failure *native.Failure
 			require.False(t, errors.As(err, &failure), "AWS may have made the grant")
 			require.Equal(t, 1, transport.calls["CreateGrant"])
 
-			_, err = NewGrant(api).ResolveIdentifier(t.Context(), region, keyID+"|"+firstGrant)
+			_, err = NewGrant(api).ResolveIdentifier(t.Context(), native.RegionScope(region), keyID+"|"+firstGrant)
 			require.Error(t, err)
 			require.Greater(t, transport.calls["DescribeKey"], 1, "other calls keep the SDK's retries")
 		})

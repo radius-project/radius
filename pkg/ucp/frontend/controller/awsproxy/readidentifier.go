@@ -28,9 +28,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/retry"
 	ucpaws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 type readIdentifierSchema struct {
@@ -44,7 +44,7 @@ func identifierValues(properties map[string]any, identifiers []string) ([]string
 	}
 	values := make([]string, 0, len(identifiers))
 	for _, identifier := range identifiers {
-		name, err := awsoperations.ParsePropertyName(identifier)
+		name, err := propertypatch.ParsePropertyName(identifier)
 		if err != nil {
 			return nil, err
 		}

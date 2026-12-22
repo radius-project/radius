@@ -196,7 +196,7 @@ func (s *Schema) Identifier(properties map[string]any) (string, error) {
 	return strings.Join(values, "|"), nil
 }
 
-// patchSchema returns the schema in the JSON form awsoperations reads.
+// patchSchema returns the schema in the JSON form propertypatch reads.
 func (s *Schema) patchSchema() ([]byte, error) {
 	return json.Marshal(s)
 }

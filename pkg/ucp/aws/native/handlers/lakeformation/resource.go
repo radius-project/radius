@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -90,7 +91,8 @@ func (h *Resource) describe(ctx context.Context, region string, identifier strin
 }
 
 // Read returns the registered resource's properties.
-func (h *Resource) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Resource) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	info, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -130,7 +132,7 @@ func (h *Resource) Create(ctx context.Context, request native.CreateRequest) (st
 	if awsapi.SetsEmpty(request.Properties, "RoleArn") {
 		return "", emptyRole()
 	}
-	if err := h.register(ctx, request.Region, request.Properties); err != nil {
+	if err := h.register(ctx, request.Region(), request.Properties); err != nil {
 		return "", err
 	}
 	return h.Identifier(request.Properties)
@@ -157,7 +159,7 @@ var updatable = []string{"RoleArn", "HybridAccessEnabled", "WithFederation"}
 // the location was deregistered, the failure is partly applied, and the next deploy registers it again, because the
 // location is gone. Otherwise Update calls UpdateResource.
 func (h *Resource) Update(ctx context.Context, request native.UpdateRequest) error {
-	info, err := h.describe(ctx, request.Region, request.Identifier)
+	info, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -189,7 +191,7 @@ func (h *Resource) Update(ctx context.Context, request native.UpdateRequest) err
 		if slices.Contains(changed, "WithFederation") {
 			input.WithFederation = aws.Bool(federation)
 		}
-		_, err = h.api.UpdateResource(ctx, input, inRegion(request.Region))
+		_, err = h.api.UpdateResource(ctx, input, inRegion(request.Region()))
 		return err
 	}
 
@@ -212,24 +214,26 @@ func (h *Resource) Update(ctx context.Context, request native.UpdateRequest) err
 	}
 	return awsapi.Calls(
 		func() error {
-			_, err := h.api.DeregisterResource(ctx, &lakeformation.DeregisterResourceInput{ResourceArn: aws.String(request.Identifier)}, inRegion(request.Region))
+			_, err := h.api.DeregisterResource(ctx, &lakeformation.DeregisterResourceInput{ResourceArn: aws.String(request.Identifier)}, inRegion(request.Region()))
 			return err
 		},
 		func() error {
-			_, err := h.api.RegisterResource(ctx, input, inRegion(request.Region))
+			_, err := h.api.RegisterResource(ctx, input, inRegion(request.Region()))
 			return err
 		},
 	)
 }
 
 // Delete deregisters the resource.
-func (h *Resource) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Resource) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeregisterResource(ctx, &lakeformation.DeregisterResourceInput{ResourceArn: aws.String(identifier)}, inRegion(region))
 	return awsapi.NotFound(err, notFoundCode)
 }
 
 // List returns every resource registered with Lake Formation in the region.
-func (h *Resource) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Resource) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var token *string
 	for {
@@ -248,6 +252,6 @@ func (h *Resource) List(ctx context.Context, region string) ([]native.Resource, 
 }
 
 // Progress reports every operation as finished, because registering, updating, and deregistering take effect at once.
-func (h *Resource) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Resource) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

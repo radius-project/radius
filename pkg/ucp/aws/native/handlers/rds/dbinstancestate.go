@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const dbInstanceStateType = "AWS::RDS::DBInstanceState"
@@ -119,7 +120,7 @@ func (h *DBInstanceState) Identifier(properties map[string]any) (string, error) 
 }
 
 // ResolveIdentifier returns the identifier in lowercase, so a name in another case names the same DB instance.
-func (h *DBInstanceState) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *DBInstanceState) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return strings.ToLower(identifier), nil
 }
 
@@ -188,7 +189,8 @@ func updateTarget(before string) string {
 }
 
 // Read returns the DB instance's identifier, its state, and the status RDS reports.
-func (h *DBInstanceState) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *DBInstanceState) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -212,7 +214,7 @@ func (h *DBInstanceState) Create(ctx context.Context, request native.CreateReque
 	if _, err := awsapi.RunningState(request.Properties, dbInstanceStateType); err != nil {
 		return "", err
 	}
-	if _, err := h.describe(ctx, request.Region, id); errors.Is(err, native.ErrNotFound) {
+	if _, err := h.describe(ctx, request.Region(), id); errors.Is(err, native.ErrNotFound) {
 		return "", dbInstanceGone(id)
 	} else if err != nil {
 		return "", err
@@ -253,7 +255,7 @@ func (h *DBInstanceState) Update(ctx context.Context, request native.UpdateReque
 		}
 		return &native.Failure{Message: message, ClientError: true, Outcome: native.OutcomeRejected}
 	}
-	return h.apply(ctx, request.Region, request.Identifier, desired)
+	return h.apply(ctx, request.Region(), request.Identifier, desired)
 }
 
 // apply starts or stops the DB instance when it isn't in, or on its way to, the desired state. A call RDS rejects,
@@ -292,19 +294,20 @@ func sendOnce(o *rds.Options) {
 }
 
 // Delete changes nothing. The type's metadata makes a delete leave the DB instance as it is, so UCP never calls it.
-func (h *DBInstanceState) Delete(ctx context.Context, region string, identifier string) error {
+func (h *DBInstanceState) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // List is not supported.
-func (h *DBInstanceState) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *DBInstanceState) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reports the operation as finished once the DB instance runs or is stopped, and as failed for a status in
 // which it does neither, such as incompatible-parameters. UCP waits for an update with UpdateProgress, and Create
 // never starts an operation, so UpdateProgress calls it only for an update whose state it can't read.
-func (h *DBInstanceState) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *DBInstanceState) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err
@@ -324,7 +327,8 @@ func (h *DBInstanceState) Progress(ctx context.Context, region string, identifie
 // UpdateState returns the status of the DB instance before the update. UCP keeps it on the record
 // (native.UpdatePreparer), so the update's progress knows which state it waits for, and can tell an update that
 // failed from a read that doesn't show the change yet.
-func (h *DBInstanceState) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+func (h *DBInstanceState) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, _ map[string]any) (string, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", err
@@ -336,9 +340,10 @@ func (h *DBInstanceState) UpdateState(ctx context.Context, region string, identi
 // the update in state. A read that still shows the state from before, even in another status, such as available for a
 // DB instance that was backing up, doesn't show the change yet. Any other status that isn't the update's state means
 // the update failed, such as a start that ended in incompatible-parameters.
-func (h *DBInstanceState) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (h *DBInstanceState) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
+	region := native.Region(scope)
 	if state == "" {
-		return h.Progress(ctx, region, identifier, native.OperationUpdate)
+		return h.Progress(ctx, scope, identifier, native.OperationUpdate)
 	}
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {

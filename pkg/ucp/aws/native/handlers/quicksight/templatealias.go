@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -162,8 +163,8 @@ func (h *TemplateAlias) describe(ctx context.Context, region string, id aliasID)
 }
 
 // Read returns the alias's properties, as ReadRecorded does without a record.
-func (h *TemplateAlias) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	properties, _, err := h.ReadRecorded(ctx, region, identifier, nil)
+func (h *TemplateAlias) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	properties, _, err := h.ReadRecorded(ctx, scope, identifier, nil)
 	return properties, err
 }
 
@@ -171,7 +172,8 @@ func (h *TemplateAlias) Read(ctx context.Context, region string, identifier stri
 // TemplateVersionNumber, it is recorded's, the version the last deploy applied, and with no record it is left out and
 // returned as unknown, so an unchanged deploy doesn't send an update each time. Arn is left out when AWS doesn't
 // return it.
-func (h *TemplateAlias) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+func (h *TemplateAlias) ReadRecorded(ctx context.Context, scope cloudresource.Scope, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+	region := native.Region(scope)
 	id, err := parseAliasID(identifier)
 	if err != nil {
 		return nil, nil, err
@@ -271,9 +273,9 @@ func (h *TemplateAlias) Create(ctx context.Context, request native.CreateRequest
 		TemplateId:            aws.String(id.template),
 		AliasName:             aws.String(id.alias),
 		TemplateVersionNumber: aws.Int64(version),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if awsapi.HasCode(err, "ResourceExistsException") {
-		pointErr := h.point(ctx, request.Region, id, version)
+		pointErr := h.point(ctx, request.Region(), id, version)
 		if pointErr != nil && awsapi.Retried(err) {
 			// An earlier attempt of this create may have made the alias, so a failed update doesn't show the create
 			// made nothing, and UCP keeps the record.
@@ -309,23 +311,23 @@ func (h *TemplateAlias) Update(ctx context.Context, request native.UpdateRequest
 	if err != nil {
 		return err
 	}
-	return h.point(ctx, request.Region, id, version)
+	return h.point(ctx, request.Region(), id, version)
 }
 
 // Delete changes nothing. AWS's docs say DeleteTemplateAlias also deletes the template version the alias points to,
 // which the template owns, so the type's metadata makes a delete leave the alias in AWS, and UCP never calls it.
-func (h *TemplateAlias) Delete(ctx context.Context, region string, identifier string) error {
+func (h *TemplateAlias) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // List returns nothing, because AWS lists aliases only by template.
-func (h *TemplateAlias) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *TemplateAlias) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // UpdateState returns the version the update points the alias to, so UpdateProgress can tell a read that shows another
 // version from one that shows none.
-func (h *TemplateAlias) UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error) {
+func (h *TemplateAlias) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, desired map[string]any) (string, error) {
 	version, err := templateVersion(desired)
 	if err != nil {
 		return "", nil
@@ -336,10 +338,11 @@ func (h *TemplateAlias) UpdateState(ctx context.Context, region string, identifi
 // UpdateProgress reads the alias, as Progress does for an update. A read that shows another version than state, the
 // version the update points to, fails the update with an unknown outcome, so the next deploy reads the alias and
 // sends its version again. A read without a version, which Update already checked, finishes it.
-func (h *TemplateAlias) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (h *TemplateAlias) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
+	region := native.Region(scope)
 	want, err := strconv.ParseInt(state, 10, 64)
 	if err != nil {
-		return h.Progress(ctx, region, identifier, native.OperationUpdate)
+		return h.Progress(ctx, scope, identifier, native.OperationUpdate)
 	}
 	id, err := parseAliasID(identifier)
 	if err != nil {
@@ -361,7 +364,8 @@ func (h *TemplateAlias) UpdateProgress(ctx context.Context, region string, ident
 // Progress reads the alias once. A create is done once AWS returns it, and UCP reads again while AWS may not show the
 // create yet (see native.Options.CreateVisibility). An update already waited until a read showed the new version, so it
 // is done once the alias reads. It returns ErrNotFound when AWS has no such alias.
-func (h *TemplateAlias) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *TemplateAlias) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	id, err := parseAliasID(identifier)
 	if err != nil {
 		return native.Progress{}, err

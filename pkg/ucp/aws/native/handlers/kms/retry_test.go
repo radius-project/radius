@@ -71,7 +71,7 @@ func Test_CreateGrantNotRetried(t *testing.T) {
 				})
 			},
 		}
-		_, err := NewGrant(kms.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: "token-1"})
+		_, err := NewGrant(kms.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: "token-1"})
 		return creates.Load(), err
 	}
 

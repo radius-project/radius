@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -84,7 +85,8 @@ func (h *TableReplication) get(ctx context.Context, region string, table string)
 }
 
 // Read returns the table's replication configuration, or ErrNotFound when the table has none.
-func (h *TableReplication) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *TableReplication) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -135,7 +137,7 @@ func (h *TableReplication) put(ctx context.Context, region string, table string,
 // no configuration, so it sends no version token.
 func (h *TableReplication) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	table := awsapi.String(request.Properties, "TableArn")
-	if err := h.put(ctx, request.Region, table, request.Properties, nil); err != nil {
+	if err := h.put(ctx, request.Region(), table, request.Properties, nil); err != nil {
 		return "", err
 	}
 	return table, nil
@@ -146,16 +148,17 @@ func (h *TableReplication) Update(ctx context.Context, request native.UpdateRequ
 	if _, err := configurationOf(request.Desired); err != nil {
 		return err
 	}
-	current, err := h.get(ctx, request.Region, request.Identifier)
+	current, err := h.get(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	return h.put(ctx, request.Region, request.Identifier, request.Desired, current.VersionToken)
+	return h.put(ctx, request.Region(), request.Identifier, request.Desired, current.VersionToken)
 }
 
 // Delete reads the configuration's version token and deletes the configuration. It returns ErrNotFound when the
 // table has none. Replicas already made stay in their table buckets.
-func (h *TableReplication) Delete(ctx context.Context, region string, identifier string) error {
+func (h *TableReplication) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	current, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -168,12 +171,12 @@ func (h *TableReplication) Delete(ctx context.Context, region string, identifier
 }
 
 // List fails, because replication configurations can't be listed.
-func (h *TableReplication) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *TableReplication) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", tableReplicationType)
 }
 
 // Progress reports every operation as done, because S3 Tables applies a replication configuration at once. Replicating
 // the table's data runs on after that.
-func (h *TableReplication) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *TableReplication) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

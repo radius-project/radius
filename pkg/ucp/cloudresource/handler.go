@@ -24,7 +24,8 @@ import (
 	"github.com/wI2L/jsondiff"
 )
 
-// Operation is an operation on a resource. The values match pkg/ucp/aws/native.Operation.
+// Operation is an operation on a resource. pkg/ucp/aws/native uses this type, and its values match the AWS record's
+// pending operation.
 type Operation string
 
 const (
@@ -38,16 +39,35 @@ const (
 var ErrNotFound = errors.New("the cloud resource does not exist")
 
 // NotReady is returned, or wrapped, by a start call (Create, Update, Delete, or Reset) when the cloud can't take the
-// call yet because something the resource depends on is busy. The cloud changed nothing, so the caller deploys again
-// later: UCP answers 409 with Reason.
+// call yet because something the resource depends on is busy. The cloud changed nothing, so the same call, with the
+// same tokens, can be sent again later. A handler whose operation makes several calls returns it only before the first
+// change, and a Failure after one. The core engine answers 409 with Reason, so the caller deploys again later. The AWS
+// engine can instead send the call again from its worker (pkg/ucp/aws/native.Options.ReadyTimeout).
 type NotReady struct {
 	// Reason says what is busy. It is shown to the user, so it names resources and states, never property values.
 	Reason string
+
+	// WriteOnly is true when the call sends a write-only value that the update's patch doesn't hold, such as a setting
+	// that says how the cloud applies another change. UCP never stores write-only values, so an engine that sends the
+	// call again from its worker answers 409 instead of waiting (see MarkWriteOnly). The core engine always answers
+	// 409, so it doesn't read it.
+	WriteOnly bool
 }
 
 // Error returns the reason.
 func (e *NotReady) Error() string {
 	return e.Reason
+}
+
+// MarkWriteOnly returns err, with any NotReady in it marked as a call that sends a write-only value (see
+// NotReady.WriteOnly). A handler whose operation reads a write-only value from the template that the patch doesn't
+// hold returns its NotReady through it.
+func MarkWriteOnly(err error) error {
+	var notReady *NotReady
+	if errors.As(err, &notReady) {
+		notReady.WriteOnly = true
+	}
+	return err
 }
 
 // Handler serves one resource type of a cloud through the cloud's API. Properties use the names in the type's
@@ -90,6 +110,59 @@ type Handler interface {
 // is a *Failure with ClientError set, which the caller gets as 400 with its message.
 type Validator interface {
 	Validate(properties map[string]any) error
+}
+
+// The optional interfaces below are part of the handler contract, but only the AWS engine (pkg/ucp/aws/native) calls
+// them so far. NewRegistry rejects a handler that implements one, so a handler never relies on a call the core engine
+// doesn't make.
+
+// IdentifierEncoder is implemented by a handler whose identifier is not its identifier property values joined in the
+// schema's usual way, such as a type whose identifier values can contain the separator. The engine uses it for create,
+// take-over, `existing`, recovery, and delete, so every path finds the resource by the same identifier.
+type IdentifierEncoder interface {
+	// Identifier returns the identifier the properties give, or "" when they don't give all of it. A property value
+	// it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message. It is the
+	// cloud's identifier itself and may contain any character, such as the "/" of an ARN; the engine escapes it only
+	// where it is the last segment of a resource ID.
+	Identifier(properties map[string]any) (string, error)
+}
+
+// Cleaner is implemented by a handler that puts on a resource what it needs only for a while, such as a tag that
+// finds a create the engine lost (see RecoverBySearch), so the resource ends up carrying nothing of Radius's. The
+// engine calls Cleanup once a create finished and the record is saved with the identifier and without the client
+// token, so a restart before that save can still find the create. A failure is only logged: the engine calls Cleanup
+// again at the next deploy of the record, until it succeeds. A resource the engine took over may carry the marks of a
+// create another alias lost and still has to find, so the handler removes a mark only when it holds createToken.
+type Cleaner interface {
+	// Cleanup removes from the resource with the identifier what the handler no longer needs. createToken is the
+	// client token of the create that made the resource, or "" when the engine took it over. It returns nil when
+	// there is nothing to remove.
+	Cleanup(ctx context.Context, scope Scope, identifier string, createToken string) error
+}
+
+// RecordReader is implemented by a handler that can't read some properties while the resource is in some states, such
+// as the tags of an AWS DAX cluster, which DAX returns only while the cluster is available. The engine calls
+// ReadRecorded instead of Read, with the properties its record shows the resource has: the last-applied properties,
+// when no operation left values unconfirmed. recorded is nil when the engine has no record of the resource, such as
+// for `existing` and a take-over, or its values aren't confirmed. The handler takes the properties it can't read from
+// recorded. When recorded is nil, it leaves them out and returns their names as unknown, so the engine doesn't take
+// them as absent: a deploy that no longer sets one that the record may own gets 409 and changes nothing, because the
+// engine can't tell what to remove, and a later deploy removes it once the cloud returns it.
+type RecordReader interface {
+	// ReadRecorded returns the properties of the resource with the identifier, as Read does, and the names of the
+	// top-level properties it couldn't read and left out, such as Tags.
+	ReadRecorded(ctx context.Context, scope Scope, identifier string, recorded map[string]any) (properties map[string]any, unknown []string, err error)
+}
+
+// IdentifierResolver is implemented by a handler whose identifier has more than one form for one resource, such as one
+// that names a default value, like the current account, or leaves it out. The engine resolves every identifier it
+// takes from a template or a name to the handler's one form, before it looks up the alias that holds it, reserves it,
+// or saves it. The identifiers the handler returns, from Create, Find, and List, must already be in that form. A
+// record holds the resolved form, so a request by alias needs no resolving.
+type IdentifierResolver interface {
+	// ResolveIdentifier returns the handler's one form of identifier. An error is reported as the engine reports a
+	// handler's error, such as 400 for a client failure.
+	ResolveIdentifier(ctx context.Context, scope Scope, identifier string) (string, error)
 }
 
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset. On DELETE, UCP calls Reset
@@ -185,7 +258,8 @@ type Progress struct {
 	Failure *Failure
 
 	// Identifier is the identifier the cloud assigned, when a create learns it only when it finishes, such as from a
-	// long-running operation's response.
+	// long-running operation's response. The AWS engine doesn't read it: an AWS create returns its identifier from
+	// Create.
 	Identifier string
 
 	// State is what the cloud reports now, such as "running", and Waiting is the state UCP waits for, such as "done".
@@ -232,11 +306,26 @@ type Failure struct {
 	// Outcome is how much of the operation the cloud applied. The zero value, OutcomeUnknown, keeps the pending
 	// values as possibly applied.
 	Outcome Outcome
+
+	// Owned, for a failed Create or Update of a handler whose resource is some members of a parent
+	// (pkg/ucp/aws/native.ScopedReader), are the members the alias owns after the failure. nil means the handler doesn't
+	// say. The core engine has no such handlers, so it doesn't read it.
+	Owned []map[string]any
 }
 
 // Error returns the message.
 func (f *Failure) Error() string {
 	return f.Message
+}
+
+// IsClientError reports whether the request caused the failure.
+func (f *Failure) IsClientError() bool {
+	return f.ClientError
+}
+
+// IsThrottled reports whether the cloud limited the rate of calls.
+func (f *Failure) IsThrottled() bool {
+	return f.Throttled
 }
 
 // ListSupport is how a type can be listed.
@@ -248,10 +337,14 @@ const (
 
 	// ListScope means every resource of the type in a scope can be listed.
 	ListScope
+
+	// ListParent means the type can be listed only under a parent resource, such as the objects in a bucket. UCP
+	// doesn't list it.
+	ListParent
 )
 
 // Recovery is how UCP finds a create it lost after the cloud accepted it, such as when UCP stopped before it saved
-// the result. The values match pkg/ucp/aws/native.Recovery.
+// the result. pkg/ucp/aws/native uses this type.
 type Recovery int
 
 const (

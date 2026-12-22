@@ -66,53 +66,53 @@ func Test_Create(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewAcceptedPortfolioShare(api)
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"PortfolioId": "port-abc123"}})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"PortfolioId": "port-abc123"}})
 	require.NoError(t, err)
 	require.Equal(t, "port-abc123", id)
 	require.Equal(t, map[string]any{"PortfolioId": "port-abc123"}, api.store.Resource(acceptedPortfolioShareType, id), "no language is sent when the template sets none")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"PortfolioId": "port-abc123"}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"PortfolioId": "port-abc123"}})
 	require.NoError(t, err, "accepting a share again changes nothing")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"PortfolioId": notShared}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"PortfolioId": notShared}})
 	require.ErrorContains(t, err, "ResourceNotFoundException")
 }
 
 func Test_Update(t *testing.T) {
 	h := NewAcceptedPortfolioShare(newFakeAPI(awsfake.NewCloudControl()))
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "port-abc123", Desired: share}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "port-abc123", Desired: share}))
 }
 
 func Test_Delete(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewAcceptedPortfolioShare(api)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "port-abc123"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "port-abc123"), native.ErrNotFound)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: share})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: share})
 	require.NoError(t, err)
 	api.errs["RejectPortfolioShare"] = fault("ResourceNotFoundException")
-	require.ErrorIs(t, h.Delete(t.Context(), region, "port-abc123"), native.ErrNotFound, "a share rejected since the read is not found")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "port-abc123"), native.ErrNotFound, "a share rejected since the read is not found")
 }
 
 func Test_ListAndProgress(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewAcceptedPortfolioShare(api)
 	for _, id := range []string{"port-1", "port-2", "port-3"} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"PortfolioId": id}})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"PortfolioId": id}})
 		require.NoError(t, err)
 	}
-	require.NoError(t, h.Delete(t.Context(), region, "port-2"))
-	progress, err := h.Progress(t.Context(), region, "port-2", native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "port-2"))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "port-2", native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "accepted", Waiting: "deleted"}, progress, "AWS lists a rejected share once more")
-	_, err = h.Progress(t.Context(), region, "port-2", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "port-2", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	progress, err = h.Progress(t.Context(), region, "port-1", native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), "port-1", native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Equal(t, []native.Resource{
 		{Identifier: "port-1", Properties: map[string]any{"PortfolioId": "port-1"}},
@@ -120,8 +120,8 @@ func Test_ListAndProgress(t *testing.T) {
 	}, resources)
 
 	api.errs["ListAcceptedPortfolioShares"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
-	_, err = h.Read(t.Context(), region, "port-1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "port-1")
 	require.ErrorContains(t, err, "ThrottlingException")
 }

@@ -30,6 +30,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 func Test_NewRegistry(t *testing.T) {
@@ -297,7 +299,7 @@ type readsOnlyScoped struct {
 	native.Handler
 }
 
-func (readsOnlyScoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (readsOnlyScoped) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	return nil, nil
 }
 
@@ -449,7 +451,7 @@ func Test_Type_StartDelete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			deploy(h)
 			before := h.Copies()
-			require.NoError(t, tc.t.StartDelete(t.Context(), "us-west-2", "thing-1", []map[string]any{{"Users": []any{"ana"}}}, tc.token))
+			require.NoError(t, tc.t.StartDelete(t.Context(), native.RegionScope("us-west-2"), "thing-1", []map[string]any{{"Users": []any{"ana"}}}, tc.token))
 			calls := h.Calls()
 			require.Len(t, calls, 1)
 			require.Equal(t, tc.method, calls[0].Method)
@@ -467,11 +469,27 @@ func Test_NotReady(t *testing.T) {
 // and that any other error, or none, comes back as it was.
 func Test_MarkWriteOnly(t *testing.T) {
 	notReady := &native.NotReady{Reason: "busy"}
-	err := native.MarkWriteOnly(fmt.Errorf("update: %w", notReady))
+	err := cloudresource.MarkWriteOnly(fmt.Errorf("update: %w", notReady))
 	require.ErrorIs(t, err, notReady)
 	require.True(t, notReady.WriteOnly)
 
 	other := errors.New("throttled")
-	require.Equal(t, other, native.MarkWriteOnly(other))
-	require.NoError(t, native.MarkWriteOnly(nil))
+	require.Equal(t, other, cloudresource.MarkWriteOnly(other))
+	require.NoError(t, cloudresource.MarkWriteOnly(nil))
+}
+
+func Test_ErrNotFound(t *testing.T) {
+	err := fmt.Errorf("%w: gone", native.ErrNotFound)
+	require.ErrorIs(t, err, native.ErrNotFound)
+	require.ErrorIs(t, err, cloudresource.ErrNotFound)
+	require.Equal(t, "the AWS resource does not exist: gone", err.Error())
+}
+
+func Test_ScopeOf(t *testing.T) {
+	id := resources.MustParse("/planes/aws/aws/accounts/123456789012/regions/us-west-2/providers/AWS.S3/Bucket/b1")
+	scope := native.ScopeOf(id)
+	require.Equal(t, "/planes/aws/aws/accounts/123456789012/regions/us-west-2", scope.String())
+	require.Equal(t, id.FindScope("regions"), native.Region(scope))
+	require.Equal(t, "us-east-1", native.CreateRequest{Scope: native.RegionScope("us-east-1")}.Region())
+	require.Empty(t, native.Region(native.ScopeOf(resources.MustParse("/planes/aws/aws/accounts/123456789012"))))
 }

@@ -85,7 +85,7 @@ func update(t *testing.T, h native.Handler, current map[string]any, desired map[
 // admins current lists, as UCP gives it.
 func updateRequest(t *testing.T, current map[string]any, desired map[string]any, removed ...string) native.UpdateRequest {
 	request := native.UpdateRequest{
-		Region: region, Identifier: settingsIdentifier, Current: current, Desired: desired, Patch: patchOf(t, current, desired, removed...),
+		Scope: native.RegionScope(region), Identifier: settingsIdentifier, Current: current, Desired: desired, Patch: patchOf(t, current, desired, removed...),
 	}
 	if current != nil {
 		request.Owned = []map[string]any{current}
@@ -100,10 +100,10 @@ func Test_DataLakeSettings_Append(t *testing.T) {
 	h, api := newSettings(t, map[string]any{"Admins": admins(outside)})
 
 	first := map[string]any{"MutationType": "APPEND", "Admins": admins(adminA)}
-	id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: first})
+	id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: first})
 	require.NoError(t, err)
 	require.Equal(t, settingsIdentifier, id)
-	all, err := h.Read(ctx, region, settingsIdentifier)
+	all, err := h.Read(ctx, native.RegionScope(region), settingsIdentifier)
 	require.NoError(t, err)
 	require.Equal(t, admins(outside, adminA), all["Admins"])
 	require.Equal(t, settingsIdentifier, all["Id"])
@@ -111,32 +111,32 @@ func Test_DataLakeSettings_Append(t *testing.T) {
 	// Last-applied properties never hold the write-only MutationType.
 	applied := map[string]any{"Admins": admins(adminA)}
 	second := map[string]any{"MutationType": "append", "Admins": admins(adminB)}
-	current, err := h.ReadScoped(ctx, region, settingsIdentifier, []map[string]any{applied, second})
+	current, err := h.ReadScoped(ctx, native.RegionScope(region), settingsIdentifier, []map[string]any{applied, second})
 	require.NoError(t, err)
 	require.Equal(t, admins(adminA), current["Admins"], "an admin added outside Radius is not a change")
 	require.NoError(t, update(t, h, current, second))
 	require.Equal(t, []string{outside, adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 
 	applied = map[string]any{"Admins": admins(adminB)}
-	current, err = h.ReadScoped(ctx, region, settingsIdentifier, []map[string]any{applied, second})
+	current, err = h.ReadScoped(ctx, native.RegionScope(region), settingsIdentifier, []map[string]any{applied, second})
 	require.NoError(t, err)
 	require.Equal(t, admins(adminB), current["Admins"], "a redeploy sees no change")
 
 	// Removing Admins removes only the managed admins.
 	third := map[string]any{"MutationType": "APPEND"}
-	current, err = h.ReadScoped(ctx, region, settingsIdentifier, []map[string]any{applied, third})
+	current, err = h.ReadScoped(ctx, native.RegionScope(region), settingsIdentifier, []map[string]any{applied, third})
 	require.NoError(t, err)
 	require.NoError(t, update(t, h, current, third, "Admins"))
 	require.Equal(t, []string{outside}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 
 	// No managed admin is left, and the settings still exist.
-	current, err = h.ReadScoped(ctx, region, settingsIdentifier, []map[string]any{third})
+	current, err = h.ReadScoped(ctx, native.RegionScope(region), settingsIdentifier, []map[string]any{third})
 	require.NoError(t, err)
 	require.NotContains(t, current, "Admins")
 
 	// Without APPEND, the template's admins replace every admin.
 	replace := map[string]any{"Admins": admins(adminB)}
-	current, err = h.ReadScoped(ctx, region, settingsIdentifier, []map[string]any{{}, replace})
+	current, err = h.ReadScoped(ctx, native.RegionScope(region), settingsIdentifier, []map[string]any{{}, replace})
 	require.NoError(t, err)
 	require.Equal(t, admins(outside), current["Admins"])
 	require.NoError(t, update(t, h, current, replace))
@@ -352,7 +352,7 @@ func Test_DataLakeSettings_Removed(t *testing.T) {
 		"TrustedResourceOwners":            list("111122223333"),
 		"Parameters":                       map[string]any{"CROSS_ACCOUNT_VERSION": "4"},
 	})
-	current, err := h.Read(t.Context(), region, settingsIdentifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), settingsIdentifier)
 	require.NoError(t, err)
 	removed := keys(current)
 	require.NoError(t, update(t, h, current, map[string]any{}, removed...))
@@ -375,7 +375,7 @@ func Test_DataLakeSettings_Removed(t *testing.T) {
 func Test_DataLakeSettings_Parameters(t *testing.T) {
 	h, api := newSettings(t, map[string]any{"Parameters": map[string]any{"CROSS_ACCOUNT_VERSION": "3", "SET_CONTEXT": "TRUE", "a/b~c": "1"}})
 	err := h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: settingsIdentifier,
+		Scope: native.RegionScope(region), Identifier: settingsIdentifier,
 		Desired: map[string]any{"Parameters": map[string]any{"CROSS_ACCOUNT_VERSION": "4", "NEW": "x"}},
 		Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationReplace, Path: "/Parameters/CROSS_ACCOUNT_VERSION", Value: "4"},
@@ -389,7 +389,7 @@ func Test_DataLakeSettings_Parameters(t *testing.T) {
 
 	h, api = newSettings(t, map[string]any{"TrustedResourceOwners": list("111122223333")})
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: settingsIdentifier,
+		Scope: native.RegionScope(region), Identifier: settingsIdentifier,
 		Desired: map[string]any{"Parameters": map[string]any{"CROSS_ACCOUNT_VERSION": "4"}},
 		Patch:   jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Parameters", Value: map[string]any{"CROSS_ACCOUNT_VERSION": "4"}}},
 	})
@@ -400,7 +400,7 @@ func Test_DataLakeSettings_Parameters(t *testing.T) {
 
 	h, api = newSettings(t, map[string]any{"TrustedResourceOwners": list("111122223333")})
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: settingsIdentifier,
+		Scope: native.RegionScope(region), Identifier: settingsIdentifier,
 		Desired: map[string]any{"Parameters": map[string]any{"K": "V"}},
 		Patch:   jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Parameters/K", Value: "V"}},
 	})
@@ -415,7 +415,7 @@ func Test_DataLakeSettings_Create(t *testing.T) {
 		"TrustedResourceOwners": list("111122223333"),
 		"Parameters":            map[string]any{"SET_CONTEXT": "TRUE"},
 	})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 		"Admins":                     admins(adminA),
 		"AllowExternalDataFiltering": true,
 		"Parameters":                 map[string]any{"CROSS_ACCOUNT_VERSION": "4"},
@@ -431,23 +431,23 @@ func Test_DataLakeSettings_Create(t *testing.T) {
 func Test_DataLakeSettings_Errors(t *testing.T) {
 	ctx := t.Context()
 	h, api := newSettings(t, nil)
-	_, err := h.Read(ctx, region, settingsIdentifier)
+	_, err := h.Read(ctx, native.RegionScope(region), settingsIdentifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.ErrorIs(t, update(t, h, map[string]any{}, map[string]any{"TrustedResourceOwners": list("1")}), native.ErrNotFound)
 
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"Admins": "not a list"}})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Admins": "not a list"}})
 	require.ErrorContains(t, err, "failed to read the properties")
 
 	api.errs["PutDataLakeSettings"] = nativefake.ClientError("AccessDeniedException", "denied")
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"Admins": admins(adminA)}})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Admins": admins(adminA)}})
 	require.ErrorContains(t, err, "AccessDeniedException")
 
 	failure := nativefake.ServerError("InternalServiceException", "failed")
 	api.errs["GetDataLakeSettings"] = failure
-	_, err = h.Read(ctx, region, settingsIdentifier)
+	_, err = h.Read(ctx, native.RegionScope(region), settingsIdentifier)
 	require.ErrorIs(t, err, failure)
 	require.NotErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{}})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{}})
 	require.ErrorIs(t, err, failure)
 
 	h, _ = newSettings(t, map[string]any{})
@@ -455,7 +455,7 @@ func Test_DataLakeSettings_Errors(t *testing.T) {
 
 	h, api = newSettings(t, nil)
 	api.empty = true
-	properties, err := h.Read(ctx, region, settingsIdentifier)
+	properties, err := h.Read(ctx, native.RegionScope(region), settingsIdentifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Id": settingsIdentifier}, properties)
 }
@@ -464,16 +464,16 @@ func Test_DataLakeSettings_Errors(t *testing.T) {
 func Test_Unsupported(t *testing.T) {
 	ctx := t.Context()
 	settings := NewDataLakeSettings(nil)
-	require.NoError(t, settings.Delete(ctx, region, settingsIdentifier))
-	require.NoError(t, settings.DeleteScoped(ctx, region, settingsIdentifier, nil))
+	require.NoError(t, settings.Delete(ctx, native.RegionScope(region), settingsIdentifier))
+	require.NoError(t, settings.DeleteScoped(ctx, native.RegionScope(region), settingsIdentifier, nil))
 	for _, h := range []native.Handler{settings, NewPermissions(nil, nil), NewResource(nil)} {
 		if h.Options().List == native.ListNone {
-			resources, err := h.List(ctx, region)
+			resources, err := h.List(ctx, native.RegionScope(region))
 			require.NoError(t, err)
 			require.Empty(t, resources)
 		}
 		for _, op := range []native.Operation{native.OperationCreate, native.OperationUpdate, native.OperationDelete} {
-			progress, err := h.Progress(ctx, region, "id", op)
+			progress, err := h.Progress(ctx, native.RegionScope(region), "id", op)
 			require.NoError(t, err)
 			require.True(t, progress.Done)
 		}

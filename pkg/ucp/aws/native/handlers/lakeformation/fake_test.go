@@ -38,6 +38,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -941,7 +942,7 @@ func (t *trackedPermissions) Create(ctx context.Context, request native.CreateRe
 	if err != nil {
 		return "", err
 	}
-	if identifier, err = t.ResolveIdentifier(ctx, request.Region, identifier); err != nil {
+	if identifier, err = t.ResolveIdentifier(ctx, request.Scope, identifier); err != nil {
 		return "", err
 	}
 	t.api.use(identifier)
@@ -953,14 +954,14 @@ func (t *trackedPermissions) Update(ctx context.Context, request native.UpdateRe
 	return t.Permissions.Update(ctx, request)
 }
 
-func (t *trackedPermissions) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (t *trackedPermissions) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	t.api.use(identifier)
-	return t.Permissions.ReadScoped(ctx, region, identifier, managed)
+	return t.Permissions.ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (t *trackedPermissions) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (t *trackedPermissions) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	t.api.use(identifier)
-	return t.Permissions.DeleteScoped(ctx, region, identifier, managed)
+	return t.Permissions.DeleteScoped(ctx, scope, identifier, managed)
 }
 
 // calls returns the calls the fake received, and clears them.

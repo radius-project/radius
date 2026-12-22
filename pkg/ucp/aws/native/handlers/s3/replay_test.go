@@ -83,23 +83,23 @@ func Test_Replay_S3Errors(t *testing.T) {
 	bucket, mrap := s.Input("RADIUS_REC_S3_BUCKET"), s.Input("RADIUS_REC_S3_MRAP_ARN")
 	ctx := t.Context()
 
-	_, err := payments.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: payment(bucket, "Requester")})
+	_, err := payments.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: payment(bucket, "Requester")})
 	requireRejected(t, err, "AccessDenied")
 
-	_, err = payments.Read(ctx, awsreplay.Region, bucket)
+	_, err = payments.Read(ctx, native.RegionScope(awsreplay.Region), bucket)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	err = payments.Update(ctx, native.UpdateRequest{Region: awsreplay.Region, Identifier: bucket, Desired: payment(bucket, "Requester")})
+	err = payments.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: bucket, Desired: payment(bucket, "Requester")})
 	var failure *native.Failure
 	require.Error(t, err)
 	require.False(t, errors.As(err, &failure), "a server error leaves the outcome unknown")
 
-	err = routes.Update(ctx, native.UpdateRequest{Region: awsreplay.Region, Identifier: mrap, Desired: map[string]any{"Mrap": mrap, "Routes": []any{
+	err = routes.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: mrap, Desired: map[string]any{"Mrap": mrap, "Routes": []any{
 		map[string]any{"Bucket": s.Input("RADIUS_REC_S3_MRAP_BUCKET_US_WEST_2"), "TrafficDialPercentage": 0},
 		map[string]any{"Bucket": s.Input("RADIUS_REC_S3_MRAP_BUCKET_US_EAST_1"), "TrafficDialPercentage": 0},
 	}}})
 	requireRejected(t, err, "InvalidRequest")
 
-	_, err = routes.Read(ctx, awsreplay.Region, mrap)
+	_, err = routes.Read(ctx, native.RegionScope(awsreplay.Region), mrap)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

@@ -81,30 +81,30 @@ func Test_VPNGatewayRoutePropagation_Read(t *testing.T) {
 	api.store.Put(outsidePropagationType, "vgw-1", propagation("vgw-1", "rtb-outside"))
 	api.store.Put(outsidePropagationType, "vgw-2", propagation("vgw-2", "rtb-3"))
 
-	props, err := h.Read(t.Context(), testRegion, id)
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Id": id, "VpnGatewayId": "vgw-1", "RouteTableIds": list("rtb-1", "rtb-2", "rtb-outside")}, props, "with no record, every route table the gateway propagates to")
 
-	props, err = h.ReadScoped(t.Context(), testRegion, id, []map[string]any{propagation("vgw-1", "rtb-2"), propagation("vgw-1", "rtb-1", "rtb-gone")})
+	props, err = h.ReadScoped(t.Context(), native.RegionScope(testRegion), id, []map[string]any{propagation("vgw-1", "rtb-2"), propagation("vgw-1", "rtb-1", "rtb-gone")})
 	require.NoError(t, err)
 	require.Equal(t, list("rtb-1", "rtb-2"), props["RouteTableIds"], "only the route tables the alias manages")
 
-	props, err = h.ReadScoped(t.Context(), testRegion, "id-1", []map[string]any{propagation("vgw-2", "rtb-3")})
+	props, err = h.ReadScoped(t.Context(), native.RegionScope(testRegion), "id-1", []map[string]any{propagation("vgw-2", "rtb-3")})
 	require.NoError(t, err)
 	require.Equal(t, "vgw-2", props["VpnGatewayId"], "an identifier without the gateway takes it from the properties")
 
-	_, err = h.ReadScoped(t.Context(), testRegion, id, []map[string]any{{"VpnGatewayId": "vgw-1"}})
+	_, err = h.ReadScoped(t.Context(), native.RegionScope(testRegion), id, []map[string]any{{"VpnGatewayId": "vgw-1"}})
 	require.ErrorIs(t, err, native.ErrNotFound, "the alias manages no route table")
-	_, err = h.ReadScoped(t.Context(), testRegion, id, []map[string]any{propagation("vgw-1", "rtb-3")})
+	_, err = h.ReadScoped(t.Context(), native.RegionScope(testRegion), id, []map[string]any{propagation("vgw-1", "rtb-3")})
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Read(t.Context(), testRegion, "id-1")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "id-1")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure, "an identifier without the gateway, and no properties")
 	require.Contains(t, failure.Message, "VpnGatewayId|name")
 
 	api.errs["DescribeRouteTables"] = fault("UnauthorizedOperation")
-	_, err = h.Read(t.Context(), testRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.Error(t, err)
 }
 
@@ -141,26 +141,26 @@ func Test_VPNGatewayRoutePropagation_DeleteScoped(t *testing.T) {
 	require.NoError(t, err)
 	managed := []map[string]any{propagation("vgw-1", "rtb-1", "rtb-2")}
 
-	require.ErrorIs(t, h.DeleteScoped(t.Context(), testRegion, id, nil), native.ErrNotFound, "with no record, nothing is turned off")
-	require.ErrorContains(t, h.DeleteScoped(t.Context(), testRegion, "id-1", nil), "VpnGatewayId|name")
+	require.ErrorIs(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), id, nil), native.ErrNotFound, "with no record, nothing is turned off")
+	require.ErrorContains(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), "id-1", nil), "VpnGatewayId|name")
 
 	api.errs["DisableVgwRoutePropagation"] = fault("UnauthorizedOperation")
-	require.Error(t, h.DeleteScoped(t.Context(), testRegion, id, managed))
+	require.Error(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), id, managed))
 
 	api.errs["DisableVgwRoutePropagation"] = fault("InvalidRouteTableID.NotFound")
-	require.NoError(t, h.DeleteScoped(t.Context(), testRegion, id, managed), "a route table that is gone has no propagation to turn off")
+	require.NoError(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), id, managed), "a route table that is gone has no propagation to turn off")
 
 	delete(api.errs, "DisableVgwRoutePropagation")
-	require.NoError(t, h.DeleteScoped(t.Context(), testRegion, id, managed))
-	require.ErrorIs(t, h.DeleteScoped(t.Context(), testRegion, id, managed), native.ErrNotFound)
+	require.NoError(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), id, managed))
+	require.ErrorIs(t, h.DeleteScoped(t.Context(), native.RegionScope(testRegion), id, managed), native.ErrNotFound)
 }
 
 func Test_VPNGatewayRoutePropagation_Unsupported(t *testing.T) {
 	h, api := newPropagationTest()
-	require.ErrorContains(t, h.Delete(t.Context(), testRegion, "vgw-1|radius-0123456789ab"), "DeleteScoped")
-	_, err := h.List(t.Context(), testRegion)
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(testRegion), "vgw-1|radius-0123456789ab"), "DeleteScoped")
+	_, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.ErrorContains(t, err, "can't be listed")
-	progress, err := h.Progress(t.Context(), testRegion, "vgw-1|radius-0123456789ab", native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), "vgw-1|radius-0123456789ab", native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Empty(t, api.calls)

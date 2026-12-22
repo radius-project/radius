@@ -142,7 +142,7 @@ func Test_Replay_NetworkInterfacePermission(t *testing.T) {
 		"AwsAccountId":       s.Input("RADIUS_REC_OTHER_ACCOUNT"),
 		"Permission":         "INSTANCE-ATTACH",
 	}
-	request := native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: "33333333-4444-5555-6666-777777777777"}
+	request := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties, ClientToken: "33333333-4444-5555-6666-777777777777"}
 	nativetest.Lifecycle{
 		Handler:    h,
 		Session:    s,
@@ -213,12 +213,12 @@ func Test_Replay_InstanceState(t *testing.T) {
 	h := NewInstanceState(awsec2.NewFromConfig(s.Config(t.Context())))
 	for _, state := range []string{"stopped", "running"} {
 		properties := map[string]any{"InstanceId": id, "State": state}
-		before, err := h.UpdateState(t.Context(), awsreplay.Region, id, nil)
+		before, err := h.UpdateState(t.Context(), native.RegionScope(awsreplay.Region), id, nil)
 		require.NoError(t, err)
-		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: properties, State: before}))
+		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: id, Desired: properties, State: before}))
 		for polls := 0; ; polls++ {
 			require.Less(t, polls, 120, "the instance didn't get to %s", state)
-			progress, err := h.UpdateProgress(t.Context(), awsreplay.Region, id, before)
+			progress, err := h.UpdateProgress(t.Context(), native.RegionScope(awsreplay.Region), id, before)
 			require.NoError(t, err)
 			require.Nil(t, progress.Failure)
 			if progress.Done {
@@ -226,7 +226,7 @@ func Test_Replay_InstanceState(t *testing.T) {
 			}
 			s.Wait(15 * time.Second)
 		}
-		got, err := h.Read(t.Context(), awsreplay.Region, id)
+		got, err := h.Read(t.Context(), native.RegionScope(awsreplay.Region), id)
 		require.NoError(t, err)
 		nativetest.RequireSubset(t, properties, got)
 	}

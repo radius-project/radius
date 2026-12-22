@@ -37,6 +37,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const packageType = "AWS::OpenSearchService::Package"
@@ -338,7 +339,8 @@ func packageProperties(p *types.PackageDetails) (map[string]any, error) {
 }
 
 // Read returns the package's properties.
-func (h *Package) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Package) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -352,7 +354,7 @@ func (h *Package) Create(ctx context.Context, request native.CreateRequest) (str
 	if err != nil {
 		return "", err
 	}
-	out, err := h.api.CreatePackage(ctx, in, inRegion(request.Region), sendOnce)
+	out, err := h.api.CreatePackage(ctx, in, inRegion(request.Region()), sendOnce)
 	if err != nil {
 		return "", awsapi.Rejected(err)
 	}
@@ -385,7 +387,7 @@ func (h *Package) Find(ctx context.Context, request native.CreateRequest) (strin
 func (h *Package) find(ctx context.Context, request native.CreateRequest, name string) (string, error) {
 	kind := types.PackageType(awsapi.String(request.Properties, "PackageType"))
 	engine := awsapi.String(request.Properties, "EngineVersion")
-	found, err := h.describePackages(ctx, request.Region, types.DescribePackagesFilter{
+	found, err := h.describePackages(ctx, request.Region(), types.DescribePackagesFilter{
 		Name:  types.DescribePackagesFilterNamePackageName,
 		Value: []string{name},
 	})
@@ -407,7 +409,7 @@ func (h *Package) find(ctx context.Context, request native.CreateRequest, name s
 		matches = append(matches, p)
 	}
 	if len(matches) > 0 {
-		out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(request.Region))
+		out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(request.Region()))
 		if err != nil {
 			return "", err
 		}
@@ -497,14 +499,14 @@ func (h *Package) Update(ctx context.Context, request native.UpdateRequest) erro
 			return beforeChange(err)
 		}
 	}
-	p, err := h.describe(ctx, request.Region, request.Identifier)
+	p, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return beforeChange(err)
 	}
 	if before.Commit != "" {
 		// An earlier attempt of this update may have reached AWS. Only the version history shows it: the package's
 		// version and update time are optional, so an unchanged read doesn't show that the attempt didn't.
-		versions, err := h.versionHistory(ctx, request.Region, request.Identifier)
+		versions, err := h.versionHistory(ctx, request.Region(), request.Identifier)
 		if err != nil {
 			return beforeChange(err)
 		}
@@ -528,7 +530,7 @@ func (h *Package) Update(ctx context.Context, request native.UpdateRequest) erro
 	if before.Commit != "" {
 		input.CommitMessage = aws.String(commitMessage(before.Commit))
 	}
-	_, err = h.api.UpdatePackage(ctx, input, inRegion(request.Region), sendOnce)
+	_, err = h.api.UpdatePackage(ctx, input, inRegion(request.Region()), sendOnce)
 	return awsapi.Rejected(packageNotFound(err))
 }
 
@@ -653,7 +655,8 @@ func versionOf(p *types.PackageDetails) packageVersion {
 // package AVAILABLE for a while after UpdatePackage returns, before it starts importing the new version, so
 // UpdateProgress waits for the version with the update's commit message. A package AWS is still importing or deleting
 // gets the error Update would return, so the saved version is never one that an earlier change is about to replace.
-func (h *Package) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+func (h *Package) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, _ map[string]any) (string, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", beforeChange(err)
@@ -674,7 +677,8 @@ func (h *Package) UpdateState(ctx context.Context, region string, identifier str
 // after state, and when the history shows another version made after the update's, so UCP never records the
 // template's file as what AWS has. When the history shows neither, such as when a version has no CreatedAt, the
 // update keeps waiting, and fails at UCP's timeout with a note to deploy again.
-func (h *Package) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (h *Package) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err
@@ -750,7 +754,8 @@ func packageFailed(p *types.PackageDetails, what string) native.Progress {
 
 // Delete starts deleting the package. A package AWS is already deleting had a delete reach AWS before, so the delete
 // succeeds. A package AWS is still importing, or that a domain uses, gets a conflict.
-func (h *Package) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Package) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return beforeChange(err)
@@ -772,7 +777,7 @@ func (h *Package) Delete(ctx context.Context, region string, identifier string) 
 }
 
 // List returns nothing: the type can't be listed (see Options).
-func (h *Package) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Package) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
@@ -780,7 +785,8 @@ func (h *Package) List(ctx context.Context, region string) ([]native.Resource, e
 // yet, and UCP looks again within packageVisibility. A create waits for AVAILABLE and fails at COPY_FAILED or
 // VALIDATION_FAILED, which leave the package in AWS, so the record stays and a later delete removes it. UCP waits for
 // an update with UpdateProgress. A delete waits for the package to be gone, and fails at DELETE_FAILED.
-func (h *Package) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Package) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

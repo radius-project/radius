@@ -138,7 +138,7 @@ func registrationProgress(t *testing.T, h *NamespaceRegistration, identifier str
 	t.Helper()
 	states := []string{}
 	for i := range 10 {
-		progress, err := h.Progress(t.Context(), registrationTestRegion, identifier, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(registrationTestRegion), identifier, op)
 		if op == native.OperationDelete && i > 0 && err != nil {
 			require.ErrorIs(t, err, native.ErrNotFound)
 			return states
@@ -167,21 +167,21 @@ func Test_NamespaceRegistration_Lifecycle(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newRegistrationAPI()
 			h := NewNamespaceRegistration(api, api)
-			id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: tt.properties})
+			id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: tt.properties})
 			require.NoError(t, err)
-			_, err = h.Read(t.Context(), registrationTestRegion, id)
+			_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), id)
 			require.ErrorIs(t, err, native.ErrNotFound, "AWS doesn't list the registration while the namespace is busy")
 			require.Equal(t, []string{tt.busy}, registrationProgress(t, h, id, native.OperationCreate))
-			properties, err := h.Read(t.Context(), registrationTestRegion, id)
+			properties, err := h.Read(t.Context(), native.RegionScope(registrationTestRegion), id)
 			require.NoError(t, err)
 			require.Equal(t, tt.properties, properties)
 
-			require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: registrationTestRegion, Identifier: id, Desired: tt.properties}))
-			progress, err := h.Progress(t.Context(), registrationTestRegion, id, native.OperationUpdate)
+			require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(registrationTestRegion), Identifier: id, Desired: tt.properties}))
+			progress, err := h.Progress(t.Context(), native.RegionScope(registrationTestRegion), id, native.OperationUpdate)
 			require.NoError(t, err)
 			require.True(t, progress.Done, "an update changes nothing")
 
-			require.NoError(t, h.Delete(t.Context(), registrationTestRegion, id))
+			require.NoError(t, h.Delete(t.Context(), native.RegionScope(registrationTestRegion), id))
 			require.Equal(t, []string{string(types.DataShareStatusAuthorized), tt.busy}, registrationProgress(t, h, id, native.OperationDelete),
 				"a delete waits until AWS no longer lists the registration and the namespace is free")
 			require.Equal(t, 1, api.calls["DeregisterNamespace"])
@@ -195,7 +195,7 @@ func Test_NamespaceRegistration_Busy(t *testing.T) {
 	api := newRegistrationAPI()
 	h := NewNamespaceRegistration(api, api)
 	api.held[registrationWorkgroupType+"/analytics-wg"] = true
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
@@ -206,14 +206,14 @@ func Test_NamespaceRegistration_Busy(t *testing.T) {
 	require.Zero(t, api.store.Count(registrationType))
 
 	delete(api.held, registrationWorkgroupType+"/analytics-wg")
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.NoError(t, err)
-	err = h.Delete(t.Context(), registrationTestRegion, id)
+	err = h.Delete(t.Context(), native.RegionScope(registrationTestRegion), id)
 	require.ErrorAs(t, err, &failure, "the namespace is still busy with the registration")
 	require.True(t, failure.Conflict)
 
 	api.held[registrationClusterType+"/warehouse"] = true
-	err = h.Delete(t.Context(), registrationTestRegion, "warehouse|"+registrationConsumer)
+	err = h.Delete(t.Context(), native.RegionScope(registrationTestRegion), "warehouse|"+registrationConsumer)
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
 	require.Contains(t, failure.Message, "The cluster warehouse")
@@ -228,7 +228,7 @@ func Test_NamespaceRegistration_OtherNamespace(t *testing.T) {
 		serverlessRegistration("sales", "analytics-wg", registrationConsumer),
 		serverlessRegistration("analytics", "missing-wg", registrationConsumer),
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: properties})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.ClientError)
@@ -236,17 +236,17 @@ func Test_NamespaceRegistration_OtherNamespace(t *testing.T) {
 	}
 	require.Zero(t, api.calls["RegisterNamespace"])
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.NoError(t, err)
 	registrationProgress(t, h, id, native.OperationCreate)
 	for _, other := range []string{"sales|analytics-wg|" + registrationConsumer, "analytics|missing-wg|" + registrationConsumer} {
-		_, err = h.Read(t.Context(), registrationTestRegion, other)
+		_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), other)
 		require.ErrorIs(t, err, native.ErrNotFound, other)
-		require.ErrorIs(t, h.Delete(t.Context(), registrationTestRegion, other), native.ErrNotFound, other)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(registrationTestRegion), other), native.ErrNotFound, other)
 	}
 	require.Zero(t, api.calls["DeregisterNamespace"], "a workgroup of another namespace is never deregistered")
-	require.ErrorIs(t, h.Delete(t.Context(), registrationTestRegion, "missing|"+registrationConsumer), native.ErrNotFound, "AWS has no such cluster")
-	_, err = h.Read(t.Context(), registrationTestRegion, id)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(registrationTestRegion), "missing|"+registrationConsumer), native.ErrNotFound, "AWS has no such cluster")
+	_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), id)
 	require.NoError(t, err)
 }
 
@@ -256,15 +256,15 @@ func Test_NamespaceRegistration_OtherNamespace(t *testing.T) {
 func Test_NamespaceRegistration_OtherShares(t *testing.T) {
 	api := newRegistrationAPI()
 	h := NewNamespaceRegistration(api, api)
-	_, err := h.Read(t.Context(), registrationTestRegion, "analytics|analytics-wg|"+registrationOtherConsumer)
+	_, err := h.Read(t.Context(), native.RegionScope(registrationTestRegion), "analytics|analytics-wg|"+registrationOtherConsumer)
 	require.ErrorIs(t, err, native.ErrNotFound, "the consumer of another data share")
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.NoError(t, err)
 	registrationProgress(t, h, id, native.OperationCreate)
-	_, err = h.Read(t.Context(), registrationTestRegion, "analytics|analytics-wg|111122223333")
+	_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), "analytics|analytics-wg|111122223333")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), registrationTestRegion, "sales|sales-wg|"+registrationConsumer)
+	_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), "sales|sales-wg|"+registrationConsumer)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -316,11 +316,11 @@ func Test_NamespaceRegistration_Pending(t *testing.T) {
 func Test_NamespaceRegistration_NamespaceBusy(t *testing.T) {
 	api := newRegistrationAPI()
 	h := NewNamespaceRegistration(api, api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.NoError(t, err)
 	registrationProgress(t, h, id, native.OperationCreate)
 	api.held[registrationNamespaceType+"/analytics"] = true
-	progress, err := h.Progress(t.Context(), registrationTestRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(registrationTestRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "namespace MODIFYING", Waiting: "available"}, progress)
 }
@@ -355,7 +355,7 @@ func Test_NamespaceRegistration_ClusterStates(t *testing.T) {
 	} {
 		api := registrationStuck{newRegistrationAPI(), status}
 		h := NewNamespaceRegistration(api, api)
-		progress, err := h.Progress(t.Context(), registrationTestRegion, id, native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(registrationTestRegion), id, native.OperationCreate)
 		if want == (native.Progress{}) {
 			require.ErrorIs(t, err, native.ErrNotFound, "a registration AWS doesn't list while the cluster is %s is gone", status)
 			continue
@@ -382,7 +382,7 @@ func Test_NamespaceRegistration_EmptyReads(t *testing.T) {
 	api := registrationEmpty{newRegistrationAPI()}
 	h := NewNamespaceRegistration(api, api)
 	for _, identifier := range []string{"warehouse|" + registrationConsumer, "analytics|analytics-wg|" + registrationConsumer} {
-		_, err := h.Read(t.Context(), registrationTestRegion, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(registrationTestRegion), identifier)
 		require.ErrorIs(t, err, native.ErrNotFound, identifier)
 	}
 }
@@ -394,21 +394,21 @@ func Test_NamespaceRegistration_Errors(t *testing.T) {
 	id, err := h.Identifier(map[string]any{"NamespaceIdentifier": analyticsProps()["NamespaceIdentifier"]})
 	require.NoError(t, err)
 	require.Empty(t, id, "a template without the consumer gives no identifier")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: serverlessRegistration("analytics", "analytics-wg", "consumer")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: serverlessRegistration("analytics", "analytics-wg", "consumer")})
 	require.ErrorAs(t, err, &failure)
 	require.Zero(t, api.calls["GetWorkgroup"], "an invalid value is never sent")
 	for _, identifier := range []string{"", "a", "a|b|c|d", "analytics|analytics-wg|consumer", "Warehouse|" + registrationConsumer} {
-		_, err := h.Read(t.Context(), registrationTestRegion, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(registrationTestRegion), identifier)
 		require.ErrorAs(t, err, &failure, identifier)
-		require.ErrorAs(t, h.Delete(t.Context(), registrationTestRegion, identifier), &failure, identifier)
-		_, err = h.Progress(t.Context(), registrationTestRegion, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(registrationTestRegion), identifier), &failure, identifier)
+		_, err = h.Progress(t.Context(), native.RegionScope(registrationTestRegion), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure, identifier)
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: map[string]any{"ConsumerIdentifiers": []any{registrationConsumer}}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: map[string]any{"ConsumerIdentifiers": []any{registrationConsumer}}})
 	require.ErrorAs(t, err, &failure, "a create needs every value")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: provisionedRegistration("missing", registrationConsumer)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: provisionedRegistration("missing", registrationConsumer)})
 	require.ErrorContains(t, err, registrationClusterNotFound, "AWS's error is returned as it is; the real SDK's is a 404, which awsapi.Rejected reports as rejected")
-	_, err = h.List(t.Context(), registrationTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(registrationTestRegion))
 	require.Error(t, err)
 
 	serverless, provisioned := "analytics|analytics-wg|"+registrationConsumer, "warehouse|"+registrationConsumer
@@ -419,16 +419,16 @@ func Test_NamespaceRegistration_Errors(t *testing.T) {
 		"DescribeDataSharesForProducer": provisioned,
 	} {
 		api.errs[method] = registrationFault("Throttling", "slow down")
-		_, err = h.Read(t.Context(), registrationTestRegion, identifier)
+		_, err = h.Read(t.Context(), native.RegionScope(registrationTestRegion), identifier)
 		require.ErrorContains(t, err, "Throttling", method)
 		delete(api.errs, method)
 	}
 	api.errs["GetWorkgroup"] = registrationFault("Throttling", "slow down")
-	_, err = h.Progress(t.Context(), registrationTestRegion, serverless, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(registrationTestRegion), serverless, native.OperationCreate)
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.ErrorContains(t, err, "Throttling")
-	require.ErrorContains(t, h.Delete(t.Context(), registrationTestRegion, "analytics|analytics-wg|"+registrationConsumer), "Throttling")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(registrationTestRegion), "analytics|analytics-wg|"+registrationConsumer), "Throttling")
 }
 
 // firstResponseLost returns an AWS config whose first call reaches AWS but loses its response with a connection
@@ -466,11 +466,11 @@ func Test_NamespaceRegistration_CreateRejected(t *testing.T) {
 		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
 		Err:      registrationFault(registrationInvalid, "The consumer identifier isn't valid."),
 	}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.Error(t, err)
 	require.Empty(t, id)
 	api.errs["RegisterNamespace"] = registrationFault(registrationBusy, "busy")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: analyticsProps()})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: analyticsProps()})
 	require.Error(t, err)
 	require.Empty(t, id)
 }
@@ -481,7 +481,7 @@ func Test_NamespaceRegistration_CreateRejected(t *testing.T) {
 func Test_NamespaceRegistration_LostResponse(t *testing.T) {
 	cfg, calls := firstResponseLost(t, registrationBusy)
 	h := NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: registrationTestRegion, Properties: provisionedRegistration("warehouse", registrationConsumer)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(registrationTestRegion), Properties: provisionedRegistration("warehouse", registrationConsumer)})
 	require.Error(t, err)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure), "a lost response is an unknown outcome, not %v", failure)
@@ -490,7 +490,7 @@ func Test_NamespaceRegistration_LostResponse(t *testing.T) {
 
 	cfg, calls = firstResponseLost(t, registrationBusy)
 	h = NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil)
-	err = h.Delete(t.Context(), registrationTestRegion, "warehouse|"+registrationConsumer)
+	err = h.Delete(t.Context(), native.RegionScope(registrationTestRegion), "warehouse|"+registrationConsumer)
 	require.Error(t, err)
 	require.False(t, errors.As(err, &failure), "a lost response is an unknown outcome, not %v", failure)
 	require.Equal(t, 1, *calls, "the SDK doesn't send a deregistration again")

@@ -54,11 +54,11 @@ func headersOn(t *testing.T, h *IdentityNotificationTopic, identity string, kind
 func Test_IdentityNotificationTopic_DeleteTurnsHeadersOffFirst(t *testing.T) {
 	ctx := t.Context()
 	h, api := newTopicHandler()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Delivery", topicA, true)})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Delivery", topicA, true)})
 	require.NoError(t, err)
 	api.calls = nil
 
-	require.NoError(t, h.Delete(ctx, region, identifier))
+	require.NoError(t, h.Delete(ctx, native.RegionScope(region), identifier))
 	require.Equal(t, []string{
 		"GetIdentityNotificationAttributes",
 		"SetIdentityHeadersInNotificationsEnabled",
@@ -66,7 +66,7 @@ func Test_IdentityNotificationTopic_DeleteTurnsHeadersOffFirst(t *testing.T) {
 		"SetIdentityNotificationTopic",
 	}, api.calls, "headers are turned off, and a read shows it, while the topic is still set")
 	require.False(t, headersOn(t, h, testIdentity, "Delivery"))
-	_, err = h.Read(ctx, region, identifier)
+	_, err = h.Read(ctx, native.RegionScope(region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -76,7 +76,7 @@ func Test_IdentityNotificationTopic_CreateTurnsLeftoverHeadersOff(t *testing.T) 
 	// SES keeps the headers setting when a topic is cleared outside Radius.
 	api.headers[testIdentity+"|Complaint"] = true
 
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Complaint", topicA, false)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Complaint", topicA, false)})
 	require.NoError(t, err)
 	require.False(t, headersOn(t, h, testIdentity, "Complaint"), "the template leaves headers out, so they are off")
 }
@@ -87,13 +87,13 @@ func Test_IdentityNotificationTopic_DeleteWhileForwardingIsOff(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			h, _ := newTopicHandler()
 			properties := with(notificationTopic(kind, topicA, false), map[string]any{"Identity": noForwardingIdentity})
-			identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+			identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.NoError(t, err)
 
-			err = h.Delete(ctx, region, identifier)
+			err = h.Delete(ctx, native.RegionScope(region), identifier)
 			requireRejected(t, err, invalidParameterCode)
 			require.Contains(t, err.Error(), "turn forwarding on first")
-			_, err = h.Read(ctx, region, identifier)
+			_, err = h.Read(ctx, native.RegionScope(region), identifier)
 			require.NoError(t, err, "the topic is still set")
 		})
 	}
@@ -101,11 +101,11 @@ func Test_IdentityNotificationTopic_DeleteWhileForwardingIsOff(t *testing.T) {
 	t.Run("a delete that fails for another reason", func(t *testing.T) {
 		h, api := newTopicHandler()
 		properties := with(notificationTopic("Bounce", topicA, false), map[string]any{"Identity": noForwardingIdentity})
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		require.NoError(t, err)
 		api.errs["SetIdentityNotificationTopic"] = errors.New("connection reset")
 
-		err = h.Delete(ctx, region, identifier)
+		err = h.Delete(ctx, native.RegionScope(region), identifier)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "forwarding", "only a rejected clear is about forwarding")
 	})
@@ -113,9 +113,9 @@ func Test_IdentityNotificationTopic_DeleteWhileForwardingIsOff(t *testing.T) {
 	t.Run("Delivery", func(t *testing.T) {
 		h, _ := newTopicHandler()
 		properties := with(notificationTopic("Delivery", topicA, false), map[string]any{"Identity": noForwardingIdentity})
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		require.NoError(t, err)
-		require.NoError(t, h.Delete(ctx, region, identifier), "forwarding is only for bounces and complaints")
+		require.NoError(t, h.Delete(ctx, native.RegionScope(region), identifier), "forwarding is only for bounces and complaints")
 	})
 }
 
@@ -151,21 +151,21 @@ func Test_IdentityNotificationTopic_FailureAfterAChange(t *testing.T) {
 	t.Run("reads fail after the create set the topic", func(t *testing.T) {
 		h, api := newTopicHandler()
 		api.errs["GetIdentityNotificationAttributes"] = unmodeled("Throttling", "Rate exceeded")
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Bounce", topicA, true)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Bounce", topicA, true)})
 		requireUnknown(t, err, "Rate exceeded")
 		require.Equal(t, testIdentity+"|Bounce", identifier, "UCP keeps the record of a create that may have applied")
 	})
 	t.Run("clearing the topic after a delete turned headers off", func(t *testing.T) {
 		h, api := newTopicHandler()
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Delivery", topicA, true)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Delivery", topicA, true)})
 		require.NoError(t, err)
 		api.errs["SetIdentityNotificationTopic"] = unmodeled(invalidParameterCode, "SNS topic is invalid.")
-		requirePartial(t, h.Delete(ctx, region, identifier), true)
+		requirePartial(t, h.Delete(ctx, native.RegionScope(region), identifier), true)
 	})
 	t.Run("a lost response after an update set the topic", func(t *testing.T) {
 		h, api := newTopicHandler()
 		current := notificationTopic("Bounce", topicA, false)
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: current})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: current})
 		require.NoError(t, err)
 		api.errs["SetIdentityHeadersInNotificationsEnabled"] = errors.New("connection reset")
 		current[headersProperty] = false
@@ -203,7 +203,7 @@ func Test_IdentityNotificationTopic_HeadersUnconfirmedAfterTopic(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api := newTopicHandler()
 			current := notificationTopic("Bounce", topicA, false)
-			identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: current})
+			identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: current})
 			require.NoError(t, err)
 			current[headersProperty] = false
 			h.api = &headersThenReads{fakeAPI: api, then: tt.then}
@@ -222,7 +222,7 @@ func update(t *testing.T, identifier string, current map[string]any, desired map
 	t.Helper()
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
 // requireUnknown requires err to be a failure whose outcome is unknown, which says to deploy again and contains text.
@@ -242,9 +242,9 @@ func requireUnknown(t *testing.T, err error, text string) {
 func Test_IdentityNotificationTopic_UpdateFollowsThePatch(t *testing.T) {
 	ctx := t.Context()
 	h, api := newTopicHandler()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Bounce", topicA, true)})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Bounce", topicA, true)})
 	require.NoError(t, err)
-	current, err := h.Read(ctx, region, identifier)
+	current, err := h.Read(ctx, native.RegionScope(region), identifier)
 	require.NoError(t, err)
 
 	// A take-over: the template changes the topic and never set headers, so UCP's patch keeps AWS's value.
@@ -257,7 +257,7 @@ func Test_IdentityNotificationTopic_UpdateFollowsThePatch(t *testing.T) {
 	require.True(t, headersOn(t, h, testIdentity, "Bounce"), "headers the template never set stay on")
 
 	// The template removes headers it set, so UCP's patch removes them.
-	current, err = h.Read(ctx, region, identifier)
+	current, err = h.Read(ctx, native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	request = update(t, identifier, current, desired)
 	require.NoError(t, h.Update(ctx, request))
@@ -266,7 +266,7 @@ func Test_IdentityNotificationTopic_UpdateFollowsThePatch(t *testing.T) {
 	// An explicit false the patch sets turns headers off too.
 	_, err = h.setHeaders(ctx, region, identifier, true)
 	require.NoError(t, err)
-	current, err = h.Read(ctx, region, identifier)
+	current, err = h.Read(ctx, native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.NoError(t, h.Update(ctx, update(t, identifier, current, with(desired, map[string]any{headersProperty: false}))))
 	require.False(t, headersOn(t, h, testIdentity, "Bounce"))

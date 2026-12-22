@@ -35,6 +35,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -388,12 +389,12 @@ func (t *tracked) Update(ctx context.Context, request native.UpdateRequest) erro
 	return t.TerminationCredentials.Update(ctx, request)
 }
 
-func (t *tracked) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (t *tracked) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	t.api.setCurrent(identifier)
-	return t.TerminationCredentials.ReadScoped(ctx, region, identifier, managed)
+	return t.TerminationCredentials.ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (t *tracked) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (t *tracked) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	t.api.setCurrent(identifier)
-	return t.TerminationCredentials.DeleteScoped(ctx, region, identifier, managed)
+	return t.TerminationCredentials.DeleteScoped(ctx, scope, identifier, managed)
 }

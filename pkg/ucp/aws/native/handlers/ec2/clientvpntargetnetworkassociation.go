@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const clientVpnTargetNetworkAssociationType = "AWS::EC2::ClientVpnTargetNetworkAssociation"
@@ -110,7 +111,8 @@ func (h *ClientVpnTargetNetworkAssociation) describe(ctx context.Context, region
 
 // Read returns the association's properties. AWS doesn't return the Availability Zone the template may have set
 // instead of a subnet, so AvailabilityZone and AvailabilityZoneId are write-only.
-func (h *ClientVpnTargetNetworkAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ClientVpnTargetNetworkAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	n, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -132,7 +134,7 @@ func (h *ClientVpnTargetNetworkAssociation) Create(ctx context.Context, request 
 		return "", err
 	}
 	input.ClientToken = aws.String(request.ClientToken)
-	out, err := h.api.AssociateClientVpnTargetNetwork(ctx, input, inRegion(request.Region))
+	out, err := h.api.AssociateClientVpnTargetNetwork(ctx, input, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -149,7 +151,8 @@ func (h *ClientVpnTargetNetworkAssociation) Update(ctx context.Context, request 
 
 // Delete disassociates the target network. An association AWS is already disassociating had a delete reach AWS
 // before, so the delete succeeds.
-func (h *ClientVpnTargetNetworkAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ClientVpnTargetNetworkAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	n, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -167,12 +170,13 @@ func (h *ClientVpnTargetNetworkAssociation) Delete(ctx context.Context, region s
 
 // List is not supported: AWS lists associations only per endpoint (native.ListParent). UCP calls it only for types it
 // can list in a region.
-func (h *ClientVpnTargetNetworkAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ClientVpnTargetNetworkAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", clientVpnTargetNetworkAssociationType)
 }
 
 // Progress reads the association's status. A create waits for associated, and a delete for disassociated.
-func (h *ClientVpnTargetNetworkAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ClientVpnTargetNetworkAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	n, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

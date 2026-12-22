@@ -557,7 +557,7 @@ func (o Ownership) remove(h *harness, owned []string) {
 
 // members returns the members the parent the identifier names has, through the handler's Read.
 func (o Ownership) members(h *harness, identifier string) []string {
-	props, err := h.handler.Handler.Read(h.t.Context(), region, identifier)
+	props, err := h.handler.Handler.Read(h.t.Context(), native.RegionScope(region), identifier)
 	if errors.Is(err, native.ErrNotFound) {
 		return []string{}
 	}
@@ -638,7 +638,7 @@ func (o Ownership) present(h *harness) []string {
 	if rec := h.record(); rec != nil && rec.Properties.AWSIdentifier != "" {
 		id = rec.Properties.AWSIdentifier
 	}
-	props, err := h.handler.Handler.(native.ScopedReader).ReadScoped(h.t.Context(), region, id, []map[string]any{o.Last, o.Next})
+	props, err := h.handler.Handler.(native.ScopedReader).ReadScoped(h.t.Context(), native.RegionScope(region), id, []map[string]any{o.Last, o.Next})
 	if errors.Is(err, native.ErrNotFound) {
 		return []string{}
 	}

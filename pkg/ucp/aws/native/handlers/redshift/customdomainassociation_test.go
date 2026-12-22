@@ -115,7 +115,7 @@ func Test_Suite_CustomDomainAssociation(t *testing.T) {
 // createdDomain creates the association properties give and waits until the cluster is free again.
 func createdDomain(t *testing.T, h *CustomDomainAssociation, properties map[string]any) {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, domainTestID, id)
 	waitDomain(t, h, id, native.OperationCreate)
@@ -125,7 +125,7 @@ func createdDomain(t *testing.T, h *CustomDomainAssociation, properties map[stri
 func waitDomain(t *testing.T, h *CustomDomainAssociation, identifier string, op native.Operation) {
 	t.Helper()
 	for range domainBusyReads + 1 {
-		progress, err := h.Progress(t.Context(), domainTestRegion, identifier, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
@@ -171,15 +171,15 @@ func Test_CustomDomain_Identifier(t *testing.T) {
 	require.Empty(t, id, "a template without the domain doesn't give the identifier")
 
 	for _, bad := range []string{"", "analytics", "|db.example.com", "analytics|", "Analytics|db.example.com", domainTestID + "|x"} {
-		_, err := h.Read(t.Context(), domainTestRegion, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), bad)
 		_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
-		_ = requireDomainFailure(t, h.Delete(t.Context(), domainTestRegion, bad), native.OutcomeRejected, true)
-		_, err = h.Progress(t.Context(), domainTestRegion, bad, native.OperationCreate)
+		_ = requireDomainFailure(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), bad), native.OutcomeRejected, true)
+		_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), bad, native.OperationCreate)
 		_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(map[string]any{"CustomDomainCertificateArn": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(map[string]any{"CustomDomainCertificateArn": nil})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "must be set")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: "bad", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[1])})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: "bad", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[1])})
 	_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 }
 
@@ -187,21 +187,21 @@ func Test_CustomDomain_Create(t *testing.T) {
 	api := newDomainAPI()
 	h := NewCustomDomainAssociation(api)
 	createdDomain(t, h, domainProps(nil))
-	properties, err := h.Read(t.Context(), domainTestRegion, domainTestID)
+	properties, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), domainTestID)
 	require.NoError(t, err)
 	require.Equal(t, domainProps(map[string]any{"CustomDomainCertificateExpiryTime": domainExpiry}), properties)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(nil)})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeUnknown, true), "an earlier attempt of this deploy may have done", "the association may be the one an earlier attempt made")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(map[string]any{"CustomDomainName": "other.example.com"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(map[string]any{"CustomDomainName": "other.example.com"})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "already has the custom domain db.example.com")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(map[string]any{"ClusterIdentifier": "missing"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(map[string]any{"ClusterIdentifier": "missing"})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "a cluster AWS has")
 
 	free := api.hold("reports")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(map[string]any{"ClusterIdentifier": "reports"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(map[string]any{"ClusterIdentifier": "reports"})})
 	require.Equal(t, `the Redshift cluster "reports" is modifying`, requireNotReady(t, err))
 	free()
 	require.Equal(t, 1, api.calls["CreateCustomDomainAssociation"], "nothing is sent to a busy cluster, a missing one, or one with a domain")
@@ -247,7 +247,7 @@ func Test_CustomDomain_CreateAnswers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := newDomainAPI()
 			api.errs["CreateCustomDomainAssociation"] = tc.err
-			id, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(nil)})
+			id, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(nil)})
 			tc.check(t, id, err)
 		})
 	}
@@ -258,7 +258,7 @@ func Test_CustomDomain_CreateAnswers(t *testing.T) {
 func Test_CustomDomain_FaultWhileBusy(t *testing.T) {
 	api := newDomainAPI()
 	api.busyCode = domainFault
-	_, err := NewCustomDomainAssociation(&busyOnChange{domainFake: api}).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(nil)})
+	_, err := NewCustomDomainAssociation(&busyOnChange{domainFake: api}).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(nil)})
 	require.Equal(t, `the Redshift cluster "analytics" is modifying`, requireNotReady(t, err))
 }
 
@@ -279,34 +279,34 @@ func Test_CustomDomain_Update(t *testing.T) {
 	createdDomain(t, h, domainProps(nil))
 	changed := domainProps(map[string]any{"CustomDomainCertificateArn": domainCertificates[1]})
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(nil)}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(nil)}))
 	require.Zero(t, api.calls["ModifyCustomDomainAssociation"], "an unchanged template sends nothing")
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: changed, Patch: certificatePatch(domainCertificates[1])}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: changed, Patch: certificatePatch(domainCertificates[1])}))
 	require.Equal(t, domainCertificates[1], api.store.Resource(domainType, domainTestID)["CustomDomainCertificateArn"])
-	progress, err := h.Progress(t.Context(), domainTestRegion, domainTestID, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainTestID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "cluster modifying", Waiting: "cluster available"}, progress, "the update leaves the cluster modifying")
 	waitDomain(t, h, domainTestID, native.OperationUpdate)
 
 	free := api.hold(domainCluster)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
 	require.Equal(t, `the Redshift cluster "analytics" is modifying`, requireNotReady(t, err))
 	free()
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainCluster + "|gone.example.com", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainCluster + "|gone.example.com", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
 	require.ErrorIs(t, err, native.ErrNotFound, "the cluster has another domain")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: "missing|db.example.com", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: "missing|db.example.com", Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS has no such cluster")
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": nil}), Patch: certificatePatch("")})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": nil}), Patch: certificatePatch("")})
 	_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": 5})})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": 5})})
 	_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 	require.Equal(t, 1, api.calls["ModifyCustomDomainAssociation"])
 
 	api.errs["ModifyCustomDomainAssociation"] = domainAPIFault(domainNotFound, "The custom domain name couldn't be found.")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(nil), Patch: certificatePatch(domainCertificates[0])})
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -321,7 +321,7 @@ func Test_CustomDomain_UpdateApplied(t *testing.T) {
 	stored["CustomDomainCertificateArn"] = domainCertificates[1]
 	api.store.Put(domainType, domainTestID, stored)
 	api.errs["ModifyCustomDomainAssociation"] = domainAPIFault(domainFault, "nothing to change")
-	update := native.UpdateRequest{Region: domainTestRegion, Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": domainCertificates[1]}), Patch: certificatePatch(domainCertificates[1])}
+	update := native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: domainTestID, Desired: domainProps(map[string]any{"CustomDomainCertificateArn": domainCertificates[1]}), Patch: certificatePatch(domainCertificates[1])}
 	require.NoError(t, h.Update(t.Context(), update))
 
 	err := NewCustomDomainAssociation(&failReadAfterChange{domainFake: api}).Update(t.Context(), update)
@@ -353,29 +353,29 @@ func (f *failReadAfterChange) DescribeClusters(ctx context.Context, in *redshift
 func Test_CustomDomain_Delete(t *testing.T) {
 	api := newDomainAPI()
 	h := NewCustomDomainAssociation(api)
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, domainTestID), native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, "missing|db.example.com"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), "missing|db.example.com"), native.ErrNotFound)
 
 	createdDomain(t, h, domainProps(nil))
 	free := api.hold(domainCluster)
-	require.Equal(t, `the Redshift cluster "analytics" is modifying`, requireNotReady(t, h.Delete(t.Context(), domainTestRegion, domainTestID)))
+	require.Equal(t, `the Redshift cluster "analytics" is modifying`, requireNotReady(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID)))
 	free()
 
-	require.NoError(t, h.Delete(t.Context(), domainTestRegion, domainTestID))
-	progress, err := h.Progress(t.Context(), domainTestRegion, domainTestID, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID))
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainTestID, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "the cluster is still changing: %v", progress)
 	waitDomain(t, h, domainTestID, native.OperationDelete)
 
 	createdDomain(t, h, domainProps(nil))
 	api.errs["DeleteCustomDomainAssociation"] = domainAPIFault(domainNotFound, "The custom domain name couldn't be found.")
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, domainTestID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID), native.ErrNotFound)
 	api.errs["DeleteCustomDomainAssociation"] = domainAPIFault(domainFault, "can't remove it")
-	err = h.Delete(t.Context(), domainTestRegion, domainTestID)
+	err = h.Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID)
 	require.ErrorContains(t, err, "can't remove it", "AWS's answer stands while the cluster is free")
 	require.False(t, errors.As(err, new(*native.NotReady)))
 
-	progress, err = h.Progress(t.Context(), domainTestRegion, domainTestID, native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainTestID, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "associated", Waiting: "deleted"}, progress)
 }
@@ -385,19 +385,19 @@ func Test_CustomDomain_Progress(t *testing.T) {
 	h := NewCustomDomainAssociation(api)
 	createdDomain(t, h, domainProps(nil))
 
-	_, err := h.Progress(t.Context(), domainTestRegion, domainCluster+"|gone.example.com", native.OperationCreate)
+	_, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainCluster+"|gone.example.com", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a create whose association is gone fails")
-	_, err = h.Progress(t.Context(), domainTestRegion, "missing|db.example.com", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), "missing|db.example.com", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["DescribeClusters"] = domainAPIFault("Throttling", "Rate exceeded")
-	_, err = h.Progress(t.Context(), domainTestRegion, domainTestID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainTestID, native.OperationCreate)
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.Read(t.Context(), domainTestRegion, domainTestID)
+	_, err = h.Read(t.Context(), native.RegionScope(domainTestRegion), domainTestID)
 	require.ErrorContains(t, err, "Throttling")
 	delete(api.errs, "DescribeClusters")
 
-	progress, err := h.Progress(t.Context(), domainTestRegion, domainTestID, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), domainTestID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "available"}, progress)
 }
@@ -412,14 +412,14 @@ func Test_CustomDomain_List(t *testing.T) {
 		}
 	}
 	h := NewCustomDomainAssociation(api)
-	resources, err := h.List(t.Context(), domainTestRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 65, "only the clusters with a domain, across pages")
 	require.Equal(t, "c0|db.example.com", resources[0].Identifier)
 	require.Equal(t, 2, api.calls["DescribeClusters"])
 
 	api.errs["DescribeClusters"] = domainAPIFault("Throttling", "Rate exceeded")
-	_, err = h.List(t.Context(), domainTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.ErrorContains(t, err, "Throttling")
 }
 
@@ -478,7 +478,7 @@ func Test_CustomDomain_ChangesSentOnce(t *testing.T) {
 		return http.StatusBadRequest, domainErrorXML(domainBusy)
 	}
 	cfg, calls := domainTransport(answer)
-	id, err := NewCustomDomainAssociation(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(nil)})
+	id, err := NewCustomDomainAssociation(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(nil)})
 	require.Error(t, err)
 	require.False(t, errors.As(err, new(*native.Failure)), "AWS may have made the association, so the outcome is unknown: %v", err)
 	require.Equal(t, domainTestID, id)
@@ -499,7 +499,7 @@ func Test_CustomDomain_DeleteRetried(t *testing.T) {
 		return http.StatusBadRequest, domainErrorXML(domainBusy)
 	}
 	cfg, calls := domainTransport(answer)
-	err := NewCustomDomainAssociation(redshift.NewFromConfig(cfg)).Delete(t.Context(), domainTestRegion, domainTestID)
+	err := NewCustomDomainAssociation(redshift.NewFromConfig(cfg)).Delete(t.Context(), native.RegionScope(domainTestRegion), domainTestID)
 	require.Equal(t, 2, calls["DeleteCustomDomainAssociation"], "a delete keeps the SDK's retries")
 	require.False(t, errors.As(err, new(*native.NotReady)), "the first attempt may have started the delete: %v", err)
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeUnknown, false), "an earlier attempt may have reached AWS")
@@ -509,18 +509,18 @@ func Test_CustomDomain_DeleteRetried(t *testing.T) {
 // while a change failed, and a template the create checks before any call.
 func Test_CustomDomain_Edges(t *testing.T) {
 	api := newDomainAPI()
-	_, err := NewCustomDomainAssociation(&otherClusters{domainFake: api}).Read(t.Context(), domainTestRegion, domainTestID)
+	_, err := NewCustomDomainAssociation(&otherClusters{domainFake: api}).Read(t.Context(), native.RegionScope(domainTestRegion), domainTestID)
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS lists only other clusters")
 
 	api.errs["CreateCustomDomainAssociation"] = domainAPIFault(domainFault, "The cluster is being deleted.")
 	h := NewCustomDomainAssociation(&deletedOnChange{domainFake: api})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(nil)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(nil)})
 	require.Empty(t, id)
 	require.ErrorContains(t, err, "being deleted", "AWS's answer stands once the cluster is gone")
 	require.False(t, errors.As(err, new(*native.NotReady)))
 
 	calls := api.calls["CreateCustomDomainAssociation"]
-	_, err = NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: domainProps(map[string]any{"CustomDomainCertificateArn": "arn:aws:acm:us-west-2:123456789012:certificate/" + strings.Repeat("a", domainMaxCertificate)})})
+	_, err = NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: domainProps(map[string]any{"CustomDomainCertificateArn": "arn:aws:acm:us-west-2:123456789012:certificate/" + strings.Repeat("a", domainMaxCertificate)})})
 	_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 	require.Equal(t, calls, api.calls["CreateCustomDomainAssociation"], "a certificate AWS wouldn't take is never sent")
 }

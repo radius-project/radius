@@ -34,6 +34,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -211,7 +212,8 @@ func (h *AuthenticationProfile) get(ctx context.Context, region string, name str
 }
 
 // Read returns the profile's properties.
-func (h *AuthenticationProfile) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *AuthenticationProfile) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	profile, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -244,7 +246,7 @@ func (h *AuthenticationProfile) Create(ctx context.Context, request native.Creat
 	_, err = h.api.CreateAuthenticationProfile(ctx, &redshift.CreateAuthenticationProfileInput{
 		AuthenticationProfileName:    aws.String(name),
 		AuthenticationProfileContent: aws.String(content),
-	}, profileRegion(request.Region), profileOnce)
+	}, profileRegion(request.Region()), profileOnce)
 	if err = awsapi.Rejected(err); err != nil {
 		// AWS may have made the profile when it didn't reject the call, such as when the response was lost.
 		var failure *native.Failure
@@ -272,18 +274,20 @@ func (h *AuthenticationProfile) Update(ctx context.Context, request native.Updat
 	_, err = h.api.ModifyAuthenticationProfile(ctx, &redshift.ModifyAuthenticationProfileInput{
 		AuthenticationProfileName:    aws.String(request.Identifier),
 		AuthenticationProfileContent: aws.String(content),
-	}, profileRegion(request.Region), profileOnce)
+	}, profileRegion(request.Region()), profileOnce)
 	return awsapi.Rejected(awsapi.NotFound(err, profileNotFound))
 }
 
 // Delete deletes the profile.
-func (h *AuthenticationProfile) Delete(ctx context.Context, region string, identifier string) error {
+func (h *AuthenticationProfile) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteAuthenticationProfile(ctx, &redshift.DeleteAuthenticationProfileInput{AuthenticationProfileName: aws.String(identifier)}, profileRegion(region), profileOnce)
 	return awsapi.Rejected(awsapi.NotFound(err, profileNotFound))
 }
 
 // List returns every profile in the region.
-func (h *AuthenticationProfile) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *AuthenticationProfile) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out, err := h.api.DescribeAuthenticationProfiles(ctx, &redshift.DescribeAuthenticationProfilesInput{}, profileRegion(region))
 	if err != nil {
 		return nil, err
@@ -299,7 +303,8 @@ func (h *AuthenticationProfile) List(ctx context.Context, region string) ([]nati
 // Progress reads the profile once. A create or an update is done once AWS lists the profile, and a delete waits until
 // AWS no longer does. A create AWS doesn't list returns ErrNotFound, and UCP reads again while AWS may not list it yet
 // (native.Options.CreateVisibility).
-func (h *AuthenticationProfile) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *AuthenticationProfile) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if _, err := h.get(ctx, region, identifier); err != nil {
 		return native.Progress{}, err
 	}

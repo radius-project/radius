@@ -84,20 +84,20 @@ func Test_Update_SendsTheVersionToken(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTableReplication(api)
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: replication(tableArn, destination1)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: replication(tableArn, destination1)})
 	require.NoError(t, err)
 
-	require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: tableArn, Desired: replication(tableArn, destination2)}))
-	props, err := h.Read(ctx, region, tableArn)
+	require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tableArn, Desired: replication(tableArn, destination2)}))
+	props, err := h.Read(ctx, native.RegionScope(region), tableArn)
 	require.NoError(t, err)
 	require.Equal(t, replication(tableArn, destination2), props)
 	require.Equal(t, []string{"PutTableReplication", "GetTableReplication", "PutTableReplication", "GetTableReplication"}, api.calls)
 
 	t.Run("a configuration someone changed after the read is not replaced", func(t *testing.T) {
 		stale := &staleAPI{fakeAPI: api}
-		err := NewTableReplication(stale).Update(ctx, native.UpdateRequest{Region: region, Identifier: tableArn, Desired: replication(tableArn, destination1)})
+		err := NewTableReplication(stale).Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tableArn, Desired: replication(tableArn, destination1)})
 		require.ErrorContains(t, err, conflictCode)
-		props, err := h.Read(ctx, region, tableArn)
+		props, err := h.Read(ctx, native.RegionScope(region), tableArn)
 		require.NoError(t, err)
 		require.Equal(t, replication(tableArn, destination2), props)
 	})
@@ -120,14 +120,14 @@ func (s *staleAPI) GetTableReplication(ctx context.Context, in *s3tables.GetTabl
 func Test_Create_RejectsAMissingConfiguration(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTableReplication(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"TableArn": tableArn}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"TableArn": tableArn}})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Empty(t, api.calls, "nothing reaches AWS")
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: tableArn, Desired: map[string]any{"TableArn": tableArn, "Configuration": map[string]any{"Rules": "all"}}})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tableArn, Desired: map[string]any{"TableArn": tableArn, "Configuration": map[string]any{"Rules": "all"}}})
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, "Configuration")
 	require.Empty(t, api.calls, "nothing reaches AWS")
@@ -155,7 +155,7 @@ func Test_Update_ConfigurationWithoutRequiredValues(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := NewTableReplication(newFakeAPI(awsfake.NewCloudControl()))
-			_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"TableArn": tableArn, "Configuration": configuration}})
+			_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"TableArn": tableArn, "Configuration": configuration}})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
@@ -167,18 +167,18 @@ func Test_Update_ConfigurationWithoutRequiredValues(t *testing.T) {
 func Test_NotFound(t *testing.T) {
 	h := NewTableReplication(newFakeAPI(awsfake.NewCloudControl()))
 	ctx := t.Context()
-	_, err := h.Read(ctx, region, tableArn)
+	_, err := h.Read(ctx, native.RegionScope(region), tableArn)
 	require.ErrorIs(t, err, native.ErrNotFound, "a table with no configuration")
-	require.ErrorIs(t, h.Delete(ctx, region, tableArn), native.ErrNotFound)
-	_, err = h.Read(ctx, region, tableBucket+"/table/"+missingPrefix)
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), tableArn), native.ErrNotFound)
+	_, err = h.Read(ctx, native.RegionScope(region), tableBucket+"/table/"+missingPrefix)
 	require.ErrorIs(t, err, native.ErrNotFound, "a table AWS doesn't have")
 
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: tableArn, Desired: replication(tableArn, destination1)})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tableArn, Desired: replication(tableArn, destination1)})
 	require.ErrorIs(t, err, native.ErrNotFound, "an update of a configuration deleted since the read")
 }
 
 func Test_Read_WithoutConfiguration(t *testing.T) {
-	props, err := NewTableReplication(emptyAPI{}).Read(t.Context(), region, tableArn)
+	props, err := NewTableReplication(emptyAPI{}).Read(t.Context(), native.RegionScope(region), tableArn)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"TableArn": tableArn}, props)
 }
@@ -196,17 +196,17 @@ func Test_Delete_ConfigurationDeletedAfterTheRead(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTableReplication(api)
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: replication(tableArn, destination1)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: replication(tableArn, destination1)})
 	require.NoError(t, err)
 	api.errs["DeleteTableReplication"] = fault(notFoundCode)
-	require.ErrorIs(t, h.Delete(ctx, region, tableArn), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), tableArn), native.ErrNotFound)
 }
 
 func Test_ListAndProgress(t *testing.T) {
 	h := NewTableReplication(newFakeAPI(awsfake.NewCloudControl()))
-	_, err := h.List(t.Context(), region)
+	_, err := h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "can't be listed")
-	progress, err := h.Progress(t.Context(), region, tableArn, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), tableArn, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }

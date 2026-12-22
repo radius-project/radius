@@ -30,6 +30,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const backendEnvironmentType = "AWS::Amplify::BackendEnvironment"
@@ -151,7 +152,8 @@ func (h *BackendEnvironment) get(ctx context.Context, region string, e environme
 }
 
 // Read returns the environment's properties.
-func (h *BackendEnvironment) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *BackendEnvironment) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	e, err := parseID(identifier)
 	if err != nil {
 		return nil, err
@@ -188,7 +190,7 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 		EnvironmentName:     aws.String(e.name),
 		StackName:           optional(e.stack),
 		DeploymentArtifacts: optional(e.artifacts),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if ucp_aws.IsThrottled(err) {
 		// AWS answers a throttle before it acts on the call, so the attempts, not a read, show whether an earlier one
 		// may have made the environment (see awsapi.Rejected). Amplify answers a quota it counts, as well as the rate
@@ -207,7 +209,7 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 		// record and the next deploy finds the environment by its identifier. A rejection of a create the SDK sent once
 		// made nothing, so it isn't checked: an environment AWS has then is another's, which UCP must not take as this
 		// create's.
-		_, getErr := h.get(ctx, request.Region, e)
+		_, getErr := h.get(ctx, request.Region(), e)
 		switch {
 		case getErr == nil:
 			return "", &native.Failure{
@@ -246,7 +248,8 @@ func (h *BackendEnvironment) Update(ctx context.Context, request native.UpdateRe
 }
 
 // Delete deletes the environment.
-func (h *BackendEnvironment) Delete(ctx context.Context, region string, identifier string) error {
+func (h *BackendEnvironment) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	e, err := parseID(identifier)
 	if err != nil {
 		return err
@@ -256,13 +259,14 @@ func (h *BackendEnvironment) Delete(ctx context.Context, region string, identifi
 }
 
 // List returns nothing, because AWS lists backend environments only by app.
-func (h *BackendEnvironment) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *BackendEnvironment) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads the environment. AWS creates and deletes an environment in the call, so a create is done once AWS
 // has it, and a delete once it doesn't. An update changes nothing, so it is done.
-func (h *BackendEnvironment) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *BackendEnvironment) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

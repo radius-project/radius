@@ -36,6 +36,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
@@ -75,7 +76,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 	logger := ucplog.FromContextOrDiscard(ctx)
 	typeName := resources_aws.ToAWSResourceType(id)
 	t := c.clients.Native.Lookup(typeName)
-	region := id.FindScope(resources_aws.ScopeRegions)
+	scope := native.ScopeOf(id)
 	var holder string
 	var timeout time.Duration
 	if t != nil {
@@ -172,7 +173,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				return "", errors.New("execution record does not admit the first AWS call")
 			}
 			// The handler honors bound, so a claim that ends here still stops the call.
-			return send(bound, t, region, rec, op)
+			return send(bound, t, scope, rec, op)
 		})
 		if admission != nil {
 			if claim == claimLost {
@@ -387,7 +388,7 @@ func supersededOrFinished(ctx context.Context, store *records.Store, id resource
 // send makes the first call of op with what the record saved for it. A deferred call carries no write-only value, so
 // a create sends the pending properties, with the generated name, and an update gets the pending properties as
 // Desired.
-func send(ctx context.Context, t *native.Type, region string, rec *datamodel.AWSResource, op string) (string, error) {
+func send(ctx context.Context, t *native.Type, scope cloudresource.Scope, rec *datamodel.AWSResource, op string) (string, error) {
 	switch op {
 	case records.OperationCreate:
 		properties, err := t.WithName(maps.Clone(rec.Properties.PendingLastApplied), rec.Properties.ClientToken)
@@ -397,19 +398,19 @@ func send(ctx context.Context, t *native.Type, region string, rec *datamodel.AWS
 		if properties == nil {
 			properties = map[string]any{}
 		}
-		return t.Handler.Create(ctx, native.CreateRequest{Region: region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+		return t.Handler.Create(ctx, native.CreateRequest{Scope: scope, Properties: properties, ClientToken: rec.Properties.ClientToken})
 	case records.OperationUpdate:
 		// The request saved the patch from a jsondiff.Patch, so it always converts back.
 		patch := jsondiff.Patch{}
 		b, _ := json.Marshal(rec.Properties.StartPatch)
 		_ = json.Unmarshal(b, &patch)
 		return "", t.Handler.Update(ctx, native.UpdateRequest{
-			Region: region, Identifier: rec.Properties.AWSIdentifier,
+			Scope: scope, Identifier: rec.Properties.AWSIdentifier,
 			Current: rec.Properties.StartCurrent, Desired: rec.Properties.PendingLastApplied, Patch: patch,
 			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState,
 		})
 	default:
-		return "", t.StartDelete(ctx, region, rec.Properties.AWSIdentifier, nil, rec.Properties.DeleteToken)
+		return "", t.StartDelete(ctx, scope, rec.Properties.AWSIdentifier, nil, rec.Properties.DeleteToken)
 	}
 }
 

@@ -32,6 +32,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -186,7 +187,8 @@ func (h *NetworkAclEntry) describe(ctx context.Context, region string, key entry
 }
 
 // Read returns the entry's properties.
-func (h *NetworkAclEntry) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *NetworkAclEntry) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	key, err := parseEntryKey(identifier)
 	if err != nil {
 		return nil, err
@@ -267,7 +269,7 @@ func (h *NetworkAclEntry) Create(ctx context.Context, request native.CreateReque
 		Ipv6CidrBlock: entry.Ipv6CidrBlock,
 		IcmpTypeCode:  entry.IcmpTypeCode,
 		PortRange:     entry.PortRange,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -311,12 +313,13 @@ func (h *NetworkAclEntry) Update(ctx context.Context, request native.UpdateReque
 		Ipv6CidrBlock: entry.Ipv6CidrBlock,
 		IcmpTypeCode:  entry.IcmpTypeCode,
 		PortRange:     entry.PortRange,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	return awsapi.NotFound(err, "InvalidNetworkAclEntry.NotFound", "InvalidNetworkAclID.NotFound")
 }
 
 // Delete removes the entry from the network ACL.
-func (h *NetworkAclEntry) Delete(ctx context.Context, region string, identifier string) error {
+func (h *NetworkAclEntry) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	key, err := parseEntryKey(identifier)
 	if err != nil {
 		return err
@@ -330,7 +333,8 @@ func (h *NetworkAclEntry) Delete(ctx context.Context, region string, identifier 
 }
 
 // List returns every entry of every network ACL in the region, except the rules AWS adds.
-func (h *NetworkAclEntry) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *NetworkAclEntry) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := awsec2.NewDescribeNetworkAclsPaginator(h.api, &awsec2.DescribeNetworkAclsInput{})
 	for pages.HasMorePages() {
@@ -356,7 +360,8 @@ func (h *NetworkAclEntry) List(ctx context.Context, region string) ([]native.Res
 
 // Progress reports a create or update as finished, because they take effect at once, and a delete as finished once
 // the entry is gone.
-func (h *NetworkAclEntry) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *NetworkAclEntry) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	key, err := parseEntryKey(identifier)
 	if err != nil {
 		return native.Progress{}, err

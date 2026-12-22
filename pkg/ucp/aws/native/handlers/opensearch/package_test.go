@@ -160,7 +160,7 @@ func newPackageHandler() (*Package, *pkgFake) {
 func pkgWait(t *testing.T, h native.Handler, identifier string, op native.Operation) native.Progress {
 	t.Helper()
 	for range 20 {
-		p, err := h.Progress(t.Context(), pkgRegion, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(pkgRegion), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return native.Progress{Done: true}
 		}
@@ -176,7 +176,7 @@ func pkgWait(t *testing.T, h native.Handler, identifier string, op native.Operat
 // createPackage creates a package with the handler and waits until it is AVAILABLE.
 func createPackage(t *testing.T, h *Package, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 	require.NoError(t, err)
 	require.Nil(t, pkgWait(t, h, id, native.OperationCreate).Failure)
 	return id
@@ -185,17 +185,17 @@ func createPackage(t *testing.T, h *Package, properties map[string]any) string {
 // packageUpdate returns the update of the package from what AWS has to desired, with the patch UCP computes.
 func packageUpdate(t *testing.T, h *Package, id string, desired map[string]any) native.UpdateRequest {
 	t.Helper()
-	current, err := h.Read(t.Context(), pkgRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: pkgRegion, Identifier: id, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(pkgRegion), Identifier: id, Current: current, Desired: desired, Patch: patch}
 }
 
 // updatePackage updates the package as UCP does, saving its state first, and waits for the update to end.
 func updatePackage(t *testing.T, h *Package, request native.UpdateRequest) native.Progress {
 	t.Helper()
-	state, err := h.UpdateState(t.Context(), pkgRegion, request.Identifier, nil)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(pkgRegion), request.Identifier, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -206,7 +206,7 @@ func updatePackage(t *testing.T, h *Package, request native.UpdateRequest) nativ
 func waitUpdate(t *testing.T, h *Package, identifier string, state string) native.Progress {
 	t.Helper()
 	for range 20 {
-		p, err := h.UpdateProgress(t.Context(), pkgRegion, identifier, state)
+		p, err := h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), identifier, state)
 		require.NoError(t, err)
 		if p.Done {
 			return p
@@ -258,15 +258,15 @@ func requirePkgRejectedBefore(t *testing.T, err error, cause string) {
 // it is.
 func Test_Package_FirstLook(t *testing.T) {
 	h, _ := newPackageHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: dictionaryTemplate()})
 	require.NoError(t, err)
-	p, err := h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(pkgRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done)
 	require.Equal(t, "AVAILABLE", p.Waiting)
 
 	pkgWait(t, h, id, native.OperationCreate)
-	properties, err := h.Read(t.Context(), pkgRegion, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"PackageID": id, "PackageName": "dictionary", "PackageType": "TXT-DICTIONARY", "PackageDescription": "Synonyms",
@@ -280,7 +280,7 @@ func Test_Package_ImportFails(t *testing.T) {
 	h, api := newPackageHandler()
 	for key, status := range map[string]string{"missing.txt": "COPY_FAILED", "bad-plugin.zip": "VALIDATION_FAILED"} {
 		properties := withProps(dictionaryTemplate(), map[string]any{"PackageName": "p-" + strings.TrimSuffix(key, ".txt")[:3], "PackageSource": source(key)})
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 		require.NoError(t, err)
 		p := pkgWait(t, h, id, native.OperationCreate)
 		require.NotNil(t, p.Failure, key)
@@ -288,7 +288,7 @@ func Test_Package_ImportFails(t *testing.T) {
 		require.Contains(t, p.Failure.Message, "PackageSource")
 		require.NotNil(t, api.store.Resource(packageType, id), "the package stays in AWS")
 
-		require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
 		pkgWait(t, h, id, native.OperationDelete)
 	}
 }
@@ -299,21 +299,21 @@ func Test_Package_UpdateWaitsForNewVersion(t *testing.T) {
 	h, _ := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
 
-	p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+	p, err := h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, state)
 	require.NoError(t, err)
 	require.False(t, p.Done, "AWS still reports the old version")
 	require.Equal(t, "AVAILABLE with a new version", p.Waiting)
 	require.Nil(t, waitUpdate(t, h, id, state).Failure)
-	properties, err := h.Read(t.Context(), pkgRegion, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, "v2", properties["AvailablePackageVersion"])
 
-	_, err = h.UpdateProgress(t.Context(), pkgRegion, id, "{")
+	_, err = h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, "{")
 	require.ErrorContains(t, err, "saved version")
 }
 
@@ -378,7 +378,7 @@ func Test_Package_UpdateEncryption(t *testing.T) {
 	id := createPackage(t, h, encrypted)
 	changed := withProps(encrypted, map[string]any{"PackageEncryptionOptions": map[string]any{"EncryptionEnabled": true, "KmsKeyIdentifier": "alias/b"}})
 	require.Nil(t, updatePackage(t, h, packageUpdate(t, h, id, changed)).Failure)
-	properties, err := h.Read(t.Context(), pkgRegion, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"EncryptionEnabled": true, "KmsKeyIdentifier": "alias/b"}, properties["PackageEncryptionOptions"])
 }
@@ -388,29 +388,29 @@ func Test_Package_UpdateEncryption(t *testing.T) {
 // package AWS is deleting is rejected.
 func Test_Package_Busy(t *testing.T) {
 	h, api := newPackageHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: dictionaryTemplate()})
 	require.NoError(t, err)
-	requirePkgConflict(t, h.Update(t.Context(), native.UpdateRequest{Region: pkgRegion, Identifier: id, Desired: dictionaryTemplate()}), "still importing")
-	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "still importing")
+	requirePkgConflict(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(pkgRegion), Identifier: id, Desired: dictionaryTemplate()}), "still importing")
+	requirePkgConflict(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "still importing")
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	pkgWait(t, h, id, native.OperationCreate)
 
 	associations := NewPackageAssociation(api)
 	association := createAssociation(t, associations, map[string]any{"DomainName": "logs", "PackageID": id})
-	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "dependsOn")
-	require.NoError(t, associations.Delete(t.Context(), pkgRegion, association))
+	requirePkgConflict(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "dependsOn")
+	require.NoError(t, associations.Delete(t.Context(), native.RegionScope(pkgRegion), association))
 	pkgWait(t, associations, association, native.OperationDelete)
 
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
-	requirePkgRejected(t, h.Update(t.Context(), native.UpdateRequest{Region: pkgRegion, Identifier: id, Desired: dictionaryTemplate()}))
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id), "a delete AWS already started succeeds")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
+	requirePkgRejected(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(pkgRegion), Identifier: id, Desired: dictionaryTemplate()}))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "a delete AWS already started succeeds")
 	require.Equal(t, 2, api.calls["DeletePackage"], "the delete AWS rejected while the domain used the package, and the one it took")
 	require.Zero(t, api.calls["UpdatePackage"])
 
 	pkgWait(t, h, id, native.OperationDelete)
-	_, err = h.Read(t.Context(), pkgRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.ErrorIs(t, err, native.ErrNotFound, "a package AWS reports DELETED is gone")
-	require.ErrorIs(t, h.Delete(t.Context(), pkgRegion, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), native.ErrNotFound)
 }
 
 // Test_Package_Find checks how a lost create is found: by the template's name and type, and engine version when the
@@ -418,7 +418,7 @@ func Test_Package_Busy(t *testing.T) {
 func Test_Package_Find(t *testing.T) {
 	h, api := newPackageHandler()
 	find := func(properties map[string]any) (string, error) {
-		return h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: properties})
+		return h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: properties})
 	}
 	withoutSource := func(properties map[string]any) map[string]any {
 		out := maps.Clone(properties)
@@ -454,7 +454,7 @@ func Test_Package_Find(t *testing.T) {
 	require.ErrorContains(t, err, first)
 	require.ErrorContains(t, err, second)
 
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id))
 	found, err = find(withoutSource(dictionaryTemplate()))
 	require.NoError(t, err)
 	require.Empty(t, found, "a package AWS is deleting isn't the lost create")
@@ -474,27 +474,27 @@ func Test_Package_AWSErrors(t *testing.T) {
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageDescription": "x"}))
 
 	api.errs["DescribePackages"] = errors.New("describe down")
-	_, err := h.Read(t.Context(), pkgRegion, id)
+	_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.ErrorContains(t, err, "describe down")
 	requirePkgRejectedBefore(t, h.Update(t.Context(), request), "describe down")
-	requirePkgRejectedBefore(t, h.Delete(t.Context(), pkgRegion, id), "describe down")
-	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
+	requirePkgRejectedBefore(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "describe down")
+	_, err = h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	requirePkgRejectedBefore(t, err, "describe down")
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	delete(api.errs, "DescribePackages")
 
 	api.errs["CreatePackage"] = pkgFault("LimitExceededException", "too many packages")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageName": "other"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: withProps(dictionaryTemplate(), map[string]any{"PackageName": "other"})})
 	requirePkgRejected(t, err)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
 	requirePkgRejectedBefore(t, err, "PackageSource")
-	requirePkgRejectedBefore(t, h.Update(t.Context(), native.UpdateRequest{Region: pkgRegion, Identifier: id, Desired: map[string]any{"PackageName": "dictionary", "PackageType": "TXT-DICTIONARY"}}), "PackageSource")
+	requirePkgRejectedBefore(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(pkgRegion), Identifier: id, Desired: map[string]any{"PackageName": "dictionary", "PackageType": "TXT-DICTIONARY"}}), "PackageSource")
 
 	for _, identifier := range []string{"dictionary", "pkg-XYZ", "F12a"} {
-		_, err := h.Read(t.Context(), pkgRegion, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), identifier)
 		requirePkgRejected(t, err)
-		requirePkgRejected(t, h.Delete(t.Context(), pkgRegion, identifier))
+		requirePkgRejected(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), identifier))
 		_, err = h.Identifier(map[string]any{"PackageID": identifier})
 		requirePkgRejected(t, err)
 	}
@@ -502,7 +502,7 @@ func Test_Package_AWSErrors(t *testing.T) {
 	requirePkgRejected(t, err)
 	_, err = h.Identifier(withProps(dictionaryTemplate(), map[string]any{"PackageName": 5}))
 	requirePkgRejectedBefore(t, err, "PackageName")
-	resources, err := h.List(t.Context(), pkgRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(pkgRegion))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -538,30 +538,30 @@ func Test_Package_OddAnswers(t *testing.T) {
 	o := &pkgOddAnswers{pkgFake: api, status: types.PackageStatusDeleteFailed}
 	h := NewPackage(o, o)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: dictionaryTemplate()})
 	require.ErrorContains(t, err, "returned no ID")
 
-	p, err := h.Progress(t.Context(), pkgRegion, id, native.OperationDelete)
+	p, err := h.Progress(t.Context(), native.RegionScope(pkgRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Contains(t, p.Failure.Message, "failed to delete")
-	require.NoError(t, h.Delete(t.Context(), pkgRegion, id), "a package whose delete failed is deleted again")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(pkgRegion), id), "a package whose delete failed is deleted again")
 
 	o.status = types.PackageStatusDeleting
-	p, err = h.UpdateProgress(t.Context(), pkgRegion, id, "")
+	p, err = h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, "")
 	require.NoError(t, err)
 	require.Contains(t, p.Failure.Message, "deleting")
 
 	o.status = types.PackageStatusDeleted
-	_, err = h.Progress(t.Context(), pkgRegion, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(pkgRegion), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	// Packages AWS returns that the filter didn't ask for are left out.
 	o.status, o.noFilter = "", true
 	other := createPackage(t, NewPackage(api, api), withProps(dictionaryTemplate(), map[string]any{"PackageName": "dictionary-2"}))
-	read, err := h.Read(t.Context(), pkgRegion, other)
+	read, err := h.Read(t.Context(), native.RegionScope(pkgRegion), other)
 	require.NoError(t, err)
 	require.Equal(t, other, read["PackageID"])
-	_, err = h.Read(t.Context(), pkgRegion, "F999999999")
+	_, err = h.Read(t.Context(), native.RegionScope(pkgRegion), "F999999999")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -572,14 +572,14 @@ func Test_Package_Plugin(t *testing.T) {
 	config := map[string]any{"ConfigurationRequirement": "NONE", "LicenseRequirement": "REQUIRED", "LicenseFilepath": "licenses/license.json"}
 	properties := map[string]any{"PackageName": "plugin", "PackageType": "ZIP-PLUGIN", "PackageSource": source("plugin.zip"), "PackageConfiguration": config}
 	id := createPackage(t, h, properties)
-	read, err := h.Read(t.Context(), pkgRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, "OpenSearch_2.17", read["EngineVersion"])
 	require.NotContains(t, read, "PackageConfiguration")
 	require.Equal(t, config, api.store.Resource(packageType, id)["PackageConfiguration"])
 
 	api.errs["DescribePackages"] = errors.New("describe down")
-	_, err = h.UpdateProgress(t.Context(), pkgRegion, id, "")
+	_, err = h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, "")
 	require.ErrorContains(t, err, "describe down")
 }
 
@@ -600,7 +600,7 @@ func Test_Package_UpdateResent(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -609,7 +609,7 @@ func Test_Package_UpdateResent(t *testing.T) {
 	// AWS lists the update's version only once it is AVAILABLE, so the import can't be told from one outside Radius,
 	// and the resend is a conflict that sends nothing.
 	for range 2 {
-		_, err := h.Read(t.Context(), pkgRegion, id)
+		_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 		require.NoError(t, err)
 		requirePkgConflict(t, h.Update(t.Context(), request), "still importing")
 	}
@@ -619,16 +619,16 @@ func Test_Package_UpdateResent(t *testing.T) {
 	// And once after it finished.
 	require.NoError(t, h.Update(t.Context(), request))
 	require.Equal(t, 1, api.calls["UpdatePackage"])
-	p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+	p, err := h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, state)
 	require.NoError(t, err)
 	require.True(t, p.Done)
-	read, err := h.Read(t.Context(), pkgRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, "v2", read["AvailablePackageVersion"])
 
 	request.State = "{"
 	requirePkgRejectedBefore(t, h.Update(t.Context(), request), "saved version")
-	_, err = h.UpdateProgress(t.Context(), pkgRegion, id, "{")
+	_, err = h.UpdateProgress(t.Context(), native.RegionScope(pkgRegion), id, "{")
 	require.ErrorContains(t, err, "saved version")
 	require.Equal(t, 1, api.calls["UpdatePackage"])
 }
@@ -639,19 +639,19 @@ func Test_Package_NewUpdateWhileImporting(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	first := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	first.State, _ = h.UpdateState(t.Context(), pkgRegion, id, nil)
+	first.State, _ = h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	require.NoError(t, h.Update(t.Context(), first))
 	for range 2 {
-		_, err := h.Read(t.Context(), pkgRegion, id)
+		_, err := h.Read(t.Context(), native.RegionScope(pkgRegion), id)
 		require.NoError(t, err)
 	}
 
-	_, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
+	_, err := h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	requirePkgConflict(t, err, "still importing")
 	require.Equal(t, 1, api.calls["UpdatePackage"])
 
 	api.changes[id].status = types.PackageStatusDeleting
-	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
+	_, err = h.UpdateState(t.Context(), native.RegionScope(pkgRegion), id, nil)
 	requirePkgRejected(t, err)
 }
 
@@ -660,7 +660,7 @@ func Test_Package_NewUpdateWhileImporting(t *testing.T) {
 func Test_Package_FindAccountFails(t *testing.T) {
 	h, api := newPackageHandler()
 	createPackage(t, h, dictionaryTemplate())
-	request := native.CreateRequest{Region: pkgRegion, Properties: map[string]any{"PackageName": "dictionary", "PackageType": "TXT-DICTIONARY"}}
+	request := native.CreateRequest{Scope: native.RegionScope(pkgRegion), Properties: map[string]any{"PackageName": "dictionary", "PackageType": "TXT-DICTIONARY"}}
 	api.errs["GetCallerIdentity"] = errors.New("expired credentials")
 	_, err := h.Find(t.Context(), request)
 	require.ErrorContains(t, err, "expired credentials")

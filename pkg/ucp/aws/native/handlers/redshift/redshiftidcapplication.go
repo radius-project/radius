@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const idcType = "AWS::Redshift::RedshiftIdcApplication"
@@ -352,7 +353,8 @@ func (h *RedshiftIdcApplication) get(ctx context.Context, region string, arn str
 }
 
 // Read returns the application's properties.
-func (h *RedshiftIdcApplication) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *RedshiftIdcApplication) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	app, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -388,7 +390,7 @@ func (h *RedshiftIdcApplication) Create(ctx context.Context, request native.Crea
 	if in.create.IdcInstanceArn == nil || in.create.RedshiftIdcApplicationName == nil || in.create.IdcDisplayName == nil || in.create.IamRoleArn == nil {
 		return "", invalidIdc("IdcInstanceArn, RedshiftIdcApplicationName, IdcDisplayName, and IamRoleArn", "set")
 	}
-	out, err := h.api.CreateRedshiftIdcApplication(ctx, &in.create, idcRegion(request.Region), idcOnce)
+	out, err := h.api.CreateRedshiftIdcApplication(ctx, &in.create, idcRegion(request.Region()), idcOnce)
 	if err != nil {
 		// AWS assigns the ARN, so a create AWS may have made, such as one whose response was lost, has none here. UCP
 		// keeps the record, and the next deploy finds the application by its name.
@@ -405,7 +407,7 @@ func (h *RedshiftIdcApplication) Create(ctx context.Context, request native.Crea
 // the create AWS answers for it is rejected.
 func (h *RedshiftIdcApplication) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	name, instance := awsapi.String(request.Properties, "RedshiftIdcApplicationName"), awsapi.String(request.Properties, "IdcInstanceArn")
-	apps, err := h.list(ctx, request.Region)
+	apps, err := h.list(ctx, request.Region())
 	if err != nil {
 		return "", err
 	}
@@ -453,7 +455,7 @@ func (h *RedshiftIdcApplication) Update(ctx context.Context, request native.Upda
 	}
 	applied := false
 	if send {
-		_, err := h.api.ModifyRedshiftIdcApplication(ctx, modify, idcRegion(request.Region), idcOnce)
+		_, err := h.api.ModifyRedshiftIdcApplication(ctx, modify, idcRegion(request.Region()), idcOnce)
 		if err != nil {
 			return idcRejected(awsapi.NotFound(err, idcNotFound))
 		}
@@ -462,7 +464,7 @@ func (h *RedshiftIdcApplication) Update(ctx context.Context, request native.Upda
 	if !slices.Contains(changed, "Tags") {
 		return nil
 	}
-	err = h.updateTags(ctx, request.Region, request.Identifier, awsapi.Tags(request.Current), awsapi.Tags(request.Desired))
+	err = h.updateTags(ctx, request.Region(), request.Identifier, awsapi.Tags(request.Current), awsapi.Tags(request.Desired))
 	if err == nil || !applied {
 		return err
 	}
@@ -515,7 +517,8 @@ func (h *RedshiftIdcApplication) updateTags(ctx context.Context, region string, 
 }
 
 // Delete deletes the application.
-func (h *RedshiftIdcApplication) Delete(ctx context.Context, region string, identifier string) error {
+func (h *RedshiftIdcApplication) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	if err := checkIdcArn(identifier); err != nil {
 		return err
 	}
@@ -538,7 +541,8 @@ func (h *RedshiftIdcApplication) list(ctx context.Context, region string) ([]typ
 }
 
 // List returns every application in the region.
-func (h *RedshiftIdcApplication) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *RedshiftIdcApplication) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	apps, err := h.list(ctx, region)
 	if err != nil {
 		return nil, err
@@ -552,7 +556,8 @@ func (h *RedshiftIdcApplication) List(ctx context.Context, region string) ([]nat
 
 // Progress reads the application. A create or an update is done once AWS shows it, and a delete once AWS no longer
 // does. AWS doesn't document the values of IdcOnboardStatus, so the handler doesn't wait on it.
-func (h *RedshiftIdcApplication) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *RedshiftIdcApplication) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	app, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

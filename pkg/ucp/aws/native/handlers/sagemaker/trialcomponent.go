@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const trialComponentType = "AWS::SageMaker::ExperimentTrialComponent"
@@ -114,7 +115,8 @@ func (h *TrialComponent) describe(ctx context.Context, region string, name strin
 }
 
 // Read returns the trial component's properties.
-func (h *TrialComponent) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *TrialComponent) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -214,7 +216,7 @@ func (h *TrialComponent) Create(ctx context.Context, request native.CreateReques
 		return "", err
 	}
 	input.Tags = awsapi.SDKTags[types.Tag](awsapi.Tags(p))
-	if _, err := h.api.CreateTrialComponent(ctx, input, inRegion(request.Region)); err != nil {
+	if _, err := h.api.CreateTrialComponent(ctx, input, inRegion(request.Region())); err != nil {
 		return "", err
 	}
 	return aws.ToString(input.TrialComponentName), nil
@@ -223,7 +225,7 @@ func (h *TrialComponent) Create(ctx context.Context, request native.CreateReques
 // Update makes the patch's changes with UpdateTrialComponent, then adds and removes tags. UpdateTrialComponent can't
 // clear a value, so a property the template removes keeps AWS's value.
 func (h *TrialComponent) Update(ctx context.Context, request native.UpdateRequest) error {
-	current, err := h.describe(ctx, request.Region, request.Identifier)
+	current, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -231,7 +233,7 @@ func (h *TrialComponent) Update(ctx context.Context, request native.UpdateReques
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	calls := []func() error{}
 	if input != nil {
 		calls = append(calls, func() error {
@@ -307,13 +309,15 @@ func (h *TrialComponent) tagCalls(ctx context.Context, arn *string, request nati
 }
 
 // Delete deletes the trial component.
-func (h *TrialComponent) Delete(ctx context.Context, region string, identifier string) error {
+func (h *TrialComponent) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteTrialComponent(ctx, &sagemaker.DeleteTrialComponentInput{TrialComponentName: aws.String(identifier)}, inRegion(region))
 	return awsapi.NotFound(err, "ResourceNotFound")
 }
 
 // List returns every trial component in the region, including those SageMaker made for its jobs.
-func (h *TrialComponent) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *TrialComponent) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var token *string
 	for {
@@ -323,7 +327,7 @@ func (h *TrialComponent) List(ctx context.Context, region string) ([]native.Reso
 		}
 		for _, summary := range page.TrialComponentSummaries {
 			name := aws.ToString(summary.TrialComponentName)
-			properties, err := h.Read(ctx, region, name)
+			properties, err := h.Read(ctx, scope, name)
 			if errors.Is(err, native.ErrNotFound) {
 				continue
 			}
@@ -340,7 +344,8 @@ func (h *TrialComponent) List(ctx context.Context, region string) ([]native.Reso
 
 // Progress reports a create or update as done, because both take effect at once. A delete waits until AWS no longer
 // has the trial component.
-func (h *TrialComponent) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *TrialComponent) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op != native.OperationDelete {
 		return native.Progress{Done: true}, nil
 	}

@@ -114,13 +114,13 @@ func Test_Resource_Update(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			h, api := newResource(tt.stored)
-			current, err := h.Read(ctx, region, dataArn)
+			current, err := h.Read(ctx, native.RegionScope(region), dataArn)
 			require.NoError(t, err)
 			api.takeCalls()
-			err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: dataArn, Current: current, Desired: tt.desired, Patch: patchOf(t, current, tt.desired, tt.removed...)})
+			err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: dataArn, Current: current, Desired: tt.desired, Patch: patchOf(t, current, tt.desired, tt.removed...)})
 			require.NoError(t, err)
 			require.Equal(t, tt.calls, api.takeCalls())
-			got, err := h.Read(ctx, region, dataArn)
+			got, err := h.Read(ctx, native.RegionScope(region), dataArn)
 			require.NoError(t, err)
 			for k, v := range tt.want {
 				require.Equal(t, v, got[k], k)
@@ -135,38 +135,38 @@ func Test_Resource_Update(t *testing.T) {
 func Test_Resource_ReregisterFails(t *testing.T) {
 	ctx := t.Context()
 	h, api := newResource(map[string]any{"ResourceArn": dataArn, "UseServiceLinkedRole": true})
-	current, err := h.Read(ctx, region, dataArn)
+	current, err := h.Read(ctx, native.RegionScope(region), dataArn)
 	require.NoError(t, err)
 	desired := map[string]any{"ResourceArn": dataArn, "RoleArn": roleArn}
 	api.errs["RegisterResource"] = nativefake.ClientError("AccessDeniedException", "denied")
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: dataArn, Current: current, Desired: desired, Patch: patchOf(t, current, desired)})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: dataArn, Current: current, Desired: desired, Patch: patchOf(t, current, desired)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomePartial, failure.Outcome)
-	_, err = h.Read(ctx, region, dataArn)
+	_, err = h.Read(ctx, native.RegionScope(region), dataArn)
 	require.ErrorIs(t, err, native.ErrNotFound, "the next deploy finds the location gone and registers it again")
 }
 
 func Test_Resource_Errors(t *testing.T) {
 	ctx := t.Context()
 	h, api := newResource(nil)
-	_, err := h.Read(ctx, region, dataArn)
+	_, err := h.Read(ctx, native.RegionScope(region), dataArn)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: dataArn}), native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(ctx, region, dataArn), native.ErrNotFound)
+	require.ErrorIs(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: dataArn}), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), dataArn), native.ErrNotFound)
 
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"ResourceArn": 5}})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"ResourceArn": 5}})
 	require.ErrorContains(t, err, "failed to read the properties")
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"ResourceArn": dataArn}})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"ResourceArn": dataArn}})
 	require.ErrorContains(t, err, "InvalidInputException", "AWS needs a role or the service-linked role")
 
 	failure := nativefake.ServerError("InternalServiceException", "failed")
 	api.errs["ListResources"] = failure
-	_, err = h.List(ctx, region)
+	_, err = h.List(ctx, native.RegionScope(region))
 	require.ErrorIs(t, err, failure)
 
 	h, api = newResource(map[string]any{"ResourceArn": dataArn, "UseServiceLinkedRole": true})
 	api.empty = true
-	_, err = h.Read(ctx, region, dataArn)
+	_, err = h.Read(ctx, native.RegionScope(region), dataArn)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

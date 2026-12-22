@@ -140,7 +140,7 @@ func ruleSuite(t *testing.T, properties map[string]any, lowercase bool) {
 func waitRule(t *testing.T, h *ManagedInsightRule, identifier string, op native.Operation) {
 	t.Helper()
 	for range 10 {
-		p, err := h.Progress(t.Context(), region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
@@ -159,7 +159,7 @@ func waitRule(t *testing.T, h *ManagedInsightRule, identifier string, op native.
 
 func createRule(t *testing.T, h *ManagedInsightRule, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	waitRule(t, h, id, native.OperationCreate)
 	return id
@@ -168,12 +168,12 @@ func createRule(t *testing.T, h *ManagedInsightRule, properties map[string]any) 
 // ruleUpdate returns the update of the rule from what Read returns to desired.
 func ruleUpdate(t *testing.T, h *ManagedInsightRule, identifier string, desired map[string]any) native.UpdateRequest {
 	t.Helper()
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	readable := with(current, map[string]any{"RuleName": nil, "Arn": nil})
 	patch, err := jsondiff.Compare(readable, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
 // requireRuleFailure checks that err is a native.Failure with outcome, and a message that has want.
@@ -195,7 +195,7 @@ func Test_ManagedInsightRule_Identifier(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, id)
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"ResourceARN": endpointService}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"ResourceARN": endpointService}})
 	requireRuleFailure(t, err, native.OutcomeRejected, "set ResourceARN and TemplateName")
 
 	// An ARN with "|" is split at the last one, because a template name can't have one.
@@ -204,10 +204,10 @@ func Test_ManagedInsightRule_Identifier(t *testing.T) {
 	require.Equal(t, ruleID{resourceARN: "arn:aws:s3:::a|b", template: newConnections}, parsed)
 
 	for _, identifier := range []string{newConnections, "x|" + newConnections, endpointService + "|-x", endpointService + "|"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRuleFailure(t, err, native.OutcomeRejected, "")
-		requireRuleFailure(t, h.Delete(t.Context(), region, identifier), native.OutcomeRejected, "")
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.OutcomeRejected, "")
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireRuleFailure(t, err, native.OutcomeRejected, "")
 	}
 	for _, properties := range []map[string]any{
@@ -227,19 +227,19 @@ func Test_ManagedInsightRule_Identifier(t *testing.T) {
 func Test_ManagedInsightRule_FirstLook(t *testing.T) {
 	h, _ := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(newConnections))
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"ResourceARN": endpointService, "TemplateName": newConnections, "State": ruleEnabled,
 		"RuleName": ruleNameOf(newConnections), "Arn": ruleARNOf(newConnections),
 	}, got)
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	p, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, p.Done, "AWS still lists the deleted rule")
 	waitRule(t, h, id, native.OperationDelete)
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
 }
 
 // endpointPages is how many pages a read of endpointService's rules lists when it doesn't find the rule it looks for.
@@ -250,15 +250,15 @@ var endpointPages = (len(ruleTemplates[endpointService]) + rulePageSize - 1) / r
 // CreateVisibility, and once AWS lists it, the create is done.
 func Test_ManagedInsightRule_CreateLooksOnce(t *testing.T) {
 	h, api := newRuleHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(newConnections)})
 	require.NoError(t, err)
 	lists := api.calls["ListManagedInsightRules"]
 	for i := range api.createLag {
-		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, lists+(i+1)*endpointPages, api.calls["ListManagedInsightRules"], "one read per progress")
 	}
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 }
@@ -267,11 +267,11 @@ func Test_ManagedInsightRule_CreateLooksOnce(t *testing.T) {
 // not ErrNotFound, so UCP doesn't take it as a rule AWS doesn't list.
 func Test_ManagedInsightRule_CreateReadError(t *testing.T) {
 	h, api := newRuleHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(newConnections)})
 	require.NoError(t, err)
 	lists := api.calls["ListManagedInsightRules"]
 	api.errs["ListManagedInsightRules"] = &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "Throttling")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, lists+1, api.calls["ListManagedInsightRules"])
@@ -282,9 +282,9 @@ func Test_ManagedInsightRule_CreateReadError(t *testing.T) {
 func Test_ManagedInsightRule_CreateAgain(t *testing.T) {
 	h, api := newRuleHandler()
 	properties := with(ruleTemplate(newConnections), map[string]any{"Tags": tags("team", "a")})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	waitRule(t, h, id, native.OperationCreate)
@@ -296,14 +296,14 @@ func Test_ManagedInsightRule_CreateAgain(t *testing.T) {
 func Test_ManagedInsightRule_ResponseFailures(t *testing.T) {
 	h, api := newRuleHandler()
 	api.failures["PutManagedInsightRules"] = failure("LimitExceededException", endpointService, "too many rules")
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(newConnections)})
 	require.Equal(t, endpointService+"|"+newConnections, id)
 	requireRuleFailure(t, err, native.OutcomeUnknown, "too many rules")
 	require.Empty(t, api.store.List(managedInsightRuleType))
 
 	// A resource or a template AWS doesn't have.
 	delete(api.failures, "PutManagedInsightRules")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(ruleTemplate("Other-Template"), nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(ruleTemplate("Other-Template"), nil)})
 	requireRuleFailure(t, err, native.OutcomeUnknown, "no managed rule template")
 
 	id = createRule(t, h, ruleTemplate(newConnections))
@@ -312,8 +312,8 @@ func Test_ManagedInsightRule_ResponseFailures(t *testing.T) {
 	}
 	err = h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})))
 	requireRuleFailure(t, err, native.OutcomeUnknown, "DisableInsightRules failed")
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeUnknown, "DeleteInsightRules failed")
-	got, err := h.Read(t.Context(), region, id)
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeUnknown, "DeleteInsightRules failed")
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleEnabled, got["State"])
 }
@@ -325,21 +325,21 @@ func Test_ManagedInsightRule_CreateDisabled(t *testing.T) {
 	h, api := newRuleHandler()
 	api.createLag = listReads
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	requireRuleFailure(t, err, native.OutcomePartial, "Deploy again to disable it")
 	require.Equal(t, endpointService+"|"+newConnections, id)
 	waitRule(t, h, id, native.OperationCreate)
 	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, properties)))
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 
 	// When AWS lists the rule within findNew's reads, the create disables it.
 	h, api = newRuleHandler()
 	properties = with(ruleTemplate(rejectedConnections), map[string]any{"State": ruleDisabled})
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	got, err = h.Read(t.Context(), region, id)
+	got, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 	require.Equal(t, 1, api.calls["DisableInsightRules"])
@@ -352,7 +352,7 @@ func Test_ManagedInsightRule_StateCase(t *testing.T) {
 	api.lowercase = true
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleEnabled})
 	id := createRule(t, h, properties)
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleEnabled, got["State"])
 
@@ -371,7 +371,7 @@ func Test_ManagedInsightRule_Update(t *testing.T) {
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1")})
 	id := createRule(t, h, with(properties, map[string]any{"State": nil}))
 	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, properties)))
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 	require.NotContains(t, got, "Tags", "CloudWatch doesn't let anyone read a managed rule's tags")
@@ -379,7 +379,7 @@ func Test_ManagedInsightRule_Update(t *testing.T) {
 	request := ruleUpdate(t, h, id, with(properties, map[string]any{"State": nil}))
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/State"}}
 	require.NoError(t, h.Update(t.Context(), request))
-	got, err = h.Read(t.Context(), region, id)
+	got, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleEnabled, got["State"])
 
@@ -387,7 +387,7 @@ func Test_ManagedInsightRule_Update(t *testing.T) {
 	request = ruleUpdate(t, h, id, properties)
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "", Value: properties}}
 	require.NoError(t, h.Update(t.Context(), request))
-	got, err = h.Read(t.Context(), region, id)
+	got, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 
@@ -396,9 +396,9 @@ func Test_ManagedInsightRule_Update(t *testing.T) {
 	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, properties)))
 	require.Equal(t, disables, api.calls["DisableInsightRules"])
 	calls := api.calls["ListManagedInsightRules"]
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: properties}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: properties}))
 	require.Equal(t, calls, api.calls["ListManagedInsightRules"])
-	p, err := h.Progress(t.Context(), region, id, native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 }
@@ -411,7 +411,7 @@ func Test_ManagedInsightRule_FailsBeforeChange(t *testing.T) {
 	disable := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled}))
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
 	requireRuleFailure(t, h.Update(t.Context(), disable), native.OutcomeRejected, "list down")
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "list down")
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeRejected, "list down")
 	require.Zero(t, api.calls["DisableInsightRules"]+api.calls["DeleteInsightRules"])
 }
 
@@ -427,15 +427,15 @@ func Test_ManagedInsightRule_CallErrors(t *testing.T) {
 	require.ErrorIs(t, err, rejected)
 
 	api.errs["PutManagedInsightRules"] = rejected
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(rejectedConnections)})
 	require.ErrorIs(t, err, rejected)
 
 	api.errs["DeleteInsightRules"] = errors.New("delete down")
-	require.ErrorContains(t, h.Delete(t.Context(), region, id), "delete down")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), id), "delete down")
 
 	// STS without an account or ARN.
 	h = NewManagedInsightRule(api, noIdentity{})
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "no account ID")
 }
 
@@ -444,11 +444,11 @@ func Test_ManagedInsightRule_CallErrors(t *testing.T) {
 func Test_ManagedInsightRule_Pages(t *testing.T) {
 	h, _ := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(bytesByEndpoint))
-	_, err := h.Read(t.Context(), region, id)
+	_, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, endpointService+"|"+newConnections)
+	_, err = h.Read(t.Context(), native.RegionScope(region), endpointService+"|"+newConnections)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	list, err := h.List(t.Context(), region)
+	list, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, list)
 }
@@ -464,12 +464,12 @@ func (noIdentity) GetCallerIdentity(ctx context.Context, in *sts.GetCallerIdenti
 // identifier that isn't a rule's, sends nothing, and that the errors of the calls that set State are returned.
 func Test_ManagedInsightRule_InvalidInputs(t *testing.T) {
 	h, api := newRuleHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(ruleTemplate(newConnections), map[string]any{"State": "PAUSED"})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(ruleTemplate(newConnections), map[string]any{"State": "PAUSED"})})
 	requireRuleFailure(t, err, native.OutcomeRejected, "State must be")
-	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "x"}), native.OutcomeRejected, "is not the identifier")
+	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "x"}), native.OutcomeRejected, "is not the identifier")
 	id := createRule(t, h, ruleTemplate(newConnections))
 	lists := api.calls["ListManagedInsightRules"]
-	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: map[string]any{"Tags": "x"}}), native.OutcomeRejected, "Tags must be")
+	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: map[string]any{"Tags": "x"}}), native.OutcomeRejected, "Tags must be")
 	require.Equal(t, 1, api.calls["PutManagedInsightRules"])
 	require.Equal(t, lists, api.calls["ListManagedInsightRules"], "the update read nothing")
 
@@ -481,7 +481,7 @@ func Test_ManagedInsightRule_InvalidInputs(t *testing.T) {
 
 	// A create whose list fails after the rule was made fails partly applied.
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(disabled, map[string]any{"TemplateName": rejectedConnections})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(disabled, map[string]any{"TemplateName": rejectedConnections})})
 	requireRuleFailure(t, err, native.OutcomePartial, "list down")
 }
 
@@ -495,7 +495,7 @@ func Test_ManagedInsightRule_ResourceDeleted(t *testing.T) {
 	api.gone[endpointService] = true
 	api.others["custom-rule"] = false
 
-	err := h.Delete(t.Context(), region, id)
+	err := h.Delete(t.Context(), native.RegionScope(region), id)
 	requireRuleFailure(t, err, native.OutcomeRejected, ruleNameOf(newConnections))
 	for _, want := range []string{endpointService, newConnections, "the record stays until the resource exists again"} {
 		require.Contains(t, err.Error(), want)
@@ -508,19 +508,19 @@ func Test_ManagedInsightRule_ResourceDeleted(t *testing.T) {
 	_, err = api.DeleteInsightRules(t.Context(), &cloudwatch.DeleteInsightRulesInput{RuleNames: []string{ruleNameOf(newConnections)}})
 	require.NoError(t, err)
 	api.others["other-resource-rule"] = true
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "other-resource-rule")
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeRejected, "other-resource-rule")
 
 	delete(api.others, "other-resource-rule")
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
 
 	// A list that fails another way, or a failed DescribeInsightRules, is returned, never taken as not found.
 	calls := api.calls["DescribeInsightRules"]
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "list down")
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeRejected, "list down")
 	require.Equal(t, calls, api.calls["DescribeInsightRules"])
 	delete(api.errs, "ListManagedInsightRules")
 	api.errs["DescribeInsightRules"] = errors.New("describe down")
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "describe down")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 }
@@ -545,14 +545,14 @@ func Test_ManagedInsightRule_IsManaged(t *testing.T) {
 func Test_ManagedInsightRule_DeleteProgressResourceDeleted(t *testing.T) {
 	h, api := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(newConnections))
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	api.gone[endpointService] = true
 
-	_, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.others["other-resource-rule"] = true
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	requireRuleFailure(t, err, native.OutcomeUnknown, "other-resource-rule")
 	require.NotErrorIs(t, err, native.ErrNotFound, "the rule may still exist")
 
@@ -560,7 +560,7 @@ func Test_ManagedInsightRule_DeleteProgressResourceDeleted(t *testing.T) {
 	throttled := &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
 	for _, listErr := range []error{throttled, errors.New("list down")} {
 		api.errs["ListManagedInsightRules"] = listErr
-		_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 		require.ErrorIs(t, err, listErr)
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure), "a read that failed for now ends nothing")
@@ -569,7 +569,7 @@ func Test_ManagedInsightRule_DeleteProgressResourceDeleted(t *testing.T) {
 
 	// Delete takes a throttled list the same way: no fallback, and AWS's error.
 	api.errs["ListManagedInsightRules"] = throttled
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "slow down")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, calls, api.calls["DescribeInsightRules"])
@@ -601,17 +601,17 @@ func Test_ManagedInsightRule_HTTPRejections(t *testing.T) {
 	id := createRule(t, h, ruleTemplate(newConnections))
 
 	api.errs["PutManagedInsightRules"] = rejection(invalidValue)
-	got, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	got, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(rejectedConnections)})
 	requireRuleFailure(t, err, native.OutcomeRejected, invalidValue)
 	require.Empty(t, got)
 
 	api.errs["ListManagedInsightRules"] = rejection(invalidValue)
 	api.others["other-resource-rule"] = true
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "other-resource-rule")
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeRejected, "other-resource-rule")
 	delete(api.errs, "ListManagedInsightRules")
 
 	api.errs["GetCallerIdentity"] = errors.New("sts down")
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "sts down")
 }
 
@@ -638,7 +638,7 @@ func Test_ManagedInsightRule_ReadErrorsBeforeChange(t *testing.T) {
 	api.errs["ListManagedInsightRules"] = &retry.MaxAttemptsError{Attempt: 2, Err: rejected}
 	requireRuleFailure(t, h.Update(t.Context(), disable), native.OutcomeRejected, invalidValue)
 	describes := api.calls["DescribeInsightRules"]
-	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, ruleNameOf(newConnections))
+	requireRuleFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), native.OutcomeRejected, ruleNameOf(newConnections))
 	require.Equal(t, describes+1, api.calls["DescribeInsightRules"])
 	require.Zero(t, api.calls["DisableInsightRules"]+api.calls["DeleteInsightRules"])
 }
@@ -648,7 +648,7 @@ func Test_ManagedInsightRule_ReadErrorsBeforeChange(t *testing.T) {
 func Test_ManagedInsightRule_RetriedCreateKeepsIdentifier(t *testing.T) {
 	h, api := newRuleHandler()
 	api.errs["PutManagedInsightRules"] = &retry.MaxAttemptsError{Attempt: 2, Err: &smithy.GenericAPIError{Code: invalidValue, Message: "bad", Fault: smithy.FaultClient}}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(newConnections)})
 	require.Error(t, err)
 	require.Equal(t, endpointService+"|"+newConnections, id)
 }
@@ -665,9 +665,9 @@ func Test_ManagedInsightRule_BareManagedRule(t *testing.T) {
 	_, err := api.DeleteInsightRules(t.Context(), &cloudwatch.DeleteInsightRulesInput{RuleNames: []string{ruleNameOf(newConnections)}})
 	require.NoError(t, err)
 
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	requireRuleFailure(t, err, native.OutcomeRejected, "other-resource-rule")
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	requireRuleFailure(t, err, native.OutcomeUnknown, "other-resource-rule")
 }
 
@@ -681,15 +681,15 @@ func Test_ManagedInsightRule_OmittedListFields(t *testing.T) {
 			id := createRule(t, h, ruleTemplate(newConnections))
 			api.omitTemplate, api.omitRuleName = omit == "TemplateName", omit == "RuleName"
 
-			_, err := h.Read(t.Context(), region, id)
+			_, err := h.Read(t.Context(), native.RegionScope(region), id)
 			require.ErrorContains(t, err, omit)
 			require.NotErrorIs(t, err, native.ErrNotFound)
 			for _, op := range []native.Operation{native.OperationCreate, native.OperationDelete} {
-				_, err = h.Progress(t.Context(), region, id, op)
+				_, err = h.Progress(t.Context(), native.RegionScope(region), id, op)
 				require.ErrorContains(t, err, omit)
 				require.NotErrorIs(t, err, native.ErrNotFound)
 			}
-			err = h.Delete(t.Context(), region, id)
+			err = h.Delete(t.Context(), native.RegionScope(region), id)
 			require.ErrorContains(t, err, omit)
 			require.NotErrorIs(t, err, native.ErrNotFound)
 			require.Len(t, api.store.List(managedInsightRuleType), 1)
@@ -703,13 +703,13 @@ func Test_ManagedInsightRule_OmittedListFields(t *testing.T) {
 func Test_ManagedInsightRule_CreateUnknownKeepsIdentifier(t *testing.T) {
 	h, api := newRuleHandler()
 	api.failer.FailOn(0, errors.New("connection reset"), true)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(newConnections)})
 	require.ErrorContains(t, err, "connection reset")
 	require.Equal(t, endpointService+"|"+newConnections, id)
 	require.Len(t, api.store.List(managedInsightRuleType), 1, "AWS made the rule")
 
 	api.errs["PutManagedInsightRules"] = &smithy.GenericAPIError{Code: invalidValue, Message: "bad", Fault: smithy.FaultClient}
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: ruleTemplate(rejectedConnections)})
 	require.Error(t, err)
 	require.Empty(t, id, "AWS rejected the create")
 }
@@ -722,7 +722,7 @@ func Test_ManagedInsightRule_UpdateConfirmed(t *testing.T) {
 	api.stateLag = 2
 	request := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled}))
 	require.NoError(t, h.Update(t.Context(), request))
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 
@@ -738,13 +738,13 @@ func Test_ManagedInsightRule_CreateDisabledConfirmed(t *testing.T) {
 	h, api := newRuleHandler()
 	api.stateLag = confirmAttempts + 1
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.Equal(t, endpointService+"|"+newConnections, id)
 	requireRuleFailure(t, err, native.OutcomeUnknown, "Deploy again")
 
 	h, api = newRuleHandler()
 	api.stateLag = 2
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 }
 
@@ -795,14 +795,14 @@ func Test_ManagedInsightRule_CreateDisabledThrottled(t *testing.T) {
 	h, api := newRuleHandler()
 	api.createLag = listReads
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.Throttled, "AWS didn't list the rule, which isn't a throttle")
 
 	h, api = newRuleHandler()
 	api.errs["ListManagedInsightRules"] = &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	requireRuleFailure(t, err, native.OutcomePartial, "Deploy again to disable it")
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Throttled)
@@ -816,7 +816,7 @@ func Test_ManagedInsightRule_CreateDisabledCanceled(t *testing.T) {
 	api.createLag = listReads + 2
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	requireRuleFailure(t, err, native.OutcomePartial, context.Canceled.Error())
 	require.Zero(t, api.calls["ListManagedInsightRules"])
 
@@ -826,7 +826,7 @@ func Test_ManagedInsightRule_CreateDisabledCanceled(t *testing.T) {
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	api.onList = cancel
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	requireRuleFailure(t, err, native.OutcomePartial, context.Canceled.Error())
 	require.Equal(t, endpointPages, api.calls["ListManagedInsightRules"], "one read, of every page")
 }

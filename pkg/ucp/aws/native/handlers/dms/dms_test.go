@@ -135,7 +135,7 @@ func Test_Suite_ReplicationInstance(t *testing.T) {
 
 // deploy creates the instance from properties with h and waits until it is available.
 func deploy(t *testing.T, h *ReplicationInstance, properties map[string]any) string {
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	wait(t, h, identifier, native.OperationCreate)
 	return identifier
@@ -143,7 +143,7 @@ func deploy(t *testing.T, h *ReplicationInstance, properties map[string]any) str
 
 func wait(t *testing.T, h *ReplicationInstance, identifier string, op native.Operation) {
 	for range 5 {
-		progress, err := h.Progress(t.Context(), region, identifier, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -155,11 +155,11 @@ func wait(t *testing.T, h *ReplicationInstance, identifier string, op native.Ope
 
 // update updates the instance from the template previous to desired with h.
 func update(t *testing.T, h *ReplicationInstance, identifier string, previous map[string]any, desired map[string]any) error {
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	patch, err := jsondiff.Compare(previous, desired)
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 }
 
 func Test_Read(t *testing.T) {
@@ -173,7 +173,7 @@ func Test_Read(t *testing.T) {
 	}))
 	require.Equal(t, "app-dms", identifier)
 
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"Id":                                    "app-dms",
@@ -194,7 +194,7 @@ func Test_Read(t *testing.T) {
 		"Tags":                                  tags("owner", "", "team", "a"),
 	}, got, "the write-only KmsKeyId is left out")
 
-	_, err = h.Read(t.Context(), region, "missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -238,7 +238,7 @@ func Test_Update_Errors(t *testing.T) {
 	identifier := deploy(t, h, instance)
 
 	require.Error(t, update(t, h, identifier, instance, with(instance, map[string]any{"ReplicationInstanceClass": 5})))
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "missing"})
+	err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "missing"})
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -248,12 +248,12 @@ func Test_Progress_Pending(t *testing.T) {
 	identifier := deploy(t, h, instance)
 
 	api.pendingReads = 1
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationUpdate)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "an available instance with a pending modification is still updating")
 	require.Equal(t, "available", progress.Waiting)
 
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -265,7 +265,7 @@ func Test_Progress_Failed(t *testing.T) {
 
 	api.status[identifier] = "incompatible-network"
 	api.pendingReads = 1
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.NotNil(t, progress.Failure)
@@ -274,11 +274,11 @@ func Test_Progress_Failed(t *testing.T) {
 func Test_Create_Errors(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewReplicationInstance(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(instance, map[string]any{"AllocatedStorage": "big"})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(instance, map[string]any{"AllocatedStorage": "big"})})
 	require.Error(t, err)
 
 	api.errs["CreateReplicationInstance"] = fault("InsufficientResourceCapacityFault")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: instance})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: instance})
 	require.ErrorContains(t, err, "InsufficientResourceCapacityFault")
 }
 
@@ -288,15 +288,15 @@ func Test_ReadErrors(t *testing.T) {
 	identifier := deploy(t, h, instance)
 
 	api.errs["ListTagsForResource"] = errors.New("throttled")
-	_, err := h.Read(t.Context(), region, identifier)
+	_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorContains(t, err, "throttled")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "throttled")
 
 	api.errs["DescribeReplicationInstances"] = errors.New("throttled")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "throttled")
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.ErrorContains(t, err, "throttled")
 }
 
@@ -319,9 +319,9 @@ func Test_Deleted(t *testing.T) {
 	gone := types.ReplicationInstance{ReplicationInstanceIdentifier: aws.String("app-dms"), ReplicationInstanceStatus: aws.String("deleted")}
 	h := NewReplicationInstance(staticAPI{instances: []types.ReplicationInstance{gone}})
 
-	_, err := h.Read(t.Context(), region, "app-dms")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "app-dms")
 	require.ErrorIs(t, err, native.ErrNotFound, "an instance AWS reports as deleted is gone")
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -333,7 +333,7 @@ func Test_List_Pages(t *testing.T) {
 	deploy(t, h, with(instance, map[string]any{"ReplicationInstanceIdentifier": "other"}))
 	api.pageSize = 1
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 2)
 	require.Equal(t, "app-dms", resources[0].Identifier)
@@ -346,15 +346,15 @@ func Test_Delete(t *testing.T) {
 	identifier := deploy(t, h, instance)
 
 	api.holdDeleting = true
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	require.NoError(t, h.Delete(t.Context(), region, identifier), "an instance AWS is already deleting counts as deleted")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "an instance AWS is already deleting counts as deleted")
 	api.holdDeleting = false
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "deleting", Waiting: "deleted"}, progress)
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
 }
 
 func Test_Delete_InvalidState(t *testing.T) {
@@ -363,10 +363,10 @@ func Test_Delete_InvalidState(t *testing.T) {
 	identifier := deploy(t, h, instance)
 
 	api.errs["DeleteReplicationInstance"] = fault("InvalidResourceStateFault")
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "InvalidResourceStateFault", "an instance that isn't being deleted fails, such as one with tasks")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "InvalidResourceStateFault", "an instance that isn't being deleted fails, such as one with tasks")
 
 	h = NewReplicationInstance(&describeFailsAfterFirst{fakeAPI: api})
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "throttled")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "throttled")
 }
 
 // describeFailsAfterFirst is a fake whose DescribeReplicationInstances fails after its first call.
@@ -457,7 +457,7 @@ func Test_Create_EngineVersion(t *testing.T) {
 			h := NewReplicationInstance(newFakeAPI(awsfake.NewCloudControl()))
 			template := with(instance, tt.changes)
 			identifier := deploy(t, h, template)
-			props, err := h.Read(t.Context(), region, identifier)
+			props, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, props["EngineVersion"])
 			same := props["EngineVersion"] == template["EngineVersion"] || h.Options().TemplateEquivalent(template, "EngineVersion", template["EngineVersion"], props["EngineVersion"])

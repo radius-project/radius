@@ -48,7 +48,7 @@ func newTenant(t *testing.T, properties map[string]any) (*TenantDatabase, *fakeA
 	addInstance(store, "app-cdb")
 	api := newFakeAPI(store)
 	h := NewTenantDatabase(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, tenantID, id)
 	waitTenant(t, h, native.OperationCreate)
@@ -57,7 +57,7 @@ func newTenant(t *testing.T, properties map[string]any) (*TenantDatabase, *fakeA
 
 func waitTenant(t *testing.T, h *TenantDatabase, op native.Operation) {
 	for range 5 {
-		progress, err := h.Progress(t.Context(), region, tenantID, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, op)
 		require.NoError(t, err)
 		if progress.Done {
 			return
@@ -76,7 +76,7 @@ func Test_TenantDatabase_Identifier(t *testing.T) {
 	require.Empty(t, id)
 
 	for _, bad := range []string{"app-cdb", "|pdb1", "app-cdb|"} {
-		_, err := h.Read(t.Context(), region, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(region), bad)
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, bad)
 		require.True(t, failure.ClientError)
@@ -85,7 +85,7 @@ func Test_TenantDatabase_Identifier(t *testing.T) {
 
 func Test_TenantDatabase_Read(t *testing.T) {
 	h, api := newTenant(t, with(tenant, map[string]any{"MasterUserPassword": nil, "ManageMasterUserPassword": true, "MasterUserSecretKmsKeyId": keyID}))
-	properties, err := h.Read(t.Context(), region, tenantID)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), tenantID)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"DBInstanceIdentifier":     "app-cdb",
@@ -105,15 +105,15 @@ func Test_TenantDatabase_Read(t *testing.T) {
 		"Tags":                     []any{map[string]any{"Key": "owner", "Value": ""}, map[string]any{"Key": "team", "Value": "a"}},
 	}, properties)
 
-	_, err = h.Read(t.Context(), region, "app-cdb|missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "app-cdb|missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, "missing|pdb1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "missing|pdb1")
 	require.ErrorIs(t, err, native.ErrNotFound, "a missing instance has no tenant databases")
 	api.errs["DescribeTenantDatabases"] = fault("TenantDatabaseNotFound")
-	_, err = h.Read(t.Context(), region, tenantID)
+	_, err = h.Read(t.Context(), native.RegionScope(region), tenantID)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	api.errs["DescribeTenantDatabases"] = fault("ThrottlingException")
-	_, err = h.Read(t.Context(), region, tenantID)
+	_, err = h.Read(t.Context(), native.RegionScope(region), tenantID)
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -130,9 +130,9 @@ func (r *recordingAPI) ModifyTenantDatabase(ctx context.Context, in *rds.ModifyT
 
 func Test_TenantDatabase_Update(t *testing.T) {
 	update := func(t *testing.T, h *TenantDatabase, desired map[string]any, ops ...jsondiff.Operation) error {
-		current, err := h.Read(t.Context(), region, tenantID)
+		current, err := h.Read(t.Context(), native.RegionScope(region), tenantID)
 		require.NoError(t, err)
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: tenantID, Current: current, Desired: desired, Patch: ops})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tenantID, Current: current, Desired: desired, Patch: ops})
 	}
 	replace := func(path string, value any) jsondiff.Operation {
 		return jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/" + path, Value: value}
@@ -236,10 +236,10 @@ func Test_TenantDatabase_Update(t *testing.T) {
 
 	t.Run("a tenant database that is gone is not found", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
-		current, err := h.Read(t.Context(), region, tenantID)
+		current, err := h.Read(t.Context(), native.RegionScope(region), tenantID)
 		require.NoError(t, err)
 		api.store.Remove(tenantDatabaseType, tenantID)
-		err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: tenantID, Current: current, Desired: tenant})
+		err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: tenantID, Current: current, Desired: tenant})
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
@@ -256,12 +256,12 @@ func Test_TenantDatabase_Update(t *testing.T) {
 			}},
 		} {
 			h, api := newTenant(t, tenant)
-			current, err := h.Read(t.Context(), region, tenantID)
+			current, err := h.Read(t.Context(), native.RegionScope(region), tenantID)
 			require.NoError(t, err)
 			api.errs["DescribeTenantDatabases"] = readErr
 			api.errs["ModifyTenantDatabase"] = fmt.Errorf("unexpected call")
 			err = h.Update(t.Context(), native.UpdateRequest{
-				Region: region, Identifier: tenantID, Current: current, Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
+				Scope: native.RegionScope(region), Identifier: tenantID, Current: current, Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
 				Patch: jsondiff.Patch{replace("MasterUserPassword", "pass-two-5678")},
 			})
 			var failure *native.Failure
@@ -288,7 +288,7 @@ func Test_TenantDatabase_DeleteToken(t *testing.T) {
 		"app-cdb|$_":       "app-cdb-final-20261105-052751-" + hash("app-cdb|$_"),
 		"app-cdb|pdb--two": "app-cdb-pdb-two-final-20261105-052751-" + hash("app-cdb|pdb--two"),
 	} {
-		token, err := h.DeleteToken(t.Context(), region, identifier)
+		token, err := h.DeleteToken(t.Context(), native.RegionScope(region), identifier)
 		require.NoError(t, err)
 		require.Equal(t, want, token, identifier)
 		require.True(t, validSnapshotID(token), token)
@@ -297,37 +297,37 @@ func Test_TenantDatabase_DeleteToken(t *testing.T) {
 	// Names that read the same once sanitized and joined still get different snapshots.
 	tokens := map[string]bool{}
 	for _, identifier := range []string{"app-cdb|pdb", "app|cdb-pdb", "app-cdb|pdb_1", "app-cdb|pdb-1"} {
-		token, err := h.DeleteToken(t.Context(), region, identifier)
+		token, err := h.DeleteToken(t.Context(), native.RegionScope(region), identifier)
 		require.NoError(t, err)
 		require.False(t, tokens[token], identifier)
 		tokens[token] = true
 	}
 
-	_, err := h.DeleteToken(t.Context(), region, "app-cdb")
+	_, err := h.DeleteToken(t.Context(), native.RegionScope(region), "app-cdb")
 	require.Error(t, err)
 }
 
 func Test_TenantDatabase_Delete(t *testing.T) {
 	t.Run("deletes with a final snapshot", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
-		require.NoError(t, h.Delete(t.Context(), region, tenantID))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), tenantID))
 		require.Len(t, api.snapshots, 1)
-		progress, err := h.Progress(t.Context(), region, tenantID, native.OperationDelete)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "deleting", Waiting: "deleted"}, progress)
-		progress, err = h.Progress(t.Context(), region, tenantID, native.OperationDelete)
+		progress, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "instance backing-up", Waiting: "instance available"}, progress, "the tenant database is gone, but the instance is still busy")
-		_, err = h.Progress(t.Context(), region, tenantID, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		require.ErrorIs(t, h.Delete(t.Context(), region, tenantID), native.ErrNotFound)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), tenantID), native.ErrNotFound)
 	})
 
 	t.Run("a tenant database AWS is already deleting needs no call", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"))
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"))
 		api.errs["DeleteTenantDatabase"] = fmt.Errorf("unexpected call")
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"))
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"))
 		require.Equal(t, []string{"snap-one"}, api.snapshots, "a retried delete takes no second snapshot")
 	})
 
@@ -335,14 +335,14 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.errs["DeleteTenantDatabase"] = fault("InvalidDBInstanceState")
 		h.api = deleteRace{API: api, reads: new(int)}
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"))
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"))
 	})
 
 	t.Run("a retried delete whose check read is throttled has an unknown outcome", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.errs["DeleteTenantDatabase"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBInstanceState")}
 		h.api = throttledReread{API: api, reads: new(int)}
-		err := h.DeleteWithToken(t.Context(), region, tenantID, "snap-one")
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one")
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have started the delete")
@@ -352,18 +352,18 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 
 		h.api = goneOnReread{API: api, reads: new(int)}
 		api.errs["DeleteTenantDatabase"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBInstanceState")}
-		require.ErrorIs(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"), native.ErrNotFound, "a tenant database gone by the check read is deleted")
+		require.ErrorIs(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"), native.ErrNotFound, "a tenant database gone by the check read is deleted")
 
 		h.api = throttledReread{API: api, reads: new(int)}
 		api.errs["DeleteTenantDatabase"] = fault("InvalidDBInstanceState")
-		require.ErrorContains(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"), "Throttling", "without a retry, the read's error is returned")
+		require.ErrorContains(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"), "Throttling", "without a retry, the read's error is returned")
 	})
 
 	t.Run("a check read denied after its own SDK retry is AWS's answer", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.errs["DeleteTenantDatabase"] = fault("InvalidDBInstanceState")
 		h.api = deniedReread{API: api, reads: new(int)}
-		err := h.DeleteWithToken(t.Context(), region, tenantID, "snap-one")
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one")
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.ClientError, "the read changed nothing, so its retry doesn't make the delete's outcome unknown")
@@ -375,14 +375,14 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 		instance := api.store.Resource(instanceType, "app-cdb")
 		instance["InitialTenants"] = 0
 		api.store.Put(instanceType, "app-cdb", instance)
-		require.ErrorContains(t, h.Delete(t.Context(), region, tenantID), "InvalidParameterCombination")
+		require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), tenantID), "InvalidParameterCombination")
 		require.Empty(t, api.snapshots)
 	})
 
 	t.Run("a final snapshot needs the tenant database available", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.status[tenantID] = "backing-up"
-		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `the tenant database "pdb1" of the DB instance "app-cdb" is backing-up`)
+		requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), tenantID), `the tenant database "pdb1" of the DB instance "app-cdb" is backing-up`)
 		require.Empty(t, api.snapshots)
 	})
 }
@@ -462,12 +462,12 @@ func Test_TenantDatabase_List(t *testing.T) {
 	h, api := newTenant(t, tenant)
 	addInstance(api.store, "other-cdb")
 	for _, name := range []string{"pdb2", "pdb3"} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(tenant, map[string]any{"DBInstanceIdentifier": "other-cdb", "TenantDBName": name})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(tenant, map[string]any{"DBInstanceIdentifier": "other-cdb", "TenantDBName": name})})
 		require.NoError(t, err)
 		_, err = api.DescribeDBInstances(t.Context(), &rds.DescribeDBInstancesInput{DBInstanceIdentifier: aws.String("other-cdb")})
 		require.NoError(t, err, "RDS changes one tenant database of an instance at a time")
 	}
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	ids := []string{}
 	for _, r := range resources {
@@ -477,23 +477,23 @@ func Test_TenantDatabase_List(t *testing.T) {
 	require.Equal(t, []string{tenantID, "other-cdb|pdb2", "other-cdb|pdb3"}, ids, "List reads every page")
 
 	api.errs["DescribeTenantDatabases"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
 func Test_TenantDatabase_Progress(t *testing.T) {
 	h, _ := newTenant(t, tenant)
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: tenantID, Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
+		Scope: native.RegionScope(region), Identifier: tenantID, Desired: with(tenant, map[string]any{"MasterUserPassword": "pass-two-5678"}),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/MasterUserPassword", Value: "pass-two-5678"}},
 	}))
-	progress, err := h.Progress(t.Context(), region, tenantID, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "modifying", Waiting: "available"}, progress, "a pending password isn't applied yet")
-	progress, err = h.Progress(t.Context(), region, tenantID, native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "instance backing-up", Waiting: "instance available"}, progress, "the instance is still busy")
-	progress, err = h.Progress(t.Context(), region, tenantID, native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
@@ -505,18 +505,18 @@ func Test_TenantDatabase_Progress(t *testing.T) {
 
 func Test_TenantDatabase_Errors(t *testing.T) {
 	h, api := newTenant(t, tenant)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(tenant, map[string]any{"MasterUsername": 5})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(tenant, map[string]any{"MasterUsername": 5})})
 	require.ErrorContains(t, err, "MasterUsername", "a value of the wrong type is rejected before any call")
 
 	api.errs["CreateTenantDatabase"] = fault("TenantDatabaseQuotaExceeded")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(tenant, map[string]any{"TenantDBName": "pdb2"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(tenant, map[string]any{"TenantDBName": "pdb2"})})
 	require.ErrorContains(t, err, "TenantDatabaseQuotaExceeded")
 
-	require.Error(t, h.Delete(t.Context(), region, "app-cdb"), "an identifier without a tenant database name is rejected")
+	require.Error(t, h.Delete(t.Context(), native.RegionScope(region), "app-cdb"), "an identifier without a tenant database name is rejected")
 
 	api.errs["DeleteTenantDatabase"] = fault("InvalidDBInstanceState")
 	h.api = deleteGone{API: api, store: api}
-	require.ErrorIs(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"), native.ErrNotFound, "a tenant database deleted since the read is not found")
+	require.ErrorIs(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), tenantID, "snap-one"), native.ErrNotFound, "a tenant database deleted since the read is not found")
 }
 
 // deleteGone removes the tenant database before DeleteTenantDatabase, as when another delete finishes between the
@@ -536,15 +536,15 @@ func Test_TenantDatabase_ProgressSecret(t *testing.T) {
 	rec := &recordingAPI{API: api}
 	h.api = rec
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: tenantID,
+		Scope: native.RegionScope(region), Identifier: tenantID,
 		Desired: with(tenant, map[string]any{"MasterUserPassword": nil, "ManageMasterUserPassword": true}),
 		Patch:   jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/ManageMasterUserPassword", Value: true}},
 	}))
-	progress, err := h.Progress(t.Context(), region, tenantID, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "available", Waiting: "available"}, progress, "RDS reports the tenant database available while it still makes the secret")
 	waitTenant(t, h, native.OperationUpdate)
-	properties, err := h.Read(t.Context(), region, tenantID)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), tenantID)
 	require.NoError(t, err)
 	require.Equal(t, "active", properties["MasterUserSecret"].(map[string]any)["SecretStatus"])
 }
@@ -562,11 +562,11 @@ func Test_TenantDatabase_instanceBusy(t *testing.T) {
 func Test_TenantDatabase_InstanceGoneOrUnreadable(t *testing.T) {
 	h, api := newTenant(t, tenant)
 	api.errs["DescribeDBInstances"] = fault("ThrottlingException")
-	_, err := h.Progress(t.Context(), region, tenantID, native.OperationCreate)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException", "UCP reads again rather than finish while it can't tell")
 
 	api.errs["DescribeDBInstances"] = fault("DBInstanceNotFound")
-	progress, err := h.Progress(t.Context(), region, tenantID, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
@@ -580,7 +580,7 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		instance["Status"] = status
 		api.store.Put(instanceType, "app-cdb", instance)
 	}
-	second := native.CreateRequest{Region: region, Properties: with(tenant, map[string]any{"TenantDBName": "pdb2"})}
+	second := native.CreateRequest{Scope: native.RegionScope(region), Properties: with(tenant, map[string]any{"TenantDBName": "pdb2"})}
 
 	t.Run("a second tenant database while RDS backs the instance up waits, then deploys", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
@@ -656,12 +656,12 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		api.errs["ModifyTenantDatabase"] = fmt.Errorf("unexpected call")
 		api.errs["DeleteTenantDatabase"] = fmt.Errorf("unexpected call")
 		err := h.Update(t.Context(), native.UpdateRequest{
-			Region: region, Identifier: tenantID, Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true}),
+			Scope: native.RegionScope(region), Identifier: tenantID, Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true}),
 			Patch: jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true}},
 		})
 		requireNotReady(t, err, `the DB instance "app-cdb" is modifying`)
 		require.False(t, notReadyOf(err).WriteOnly, "the call sends no write-only value, so UCP waits")
-		requireNotReady(t, h.Delete(t.Context(), region, tenantID), `the DB instance "app-cdb" is modifying`)
+		requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), tenantID), `the DB instance "app-cdb" is modifying`)
 	})
 
 	t.Run("an update that sends a write-only value is marked, so UCP answers 409", func(t *testing.T) {
@@ -701,7 +701,7 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				h, api := newTenant(t, tt.from)
-				tt.request.Region, tt.request.Identifier = region, tenantID
+				tt.request.Scope, tt.request.Identifier = native.RegionScope(region), tenantID
 				busy(api, "backing-up")
 				err := h.Update(t.Context(), tt.request)
 				requireNotReady(t, err, `the DB instance "app-cdb" is backing-up`)
@@ -720,7 +720,7 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 	t.Run("a tag-only update is sent while the instance is busy, and waits if RDS rejects it", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		retag := native.UpdateRequest{
-			Region: region, Identifier: tenantID, Current: tenant, Desired: with(tenant, map[string]any{"Tags": tags("team", "b")}),
+			Scope: native.RegionScope(region), Identifier: tenantID, Current: tenant, Desired: with(tenant, map[string]any{"Tags": tags("team", "b")}),
 			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Tags", Value: tags("team", "b")}},
 		}
 		busy(api, "modifying")
@@ -736,7 +736,7 @@ func Test_TenantDatabase_WhenInstanceFree(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		api.errs["RemoveTagsFromResource"] = fault("InvalidDBInstanceState")
 		err := h.Update(t.Context(), native.UpdateRequest{
-			Region: region, Identifier: tenantID, Current: tenant,
+			Scope: native.RegionScope(region), Identifier: tenantID, Current: tenant,
 			Desired: with(tenant, map[string]any{"ManageMasterUserPassword": true, "Tags": tags("team", "b")}),
 			Patch: jsondiff.Patch{
 				{Type: jsondiff.OperationAdd, Path: "/ManageMasterUserPassword", Value: true},
@@ -867,13 +867,13 @@ func Test_TenantDatabase_ProgressSecretStatus(t *testing.T) {
 			h, api := newTenant(t, managed)
 			for _, status := range []string{"creating", "rotating", "Rotating"} {
 				setSecretStatus(api, status)
-				progress, err := h.Progress(t.Context(), region, tenantID, op)
+				progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, op)
 				require.NoError(t, err)
 				require.Equal(t, native.Progress{State: "available", Waiting: "available"}, progress, "a %s secret passes on its own", status)
 			}
 
 			setSecretStatus(api, "impaired")
-			progress, err := h.Progress(t.Context(), region, tenantID, op)
+			progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, op)
 			require.NoError(t, err)
 			require.True(t, progress.Done, "an impaired secret doesn't pass on its own, so the operation doesn't wait for it")
 			require.NotNil(t, progress.Failure)
@@ -884,12 +884,12 @@ func Test_TenantDatabase_ProgressSecretStatus(t *testing.T) {
 			require.Contains(t, progress.Failure.Message, "arn:aws:secretsmanager:", "the message names the secret")
 
 			setSecretStatus(api, "a-status-rds-adds-later")
-			progress, err = h.Progress(t.Context(), region, tenantID, op)
+			progress, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, op)
 			require.NoError(t, err)
 			require.Equal(t, native.Progress{Done: true, State: "available"}, progress, "a status RDS adds later doesn't hold the operation until its timeout")
 
 			setSecretStatus(api, "active")
-			progress, err = h.Progress(t.Context(), region, tenantID, op)
+			progress, err = h.Progress(t.Context(), native.RegionScope(region), tenantID, op)
 			require.NoError(t, err)
 			require.Equal(t, native.Progress{Done: true, State: "available"}, progress)
 		})
@@ -901,7 +901,7 @@ func Test_TenantDatabase_ProgressSecretStatus(t *testing.T) {
 		instance := api.store.Resource(instanceType, "app-cdb")
 		instance["Status"] = "backing-up"
 		api.store.Put(instanceType, "app-cdb", instance)
-		progress, err := h.Progress(t.Context(), region, tenantID, native.OperationUpdate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "instance backing-up", Waiting: "instance available"}, progress)
 	})
@@ -909,8 +909,8 @@ func Test_TenantDatabase_ProgressSecretStatus(t *testing.T) {
 	t.Run("a delete doesn't check the secret", func(t *testing.T) {
 		h, api := newTenant(t, managed)
 		setSecretStatus(api, "impaired")
-		require.NoError(t, h.Delete(t.Context(), region, tenantID))
-		progress, err := h.Progress(t.Context(), region, tenantID, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), tenantID))
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), tenantID, native.OperationDelete)
 		require.NoError(t, err)
 		require.Nil(t, progress.Failure)
 	})

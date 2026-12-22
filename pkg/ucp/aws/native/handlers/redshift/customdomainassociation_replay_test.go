@@ -69,7 +69,7 @@ func Test_Replay_CustomDomainAssociation(t *testing.T) {
 func Test_Replay_CustomDomainAssociationRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/customdomainassociationrejected.json")
 	api := redshift.NewFromConfig(s.Config(t.Context()))
-	id, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"ClusterIdentifier":          s.Input("RADIUS_REC_CLUSTER"),
 		"CustomDomainName":           s.Input("RADIUS_REC_DOMAIN"),
 		"CustomDomainCertificateArn": s.Input("RADIUS_REC_CERTIFICATE"),

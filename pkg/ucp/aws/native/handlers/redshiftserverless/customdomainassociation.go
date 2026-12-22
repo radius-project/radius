@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -145,7 +146,8 @@ func associationProperties(workgroup string, domain string, certificate string, 
 }
 
 // Read returns the association's properties.
-func (h *CustomDomainAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *CustomDomainAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	return h.get(ctx, region, identifier)
 }
 
@@ -163,12 +165,12 @@ func (h *CustomDomainAssociation) Create(ctx context.Context, request native.Cre
 		WorkgroupName:              aws.String(workgroup),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(awsapi.String(request.Properties, "CustomDomainCertificateArn")),
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if awsapi.HasCode(err, conflict) {
 		// UCP reads AWS by the identifier before it creates an association, so one AWS has now may be the one an
 		// earlier attempt of this create made, such as one whose response was lost. The outcome is then unknown, so
 		// UCP keeps the record and the next deploy finds it.
-		_, getErr := h.get(ctx, request.Region, identifier)
+		_, getErr := h.get(ctx, request.Region(), identifier)
 		switch {
 		case getErr == nil:
 			return identifier, &native.Failure{
@@ -203,11 +205,11 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 		WorkgroupName:              aws.String(workgroup),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(certificate),
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if awsapi.HasCode(err, conflict) {
 		// After an earlier attempt whose response was lost, the workgroup may still be busy with it, so the update
 		// reached AWS when the association already has the certificate.
-		current, getErr := h.get(ctx, request.Region, request.Identifier)
+		current, getErr := h.get(ctx, request.Region(), request.Identifier)
 		if getErr != nil {
 			return unconfirmed(err, getErr)
 		}
@@ -219,7 +221,8 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 }
 
 // Delete removes the domain from the workgroup.
-func (h *CustomDomainAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *CustomDomainAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	workgroup, domain, err := splitIdentifier(identifier)
 	if err != nil {
 		return err
@@ -232,7 +235,8 @@ func (h *CustomDomainAssociation) Delete(ctx context.Context, region string, ide
 }
 
 // List returns every custom domain association in the region.
-func (h *CustomDomainAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *CustomDomainAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshiftserverless.NewListCustomDomainAssociationsPaginator(h.api, &redshiftserverless.ListCustomDomainAssociationsInput{})
 	for pages.HasMorePages() {
@@ -253,7 +257,8 @@ func (h *CustomDomainAssociation) List(ctx context.Context, region string) ([]na
 
 // Progress waits for the workgroup to be free, because a change of the association changes the workgroup. A create
 // or an update also needs the association, and a delete needs it gone.
-func (h *CustomDomainAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *CustomDomainAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	_, err := h.get(ctx, region, identifier)
 	gone := op == native.OperationDelete && errors.Is(err, native.ErrNotFound)
 	switch {

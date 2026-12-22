@@ -29,6 +29,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const activityStreamType = "AWS::RDS::DBClusterActivityStream"
@@ -146,7 +147,8 @@ func streamProperties(c *types.DBCluster) map[string]any {
 }
 
 // Read returns the stream's properties. A cluster whose stream is stopped, or stopping, has none.
-func (h *ActivityStream) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ActivityStream) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -167,7 +169,7 @@ func (h *ActivityStream) Create(ctx context.Context, request native.CreateReques
 	if err := awsapi.CheckEnums(request.Properties, &rds.StartActivityStreamInput{}); err != nil {
 		return "", err
 	}
-	if cluster, err := h.describe(ctx, request.Region, identifier); err == nil {
+	if cluster, err := h.describe(ctx, request.Region(), identifier); err == nil {
 		if err := streamNotReady(cluster, true); err != nil {
 			return "", err
 		}
@@ -177,9 +179,9 @@ func (h *ActivityStream) Create(ctx context.Context, request native.CreateReques
 		Mode:             types.ActivityStreamMode(awsapi.String(request.Properties, "Mode")),
 		KmsKeyId:         aws.String(awsapi.String(request.Properties, "KmsKeyId")),
 		ApplyImmediately: aws.Bool(true),
-	}, inRegion(request.Region), retryThrottlesOnly)
+	}, inRegion(request.Region()), retryThrottlesOnly)
 	if awsapi.HasCode(err, "InvalidDBClusterStateFault") && !awsapi.Retried(err) {
-		if cluster, describeErr := h.describe(ctx, request.Region, identifier); describeErr == nil {
+		if cluster, describeErr := h.describe(ctx, request.Region(), identifier); describeErr == nil {
 			if notReady := streamNotReady(cluster, true); notReady != nil {
 				return "", notReady
 			}
@@ -197,8 +199,8 @@ func (h *ActivityStream) Update(ctx context.Context, request native.UpdateReques
 }
 
 // Delete stops the stream. The type's onDelete is reset, so UCP calls Reset, which does the same.
-func (h *ActivityStream) Delete(ctx context.Context, region string, identifier string) error {
-	return h.Reset(ctx, region, identifier)
+func (h *ActivityStream) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	return h.Reset(ctx, scope, identifier)
 }
 
 // Reset stops the stream, applied at once, which is AWS's default for a cluster. A stream AWS is already stopping, or
@@ -206,7 +208,8 @@ func (h *ActivityStream) Delete(ctx context.Context, region string, identifier s
 // returns NotReady, and AWS changes nothing (see streamNotReady). When AWS rejects the stop for the cluster's state,
 // Reset reads the cluster again, because a stop, a delete, or a change that makes the cluster busy may have started
 // since the first read.
-func (h *ActivityStream) Reset(ctx context.Context, region string, identifier string) error {
+func (h *ActivityStream) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -280,7 +283,8 @@ func stopped(c *types.DBCluster) (bool, error) {
 }
 
 // List returns the stream of every cluster in the region that has one starting or started.
-func (h *ActivityStream) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ActivityStream) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -304,7 +308,8 @@ func (h *ActivityStream) List(ctx context.Context, region string) ([]native.Reso
 // Progress reads the stream's status. A create waits for started. A stream that is stopped or stopping reads as
 // absent, as Read reports it, because AWS then didn't start it, or something stopped it since, so UCP fails the create
 // and the next deploy starts the stream again. A delete waits until the stream is stopped, or the cluster is gone.
-func (h *ActivityStream) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ActivityStream) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

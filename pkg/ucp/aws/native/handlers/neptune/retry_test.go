@@ -74,7 +74,7 @@ func Test_ModifyNotRetried(t *testing.T) {
 	desired := with(current, map[string]any{"EndpointType": "ANY"})
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "reads", Current: current, Desired: desired, Patch: patch})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "reads", Current: current, Desired: desired, Patch: patch})
 	require.Error(t, err)
 	require.Equal(t, int32(1), modifies.Load(), "the SDK sent the modify again")
 	var failure *native.Failure
@@ -108,7 +108,7 @@ func Test_CreateNotRetried(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	h := NewClusterEndpoint(neptune.NewFromConfig(retryConfig(server.URL)))
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBClusterEndpointIdentifier": "Reads", "DBClusterIdentifier": "graph", "EndpointType": "READER"}})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DBClusterEndpointIdentifier": "Reads", "DBClusterIdentifier": "graph", "EndpointType": "READER"}})
 	require.Error(t, err)
 	require.Equal(t, int32(1), creates.Load(), "the SDK sent the create again")
 	var failure *native.Failure

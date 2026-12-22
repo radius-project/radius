@@ -26,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -85,7 +86,8 @@ func (h *EmailIdentityPolicy) Identifier(properties map[string]any) (string, err
 }
 
 // Read returns the policy, or ErrNotFound when the identity has no policy with the name or SES has no such identity.
-func (h *EmailIdentityPolicy) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *EmailIdentityPolicy) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	identity, name, err := pair(identifier)
 	if err != nil {
 		return nil, err
@@ -134,7 +136,7 @@ func (h *EmailIdentityPolicy) Create(ctx context.Context, request native.CreateR
 		EmailIdentity: aws.String(identity),
 		PolicyName:    aws.String(name),
 		Policy:        aws.String(policy),
-	}, inRegionV2(request.Region))
+	}, inRegionV2(request.Region()))
 	if awsapi.HasCode(err, alreadyExistsCode) {
 		// UCP creates a policy only after a read found none, so SES has it because this create, or an SDK retry of
 		// it whose first response was lost, made it. Report the outcome as unknown, which keeps the identifier, so
@@ -147,7 +149,7 @@ func (h *EmailIdentityPolicy) Create(ctx context.Context, request native.CreateR
 		return identifier, awsapi.Rejected(err)
 	}
 	// Progress only checks that SES has a policy with the name, so the create checks that a read shows its value.
-	if err := confirm(ctx, h.wait, h.Read, request.Region, identifier, "the policy", shows(policy)); err != nil {
+	if err := confirm(ctx, h.wait, h.Read, request.Region(), identifier, "the policy", shows(policy)); err != nil {
 		return identifier, err
 	}
 	return identifier, nil
@@ -167,15 +169,16 @@ func (h *EmailIdentityPolicy) Update(ctx context.Context, request native.UpdateR
 		EmailIdentity: aws.String(identity),
 		PolicyName:    aws.String(name),
 		Policy:        aws.String(policy),
-	}, inRegionV2(request.Region))
+	}, inRegionV2(request.Region()))
 	if err != nil {
 		return awsapi.Rejected(err)
 	}
-	return confirm(ctx, h.wait, h.Read, request.Region, request.Identifier, "the policy", shows(policy))
+	return confirm(ctx, h.wait, h.Read, request.Region(), request.Identifier, "the policy", shows(policy))
 }
 
 // Delete deletes the policy. It returns ErrNotFound when SES has no such policy or identity.
-func (h *EmailIdentityPolicy) Delete(ctx context.Context, region string, identifier string) error {
+func (h *EmailIdentityPolicy) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	identity, name, err := pair(identifier)
 	if err != nil {
 		return err
@@ -185,13 +188,14 @@ func (h *EmailIdentityPolicy) Delete(ctx context.Context, region string, identif
 }
 
 // List fails, because the policies can't be listed without reading every identity.
-func (h *EmailIdentityPolicy) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *EmailIdentityPolicy) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, cantList(identityPolicyType)
 }
 
 // Progress reports a create as done once a read finds the policy, an update as done, because the update waited until
 // a read showed it, and a delete as done, with ErrNotFound, once a read no longer finds the policy.
-func (h *EmailIdentityPolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *EmailIdentityPolicy) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	switch op {
 	case native.OperationCreate:
 		return createProgress(ctx, h.Read, region, identifier)

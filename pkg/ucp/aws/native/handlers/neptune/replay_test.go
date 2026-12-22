@@ -65,7 +65,7 @@ func Test_Replay_ClusterEndpoint(t *testing.T) {
 func Test_Replay_RejectedCreate(t *testing.T) {
 	s := awsreplay.New(t, "testdata/rejectedcreate.json")
 	api := neptune.NewFromConfig(s.Config(t.Context()))
-	_, err := NewClusterEndpoint(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err := NewClusterEndpoint(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"DBClusterEndpointIdentifier": "radius-rec-reads",
 		"DBClusterIdentifier":         s.Input("RADIUS_REC_NEPTUNE_CLUSTER"),
 		"EndpointType":                "READER",
@@ -100,7 +100,7 @@ func Test_Replay_BusyMember(t *testing.T) {
 		"Tags":                        tags("radius-recording", run),
 	}
 	reboot()
-	got, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	got, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	require.NoError(t, err, "Neptune takes a static member that is rebooting")
 	require.Equal(t, id, got)
 	waitEndpoint(t, s, h, id, native.OperationCreate)
@@ -108,19 +108,19 @@ func Test_Replay_BusyMember(t *testing.T) {
 	excluded := with(properties, map[string]any{"StaticMembers": nil, "ExcludedMembers": []any{member}})
 	reboot()
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: awsreplay.Region, Identifier: id, Current: properties, Desired: excluded,
+		Scope: native.RegionScope(awsreplay.Region), Identifier: id, Current: properties, Desired: excluded,
 		Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationRemove, Path: "/StaticMembers"},
 			{Type: jsondiff.OperationAdd, Path: "/ExcludedMembers", Value: []any{member}},
 		},
 	}), "Neptune takes an excluded member that is rebooting")
 	waitEndpoint(t, s, h, id, native.OperationUpdate)
-	read, err := h.Read(t.Context(), awsreplay.Region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(awsreplay.Region), id)
 	require.NoError(t, err)
 	require.Equal(t, []any{member}, read["ExcludedMembers"])
 	require.Equal(t, []any{}, read["StaticMembers"])
 
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), id))
 	waitEndpoint(t, s, h, id, native.OperationDelete)
 }
 
@@ -158,7 +158,7 @@ func deleteOnFailure(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id 
 		}
 		ctx, cancel := awsreplay.CleanupContext(t)
 		defer cancel()
-		if err := h.Delete(ctx, awsreplay.Region, id); err != nil && !errors.Is(err, native.ErrNotFound) {
+		if err := h.Delete(ctx, native.RegionScope(awsreplay.Region), id); err != nil && !errors.Is(err, native.ErrNotFound) {
 			t.Errorf("failed to delete the endpoint %s after the recording failed, so delete it in AWS: %v", id, err)
 		}
 	})
@@ -168,7 +168,7 @@ func deleteOnFailure(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id 
 func waitEndpoint(t *testing.T, s *awsreplay.Session, h *ClusterEndpoint, id string, op native.Operation) {
 	t.Helper()
 	for range 80 {
-		p, err := h.Progress(t.Context(), awsreplay.Region, id, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(awsreplay.Region), id, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
@@ -219,7 +219,7 @@ func Test_Replay_ClusterBusy(t *testing.T) {
 	}
 	busy("create")
 	requireCluster("modifying")
-	got, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	got, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	require.NoError(t, err, "Neptune takes a create while the cluster is modifying")
 	require.Equal(t, id, got)
 	waitEndpoint(t, s, h, id, native.OperationCreate)
@@ -227,14 +227,14 @@ func Test_Replay_ClusterBusy(t *testing.T) {
 	busy("delete")
 	requireCluster("modifying")
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: awsreplay.Region, Identifier: id, Current: properties, Desired: with(properties, map[string]any{"EndpointType": "READER"}),
+		Scope: native.RegionScope(awsreplay.Region), Identifier: id, Current: properties, Desired: with(properties, map[string]any{"EndpointType": "READER"}),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/EndpointType", Value: "READER"}},
 	}), "Neptune takes a change while the cluster is modifying")
 	waitEndpoint(t, s, h, id, native.OperationUpdate)
 
 	busy("snapshot")
 	requireCluster("backing-up")
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, id), "Neptune takes a delete while the cluster is backing-up")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), id), "Neptune takes a delete while the cluster is backing-up")
 	waitEndpoint(t, s, h, id, native.OperationDelete)
 }
 

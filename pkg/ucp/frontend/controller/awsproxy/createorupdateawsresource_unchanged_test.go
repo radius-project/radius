@@ -159,7 +159,7 @@ func Test_UpdateAWSResource_ValuesAWSReportsDifferently(t *testing.T) {
 // template set with only subnets. An unchanged redeploy calls nothing but GetResource, and a template that drops
 // security groups the last deploy set still fails, because AWS can't change them.
 func Test_UpdateAWSResource_DefaultInListItem(t *testing.T) {
-	schema, err := os.ReadFile("../../../../aws/operations/testdata/aws-msk-serverlesscluster.json")
+	schema, err := os.ReadFile("../../../cloudresource/propertypatch/testdata/aws-msk-serverlesscluster.json")
 	require.NoError(t, err)
 	path := providers + "AWS.MSK/ServerlessCluster/app-kafka"
 	vpcConfigs := func(securityGroups ...any) []any {

@@ -119,13 +119,13 @@ func Test_Settings_CreateKeepsTheIdentifierOfAnAcceptedPut(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			h := tt.handler(api)
 			api.errs[tt.get] = throttled
-			identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: tt.props})
+			identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: tt.props})
 			requireUnconfirmed(t, err, true, "ThrottledClientException")
 			require.Equal(t, testVC, identifier)
 		})
 
 		t.Run(tt.name+": AWS rejects the Put", func(t *testing.T) {
-			identifier, err := tt.handler(newFakeAPI(awsfake.NewCloudControl())).Create(t.Context(), native.CreateRequest{Region: region, Properties: tt.rejected})
+			identifier, err := tt.handler(newFakeAPI(awsfake.NewCloudControl())).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: tt.rejected})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, native.OutcomeRejected, failure.Outcome)

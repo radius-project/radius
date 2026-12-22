@@ -23,7 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // unmarkedSecrets are properties that a caller sends with a secret value although the type's CloudFormation schema
@@ -55,14 +55,14 @@ func secretProperties(typeName string, schema string) ([]string, error) {
 // mark write-only is only kept out of the request echo (see secretProperties), because some are values AWS generates
 // that callers read, such as a Cognito user pool client's ClientSecret.
 func writeOnlyPaths(schema string) ([]string, error) {
-	var parsed awsoperations.ResourceTypeSchema
+	var parsed propertypatch.ResourceTypeSchema
 	if err := json.Unmarshal([]byte(schema), &parsed); err != nil {
 		return nil, err
 	}
 
 	paths := []string{}
 	for _, p := range parsed.WriteOnlyProperties {
-		if name, err := awsoperations.ParsePropertyName(p); err == nil {
+		if name, err := propertypatch.ParsePropertyName(p); err == nil {
 			paths = append(paths, name)
 		}
 	}
@@ -97,7 +97,7 @@ func removeWriteOnly(out *cloudcontrol.GetResourceOutput, paths []string) error 
 	if err := json.Unmarshal([]byte(*out.ResourceDescription.Properties), &properties); err != nil {
 		return err
 	}
-	awsoperations.RemovePaths(properties, paths)
+	propertypatch.RemovePaths(properties, paths)
 	state, err := json.Marshal(properties)
 	if err != nil {
 		return err
@@ -117,7 +117,7 @@ func buildResponseProperties(current map[string]any, request map[string]any, sec
 	}
 
 	echoed, _ := deepCopy(request).(map[string]any)
-	awsoperations.RemovePaths(echoed, secrets)
+	propertypatch.RemovePaths(echoed, secrets)
 	mergeProperties(out, echoed)
 	return out
 }

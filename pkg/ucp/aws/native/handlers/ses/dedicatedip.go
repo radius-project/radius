@@ -25,6 +25,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -74,7 +75,8 @@ func (h *DedicatedIPAssignment) Identifier(properties map[string]any) (string, e
 }
 
 // Read returns the address and its pool, or ErrNotFound when SES has no such address in the account.
-func (h *DedicatedIPAssignment) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *DedicatedIPAssignment) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.api.GetDedicatedIp(ctx, &sesv2.GetDedicatedIpInput{Ip: aws.String(identifier)}, inRegionV2(region))
 	if err != nil {
 		return nil, awsapi.NotFound(err, notFoundCode)
@@ -108,27 +110,27 @@ func (h *DedicatedIPAssignment) Create(ctx context.Context, request native.Creat
 	ip := awsapi.String(request.Properties, "Ip")
 	// The identifier is known, and a move whose answer UCP didn't get, such as a timeout, may have applied, so it is
 	// kept with every error.
-	return ip, h.put(ctx, request.Region, ip, request.Properties)
+	return ip, h.put(ctx, request.Region(), ip, request.Properties)
 }
 
 // Update moves the address to the template's pool.
 func (h *DedicatedIPAssignment) Update(ctx context.Context, request native.UpdateRequest) error {
-	return h.put(ctx, request.Region, request.Identifier, request.Desired)
+	return h.put(ctx, request.Region(), request.Identifier, request.Desired)
 }
 
 // Delete changes nothing, because SES has no call that takes an address out of a pool. The type's metadata makes UCP
 // remove only the record.
-func (h *DedicatedIPAssignment) Delete(ctx context.Context, region string, identifier string) error {
+func (h *DedicatedIPAssignment) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // List fails, because the type can't be listed.
-func (h *DedicatedIPAssignment) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *DedicatedIPAssignment) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, cantList(dedicatedIPType)
 }
 
 // Progress reports every operation as done, because a create or an update waited until a read showed it, and a
 // delete changes nothing.
-func (h *DedicatedIPAssignment) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *DedicatedIPAssignment) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

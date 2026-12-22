@@ -88,7 +88,7 @@ func Test_Replay_MetricMathAnomalyDetector(t *testing.T) {
 		WantUpdated: map[string]any{"Id": identifier, "Configuration": config("UTC")},
 		Poll:        5 * time.Second,
 		Between: func() {
-			list, err := h.List(t.Context(), awsreplay.Region)
+			list, err := h.List(t.Context(), native.RegionScope(awsreplay.Region))
 			require.NoError(t, err)
 			identifiers := []string{}
 			for _, r := range list {
@@ -124,7 +124,7 @@ func Test_Replay_AnomalyDetectorConfigurationRemoved(t *testing.T) {
 				return
 			}
 			// t.Context() ends before cleanups run.
-			err := h.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, identifier)
+			err := h.Delete(context.WithoutCancel(t.Context()), native.RegionScope(awsreplay.Region), identifier)
 			if err != nil && !errors.Is(err, native.ErrNotFound) {
 				t.Errorf("failed to delete the anomaly detector %s: %v", identifier, err)
 			}
@@ -139,11 +139,11 @@ func Test_Replay_AnomalyDetectorConfigurationRemoved(t *testing.T) {
 		SkipDelete: true,
 	}.Run(t)
 
-	got, err := h.Read(t.Context(), awsreplay.Region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(awsreplay.Region), identifier)
 	require.NoError(t, err)
 	require.NotContains(t, got, "Configuration", "AWS has no excluded time ranges or time zone left")
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, identifier))
-	_, err = h.Progress(t.Context(), awsreplay.Region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(awsreplay.Region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -187,14 +187,14 @@ func Test_Replay_ManagedInsightRuleErrors(t *testing.T) {
 	h := recordedRule(t, s)
 	resource := s.Input("RADIUS_REC_ENDPOINT_SERVICE_ARN")
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"ResourceARN": resource, "TemplateName": "RadiusNoSuchTemplate-v1"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"ResourceARN": resource, "TemplateName": "RadiusNoSuchTemplate-v1"}})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.Contains(t, failure.Message, "ResourceNotFoundException")
 
 	identifier := resource + "|VpcEndpointService-BytesByEndpointId-v1"
-	_, err = h.Read(t.Context(), awsreplay.Region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, identifier), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), identifier), native.ErrNotFound)
 }

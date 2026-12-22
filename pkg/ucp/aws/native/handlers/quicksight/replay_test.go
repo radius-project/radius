@@ -73,16 +73,16 @@ func Test_Replay_FolderMembershipErrors(t *testing.T) {
 		"MemberId":     s.Input("RADIUS_REC_QUICKSIGHT_DASHBOARD_ID"),
 	}
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	require.Contains(t, requireFailure(t, err, false).Message, "AccessDeniedException")
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	require.NoError(t, err)
 	require.Equal(t, membershipTemplateID(properties), id)
 
-	require.Contains(t, requireFailure(t, h.Delete(t.Context(), awsreplay.Region, id), true).Message, "dependsOn")
+	require.Contains(t, requireFailure(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), id), true).Message, "dependsOn")
 
-	_, err = h.Read(t.Context(), awsreplay.Region, properties["AwsAccountId"].(string)+"|radius-rec-missing|DASHBOARD|x")
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), properties["AwsAccountId"].(string)+"|radius-rec-missing|DASHBOARD|x")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -125,7 +125,7 @@ func Test_Replay_TemplateAliasErrors(t *testing.T) {
 		"AliasName":             "live",
 		"TemplateVersionNumber": float64(2),
 	}
-	create := native.CreateRequest{Region: awsreplay.Region, Properties: properties}
+	create := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties}
 
 	_, err := h.Create(t.Context(), create)
 	require.Contains(t, requireFailure(t, err, true).Message, "dependsOn")
@@ -133,12 +133,12 @@ func Test_Replay_TemplateAliasErrors(t *testing.T) {
 	id, err := h.Create(t.Context(), create)
 	require.NoError(t, err)
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: with(properties, map[string]any{"TemplateVersionNumber": float64(9)})})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: id, Desired: with(properties, map[string]any{"TemplateVersionNumber": float64(9)})})
 	require.Contains(t, requireFailure(t, err, false).Message, "ResourceNotFoundException")
 
 	_, err = h.Create(t.Context(), create)
 	require.Contains(t, requireFailure(t, err, false).Message, "UnsupportedUserEditionException")
 
-	_, err = h.Read(t.Context(), awsreplay.Region, properties["AwsAccountId"].(string)+"|"+properties["TemplateId"].(string)+"|gone")
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), properties["AwsAccountId"].(string)+"|"+properties["TemplateId"].(string)+"|gone")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

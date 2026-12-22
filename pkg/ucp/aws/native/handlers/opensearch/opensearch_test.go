@@ -203,7 +203,7 @@ func Test_CreateProgressLooksOnce(t *testing.T) {
 		"VpcEndpoint": {
 			create: func(api *fakeAPI) (native.Handler, string) {
 				h := NewVpcEndpoint(api, api)
-				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpoint, ClientToken: "t"})
+				id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpoint, ClientToken: "t"})
 				require.NoError(t, err)
 				return h, id
 			},
@@ -212,7 +212,7 @@ func Test_CreateProgressLooksOnce(t *testing.T) {
 		"VpcEndpointAccess": {
 			create: func(api *fakeAPI) (native.Handler, string) {
 				h := NewVpcEndpointAccess(api)
-				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+				id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 				require.NoError(t, err)
 				return h, id
 			},
@@ -224,13 +224,13 @@ func Test_CreateProgressLooksOnce(t *testing.T) {
 			api.lag = 3
 			h, id := test.create(api)
 			api.calls = map[string]int{}
-			_, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+			_, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 			require.ErrorIs(t, err, native.ErrNotFound)
 			require.Equal(t, 1, api.calls[test.read])
 
 			api.calls = map[string]int{}
 			api.errs[test.read] = errors.New("read down")
-			_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+			_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 			require.ErrorContains(t, err, "read down")
 			require.NotErrorIs(t, err, native.ErrNotFound)
 			require.Equal(t, 1, api.calls[test.read])

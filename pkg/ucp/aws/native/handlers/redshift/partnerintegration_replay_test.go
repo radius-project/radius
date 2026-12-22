@@ -54,7 +54,7 @@ func Test_Replay_PartnerIntegration(t *testing.T) {
 func Test_Replay_PartnerIntegrationRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/partnerintegrationrejected.json")
 	api := redshift.NewFromConfig(s.Config(t.Context()))
-	_, err := NewPartnerIntegration(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err := NewPartnerIntegration(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"AccountId":         s.Input("RADIUS_REC_ACCOUNT"),
 		"ClusterIdentifier": s.Input("RADIUS_REC_CLUSTER"),
 		"DatabaseName":      "dev",

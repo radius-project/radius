@@ -95,7 +95,7 @@ func Test_Suite_WorkspaceServiceAccount(t *testing.T) {
 func wait(t *testing.T, h *WorkspaceServiceAccount, identifier string, op native.Operation) {
 	t.Helper()
 	for range 10 {
-		p, err := h.Progress(t.Context(), region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
@@ -114,7 +114,7 @@ func wait(t *testing.T, h *WorkspaceServiceAccount, identifier string, op native
 
 func createAccount(t *testing.T, h *WorkspaceServiceAccount, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	wait(t, h, id, native.OperationCreate)
 	return id
@@ -142,16 +142,16 @@ func Test_WorkspaceServiceAccount_Identifier(t *testing.T) {
 	require.Equal(t, workspace+"|7", id)
 
 	for _, identifier := range []string{workspace, workspace + "|", "ws|7", "G-0123456789|7"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireFailure(t, err, false, "is not the identifier")
-		requireFailure(t, h.Delete(t.Context(), region, identifier), false, "is not the identifier")
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		requireFailure(t, h.Delete(t.Context(), native.RegionScope(region), identifier), false, "is not the identifier")
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireFailure(t, err, false, "is not the identifier")
 	}
 	for _, properties := range []map[string]any{{"WorkspaceId": workspace}, {"Name": "ci", "GrafanaRole": "VIEWER"}, with(serviceAccount("ci"), map[string]any{"WorkspaceId": "ws"})} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		requireFailure(t, err, false, "WorkspaceId")
-		_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		requireFailure(t, err, false, "WorkspaceId")
 	}
 	require.Zero(t, api.calls["CreateWorkspaceServiceAccount"]+api.calls["ListWorkspaceServiceAccounts"]+api.calls["DeleteWorkspaceServiceAccount"])
@@ -161,24 +161,24 @@ func Test_WorkspaceServiceAccount_Identifier(t *testing.T) {
 // waits for it the first time it looks, and that a deleted service account AWS still lists keeps the delete waiting.
 func Test_WorkspaceServiceAccount_FirstLook(t *testing.T) {
 	h, _ := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.NoError(t, err)
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done, "the workspace is busy")
 	wait(t, h, id, native.OperationCreate)
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"WorkspaceId": workspace, "Id": "1", "Name": "ci", "GrafanaRole": "VIEWER", "IsDisabled": "false"}, got)
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	for range 2 {
-		p, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+		p, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 		require.NoError(t, err)
 		require.False(t, p.Done, "the workspace is busy, then AWS still lists the service account")
 	}
 	wait(t, h, id, native.OperationDelete)
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
 }
 
 // Test_WorkspaceServiceAccount_Busy checks that a create or delete AWS rejects while the workspace is changing is a
@@ -187,18 +187,18 @@ func Test_WorkspaceServiceAccount_Busy(t *testing.T) {
 	h, api := newHandler()
 	id := createAccount(t, h, serviceAccount("ci"))
 	api.busy[workspace] = 3
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("other")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("other")})
 	requireFailure(t, err, true, "another service account may have this name")
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	requireFailure(t, err, true, "dependsOn")
 	require.NotContains(t, err.Error(), "this name", "only a create can clash on the name")
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "a read never reports rejected")
 	require.Len(t, api.store.List(serviceAccountType), 1)
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 }
 
@@ -210,7 +210,7 @@ func Test_WorkspaceServiceAccount_TakenName(t *testing.T) {
 	createAccount(t, h, serviceAccount("CI Reader"))
 	for _, name := range []string{"CI Reader", "ci-reader", "ci reader"} {
 		api.busy[workspace] = 0
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount(name)})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount(name)})
 		requireFailure(t, err, true, "another service account may have this name")
 	}
 	require.Len(t, api.store.List(serviceAccountType), 1)
@@ -226,7 +226,7 @@ func Test_WorkspaceServiceAccount_TakenName(t *testing.T) {
 func Test_WorkspaceServiceAccount_Find(t *testing.T) {
 	h, api := newHandler()
 	find := func(properties map[string]any) (string, error) {
-		return h.Find(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		return h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	}
 	id := createAccount(t, h, serviceAccount("ci"))
 	// More service accounts than a page holds, so the name is found across pages.
@@ -271,12 +271,12 @@ func Test_WorkspaceServiceAccount_Find(t *testing.T) {
 // it. A create sent again meanwhile fails because the name is taken, so AWS never has two.
 func Test_WorkspaceServiceAccount_CreateLooksOnce(t *testing.T) {
 	h, api := newHandler()
-	request := native.CreateRequest{Region: region, Properties: serviceAccount("ci")}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	api.busy[workspace] = 0
 	lists := api.calls["ListWorkspaceServiceAccounts"]
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, lists+1, api.calls["ListWorkspaceServiceAccounts"], "one list")
 	found, err := h.Find(t.Context(), request)
@@ -287,7 +287,7 @@ func Test_WorkspaceServiceAccount_CreateLooksOnce(t *testing.T) {
 	_, err = h.Create(t.Context(), request)
 	requireFailure(t, err, true, "another service account may have this name")
 
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	found, err = h.Find(t.Context(), request)
@@ -300,12 +300,12 @@ func Test_WorkspaceServiceAccount_CreateLooksOnce(t *testing.T) {
 // list, not ErrNotFound, so UCP doesn't take it as a service account AWS doesn't list.
 func Test_WorkspaceServiceAccount_CreateReadError(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 	api.busy[workspace] = 0
 	lists := api.calls["ListWorkspaceServiceAccounts"]
 	api.errs["ListWorkspaceServiceAccounts"] = errors.New("list down")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "list down")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, lists+1, api.calls["ListWorkspaceServiceAccounts"])
@@ -315,33 +315,33 @@ func Test_WorkspaceServiceAccount_CreateReadError(t *testing.T) {
 // support service accounts, and for a delete AWS rejects.
 func Test_WorkspaceServiceAccount_Errors(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(serviceAccount("ci"), map[string]any{"WorkspaceId": missing})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(serviceAccount("ci"), map[string]any{"WorkspaceId": missing})})
 	requireFailure(t, err, false, "doesn't exist")
 	require.NotErrorIs(t, err, native.ErrNotFound, "a create in a missing workspace is AWS's rejection, not a missing resource")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(serviceAccount("ci"), map[string]any{"WorkspaceId": oldWorkspace})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(serviceAccount("ci"), map[string]any{"WorkspaceId": oldWorkspace})})
 	var apiErr smithy.APIError
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, validationCode, apiErr.ErrorCode())
 
-	_, err = h.Read(t.Context(), region, missing+"|1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), missing+"|1")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, missing+"|1"), native.ErrNotFound)
-	_, err = h.Progress(t.Context(), region, workspace+"|1", native.OperationCreate)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), missing+"|1"), native.ErrNotFound)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), workspace+"|1", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "UCP learns a lost create never reached AWS")
 
 	id := createAccount(t, h, serviceAccount("ci"))
 	api.busy[workspace] = 0
 	api.errs["DeleteWorkspaceServiceAccount"] = errors.New("delete down")
-	require.ErrorContains(t, h.Delete(t.Context(), region, id), "delete down")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), id), "delete down")
 	api.errs["CreateWorkspaceServiceAccount"] = errors.New("create down")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("b")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("b")})
 	require.ErrorContains(t, err, "create down")
 
 	// A create AWS answers without an ID.
 	h = NewWorkspaceServiceAccount(noID{api})
 	delete(api.errs, "CreateWorkspaceServiceAccount")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("c")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("c")})
 	require.ErrorContains(t, err, "returned no ID")
 }
 
@@ -363,10 +363,10 @@ func (n noID) CreateWorkspaceServiceAccount(ctx context.Context, in *grafana.Cre
 func Test_WorkspaceServiceAccount_UpdateAndList(t *testing.T) {
 	h, api := newHandler()
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{}))
-	p, err := h.Progress(t.Context(), region, workspace+"|1", native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), workspace+"|1", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
-	list, err := h.List(t.Context(), region)
+	list, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, list)
 	require.Zero(t, api.calls["ListWorkspaceServiceAccounts"])
@@ -391,27 +391,27 @@ func Test_WorkspaceServiceAccount_ReadErrorsStayErrors(t *testing.T) {
 	}
 	api.errs["ListWorkspaceServiceAccounts"] = throttled
 	var failure *native.Failure
-	_, err := h.Read(t.Context(), region, id)
+	_, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.False(t, errors.As(err, &failure), "Read: %v", err)
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.False(t, errors.As(err, &failure), "Find: %v", err)
 	for _, op := range []native.Operation{native.OperationCreate, native.OperationDelete} {
-		_, err = h.Progress(t.Context(), region, id, op)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, op)
 		require.ErrorContains(t, err, "ThrottlingException")
 		require.False(t, errors.As(err, &failure), "Progress: %v", err)
 	}
 
 	delete(api.errs, "ListWorkspaceServiceAccounts")
 	api.busy[workspace] = 1
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done, "the workspace is busy")
 
 	// A busy workspace while Find looks is a conflict whose outcome is unknown, so the caller tries again.
 	api.busy[workspace] = 1
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
@@ -422,7 +422,7 @@ func Test_WorkspaceServiceAccount_ReadErrorsStayErrors(t *testing.T) {
 // deleted the service account, so the outcome is unknown (see awsapi.Retried). One AWS answered once stays a conflict.
 func Test_WorkspaceServiceAccount_RetriedConflict(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 	conflict := &smithyhttp.ResponseError{
 		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusConflict}},
@@ -430,12 +430,12 @@ func Test_WorkspaceServiceAccount_RetriedConflict(t *testing.T) {
 	}
 
 	api.errs["DeleteWorkspaceServiceAccount"] = &retry.MaxAttemptsError{Attempt: 2, Err: conflict}
-	err = h.Delete(t.Context(), region, id)
+	err = h.Delete(t.Context(), native.RegionScope(region), id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.Conflict, "%v", err)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 
 	api.errs["DeleteWorkspaceServiceAccount"] = conflict
-	requireFailure(t, h.Delete(t.Context(), region, id), true, "busy")
+	requireFailure(t, h.Delete(t.Context(), native.RegionScope(region), id), true, "busy")
 }

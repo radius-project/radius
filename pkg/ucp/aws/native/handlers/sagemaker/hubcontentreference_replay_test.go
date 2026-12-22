@@ -58,7 +58,7 @@ func Test_Replay_HubContentReferenceRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/hubcontentreferencerejected.json")
 	h := NewHubContentReference(sagemaker.NewFromConfig(s.Config(t.Context())))
 	hub, model := s.Input("RADIUS_REC_HUB"), s.Input("RADIUS_REC_PUBLIC_MODEL_ARN")
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"HubName":                      hub + "-missing",
 		"SageMakerPublicHubContentArn": model,
 	}})
@@ -71,5 +71,5 @@ func Test_Replay_HubContentReferenceRejected(t *testing.T) {
 
 	id, err = h.Identifier(map[string]any{"HubName": hub, "SageMakerPublicHubContentArn": model})
 	require.NoError(t, err)
-	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), id), native.ErrNotFound)
 }

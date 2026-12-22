@@ -112,9 +112,9 @@ func patchFor(t *testing.T, current map[string]any, desired map[string]any) json
 // createdSchedule creates the scheduled action properties give, and returns what AWS has.
 func createdSchedule(t *testing.T, h *ScheduledAction, properties map[string]any) map[string]any {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	return current
 }
@@ -149,11 +149,11 @@ func Test_ScheduledAction_Read(t *testing.T) {
 	require.Equal(t, map[string]any{"Cron": "0 2 * * ? *"}, disabled["Schedule"], "AWS returns a cron expression without its parentheses")
 
 	for _, bad := range []string{"", "Nightly", "a|b"} {
-		_, err := h.Read(t.Context(), region, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(region), bad)
 		_ = requireFailure(t, err, native.OutcomeRejected, false)
-		_ = requireFailure(t, h.Delete(t.Context(), region, bad), native.OutcomeRejected, false)
+		_ = requireFailure(t, h.Delete(t.Context(), native.RegionScope(region), bad), native.OutcomeRejected, false)
 	}
-	_, err := h.Read(t.Context(), region, "missing")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -184,16 +184,16 @@ func Test_ScheduledAction_Create(t *testing.T) {
 	h := NewScheduledAction(api)
 	createdSchedule(t, h, schedule)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: schedule})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: schedule})
 	require.Contains(t, requireFailure(t, err, native.OutcomeUnknown, false), "an earlier attempt of this deploy may have made", "the action may be the one an earlier attempt made")
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "NamespaceName": "missing"})})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "NamespaceName": "missing"})})
 	require.Empty(t, id)
 	require.ErrorContains(t, err, notFound, "AWS has no such namespace")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(schedule, map[string]any{"ScheduledActionName": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(schedule, map[string]any{"ScheduledActionName": nil})})
 	_ = requireFailure(t, err, native.OutcomeRejected, false)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "TargetAction": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "TargetAction": nil})})
 	_ = requireFailure(t, err, native.OutcomeRejected, false)
 	require.Equal(t, 3, api.calls["CreateScheduledAction"], "a template without every required value is never sent")
 }
@@ -203,7 +203,7 @@ func Test_ScheduledAction_Create(t *testing.T) {
 func Test_ScheduledAction_CreateConflict(t *testing.T) {
 	api := newScheduleAPI()
 	api.errs["CreateScheduledAction"] = fault(conflict, "busy")
-	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: schedule})
+	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: schedule})
 	require.Empty(t, id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
@@ -211,7 +211,7 @@ func Test_ScheduledAction_CreateConflict(t *testing.T) {
 	require.Contains(t, failure.Message, "AWS answered the create of the scheduled action with a conflict, so it changed nothing")
 
 	api.errs["GetScheduledAction"] = fault("ThrottlingException", "slow down")
-	id, err = NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: schedule})
+	id, err = NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: schedule})
 	require.Equal(t, "nightly", id)
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
@@ -223,22 +223,22 @@ func Test_ScheduledAction_Update(t *testing.T) {
 	h := NewScheduledAction(api)
 	current := asTemplate(createdSchedule(t, h, schedule))
 	update := func(desired map[string]any) error {
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)})
 	}
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: schedule}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "nightly", Current: current, Desired: schedule}))
 	require.Zero(t, api.calls["UpdateScheduledAction"], "a template the update doesn't change sends nothing")
 
 	require.NoError(t, update(with(current, map[string]any{"Enabled": true, "ScheduledActionDescription": "changed"})))
 	require.Equal(t, &redshiftserverless.UpdateScheduledActionInput{ScheduledActionName: aws.String("nightly"), Enabled: aws.Bool(true), ScheduledActionDescription: aws.String("changed")}, api.lastUpdate,
 		"the update sends only what changed")
 
-	current, _ = h.Read(t.Context(), region, "nightly")
+	current, _ = h.Read(t.Context(), native.RegionScope(region), "nightly")
 	current = asTemplate(current)
 	require.NoError(t, update(with(current, map[string]any{"Enabled": nil, "ScheduledActionDescription": nil})))
 	require.Equal(t, aws.Bool(false), api.lastUpdate.Enabled, "a removed Enabled is AWS's default")
 	require.Equal(t, aws.String(""), api.lastUpdate.ScheduledActionDescription, "a removed description is cleared")
-	current, _ = h.Read(t.Context(), region, "nightly")
+	current, _ = h.Read(t.Context(), native.RegionScope(region), "nightly")
 	require.NotContains(t, current, "ScheduledActionDescription")
 	current = asTemplate(current)
 
@@ -265,16 +265,16 @@ func Test_ScheduledAction_Update(t *testing.T) {
 func Test_ScheduledAction_DeleteAndProgress(t *testing.T) {
 	api := newScheduleAPI()
 	h := NewScheduledAction(api)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "nightly"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "nightly"), native.ErrNotFound)
 	createdSchedule(t, h, schedule)
-	progress, err := h.Progress(t.Context(), region, "nightly", native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "nightly", native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "DISABLED"}, progress)
-	progress, err = h.Progress(t.Context(), region, "nightly", native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), "nightly", native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "DISABLED", Waiting: "deleted"}, progress)
-	require.NoError(t, h.Delete(t.Context(), region, "nightly"))
-	_, err = h.Progress(t.Context(), region, "nightly", native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "nightly"))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "nightly", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -284,21 +284,21 @@ func Test_ScheduledAction_List(t *testing.T) {
 	for i := range 5 {
 		createdSchedule(t, h, with(schedule, map[string]any{"ScheduledActionName": "sa-" + strconv.Itoa(i)}))
 	}
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 5, "every action, across pages")
 	require.Equal(t, "sa-0", resources[0].Identifier)
 	require.Equal(t, "analytics", resources[0].Properties["NamespaceName"])
 
-	resources, err = NewScheduledAction(&deletedWhileListed{scheduleFake: api}).List(t.Context(), region)
+	resources, err = NewScheduledAction(&deletedWhileListed{scheduleFake: api}).List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 4, "an action deleted between the list and its read is left out")
 
 	api.errs["GetScheduledAction"] = fault("ThrottlingException", "slow down")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 	api.errs["ListScheduledActions"] = fault("ThrottlingException", "slow down")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -355,7 +355,7 @@ func Test_ScheduledAction_CreateSentOnce(t *testing.T) {
 		Credentials: credentials.NewStaticCredentialsProvider("AKIATEST", "test", ""),
 		HTTPClient:  &http.Client{Transport: transport},
 	})
-	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: schedule})
+	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: schedule})
 	require.Error(t, err)
 	require.False(t, errors.As(err, new(*native.Failure)), "AWS may have made the action, so the outcome is unknown: %v", err)
 	require.Equal(t, "nightly", id)
@@ -375,20 +375,20 @@ func Test_ScheduledAction_Edges(t *testing.T) {
 	api := newScheduleAPI()
 	h := NewScheduledAction(api)
 	current := asTemplate(createdSchedule(t, h, schedule))
-	_, err := NewScheduledAction(&otherAction{scheduleFake: api}).Read(t.Context(), region, "nightly")
+	_, err := NewScheduledAction(&otherAction{scheduleFake: api}).Read(t.Context(), native.RegionScope(region), "nightly")
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS answers with another action")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "RoleArn": 5})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(schedule, map[string]any{"ScheduledActionName": "other", "RoleArn": 5})})
 	_ = requireFailure(t, err, native.OutcomeRejected, false)
 	require.Equal(t, 1, api.calls["CreateScheduledAction"])
 
 	desired := with(current, map[string]any{"Schedule": map[string]any{"Cron": ""}})
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)})
 	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, false), "Schedule/Cron can't be empty")
 	require.Zero(t, api.calls["UpdateScheduledAction"])
 
 	desired = with(current, map[string]any{"StartTime": "2031-01-01T00:00:00Z"})
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)}))
 	require.Equal(t, time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC), *api.lastUpdate.StartTime)
 	require.Nil(t, api.lastUpdate.EndTime)
 }

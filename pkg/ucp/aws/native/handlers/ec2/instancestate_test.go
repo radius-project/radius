@@ -131,7 +131,7 @@ func Test_InstanceState_Identifier(t *testing.T) {
 func Test_InstanceState_Read(t *testing.T) {
 	for _, state := range []types.InstanceStateName{types.InstanceStateNamePending, types.InstanceStateNameRunning, types.InstanceStateNameStopping, types.InstanceStateNameStopped} {
 		h, _ := newInstanceState(state, nil)
-		got, err := h.Read(t.Context(), testRegion, testInstance)
+		got, err := h.Read(t.Context(), native.RegionScope(testRegion), testInstance)
 		require.NoError(t, err)
 		require.Equal(t, instanceState(string(state)), got)
 	}
@@ -147,14 +147,14 @@ func Test_InstanceState_Read(t *testing.T) {
 	}
 	for _, tt := range gone {
 		h, _ := newInstanceState(tt.state, tt.extra)
-		_, err := h.Read(t.Context(), testRegion, testInstance)
+		_, err := h.Read(t.Context(), native.RegionScope(testRegion), testInstance)
 		require.ErrorIs(t, err, native.ErrNotFound, tt.name)
 	}
 
 	h, _ := newInstanceState(types.InstanceStateNameRunning, nil)
-	_, err := h.Read(t.Context(), testRegion, "i-0fedcba9876543210")
+	_, err := h.Read(t.Context(), native.RegionScope(testRegion), "i-0fedcba9876543210")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), testRegion, "i-XYZ")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "i-XYZ")
 	require.ErrorContains(t, err, "InvalidInstanceID.Malformed")
 	require.NotErrorIs(t, err, native.ErrNotFound, "a malformed ID is the template's error, not a missing instance")
 }
@@ -181,7 +181,7 @@ func Test_InstanceState_Create(t *testing.T) {
 
 // update returns the update of testInstance to the desired state, after UpdateState read the instance.
 func update(t *testing.T, h *InstanceState, desired string) native.UpdateRequest {
-	state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+	state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 	require.NoError(t, err)
 	request := updateRequest(t, testInstance, map[string]any{}, instanceState(desired))
 	request.State = state
@@ -219,7 +219,7 @@ func Test_InstanceState_Update(t *testing.T) {
 func waitInstance(t *testing.T, h *InstanceState, state string, want string) {
 	t.Helper()
 	for range 3 {
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -341,25 +341,25 @@ func Test_InstanceState_LostResponse(t *testing.T) {
 func Test_InstanceState_Progress(t *testing.T) {
 	h, api := newInstanceState(types.InstanceStateNamePending, nil)
 	id := testInstance
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "pending", Waiting: "running"}, progress)
-	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "running"}, progress)
 
 	api.store.Remove(instanceStateType, testInstance)
-	_, err = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_InstanceState_UpdateProgress(t *testing.T) {
 	t.Run("a read that doesn't show the change yet", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameStopped, map[string]any{"StateReason": "Client.UserInitiatedShutdown"})
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"state": "stopped", "reason": "Client.UserInitiatedShutdown", "launched": "2026-11-19T12:00:00Z"}`, state)
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "stopped", Waiting: "running"}, progress)
 	})
@@ -369,10 +369,10 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 		api.failStart[testInstance] = "Server.InsufficientInstanceCapacity"
 		request := update(t, h, "running")
 		require.NoError(t, h.Update(t.Context(), request))
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, request.State)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, request.State)
 		require.NoError(t, err)
 		require.Equal(t, "running", progress.Waiting, "the instance is pending")
-		progress, err = h.UpdateProgress(t.Context(), testRegion, testInstance, request.State)
+		progress, err = h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, request.State)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 		require.NotNil(t, progress.Failure)
@@ -389,7 +389,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 		var progress native.Progress
 		for range 2 {
 			var err error
-			progress, err = h.UpdateProgress(t.Context(), testRegion, testInstance, request.State)
+			progress, err = h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, request.State)
 			require.NoError(t, err)
 		}
 		require.True(t, progress.Done)
@@ -403,14 +403,14 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 		api.failStart[testInstance] = "Server.InsufficientInstanceCapacity"
 		request := update(t, h, "running")
 		require.NoError(t, h.Update(t.Context(), request))
-		_, err := h.Read(t.Context(), testRegion, testInstance)
+		_, err := h.Read(t.Context(), native.RegionScope(testRegion), testInstance)
 		require.NoError(t, err)
 		delete(api.failStart, testInstance)
 
 		api.calls = nil
 		require.NoError(t, h.Update(t.Context(), request))
 		require.NotContains(t, api.calls, "StartInstances", "the earlier attempt ended, so nothing starts the instance again")
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, request.State)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, request.State)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 		require.Contains(t, progress.Failure.Message, "is stopped, not running: Server.InsufficientInstanceCapacity")
@@ -436,7 +436,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 		h, api = newInstanceState(types.InstanceStateNameStopped, map[string]any{"StateReason": "Client.UserInitiatedShutdown"})
 		request = update(t, h, "running")
 		api.noMetadata = true
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, request.State)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, request.State)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "stopped", Waiting: "running"}, progress, "it waits instead of failing")
 	})
@@ -444,32 +444,32 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 	// A describe that leaves out State can't tell UCP whether the instance exists or which state it is in.
 	t.Run("a describe without State", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameStopped, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.NoError(t, err)
 		api.noState = true
-		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		_, err = h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.ErrorContains(t, err, "EC2 returned the instance \"i-0123456789abcdef0\" without its state")
 		require.NotErrorIs(t, err, native.ErrNotFound, "the instance isn't gone")
 		api.noState = true
-		_, err = h.Read(t.Context(), testRegion, testInstance)
+		_, err = h.Read(t.Context(), native.RegionScope(testRegion), testInstance)
 		require.NotErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("a running instance with no reason, as before", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.NoError(t, err)
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "running", Waiting: "stopped"}, progress)
 	})
 
 	t.Run("a pending instance that stopped", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNamePending, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.NoError(t, err)
 		putInstance(api.store, testInstance, types.InstanceStateNameStopped, nil)
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 		require.Equal(t, `the EC2 instance "i-0123456789abcdef0" is stopped, not running`, progress.Failure.Message)
@@ -477,27 +477,27 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("state UCP can't read", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNamePending, nil)
-		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, "")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, "")
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "pending", Waiting: "running"}, progress, "it waits as Progress does")
 	})
 
 	t.Run("a terminated instance", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		state, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.NoError(t, err)
 		api.store.Remove(instanceStateType, testInstance)
-		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
+		_, err = h.UpdateProgress(t.Context(), native.RegionScope(testRegion), testInstance, state)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		_, err = h.UpdateState(t.Context(), testRegion, testInstance, nil)
+		_, err = h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
 
 func Test_InstanceState_DeleteAndList(t *testing.T) {
 	h, api := newInstanceState(types.InstanceStateNameRunning, nil)
-	require.NoError(t, h.Delete(t.Context(), testRegion, testInstance))
-	resources, err := h.List(t.Context(), testRegion)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), testInstance))
+	resources, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 	require.Empty(t, api.calls, "neither calls AWS")
@@ -515,9 +515,9 @@ func (describeErr) DescribeInstances(context.Context, *awsec2.DescribeInstancesI
 
 func Test_InstanceState_DescribeFails(t *testing.T) {
 	h := NewInstanceState(describeErr{})
-	_, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
+	_, err := h.UpdateState(t.Context(), native.RegionScope(testRegion), testInstance, nil)
 	require.ErrorContains(t, err, "EC2 failed")
-	_, err = h.Progress(t.Context(), testRegion, testInstance, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), testInstance, native.OperationCreate)
 	require.ErrorContains(t, err, "EC2 failed")
 	err = h.Update(t.Context(), updateRequest(t, testInstance, map[string]any{}, instanceState("stopped")))
 	require.ErrorContains(t, err, "EC2 failed")

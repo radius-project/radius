@@ -33,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const outboundConnectionType = "AWS::OpenSearchService::OutboundConnection"
@@ -368,7 +369,8 @@ func connectionProperties(c *types.OutboundConnection) (map[string]any, error) {
 
 // Read returns the connection's properties, or ErrNotFound when AWS doesn't list it or reports it DELETED. AWS lists
 // a deleted connection for 15 days.
-func (h *OutboundConnection) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *OutboundConnection) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	c, err := h.connection(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -593,11 +595,11 @@ func (h *OutboundConnection) search(ctx context.Context, region string, t connec
 // Find lists the connections once. AWS may not list a connection it made moments ago, so a search that finds none
 // returns "", and UCP searches again within connectionVisibility. It never sends a create.
 func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequest) (string, error) {
-	t, err := parseConnectionRequest(request.Properties, request.Region)
+	t, err := parseConnectionRequest(request.Properties, request.Region())
 	if err != nil {
 		return "", err
 	}
-	s, err := h.search(ctx, request.Region, t)
+	s, err := h.search(ctx, request.Region(), t)
 	if err != nil {
 		return "", err
 	}
@@ -642,24 +644,24 @@ func connectionBusy(what string, cause error) error {
 // already listed. UCP then answers 409 and changes nothing: if an earlier attempt of this create made the connection,
 // the next deploy finds it with Find, whose answer UCP checks no other resource manages.
 func (h *OutboundConnection) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	t, err := parseConnectionRequest(request.Properties, request.Region)
+	t, err := parseConnectionRequest(request.Properties, request.Region())
 	if err != nil {
 		return "", err
 	}
 	if err := checkConnectionDefaults(request.Properties); err != nil {
 		return "", err
 	}
-	s, err := h.search(ctx, request.Region, t)
+	s, err := h.search(ctx, request.Region(), t)
 	if err != nil {
 		return "", beforeChange(err)
 	}
 	if len(s.held) > 0 {
 		return "", s.want.held(s.held, nil)
 	}
-	id, err := h.send(ctx, request.Region, t)
+	id, err := h.send(ctx, request.Region(), t)
 	switch {
 	case awsapi.HasCode(err, "ResourceAlreadyExistsException"):
-		after, searchErr := h.search(ctx, request.Region, t)
+		after, searchErr := h.search(ctx, request.Region(), t)
 		if searchErr != nil {
 			return "", beforeChange(searchErr)
 		}
@@ -753,7 +755,8 @@ func connectionSettling(status types.OutboundConnectionStatusCode) bool {
 // Delete starts deleting the connection. A connection AWS is already deleting had a delete reach AWS before, so the
 // delete succeeds. A connection AWS is still validating, provisioning, or rejecting gets a conflict, and nothing is
 // sent.
-func (h *OutboundConnection) Delete(ctx context.Context, region string, identifier string) error {
+func (h *OutboundConnection) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	c, err := h.connection(ctx, region, identifier)
 	if err != nil {
 		return beforeChange(err)
@@ -786,7 +789,8 @@ func connectionStateRefused(err error) bool {
 }
 
 // List returns every connection in the region except those AWS is deleting or deleted.
-func (h *OutboundConnection) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *OutboundConnection) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	all, err := h.connections(ctx, region)
 	if err != nil {
 		return nil, err
@@ -814,7 +818,8 @@ func (h *OutboundConnection) List(ctx context.Context, region string) ([]native.
 // ErrNotFound when AWS doesn't list the connection yet, and UCP looks again within connectionVisibility.
 //
 // A delete waits for DELETED, or for the connection to be gone. An update changes nothing.
-func (h *OutboundConnection) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *OutboundConnection) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

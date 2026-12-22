@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -247,15 +248,16 @@ func (h *TerminationCredentials) settle(ctx context.Context, region string, vc s
 }
 
 // Read returns every credential of the Voice Connector.
-func (h *TerminationCredentials) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *TerminationCredentials) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the credentials of the Voice Connector whose usernames managed lists, or every credential when
 // managed is nil, each with its username only. It returns ErrNotFound when AWS has no such Voice Connector, or it has
 // no credentials and managed lists no username. A Voice Connector that has none of the usernames managed lists is
 // returned with no credentials.
-func (h *TerminationCredentials) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *TerminationCredentials) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	vc, err := voiceConnectorOf(identifier, managed...)
 	if err != nil {
 		return nil, err
@@ -418,7 +420,7 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 			added = append(added, c.username)
 		}
 	}
-	put := awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region, vc, credentials) }}
+	put := awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region(), vc, credentials) }}
 	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, vc, put); err != nil {
 		// AWS may have applied a Put it didn't reject, so UCP keeps the identifier, and a delete removes the usernames.
 		var failure *native.Failure
@@ -460,8 +462,8 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 	if len(removed) > 0 {
 		// AWS's success answer to the delete confirms the removal, even when no list shows it yet.
 		calls = append(calls,
-			awsapi.MemberCall{Removes: usernameItems(removed), Call: func() error { return h.deleteCall(ctx, request.Region, vc, removed) }},
-			awsapi.MemberCall{Call: func() error { return h.settleRemoved(ctx, request.Region, vc, removed) }},
+			awsapi.MemberCall{Removes: usernameItems(removed), Call: func() error { return h.deleteCall(ctx, request.Region(), vc, removed) }},
+			awsapi.MemberCall{Call: func() error { return h.settleRemoved(ctx, request.Region(), vc, removed) }},
 		)
 	}
 	set := slices.DeleteFunc(slices.Clone(desired), func(c credential) bool {
@@ -474,7 +476,7 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 				added = append(added, c.username)
 			}
 		}
-		calls = append(calls, awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region, vc, set) }})
+		calls = append(calls, awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region(), vc, set) }})
 	}
 	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired[voiceConnectorIDProperty], calls...)
 }
@@ -503,14 +505,15 @@ func sentPasswords(properties map[string]any) map[string]bool {
 }
 
 // Delete fails, because a delete removes only the credentials the template set. UCP calls DeleteScoped instead.
-func (h *TerminationCredentials) Delete(ctx context.Context, region string, identifier string) error {
+func (h *TerminationCredentials) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return fmt.Errorf("the native handler for %s deletes only the credentials Radius manages, with DeleteScoped", credentialsType)
 }
 
 // DeleteScoped deletes the credentials whose usernames managed lists, in one call. It doesn't list them first, because
 // a list right after a Put can still miss them, and AWS deletes a username the Voice Connector doesn't have without an
 // error. It returns ErrNotFound when managed lists no usernames, or AWS has no such Voice Connector.
-func (h *TerminationCredentials) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *TerminationCredentials) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
+	region := native.Region(scope)
 	vc, err := voiceConnectorOf(identifier, managed...)
 	if err != nil {
 		return err
@@ -523,11 +526,11 @@ func (h *TerminationCredentials) DeleteScoped(ctx context.Context, region string
 }
 
 // List fails, because credentials can't be listed by the identifiers UCP generates.
-func (h *TerminationCredentials) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *TerminationCredentials) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", credentialsType)
 }
 
 // Progress reports every operation as done, because a Put or a delete waited until a list showed it.
-func (h *TerminationCredentials) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *TerminationCredentials) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

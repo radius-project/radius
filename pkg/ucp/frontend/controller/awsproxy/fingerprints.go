@@ -28,8 +28,8 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
@@ -67,7 +67,7 @@ const (
 // value and the key is not available, it returns a 500 naming the Secret. put calls it before it saves anything or
 // calls Cloud Control.
 func (e *engine) fingerprints(r *request, schema *typeSchema, properties map[string]any) (*datamodel.AWSFingerprints, armrpc_rest.Response, error) {
-	writeOnly := awsoperations.PropertyPaths(schema.WriteOnlyProperties)
+	writeOnly := propertypatch.PropertyPaths(schema.WriteOnlyProperties)
 	if len(writeOnly) == 0 {
 		return nil, nil, nil
 	}
@@ -75,7 +75,7 @@ func (e *engine) fingerprints(r *request, schema *typeSchema, properties map[str
 	values := map[string]any{}
 	for _, w := range writeOnly {
 		// Only a write-only value the template sets needs a fingerprint, not the array or object that would hold it.
-		if !hasValueAt(properties, awsoperations.PathSegments(w)) {
+		if !hasValueAt(properties, propertypatch.PathSegments(w)) {
 			continue
 		}
 		path := coveringPath(paths, fingerprintPath(w))
@@ -174,10 +174,10 @@ func hasValueAt(value any, segments []string) bool {
 }
 
 // valueAt returns the value at a path of nested objects in properties, such as a key of
-// awsoperations.FlattenProperties.
+// propertypatch.FlattenProperties.
 func valueAt(properties map[string]any, path string) (any, bool) {
 	var current any = properties
-	for _, segment := range awsoperations.PathSegments(path) {
+	for _, segment := range propertypatch.PathSegments(path) {
 		obj, ok := current.(map[string]any)
 		if !ok {
 			return nil, false
@@ -240,7 +240,7 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 // It also returns the fingerprint paths of the values it left out although their fingerprint didn't match, because
 // the record had none or an unknown one (see markUnsent).
 func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) (jsondiff.Patch, []string) {
-	paths := fingerprintPaths(awsoperations.PropertyPaths(schema.WriteOnlyProperties))
+	paths := fingerprintPaths(propertypatch.PropertyPaths(schema.WriteOnlyProperties))
 	out := jsondiff.Patch{}
 	unmatched := []string{}
 	for _, op := range patch {
@@ -339,7 +339,7 @@ func withoutPaths(value any, path string, remove map[string]bool) (any, bool) {
 // isCreateOnly reports whether AWS cannot change a write-only property, such as Users/*/Secret, after create: it is
 // create-only, inside a create-only property, or holds one.
 func (s *typeSchema) isCreateOnly(writeOnly string) bool {
-	return slices.ContainsFunc(awsoperations.PropertyPaths(s.CreateOnlyProperties), func(c string) bool {
+	return slices.ContainsFunc(propertypatch.PropertyPaths(s.CreateOnlyProperties), func(c string) bool {
 		return c == writeOnly || strings.HasPrefix(writeOnly, c+"/") || strings.HasPrefix(c, writeOnly+"/")
 	})
 }

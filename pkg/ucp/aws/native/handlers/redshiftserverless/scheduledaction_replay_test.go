@@ -82,7 +82,7 @@ func Test_Replay_ScheduledAction(t *testing.T) {
 func Test_Replay_ScheduledActionRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/scheduledactionrejected.json")
 	api := redshiftserverless.NewFromConfig(s.Config(t.Context()))
-	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: scheduleRecording(s, "radius-rec-missing")})
+	id, err := NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: scheduleRecording(s, "radius-rec-missing")})
 	require.Empty(t, id, "AWS made nothing")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)

@@ -39,6 +39,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -82,8 +83,9 @@ var (
 	inRegionV1 = awsapi.InRegion[ses.Options]
 )
 
-// reader reads the resource with the identifier, as a handler's Read does.
-type reader func(ctx context.Context, region string, identifier string) (map[string]any, error)
+// reader reads the resource with the identifier, as a handler's Read does. The helpers below call it with
+// native.RegionScope, because a handler reads only the region of its scope.
+type reader func(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error)
 
 // rejected returns a client failure AWS applied none of, with message.
 func rejected(format string, args ...any) error {
@@ -124,7 +126,9 @@ func joined(properties map[string]any, name1 string, name2 string) string {
 // resource, such as "the policy".
 func confirm(ctx context.Context, wait awsapi.Pause, read reader, region string, identifier string, what string, shown func(map[string]any) bool) error {
 	return awsapi.Confirm(ctx, wait, confirmReads, confirmPause, fmt.Sprintf("%s %q", what, identifier),
-		func(ctx context.Context) (map[string]any, error) { return read(ctx, region, identifier) }, shown)
+		func(ctx context.Context) (map[string]any, error) {
+			return read(ctx, native.RegionScope(region), identifier)
+		}, shown)
 }
 
 // isRejected reports whether err is a request AWS rejected as a client fault, such as any 4xx answer.
@@ -160,7 +164,7 @@ func later(calls ...func() error) []func() error {
 // ErrNotFound when read doesn't find it. UCP reads again while AWS may not show the create yet
 // (native.Options.CreateVisibility), and otherwise sends a lost create again.
 func createProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
-	if _, err := read(ctx, region, identifier); err != nil {
+	if _, err := read(ctx, native.RegionScope(region), identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{Done: true}, nil
@@ -169,7 +173,7 @@ func createProgress(ctx context.Context, read reader, region string, identifier 
 // deleteProgress reads how far a delete has got. It returns ErrNotFound, which finishes the delete, once read no
 // longer finds the resource.
 func deleteProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
-	if _, err := read(ctx, region, identifier); err != nil {
+	if _, err := read(ctx, native.RegionScope(region), identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{State: "present", Waiting: "absent"}, nil

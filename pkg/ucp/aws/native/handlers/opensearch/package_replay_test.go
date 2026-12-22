@@ -90,26 +90,26 @@ func Test_Replay_PackageErrors(t *testing.T) {
 		"PackageSource": map[string]any{"S3BucketName": bucket, "S3Key": "synonyms.txt"},
 	}
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	requireReplayFailure(t, err, false, "ResourceAlreadyExistsException")
 
-	requireReplayFailure(t, h.Delete(t.Context(), awsreplay.Region, "F123456789"), true, "dependsOn")
+	requireReplayFailure(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), "F123456789"), true, "dependsOn")
 
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Identifier: "F123456789",
 		Desired:    withProps(properties, map[string]any{"PackageSource": map[string]any{"S3BucketName": bucket, "S3Key": "missing.txt"}}),
 		Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/PackageSource/S3Key", Value: "missing.txt"}},
 	})
 	requireReplayFailure(t, err, false, "ValidationException")
 
-	_, err = h.Read(t.Context(), awsreplay.Region, "F999999999")
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), "F999999999")
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	// An update sent again after its first attempt made version v2 finds that version by its commit message in the
 	// package's history, and sends nothing.
 	err = h.Update(t.Context(), native.UpdateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Identifier: "F123456789",
 		Desired:    withProps(properties, map[string]any{"PackageSource": map[string]any{"S3BucketName": bucket, "S3Key": "synonyms-2.txt"}}),
 		State:      `{"version":"v1","status":"AVAILABLE","updated":"2026-11-20T00:00:00Z","commit":"0b9f1c2e-6a4d-4c1b-9e7f-3d2a1b0c9e8f"}`,
@@ -145,19 +145,19 @@ func Test_Replay_PackageAssociationErrors(t *testing.T) {
 	domain, packageID := s.Input("RADIUS_REC_OPENSEARCH_DOMAIN"), s.Input("RADIUS_REC_PACKAGE_ID")
 
 	// AWS rejected both creates, so neither returns an identifier.
-	created, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"DomainName": domain, "PackageID": packageID}})
+	created, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"DomainName": domain, "PackageID": packageID}})
 	requireReplayFailure(t, err, true, "dependsOn")
 	require.Empty(t, created)
 
-	created, err = h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"DomainName": "radius-rec-missing", "PackageID": packageID}})
+	created, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"DomainName": "radius-rec-missing", "PackageID": packageID}})
 	requireReplayFailure(t, err, false, "ResourceNotFoundException")
 	require.Empty(t, created)
 
-	_, err = h.Read(t.Context(), awsreplay.Region, "radius-rec-missing|"+packageID)
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), "radius-rec-missing|"+packageID)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	requireReplayFailure(t, h.Delete(t.Context(), awsreplay.Region, domain+"|"+packageID), true, "index uses the package")
+	requireReplayFailure(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), domain+"|"+packageID), true, "index uses the package")
 
 	// A package dissociated since the list, which AWS answers with 400 ValidationException, is gone.
-	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, domain+"|"+packageID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), domain+"|"+packageID), native.ErrNotFound)
 }

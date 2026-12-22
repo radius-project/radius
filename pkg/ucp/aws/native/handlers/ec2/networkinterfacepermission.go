@@ -26,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const networkInterfacePermissionType = "AWS::EC2::NetworkInterfacePermission"
@@ -101,7 +102,8 @@ func permissionProperties(p *types.NetworkInterfacePermission) (map[string]any, 
 }
 
 // Read returns the permission's properties.
-func (h *NetworkInterfacePermission) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *NetworkInterfacePermission) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -119,7 +121,7 @@ func (h *NetworkInterfacePermission) Create(ctx context.Context, request native.
 		NetworkInterfaceId: aws.String(awsapi.String(p, "NetworkInterfaceId")),
 		AwsAccountId:       aws.String(awsapi.String(p, "AwsAccountId")),
 		Permission:         types.InterfacePermissionType(awsapi.String(p, "Permission")),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -142,7 +144,7 @@ func (h *NetworkInterfacePermission) Find(ctx context.Context, request native.Cr
 	found := []string{}
 	pages := awsec2.NewDescribeNetworkInterfacePermissionsPaginator(h.api, input)
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx, inRegion(request.Region))
+		page, err := pages.NextPage(ctx, inRegion(request.Region()))
 		if err != nil {
 			return "", err
 		}
@@ -168,7 +170,8 @@ func (h *NetworkInterfacePermission) Update(ctx context.Context, request native.
 
 // Delete revokes the permission. A permission AWS is already revoking had a delete reach AWS before, so the delete
 // succeeds.
-func (h *NetworkInterfacePermission) Delete(ctx context.Context, region string, identifier string) error {
+func (h *NetworkInterfacePermission) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -183,7 +186,8 @@ func (h *NetworkInterfacePermission) Delete(ctx context.Context, region string, 
 }
 
 // List returns every permission in the region that is not revoked.
-func (h *NetworkInterfacePermission) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *NetworkInterfacePermission) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := awsec2.NewDescribeNetworkInterfacePermissionsPaginator(h.api, &awsec2.DescribeNetworkInterfacePermissionsInput{})
 	for pages.HasMorePages() {
@@ -206,7 +210,8 @@ func (h *NetworkInterfacePermission) List(ctx context.Context, region string) ([
 }
 
 // Progress reads the permission's state. A create waits for granted, and a delete for the permission to be revoked.
-func (h *NetworkInterfacePermission) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *NetworkInterfacePermission) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

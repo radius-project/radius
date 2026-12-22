@@ -32,6 +32,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const clientVpnEndpointType = "AWS::EC2::ClientVpnEndpoint"
@@ -112,7 +113,8 @@ func (h *ClientVpnEndpoint) policy(ctx context.Context, region string, identifie
 }
 
 // Read returns the endpoint's properties.
-func (h *ClientVpnEndpoint) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ClientVpnEndpoint) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -228,7 +230,7 @@ func (h *ClientVpnEndpoint) Create(ctx context.Context, request native.CreateReq
 	input.ClientToken = aws.String(request.ClientToken)
 	identifier := ""
 	calls := []func() error{func() error {
-		out, err := h.api.CreateClientVpnEndpoint(ctx, input, inRegion(request.Region))
+		out, err := h.api.CreateClientVpnEndpoint(ctx, input, inRegion(request.Region()))
 		if err == nil {
 			identifier = aws.ToString(out.ClientVpnEndpointId)
 		}
@@ -240,7 +242,7 @@ func (h *ClientVpnEndpoint) Create(ctx context.Context, request native.CreateReq
 			return "", err
 		}
 		calls = append(calls, func() error {
-			return h.setPolicy(ctx, request.Region, identifier, policyIn, policyToken(request.ClientToken))
+			return h.setPolicy(ctx, request.Region(), identifier, policyIn, policyToken(request.ClientToken))
 		})
 	}
 	if err := awsapi.Calls(calls...); err != nil {
@@ -313,7 +315,7 @@ func (h *ClientVpnEndpoint) Update(ctx context.Context, request native.UpdateReq
 			input.DnsServers = &types.DnsServersOptionsModifyStructure{CustomDnsServers: servers, Enabled: aws.Bool(len(servers) > 0)}
 		}
 		calls = append(calls, func() error {
-			_, err := h.api.ModifyClientVpnEndpoint(ctx, input, inRegion(request.Region))
+			_, err := h.api.ModifyClientVpnEndpoint(ctx, input, inRegion(request.Region()))
 			return awsapi.NotFound(err, "InvalidClientVpnEndpointId.NotFound")
 		})
 	}
@@ -336,11 +338,11 @@ func (h *ClientVpnEndpoint) Update(ctx context.Context, request native.UpdateReq
 				return err
 			}
 			calls = append(calls, func() error {
-				return h.setPolicy(ctx, request.Region, request.Identifier, policyIn, nil)
+				return h.setPolicy(ctx, request.Region(), request.Identifier, policyIn, nil)
 			})
 		} else {
 			calls = append(calls, func() error {
-				_, err := h.api.DeleteClientVpnEndpointAuthorizationPolicy(ctx, &awsec2.DeleteClientVpnEndpointAuthorizationPolicyInput{ClientVpnEndpointId: aws.String(request.Identifier)}, inRegion(request.Region))
+				_, err := h.api.DeleteClientVpnEndpointAuthorizationPolicy(ctx, &awsec2.DeleteClientVpnEndpointAuthorizationPolicyInput{ClientVpnEndpointId: aws.String(request.Identifier)}, inRegion(request.Region()))
 				return err
 			})
 		}
@@ -350,7 +352,8 @@ func (h *ClientVpnEndpoint) Update(ctx context.Context, request native.UpdateReq
 
 // Delete deletes the endpoint. AWS rejects the delete while target networks are associated with it. An endpoint AWS
 // is already deleting had a delete reach AWS before, so the delete succeeds.
-func (h *ClientVpnEndpoint) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ClientVpnEndpoint) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -363,7 +366,8 @@ func (h *ClientVpnEndpoint) Delete(ctx context.Context, region string, identifie
 }
 
 // List returns every Client VPN endpoint in the region that is not deleted.
-func (h *ClientVpnEndpoint) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ClientVpnEndpoint) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := awsec2.NewDescribeClientVpnEndpointsPaginator(h.api, &awsec2.DescribeClientVpnEndpointsInput{})
 	for pages.HasMorePages() {
@@ -388,7 +392,8 @@ func (h *ClientVpnEndpoint) List(ctx context.Context, region string) ([]native.R
 // Progress reads the endpoint's status. A create or update waits for the endpoint to be pending-associate or
 // available, and for its authorization policy, when it has one, to be active. A delete waits for the endpoint to be
 // gone.
-func (h *ClientVpnEndpoint) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ClientVpnEndpoint) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

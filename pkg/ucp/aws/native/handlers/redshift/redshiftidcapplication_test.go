@@ -111,7 +111,7 @@ func Test_Suite_RedshiftIdcApplication(t *testing.T) {
 // idcCreated creates the application properties give, and returns its ARN.
 func idcCreated(t *testing.T, h *RedshiftIdcApplication, properties map[string]any) string {
 	t.Helper()
-	arn, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: properties})
+	arn, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: properties})
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(arn, idcArnPrefix), arn)
 	return arn
@@ -121,32 +121,32 @@ func Test_RedshiftIdcApplication_CreateAndRead(t *testing.T) {
 	api := newIdcFake(awsfake.NewCloudControl())
 	h := NewRedshiftIdcApplication(api)
 	arn := idcCreated(t, h, idcProps(nil))
-	properties, err := h.Read(t.Context(), domainTestRegion, arn)
+	properties, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), arn)
 	require.NoError(t, err)
 	want := idcProps(map[string]any{"SsoTagKeys": nil, "ServiceIntegrations": nil, "RedshiftIdcApplicationArn": arn})
 	require.Equal(t, want, without(properties, "IdcManagedApplicationArn"), "AWS doesn't return SsoTagKeys, and ServiceIntegrations is write-only")
 	require.NotEmpty(t, properties["IdcManagedApplicationArn"])
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(map[string]any{"IdcDisplayName": "Other"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(map[string]any{"IdcDisplayName": "Other"})})
 	require.ErrorContains(t, err, "RedshiftIdcApplicationAlreadyExists", "AWS keeps names unique")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(map[string]any{"RedshiftIdcApplicationName": "other", "IamRoleArn": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(map[string]any{"RedshiftIdcApplicationName": "other", "IamRoleArn": nil})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "must be set")
 	require.Equal(t, 2, api.calls["CreateRedshiftIdcApplication"], "a template without every required value is never sent")
 
 	plain := idcCreated(t, h, map[string]any{"IdcInstanceArn": idcTestInstance, "RedshiftIdcApplicationName": "plain", "IdcDisplayName": "Plain", "IamRoleArn": idcTestRole})
-	properties, err = h.Read(t.Context(), domainTestRegion, plain)
+	properties, err = h.Read(t.Context(), native.RegionScope(domainTestRegion), plain)
 	require.NoError(t, err)
 	require.Equal(t, "None", properties["ApplicationType"])
 	require.NotContains(t, properties, "Tags")
 	require.NotContains(t, properties, "AuthorizedTokenIssuerList")
 
 	for _, bad := range []string{"", "analytics"} {
-		_, err := h.Read(t.Context(), domainTestRegion, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), bad)
 		_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
-		_ = requireDomainFailure(t, h.Delete(t.Context(), domainTestRegion, bad), native.OutcomeRejected, true)
+		_ = requireDomainFailure(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), bad), native.OutcomeRejected, true)
 	}
-	_, err = h.Read(t.Context(), domainTestRegion, idcArnPrefix+"missing")
+	_, err = h.Read(t.Context(), native.RegionScope(domainTestRegion), idcArnPrefix+"missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -191,7 +191,7 @@ func idcUpdate(t *testing.T, arn string, current map[string]any, desired map[str
 	t.Helper()
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: domainTestRegion, Identifier: arn, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: arn, Current: current, Desired: desired, Patch: patch}
 }
 
 func Test_RedshiftIdcApplication_Update(t *testing.T) {
@@ -218,7 +218,7 @@ func Test_RedshiftIdcApplication_Update(t *testing.T) {
 	require.Equal(t, 1, api.calls["ModifyRedshiftIdcApplication"], "a change of tags only doesn't modify the application")
 	require.NoError(t, h.Update(t.Context(), idcUpdate(t, arn, tagged, idcProps(map[string]any{"Tags": nil}))))
 	require.Equal(t, 1, api.calls["DeleteTags"])
-	properties, err := h.Read(t.Context(), domainTestRegion, arn)
+	properties, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), arn)
 	require.NoError(t, err)
 	require.NotContains(t, properties, "Tags")
 
@@ -284,36 +284,36 @@ func Test_RedshiftIdcApplication_UpdateTagsFail(t *testing.T) {
 func Test_RedshiftIdcApplication_FindDeleteList(t *testing.T) {
 	api := newIdcFake(awsfake.NewCloudControl())
 	h := NewRedshiftIdcApplication(api)
-	found, err := h.Find(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	found, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.NoError(t, err)
 	require.Empty(t, found)
 	arn := idcCreated(t, h, idcProps(nil))
 	for i := range 120 {
 		idcCreated(t, h, idcProps(map[string]any{"RedshiftIdcApplicationName": "app" + strconv.Itoa(i)}))
 	}
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	found, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.NoError(t, err)
 	require.Equal(t, arn, found, "AWS keeps names unique, across pages")
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(map[string]any{"IdcInstanceArn": idcTestInstance + "2"})})
+	found, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(map[string]any{"IdcInstanceArn": idcTestInstance + "2"})})
 	require.NoError(t, err)
 	require.Empty(t, found, "an application of another instance isn't the lost create's")
 
-	resources, err := h.List(t.Context(), domainTestRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 121)
 
-	require.NoError(t, h.Delete(t.Context(), domainTestRegion, arn))
-	progress, err := h.Progress(t.Context(), domainTestRegion, arn, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), arn))
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), arn, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "AWS may still list a deleted application")
-	_, err = h.Progress(t.Context(), domainTestRegion, arn, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), arn, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, arn), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), arn), native.ErrNotFound)
 
 	api.errs["DescribeRedshiftIdcApplications"] = idcAPIFault("Throttling", "Rate exceeded")
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.List(t.Context(), domainTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.ErrorContains(t, err, "Throttling")
 }
 
@@ -323,7 +323,7 @@ func Test_RedshiftIdcApplication_Unavailable(t *testing.T) {
 	api := newIdcFake(awsfake.NewCloudControl())
 	h := NewRedshiftIdcApplication(api)
 	api.errs["CreateRedshiftIdcApplication"] = idcAPIFault(idcUnavailable, "try again")
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, false), "Deploy again in a minute")
 
 	cfg, calls := domainTransport(func(action string, n int) (int, string) {
@@ -332,7 +332,7 @@ func Test_RedshiftIdcApplication_Unavailable(t *testing.T) {
 		}
 		return http.StatusBadRequest, domainErrorXML(idcUnavailable)
 	})
-	err = NewRedshiftIdcApplication(redshift.NewFromConfig(cfg)).Delete(t.Context(), domainTestRegion, idcArnPrefix+"x")
+	err = NewRedshiftIdcApplication(redshift.NewFromConfig(cfg)).Delete(t.Context(), native.RegionScope(domainTestRegion), idcArnPrefix+"x")
 	require.Equal(t, 2, calls["DeleteRedshiftIdcApplication"], "a delete keeps the SDK's retries")
 	_ = requireDomainFailure(t, err, native.OutcomeUnknown, false)
 }
@@ -347,13 +347,13 @@ func Test_RedshiftIdcApplication_CreateSentOnce(t *testing.T) {
 		}
 		return http.StatusBadRequest, domainErrorXML("RedshiftIdcApplicationAlreadyExists")
 	})
-	id, err := NewRedshiftIdcApplication(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	id, err := NewRedshiftIdcApplication(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.Error(t, err)
 	require.Empty(t, id, "AWS assigns the ARN, so UCP finds a lost create by its name")
 	require.False(t, errors.As(err, new(*native.Failure)), "AWS may have made the application, so the outcome is unknown: %v", err)
 	require.Equal(t, 1, calls["CreateRedshiftIdcApplication"])
 
-	_, err = NewRedshiftIdcApplication(&noArn{idcFake: newIdcFake(awsfake.NewCloudControl())}).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(nil)})
+	_, err = NewRedshiftIdcApplication(&noArn{idcFake: newIdcFake(awsfake.NewCloudControl())}).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(nil)})
 	require.ErrorContains(t, err, "returned no ARN")
 }
 
@@ -376,12 +376,12 @@ func Test_RedshiftIdcApplication_Edges(t *testing.T) {
 	for i := range idcMaxTags + 1 {
 		tags = append(tags, map[string]any{"Key": strconv.Itoa(i), "Value": "v"})
 	}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: idcProps(map[string]any{"Tags": tags})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: idcProps(map[string]any{"Tags": tags})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "at most 50 tags")
 	require.Zero(t, api.calls["CreateRedshiftIdcApplication"])
 
 	arn := idcCreated(t, h, idcProps(nil))
-	_, err = NewRedshiftIdcApplication(&otherApplication{idcFake: api}).Read(t.Context(), domainTestRegion, arn)
+	_, err = NewRedshiftIdcApplication(&otherApplication{idcFake: api}).Read(t.Context(), native.RegionScope(domainTestRegion), arn)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 

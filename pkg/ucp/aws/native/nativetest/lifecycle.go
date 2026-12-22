@@ -102,7 +102,7 @@ func (l Lifecycle) Run(t testing.TB) string {
 	// A new client token for every run, so a recording never gets a resource an earlier recording made. A replay
 	// doesn't compare request bodies, so the token can differ from the one recorded.
 	end := l.scope("create")
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: l.Properties, ClientToken: uuid.NewString()})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: l.Properties, ClientToken: uuid.NewString()})
 	end()
 	if identifier == "" && err == nil {
 		encoder, ok := h.(native.IdentifierEncoder)
@@ -139,7 +139,7 @@ func (l Lifecycle) Run(t testing.TB) string {
 	if l.Update != nil {
 		patch, err := patchOf(current, l.Update)
 		require.NoError(t, err)
-		request := native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch, Owned: []map[string]any{current}}
+		request := native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: l.Update, Patch: patch, Owned: []map[string]any{current}}
 		if l.LoseUpdate != "" {
 			l.Session.LoseResponse(l.LoseUpdate)
 		}
@@ -230,7 +230,7 @@ func (l Lifecycle) settleTime() time.Duration {
 // done while the resource is still there didn't delete it.
 func (l Lifecycle) waitDeleted(ctx context.Context, identifier string) error {
 	for ctx.Err() == nil {
-		progress, err := l.Handler.Progress(ctx, awsreplay.Region, identifier, native.OperationDelete)
+		progress, err := l.Handler.Progress(ctx, native.RegionScope(awsreplay.Region), identifier, native.OperationDelete)
 		switch {
 		case errors.Is(err, native.ErrNotFound):
 			return nil
@@ -239,7 +239,7 @@ func (l Lifecycle) waitDeleted(ctx context.Context, identifier string) error {
 		case progress.Failure != nil:
 			return progress.Failure
 		case progress.Done:
-			if _, err := l.Handler.Read(ctx, awsreplay.Region, identifier); !errors.Is(err, native.ErrNotFound) {
+			if _, err := l.Handler.Read(ctx, native.RegionScope(awsreplay.Region), identifier); !errors.Is(err, native.ErrNotFound) {
 				return errors.Join(errors.New("AWS still has the resource after the delete finished"), err)
 			}
 			return nil
@@ -262,19 +262,19 @@ func (l Lifecycle) poll() time.Duration {
 // members the lifecycle applies.
 func (l Lifecycle) delete(ctx context.Context, identifier string, token string) (string, error) {
 	if scoped, ok := l.Handler.(native.ScopedDeleter); ok {
-		return "", scoped.DeleteScoped(ctx, awsreplay.Region, identifier, l.managed())
+		return "", scoped.DeleteScoped(ctx, native.RegionScope(awsreplay.Region), identifier, l.managed())
 	}
 	preparer, ok := l.Handler.(native.DeletePreparer)
 	if !ok {
-		return "", l.Handler.Delete(ctx, awsreplay.Region, identifier)
+		return "", l.Handler.Delete(ctx, native.RegionScope(awsreplay.Region), identifier)
 	}
 	if token == "" {
 		var err error
-		if token, err = preparer.DeleteToken(ctx, awsreplay.Region, identifier); err != nil {
+		if token, err = preparer.DeleteToken(ctx, native.RegionScope(awsreplay.Region), identifier); err != nil {
 			return "", err
 		}
 	}
-	return token, preparer.DeleteWithToken(ctx, awsreplay.Region, identifier, token)
+	return token, preparer.DeleteWithToken(ctx, native.RegionScope(awsreplay.Region), identifier, token)
 }
 
 // managed returns the property sets the lifecycle applies, for a handler whose resource is some members of a parent.
@@ -292,9 +292,9 @@ func (l Lifecycle) read(t testing.TB, ctx context.Context, identifier string) ma
 	var err error
 	end := l.scope("read")
 	if scoped, ok := l.Handler.(native.ScopedReader); ok {
-		properties, err = scoped.ReadScoped(ctx, awsreplay.Region, identifier, l.managed())
+		properties, err = scoped.ReadScoped(ctx, native.RegionScope(awsreplay.Region), identifier, l.managed())
 	} else {
-		properties, err = l.Handler.Read(ctx, awsreplay.Region, identifier)
+		properties, err = l.Handler.Read(ctx, native.RegionScope(awsreplay.Region), identifier)
 	}
 	end()
 	require.NoError(t, err)
@@ -317,7 +317,7 @@ func (l Lifecycle) wait(t testing.TB, ctx context.Context, identifier string, op
 	window := l.Handler.Options().CreateVisibility
 	var waited time.Duration
 	for range maxPolls {
-		progress, err := l.Handler.Progress(ctx, awsreplay.Region, identifier, op)
+		progress, err := l.Handler.Progress(ctx, native.RegionScope(awsreplay.Region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}

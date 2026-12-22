@@ -64,7 +64,7 @@ func Test_WorkspaceServiceAccount_CreateNotRetried(t *testing.T) {
 		},
 	}
 	h := NewWorkspaceServiceAccount(grafana.NewFromConfig(cfg))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: serviceAccount("ci")})
 	require.Error(t, err)
 	require.Equal(t, int32(1), requests.Load(), "the SDK sent the create again")
 	var failure *native.Failure
@@ -72,7 +72,7 @@ func Test_WorkspaceServiceAccount_CreateNotRetried(t *testing.T) {
 
 	// Other calls keep the SDK's retries.
 	requests.Store(0)
-	_, err = h.Read(t.Context(), region, workspace+"|1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), workspace+"|1")
 	require.Error(t, err)
 	require.Equal(t, int32(2), requests.Load())
 }

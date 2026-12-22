@@ -34,6 +34,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 var _ native.Handler = (*Handler)(nil)
@@ -300,7 +301,7 @@ func (h *Handler) otherProduct(identifier string) error {
 }
 
 // Read returns the resource from the store, without its write-only values unless ReturnsWriteOnly is set.
-func (h *Handler) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Handler) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.record(Call{Method: "Read", Identifier: identifier}); err != nil {
@@ -446,7 +447,7 @@ func (h *Handler) failedCall(call int, total int, err error) error {
 }
 
 // Delete starts deleting the resource.
-func (h *Handler) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -464,7 +465,7 @@ func (h *Handler) Delete(ctx context.Context, region string, identifier string) 
 }
 
 // Reset sets the resource to ResetTo, or removes it when ResetTo is nil, and starts a delete that keeps it.
-func (h *Handler) Reset(ctx context.Context, region string, identifier string) error {
+func (h *Handler) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -487,7 +488,7 @@ func (h *Handler) Reset(ctx context.Context, region string, identifier string) e
 }
 
 // List returns every resource of the type in the store.
-func (h *Handler) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.record(Call{Method: "List"}); err != nil {
@@ -507,7 +508,7 @@ func (h *Handler) List(ctx context.Context, region string) ([]native.Resource, e
 // Progress reports the operation as running until it has been read Waits times, and then as finished, with the
 // failure in Failures for its operation. A delete that finishes without a failure removes the resource from the
 // store. An operation the handler didn't start reads as finished.
-func (h *Handler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Handler) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if h.OnProgress != nil {
 		h.OnProgress()
 	}
@@ -588,15 +589,15 @@ type tokens struct {
 	*Handler
 }
 
-func (t tokens) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (t tokens) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.deletes++
 	return fmt.Sprintf("%s-final-%d", identifier, t.deletes), nil
 }
 
-func (t tokens) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
-	if err := t.Delete(ctx, region, identifier); err != nil {
+func (t tokens) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	if err := t.Delete(ctx, scope, identifier); err != nil {
 		return err
 	}
 	t.mu.Lock()
@@ -648,14 +649,14 @@ func (s scoped) managed(managed []map[string]any) map[string]bool {
 
 // ReadScoped reads the parent the identifier names, or, for an identifier that names none, such as before a create of
 // a type whose identifier AWS generates, the parent the first of managed that sets one names, as a real handler does.
-func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (s scoped) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	for _, properties := range managed {
 		if identifier != "" {
 			break
 		}
 		identifier, _ = properties[s.Store.Identifiers[s.Name]].(string)
 	}
-	props, err := s.Read(ctx, region, identifier)
+	props, err := s.Read(ctx, scope, identifier)
 	if err != nil || managed == nil {
 		return props, err
 	}
@@ -793,7 +794,7 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 	return s.lostResponse("Update")
 }
 
-func (s scoped) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (s scoped) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.record(Call{Method: "Delete", Identifier: identifier}); err != nil {
@@ -820,7 +821,7 @@ func (s scoped) DeleteScoped(ctx context.Context, region string, identifier stri
 }
 
 // Progress reports every operation as finished, because adding and removing members takes effect at once.
-func (s scoped) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (s scoped) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op != native.OperationDelete {
 		if _, ok := s.Store.Read(s.Name, identifier); !ok {
 			return native.Progress{}, native.ErrNotFound

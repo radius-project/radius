@@ -155,7 +155,7 @@ func Test_Identifier(t *testing.T) {
 func Test_Create_InvalidTime(t *testing.T) {
 	h := NewTrialComponent(newFakeAPI(awsfake.NewCloudControl()))
 	for _, name := range timeProperties {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(trial, map[string]any{name: "Jan 2 2026"})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(trial, map[string]any{name: "Jan 2 2026"})})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.ClientError)
@@ -169,9 +169,9 @@ func Test_Create_InvalidTime(t *testing.T) {
 // changes nothing.
 func Test_Create_EmptyTime(t *testing.T) {
 	h := NewTrialComponent(newFakeAPI(awsfake.NewCloudControl()))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(trial, map[string]any{"StartTime": "", "EndTime": ""})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(trial, map[string]any{"StartTime": "", "EndTime": ""})})
 	require.NoError(t, err)
-	props, err := h.Read(t.Context(), region, "app-trial")
+	props, err := h.Read(t.Context(), native.RegionScope(region), "app-trial")
 	require.NoError(t, err)
 	require.NotContains(t, props, "StartTime")
 	require.NotContains(t, props, "EndTime")
@@ -180,42 +180,42 @@ func Test_Create_EmptyTime(t *testing.T) {
 func Test_Create_Fails(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTrialComponent(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(trial, map[string]any{"Status": "InProgress"})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(trial, map[string]any{"Status": "InProgress"})})
 	require.Error(t, err, "Status must be an object")
 
 	api.errs["CreateTrialComponent"] = fault("ValidationException")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: trial})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: trial})
 	require.ErrorContains(t, err, "ValidationException")
 }
 
 func Test_Read_Errors(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTrialComponent(api)
-	_, err := h.Read(t.Context(), region, "missing")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: trial})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: trial})
 	require.NoError(t, err)
 	api.errs["ListTags"] = fault("ThrottlingException")
-	_, err = h.Read(t.Context(), region, "app-trial")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "app-trial")
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
 func Test_Update(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTrialComponent(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: trial})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: trial})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, "app-trial")
+	current, err := h.Read(t.Context(), native.RegionScope(region), "app-trial")
 	require.NoError(t, err)
 	update := func(desired map[string]any, changed ...string) error {
 		patch := patchOf(changed...)
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app-trial", Current: current, Desired: desired, Patch: patch})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app-trial", Current: current, Desired: desired, Patch: patch})
 	}
 
 	t.Run("a removed value keeps AWS's value", func(t *testing.T) {
 		require.NoError(t, update(with(trial, map[string]any{"DisplayName": nil, "StartTime": nil, "Status": nil}), "DisplayName", "StartTime", "Status"))
-		props, err := h.Read(t.Context(), region, "app-trial")
+		props, err := h.Read(t.Context(), native.RegionScope(region), "app-trial")
 		require.NoError(t, err)
 		require.Equal(t, "App-trial", props["DisplayName"])
 		require.Equal(t, "2026-01-02T03:04:05Z", props["StartTime"])
@@ -223,7 +223,7 @@ func Test_Update(t *testing.T) {
 
 	t.Run("a new start time is set", func(t *testing.T) {
 		require.NoError(t, update(with(trial, map[string]any{"StartTime": "2026-02-01T00:00:00Z"}), "StartTime"))
-		props, err := h.Read(t.Context(), region, "app-trial")
+		props, err := h.Read(t.Context(), native.RegionScope(region), "app-trial")
 		require.NoError(t, err)
 		require.Equal(t, "2026-02-01T00:00:00Z", props["StartTime"])
 	})
@@ -250,26 +250,26 @@ func Test_Update(t *testing.T) {
 	})
 
 	t.Run("a missing trial component is not found", func(t *testing.T) {
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "missing", Desired: trial})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "missing", Desired: trial})
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
 
 func Test_Delete_NotFound(t *testing.T) {
 	h := NewTrialComponent(newFakeAPI(awsfake.NewCloudControl()))
-	require.ErrorIs(t, h.Delete(t.Context(), region, "missing"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "missing"), native.ErrNotFound)
 }
 
 func Test_List(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTrialComponent(api)
 	for _, name := range []string{"one", "two", "three"} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(trial, map[string]any{"TrialComponentName": name})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(trial, map[string]any{"TrialComponentName": name})})
 		require.NoError(t, err)
 	}
-	require.NoError(t, h.Delete(t.Context(), region, "two"))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "two"))
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	ids := []string{}
 	for _, r := range resources {
@@ -279,26 +279,26 @@ func Test_List(t *testing.T) {
 	require.Equal(t, []string{"one", "three"}, ids, "a trial component gone since the list is left out")
 
 	api.errs["ListTags"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 
 	api.errs["ListTrialComponents"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
 func Test_Progress(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewTrialComponent(api)
-	progress, err := h.Progress(t.Context(), region, "missing", native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "missing", native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done, "a create takes effect at once")
 
-	_, err = h.Progress(t.Context(), region, "missing", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "missing", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["DescribeTrialComponent"] = errors.New("boom")
-	_, err = h.Progress(t.Context(), region, "app-trial", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "app-trial", native.OperationDelete)
 	require.EqualError(t, err, "boom")
 }
 

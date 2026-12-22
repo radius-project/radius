@@ -24,12 +24,12 @@ import (
 
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/middleware"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	ucpaws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/servicecontext"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
@@ -64,10 +64,11 @@ func NewGetAWSResourceWithPost(opts armrpc_controller.Options, awsClients ucpaws
 func (p *GetAWSResourceWithPost) Run(ctx context.Context, w http.ResponseWriter, req *http.Request) (armrpc_rest.Response, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	serviceCtx := servicecontext.AWSRequestContextFromContext(ctx)
-	region, errResponse := readRegionFromRequest(req.URL.Path, p.Options().PathBase)
+	scope, errResponse := readScopeFromRequest(req.URL.Path, p.Options().PathBase)
 	if errResponse != nil {
 		return errResponse, nil
 	}
+	region := native.Region(scope)
 	if errResponse := unsupportedTypeResponse(serviceCtx.ResourceTypeInAWSFormat()); errResponse != nil {
 		return errResponse, nil
 	}
@@ -126,7 +127,7 @@ func (p *GetAWSResourceWithPost) Run(ctx context.Context, w http.ResponseWriter,
 			return badRequest(fmt.Sprintf("Set the primary identifier properties of the AWS resource type %s to reference it with existing.", serviceCtx.ResourceTypeInAWSFormat())), nil
 		}
 	}
-	if awsResourceIdentifier, err = resolveIdentifier(ctx, rt.native, region, awsResourceIdentifier); err != nil {
+	if awsResourceIdentifier, err = resolveIdentifier(ctx, rt.native, scope, awsResourceIdentifier); err != nil {
 		return handleError(ctx, serviceCtx.ResourceID, err)
 	}
 	if awsResourceIdentifier == "" {
@@ -142,7 +143,7 @@ func (p *GetAWSResourceWithPost) Run(ctx context.Context, w http.ResponseWriter,
 	if response == nil {
 		if err := p.retryer.RetryFunc(ctx, func(ctx context.Context) error {
 			if rt.handler != nil {
-				response, _, err = readNative(ctx, rt.handler, region, awsResourceIdentifier, nil, nil)
+				response, _, err = readNative(ctx, rt.handler, scope, awsResourceIdentifier, nil, nil)
 				if err == nil && response == nil {
 					err = native.ErrNotFound
 				}
@@ -185,7 +186,7 @@ func (p *GetAWSResourceWithPost) Run(ctx context.Context, w http.ResponseWriter,
 	if err != nil {
 		return nil, err
 	}
-	awsoperations.RemovePaths(resourceProperties, writeOnly)
+	propertypatch.RemovePaths(resourceProperties, writeOnly)
 
 	// A type with a native handler gets one escaped segment. Cloud Control types keep the IDs they had before native
 	// handlers, which other parts of Radius already store.

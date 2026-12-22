@@ -41,6 +41,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const fileSystemType = "AWS::FSx::FileSystem"
@@ -142,7 +143,8 @@ func (h *FileSystem) describe(ctx context.Context, region string, identifier str
 }
 
 // Read returns the file system's properties.
-func (h *FileSystem) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *FileSystem) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -315,7 +317,7 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 	}
 	token := aws.String(request.ClientToken)
 	tags := createTags(p, token)
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	var fs *types.FileSystem
 	var err error
 	if awsapi.String(p, "BackupId") != "" {
@@ -347,7 +349,7 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		}
 	}
 	if awsapi.HasCode(err, "IncompatibleParameterError") {
-		return h.findByToken(ctx, request.Region, request.ClientToken, err)
+		return h.findByToken(ctx, request.Region(), request.ClientToken, err)
 	}
 	if err != nil {
 		return "", err
@@ -453,11 +455,11 @@ func (h *FileSystem) Update(ctx context.Context, request native.UpdateRequest) e
 	if err := awsapi.ReservedTags(request.Desired, reservedTags...); err != nil {
 		return err
 	}
-	fs, err := h.describe(ctx, request.Region, request.Identifier)
+	fs, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	values := map[string]any{}
 	calls := []func() error{}
 	for _, name := range awsapi.Changed(request) {
@@ -536,7 +538,8 @@ func presentTags(tags []types.Tag, keys []string) []string {
 // UpdateState returns the request time of the file system's latest administrative action, other than optimizations,
 // when that action failed, and "" otherwise. UCP keeps it on the record for the update, so UpdateProgress doesn't take
 // that failure as the update's when the update makes no action of its own, such as a tag change.
-func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+func (h *FileSystem) UpdateState(ctx context.Context, scope cloudresource.Scope, identifier string, _ map[string]any) (string, error) {
+	region := native.Region(scope)
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", err
@@ -551,7 +554,8 @@ func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier 
 // Cleanup removes the operation tag when it holds createToken, so it never removes the tag of a create another alias
 // lost, and the baseline tag of older versions. The file system then keeps a tag of Radius's only when its template
 // sets OpenZFS delete Options (see deleteOptionsTag).
-func (h *FileSystem) Cleanup(ctx context.Context, region string, identifier string, createToken string) error {
+func (h *FileSystem) Cleanup(ctx context.Context, scope cloudresource.Scope, identifier string, createToken string) error {
+	region := native.Region(scope)
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -749,12 +753,12 @@ func (h *FileSystem) tagCalls(ctx context.Context, arn *string, request native.U
 
 // Delete deletes the file system with a new delete token. UCP calls DeleteWithToken instead, with the token it saved
 // on the record.
-func (h *FileSystem) Delete(ctx context.Context, region string, identifier string) error {
-	return h.DeleteWithToken(ctx, region, identifier, h.newToken())
+func (h *FileSystem) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	return h.DeleteWithToken(ctx, scope, identifier, h.newToken())
 }
 
 // DeleteToken returns a new UUID, which every attempt to delete the file system sends as FSx's idempotency token.
-func (h *FileSystem) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (h *FileSystem) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return h.newToken(), nil
 }
 
@@ -764,7 +768,8 @@ func (h *FileSystem) DeleteToken(ctx context.Context, region string, identifier 
 // S3-linked Lustre file systems, or for ONTAP file systems, which FSx backs up by volume. An OpenZFS file system's
 // delete also sends the template's OpenZFSConfiguration Options, such as DELETE_CHILD_VOLUMES_AND_SNAPSHOTS, from the
 // tag the create put on it (see deleteOptionsTag).
-func (h *FileSystem) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+func (h *FileSystem) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	region := native.Region(scope)
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -826,7 +831,8 @@ func (h *FileSystem) lustreBackup(ctx context.Context, region string, fs *types.
 }
 
 // List returns every file system in the region.
-func (h *FileSystem) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *FileSystem) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	all, err := h.all(ctx, region)
 	if err != nil {
 		return nil, err
@@ -845,7 +851,8 @@ func (h *FileSystem) List(ctx context.Context, region string) ([]native.Resource
 // Progress reads the file system's state. A create waits for it to be available. An update waits as UpdateProgress
 // does with no state. A delete waits until FSx no longer has the file system, and fails if FSx stops deleting it,
 // such as when the final backup fails.
-func (h *FileSystem) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *FileSystem) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	return h.progress(ctx, region, identifier, op, "")
 }
 
@@ -853,7 +860,8 @@ func (h *FileSystem) Progress(ctx context.Context, region string, identifier str
 // its administrative actions, except optimizations that run in the background, and fails when the latest action FSx
 // requested after state, the time UpdateState returned, failed. With no state, it uses the baseline tag an older
 // version put on the file system, if any, so an update an older version started finishes the same way.
-func (h *FileSystem) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
+func (h *FileSystem) UpdateProgress(ctx context.Context, scope cloudresource.Scope, identifier string, state string) (native.Progress, error) {
+	region := native.Region(scope)
 	return h.progress(ctx, region, identifier, native.OperationUpdate, state)
 }
 

@@ -68,7 +68,7 @@ func Test_Replay_RedshiftIdcApplication(t *testing.T) {
 func Test_Replay_RedshiftIdcApplicationRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/redshiftidcapplicationrejected.json")
 	api := redshift.NewFromConfig(s.Config(t.Context()))
-	id, err := NewRedshiftIdcApplication(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: idcRecording(s)})
+	id, err := NewRedshiftIdcApplication(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: idcRecording(s)})
 	require.Empty(t, id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)

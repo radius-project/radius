@@ -91,18 +91,18 @@ func Test_ConflictAfterRetry(t *testing.T) {
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "%v", err)
 	}
 
-	id, err := NewFolderMembership(newRetryClient(t)).Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err := NewFolderMembership(newRetryClient(t)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	requireUnknown(t, err)
 	require.Equal(t, account+"|sales|DASHBOARD|dash-1", id)
 
-	requireUnknown(t, NewFolderMembership(newRetryClient(t)).Delete(t.Context(), region, account+"|sales|DASHBOARD|dash-1"))
+	requireUnknown(t, NewFolderMembership(newRetryClient(t)).Delete(t.Context(), native.RegionScope(region), account+"|sales|DASHBOARD|dash-1"))
 
-	id, err = NewTemplateAlias(newRetryClient(t)).Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	id, err = NewTemplateAlias(newRetryClient(t)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 	requireUnknown(t, err)
 	require.Equal(t, account+"|report|live", id)
 
 	requireUnknown(t, NewTemplateAlias(newRetryClient(t)).Update(t.Context(), native.UpdateRequest{
-		Region: region, Identifier: account + "|report|live", Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)}),
+		Scope: native.RegionScope(region), Identifier: account + "|report|live", Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)}),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/TemplateVersionNumber", Value: float64(3)}},
 	}))
 }
@@ -149,7 +149,7 @@ func Test_TemplateAlias_ExistsAfterRetry(t *testing.T) {
 				})
 			},
 		})
-		id, err := NewTemplateAlias(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+		id, err := NewTemplateAlias(client).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: aliasTemplate()})
 		return id, int(creates.Load()), err
 	}
 

@@ -280,3 +280,13 @@ func TestFingerprints(t *testing.T) {
 	_, err = NewFingerprintKey([]byte("short"))
 	require.Error(t, err)
 }
+
+// cleaningHandler implements Cleaner, which the core engine doesn't call.
+type cleaningHandler struct{ testHandler }
+
+func (h *cleaningHandler) Cleanup(context.Context, Scope, string, string) error { return nil }
+
+func TestNewRegistry_RejectsAWSEngineOnlyInterfaces(t *testing.T) {
+	_, err := NewRegistry(&Type{Schema: testSchema, Handler: &cleaningHandler{}})
+	require.ErrorContains(t, err, "implements Cleaner, which only the AWS engine calls")
+}

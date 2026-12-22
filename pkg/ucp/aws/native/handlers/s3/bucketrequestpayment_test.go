@@ -47,35 +47,35 @@ func Test_BucketRequestPayment_CreateAndUpdate(t *testing.T) {
 	h := NewBucketRequestPayment(api)
 	ctx := t.Context()
 
-	bucket, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: payment("app-bucket", "Requester")})
+	bucket, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: payment("app-bucket", "Requester")})
 	require.NoError(t, err)
 	require.Equal(t, "app-bucket", bucket)
-	props, err := h.Read(ctx, region, bucket)
+	props, err := h.Read(ctx, native.RegionScope(region), bucket)
 	require.NoError(t, err)
 	require.Equal(t, payment("app-bucket", "Requester"), props)
 
 	t.Run("a template without a payer is rejected before any call", func(t *testing.T) {
 		api.calls = nil
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"Bucket": "app-bucket"}})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Bucket": "app-bucket"}})
 		requireRejected(t, err, "RequestPaymentConfiguration.Payer")
-		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: "app-bucket", Desired: map[string]any{"Bucket": "app-bucket"}})
+		err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app-bucket", Desired: map[string]any{"Bucket": "app-bucket"}})
 		requireRejected(t, err, "RequestPaymentConfiguration.Payer")
 		require.Empty(t, api.calls)
 	})
 
 	t.Run("a bucket S3 doesn't have", func(t *testing.T) {
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: payment(missingPrefix+"-bucket", "Requester")})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: payment(missingPrefix+"-bucket", "Requester")})
 		require.ErrorContains(t, err, noSuchBucketCode)
-		_, err = h.Read(ctx, region, missingPrefix+"-bucket")
+		_, err = h.Read(ctx, native.RegionScope(region), missingPrefix+"-bucket")
 		require.ErrorIs(t, err, native.ErrNotFound)
-		require.ErrorIs(t, h.Reset(ctx, region, missingPrefix+"-bucket"), native.ErrNotFound)
+		require.ErrorIs(t, h.Reset(ctx, native.RegionScope(region), missingPrefix+"-bucket"), native.ErrNotFound)
 	})
 
 	t.Run("a bucket another account owns is not taken as missing", func(t *testing.T) {
-		_, err := h.Read(ctx, region, otherOwnerPrefix+"-bucket")
+		_, err := h.Read(ctx, native.RegionScope(region), otherOwnerPrefix+"-bucket")
 		require.ErrorContains(t, err, accessDeniedCode)
 		require.NotErrorIs(t, err, native.ErrNotFound)
-		err = h.Reset(ctx, region, otherOwnerPrefix+"-bucket")
+		err = h.Reset(ctx, native.RegionScope(region), otherOwnerPrefix+"-bucket")
 		require.NotErrorIs(t, err, native.ErrNotFound, "a delete never drops the record of a setting it couldn't reset")
 	})
 }
@@ -84,11 +84,11 @@ func Test_BucketRequestPayment_DeleteResets(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBucketRequestPayment(api)
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: payment("app-bucket", "Requester")})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: payment("app-bucket", "Requester")})
 	require.NoError(t, err)
 
-	require.NoError(t, h.Delete(ctx, region, "app-bucket"))
-	props, err := h.Read(ctx, region, "app-bucket")
+	require.NoError(t, h.Delete(ctx, native.RegionScope(region), "app-bucket"))
+	props, err := h.Read(ctx, native.RegionScope(region), "app-bucket")
 	require.NoError(t, err)
 	require.Equal(t, payment("app-bucket", "BucketOwner"), props, "the bucket is back to S3's default")
 }
@@ -99,14 +99,14 @@ func Test_BucketRequestPayment_ReadRetried(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewBucketRequestPayment(api)
 	api.errs["GetBucketRequestPayment"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("AccessDenied")}
-	_, err := h.Read(t.Context(), region, "app-bucket")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "app-bucket")
 	requireRejected(t, err, "AccessDenied")
 	require.NotContains(t, err.Error(), "earlier attempt")
 }
 
 func Test_BucketRequestPayment_ReadWithoutPayer(t *testing.T) {
 	h := NewBucketRequestPayment(emptyPayerAPI{})
-	props, err := h.Read(t.Context(), region, "app-bucket")
+	props, err := h.Read(t.Context(), native.RegionScope(region), "app-bucket")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Bucket": "app-bucket"}, props)
 }
@@ -131,9 +131,9 @@ func Test_BucketRequestPayment_Identifier(t *testing.T) {
 
 func Test_ListAndProgress(t *testing.T) {
 	for _, h := range []native.Handler{NewBucketRequestPayment(nil), NewMultiRegionAccessPointRoutes(nil)} {
-		_, err := h.List(t.Context(), region)
+		_, err := h.List(t.Context(), native.RegionScope(region))
 		require.ErrorContains(t, err, "can't be listed")
-		progress, err := h.Progress(t.Context(), region, "id", native.OperationDelete)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), "id", native.OperationDelete)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 	}

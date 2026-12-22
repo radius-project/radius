@@ -29,6 +29,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -218,7 +219,8 @@ func (h *MultiRegionAccessPointRoutes) submit(ctx context.Context, region string
 
 // Read returns every route of the Multi-Region Access Point, or ErrNotFound when AWS has no such Multi-Region Access
 // Point.
-func (h *MultiRegionAccessPointRoutes) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *MultiRegionAccessPointRoutes) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	account, err := accountOf(identifier)
 	if err != nil {
 		return nil, err
@@ -310,7 +312,7 @@ func (h *MultiRegionAccessPointRoutes) apply(ctx context.Context, region string,
 // Create sets the routes of the Multi-Region Access Point and returns its ARN.
 func (h *MultiRegionAccessPointRoutes) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	mrap := awsapi.String(request.Properties, "Mrap")
-	if err := h.apply(ctx, request.Region, mrap, request.Properties); err != nil {
+	if err := h.apply(ctx, request.Region(), mrap, request.Properties); err != nil {
 		return "", err
 	}
 	return mrap, nil
@@ -318,12 +320,13 @@ func (h *MultiRegionAccessPointRoutes) Create(ctx context.Context, request nativ
 
 // Update sets the routes of the Multi-Region Access Point to the template's.
 func (h *MultiRegionAccessPointRoutes) Update(ctx context.Context, request native.UpdateRequest) error {
-	return h.apply(ctx, request.Region, request.Identifier, request.Desired)
+	return h.apply(ctx, request.Region(), request.Identifier, request.Desired)
 }
 
 // Reset makes every route of the Multi-Region Access Point active again, in one call, sending only the routes that
 // aren't. It returns ErrNotFound when AWS has no such Multi-Region Access Point.
-func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, region string, identifier string) error {
+func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	account, err := accountOf(identifier)
 	if err != nil {
 		return err
@@ -345,17 +348,17 @@ func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, region string,
 }
 
 // Delete resets the routes, as Reset does. The type's metadata makes UCP call Reset.
-func (h *MultiRegionAccessPointRoutes) Delete(ctx context.Context, region string, identifier string) error {
-	return h.Reset(ctx, region, identifier)
+func (h *MultiRegionAccessPointRoutes) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	return h.Reset(ctx, scope, identifier)
 }
 
 // List fails, because the routes can't be listed.
-func (h *MultiRegionAccessPointRoutes) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *MultiRegionAccessPointRoutes) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", routesType)
 }
 
 // Progress reports every operation as done, because AWS accepts a route configuration at once. AWS can take up to
 // 2 minutes to route requests by it.
-func (h *MultiRegionAccessPointRoutes) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *MultiRegionAccessPointRoutes) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const grantType = "AWS::KMS::Grant"
@@ -178,7 +179,8 @@ func required(g grant) error {
 
 // ResolveIdentifier returns the identifier with the key's ARN, the form AWS reports a grant's key in, so a name that
 // gives the key ID names the same grant.
-func (h *Grant) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *Grant) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
+	region := native.Region(scope)
 	key, id, err := parseID(identifier)
 	if err != nil {
 		return "", err
@@ -247,7 +249,8 @@ func (h *Grant) describe(ctx context.Context, region string, identifier string) 
 }
 
 // Read returns the grant's properties.
-func (h *Grant) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Grant) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -351,11 +354,11 @@ func (h *Grant) create(ctx context.Context, request native.CreateRequest) (strin
 		return "", false, err
 	}
 	name := native.GenerateName(request.ClientToken)
-	key, err := h.keyARN(ctx, request.Region, g.KeyId)
+	key, err := h.keyARN(ctx, request.Region(), g.KeyId)
 	if err != nil {
 		return "", false, err
 	}
-	existing, err := h.named(ctx, request.Region, key, name)
+	existing, err := h.named(ctx, request.Region(), key, name)
 	switch {
 	case err != nil:
 		return "", false, err
@@ -374,7 +377,7 @@ func (h *Grant) create(ctx context.Context, request native.CreateRequest) (strin
 		GranteeServicePrincipal:  optional(g.GranteeServicePrincipal),
 		RetiringPrincipal:        optional(g.RetiringPrincipal),
 		RetiringServicePrincipal: optional(g.RetiringServicePrincipal),
-	}, inRegion(request.Region), once)
+	}, inRegion(request.Region()), once)
 	if err != nil {
 		return "", true, err
 	}
@@ -410,7 +413,8 @@ func (h *Grant) Update(ctx context.Context, request native.UpdateRequest) error 
 }
 
 // Delete retires the grant. The handler's credentials can retire a grant their account created.
-func (h *Grant) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Grant) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -421,13 +425,14 @@ func (h *Grant) Delete(ctx context.Context, region string, identifier string) er
 
 // List is not supported: AWS lists grants only per key (native.ListParent). UCP calls it only for types it can list in
 // a region.
-func (h *Grant) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Grant) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", grantType)
 }
 
 // Progress reads whether ListGrants shows the change yet. A create waits for the grant to be listed, and a delete for
 // it to be gone. An update changes nothing, so it is done.
-func (h *Grant) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Grant) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

@@ -137,7 +137,7 @@ func Test_Lifecycle_CleanupAfterFailedCreate(t *testing.T) {
 		store := awsfake.NewCloudControl()
 		existing := application(func(p map[string]any) { p["ApplePlatformBundleID"] = "com.example.other" })
 		h, _ := newHandler(store)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: existing})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: existing})
 		require.NoError(t, err)
 		run(t, newFakeAPI(store), nil)
 		require.Equal(t, 1, store.Count(platformApplicationType), "the cleanup doesn't delete an application the create didn't make")

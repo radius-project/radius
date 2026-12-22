@@ -55,7 +55,7 @@ func Test_Replay_PartitionIndex(t *testing.T) {
 func Test_Replay_TableBusy(t *testing.T) {
 	s := awsreplay.New(t, "testdata/tablebusy.json")
 	api := glue.NewFromConfig(s.Config(t.Context()))
-	_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"CatalogId":      s.Input("RADIUS_REC_ACCOUNT_ID"),
 		"DatabaseName":   s.Input("RADIUS_REC_GLUE_DATABASE"),
 		"TableName":      s.Input("RADIUS_REC_GLUE_TABLE"),

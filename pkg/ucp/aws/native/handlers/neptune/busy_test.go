@@ -92,13 +92,13 @@ func modifyType(t *testing.T, h *ClusterEndpoint, withTags bool) error {
 		desired["Tags"] = tags("team", "b")
 		patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]})
 	}
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "reads", Current: endpoint, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "reads", Current: endpoint, Desired: desired, Patch: patch})
 }
 
 // retag changes only the endpoint's tags.
 func retag(t *testing.T, h *ClusterEndpoint) error {
 	desired := with(endpoint, map[string]any{"Tags": tags("team", "b")})
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "reads", Current: endpoint, Desired: desired, Patch: jsondiff.Patch{
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "reads", Current: endpoint, Desired: desired, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]},
 	}})
 }
@@ -118,14 +118,14 @@ func Test_BusyCluster(t *testing.T) {
 			api.clusterStatus["graph"] = status
 			calls := recordCalls(api)
 
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 			require.NoError(t, err)
 			require.NoError(t, modifyType(t, h, true))
 			for range 2 {
-				_, err = h.Read(t.Context(), region, "reads")
+				_, err = h.Read(t.Context(), native.RegionScope(region), "reads")
 				require.NoError(t, err)
 			}
-			require.NoError(t, h.Delete(t.Context(), region, "reads"))
+			require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"))
 			require.Equal(t, []string{"CreateDBClusterEndpoint", "AddTagsToResource", "RemoveTagsFromResource", "ModifyDBClusterEndpoint", "DeleteDBClusterEndpoint"}, *calls)
 		})
 	}
@@ -137,11 +137,11 @@ func Test_BusyCluster(t *testing.T) {
 			api.clusterStatus["graph"] = status
 			calls := recordCalls(api)
 
-			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+			id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 			requireNotReady(t, err, `the Neptune cluster "graph" is `+status)
 			require.Empty(t, id, "AWS made nothing")
 			requireNotReady(t, modifyType(t, h, false), `the Neptune cluster "graph" is `+status)
-			requireNotReady(t, h.Delete(t.Context(), region, "reads"), `the Neptune cluster "graph" is `+status)
+			requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), `the Neptune cluster "graph" is `+status)
 			require.Equal(t, []string{"CreateDBClusterEndpoint", "ModifyDBClusterEndpoint", "DeleteDBClusterEndpoint"}, *calls, "Neptune rejected each call")
 
 			// Tags go before the modify, so the update waits before any call.
@@ -157,10 +157,10 @@ func Test_BusyCluster(t *testing.T) {
 			created(t, h, endpoint)
 			api.clusterStatus["graph"] = status
 
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 			requireAWSError(t, err, "InvalidDBClusterStateFault")
 			requireAWSError(t, modifyType(t, h, false), "InvalidDBClusterStateFault")
-			requireAWSError(t, h.Delete(t.Context(), region, "reads"), "InvalidDBClusterStateFault")
+			requireAWSError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "InvalidDBClusterStateFault")
 		})
 	}
 
@@ -186,7 +186,7 @@ func Test_BusyEndpoint(t *testing.T) {
 
 			requireNotReady(t, modifyType(t, h, false), `the Neptune custom endpoint "reads" is `+status)
 			requireNotReady(t, retag(t, h), `the Neptune custom endpoint "reads" is `+status)
-			requireNotReady(t, h.Delete(t.Context(), region, "reads"), `the Neptune custom endpoint "reads" is `+status)
+			requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), `the Neptune custom endpoint "reads" is `+status)
 			require.Empty(t, *calls)
 		})
 	}
@@ -195,16 +195,16 @@ func Test_BusyEndpoint(t *testing.T) {
 		h, api := newHandler()
 		created(t, h, endpoint)
 		api.held["reads"] = "inactive"
-		requireAWSError(t, h.Delete(t.Context(), region, "reads"), "InvalidDBClusterEndpointStateFault")
+		requireAWSError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "InvalidDBClusterEndpointStateFault")
 	})
 
 	t.Run("the busy endpoint is deleted once it is free", func(t *testing.T) {
 		h, api := newHandler()
 		created(t, h, endpoint)
 		free := api.hold(false, "reads", "modifying")
-		requireNotReady(t, h.Delete(t.Context(), region, "reads"), "is modifying")
+		requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "is modifying")
 		free()
-		require.NoError(t, h.Delete(t.Context(), region, "reads"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"))
 	})
 }
 
@@ -214,7 +214,7 @@ func Test_BusyAfterRead(t *testing.T) {
 	t.Run("a create waits", func(t *testing.T) {
 		h, api := newHandler()
 		calls := busyBefore(api, "CreateDBClusterEndpoint")
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpoint})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpoint})
 		requireNotReady(t, err, `the Neptune cluster "graph" is maintenance`)
 		require.Empty(t, id, "AWS made nothing")
 		require.Equal(t, []string{"CreateDBClusterEndpoint"}, *calls, "AWS rejected the create")
@@ -228,7 +228,7 @@ func Test_BusyAfterRead(t *testing.T) {
 			if call == "ModifyDBClusterEndpoint" {
 				requireNotReady(t, modifyType(t, h, false), "is maintenance")
 			} else {
-				requireNotReady(t, h.Delete(t.Context(), region, "reads"), "is maintenance")
+				requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "is maintenance")
 			}
 			require.Equal(t, []string{call}, *calls, "AWS rejected the call")
 		})
@@ -267,11 +267,11 @@ func Test_BusyAfterRead(t *testing.T) {
 
 		delete(api.clusterStatus, "graph")
 		busyBefore(api, "DeleteDBClusterEndpoint")
-		requireAWSError(t, h.Delete(t.Context(), region, "reads"), "InvalidDBClusterStateFault")
+		requireAWSError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "InvalidDBClusterStateFault")
 
 		delete(api.clusterStatus, "graph")
 		busyBefore(api, "CreateDBClusterEndpoint")
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 		requireAWSError(t, err, "InvalidDBClusterStateFault")
 		require.Equal(t, "other", id, "an earlier attempt may have made the endpoint")
 	})
@@ -289,7 +289,7 @@ func Test_BusyAfterRead(t *testing.T) {
 
 		failing.fail = false
 		delete(api.clusterStatus, "graph")
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 		requireAWSError(t, err, "InvalidDBClusterStateFault")
 		require.Equal(t, "other", id)
 	})
@@ -322,12 +322,12 @@ func Test_DeleteRetriedRereadFails(t *testing.T) {
 			}
 		}
 		var failure *native.Failure
-		require.ErrorAs(t, h.Delete(t.Context(), region, "reads"), &failure, code)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), &failure, code)
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, code)
 		require.Contains(t, failure.Message, "whether an earlier attempt started the delete")
 
 		delete(api.errs, "DescribeDBClusterEndpoints")
 		api.errs["DeleteDBClusterEndpoint"] = fault(code)
-		requireAWSError(t, h.Delete(t.Context(), region, "reads"), "AccessDenied")
+		requireAWSError(t, h.Delete(t.Context(), native.RegionScope(region), "reads"), "AccessDenied")
 	}
 }

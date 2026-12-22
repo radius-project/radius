@@ -47,7 +47,7 @@ func Test_Replay_Retries(t *testing.T) {
 	require.NotNil(t, tenants)
 	require.NotNil(t, streams)
 	create := func() error {
-		_, err := tenants.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+		_, err := tenants.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 			"DBInstanceIdentifier": s.Input("RADIUS_REC_ORACLE_CDB_INSTANCE"),
 			"TenantDBName":         "pdbrec",
 			"MasterUsername":       "admin",
@@ -80,7 +80,7 @@ func Test_Replay_Retries(t *testing.T) {
 	require.Contains(t, failure.Message, "Throttling")
 	require.NotContains(t, failure.Message, "earlier attempt", "the read before the create changed nothing")
 
-	requireUnknown(t, streams.(native.Resetter).Reset(t.Context(), awsreplay.Region, s.Input("RADIUS_REC_AURORA_CLUSTER_ARN")),
+	requireUnknown(t, streams.(native.Resetter).Reset(t.Context(), native.RegionScope(awsreplay.Region), s.Input("RADIUS_REC_AURORA_CLUSTER_ARN")),
 		"InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
 }
 
@@ -99,7 +99,7 @@ func Test_Replay_BusyDocDBCluster(t *testing.T) {
 	require.NotNil(t, clusters)
 	identifier := s.Input("RADIUS_REC_DOCDB_CLUSTER")
 	deleteCluster := func() error {
-		return clusters.(native.DeletePreparer).DeleteWithToken(t.Context(), awsreplay.Region, identifier, identifier+"-final-20261211-120000")
+		return clusters.(native.DeletePreparer).DeleteWithToken(t.Context(), native.RegionScope(awsreplay.Region), identifier, identifier+"-final-20261211-120000")
 	}
 
 	var notReady *native.NotReady
@@ -111,7 +111,7 @@ func Test_Replay_BusyDocDBCluster(t *testing.T) {
 	requireUnknown(t, awsapi.StartError(err), "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
 
 	err = clusters.Update(t.Context(), native.UpdateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Identifier: identifier,
 		Current:    map[string]any{"DBClusterIdentifier": identifier, "BackupRetentionPeriod": 1},
 		Desired:    map[string]any{"DBClusterIdentifier": identifier, "BackupRetentionPeriod": 7},
@@ -135,14 +135,14 @@ func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
 	cluster, endpoint := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_NEPTUNE_ENDPOINT")
 
 	var notReady *native.NotReady
-	require.ErrorAs(t, endpoints.Delete(t.Context(), awsreplay.Region, endpoint), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
+	require.ErrorAs(t, endpoints.Delete(t.Context(), native.RegionScope(awsreplay.Region), endpoint), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
 	require.Equal(t, `the Neptune cluster "radius-rec-graph" is maintenance, and Neptune changes its custom endpoints only while it is available`, notReady.Reason)
 
-	err := endpoints.Delete(t.Context(), awsreplay.Region, endpoint)
+	err := endpoints.Delete(t.Context(), native.RegionScope(awsreplay.Region), endpoint)
 	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
 	requireUnknown(t, awsapi.StartError(err), "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
 
-	id, err := endpoints.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := endpoints.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"DBClusterEndpointIdentifier": "radius-rec-other",
 		"DBClusterIdentifier":         cluster,
 		"EndpointType":                "READER",
@@ -167,14 +167,14 @@ func Test_Replay_BusyActivityStream(t *testing.T) {
 	arn := s.Input("RADIUS_REC_AURORA_CLUSTER_ARN")
 
 	var notReady *native.NotReady
-	require.ErrorAs(t, streams.(native.Resetter).Reset(t.Context(), awsreplay.Region, arn), &notReady, "AWS answered the one attempt with a 4xx, so the stop waits")
+	require.ErrorAs(t, streams.(native.Resetter).Reset(t.Context(), native.RegionScope(awsreplay.Region), arn), &notReady, "AWS answered the one attempt with a 4xx, so the stop waits")
 	require.Equal(t, `the Aurora DB cluster "radius-rec-das" is backing-up, and RDS starts or stops its activity stream only while it is available`, notReady.Reason)
 
-	err := streams.(native.Resetter).Reset(t.Context(), awsreplay.Region, arn)
+	err := streams.(native.Resetter).Reset(t.Context(), native.RegionScope(awsreplay.Region), arn)
 	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the stop: %v", err)
 	requireUnknown(t, err, "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
 
-	id, err := streams.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := streams.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"ResourceArn": arn,
 		"Mode":        "async",
 		"KmsKeyId":    s.Input("RADIUS_REC_KMS_KEY_ID"),
@@ -198,15 +198,15 @@ func Test_Replay_BusyDAXCluster(t *testing.T) {
 	name := s.Input("RADIUS_REC_DAX_CLUSTER")
 
 	var notReady *native.NotReady
-	require.ErrorAs(t, clusters.Delete(t.Context(), awsreplay.Region, name), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
+	require.ErrorAs(t, clusters.Delete(t.Context(), native.RegionScope(awsreplay.Region), name), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
 	require.Equal(t, `the DAX cluster "radius-rec-dax" is modifying, and DAX changes or deletes it only while it is available`, notReady.Reason)
 
-	err := clusters.Delete(t.Context(), awsreplay.Region, name)
+	err := clusters.Delete(t.Context(), native.RegionScope(awsreplay.Region), name)
 	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
 	requireUnknown(t, awsapi.StartError(err), "InvalidClusterStateFault", "an earlier attempt may have reached AWS")
 
 	err = clusters.Update(t.Context(), native.UpdateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Identifier: name,
 		Current:    map[string]any{"ClusterName": name},
 		Desired:    map[string]any{"ClusterName": name, "Description": "new"},
@@ -228,7 +228,7 @@ func Test_Replay_Throttles(t *testing.T) {
 	all := retrying(t, s)
 	ctx := t.Context()
 	create := func(typeName string, properties map[string]any) (string, error) {
-		return all[typeName].Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: "4f0f9f43-2c5e-4b8e-9a51-6f5e2f0c1a7d"})
+		return all[typeName].Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties, ClientToken: "4f0f9f43-2c5e-4b8e-9a51-6f5e2f0c1a7d"})
 	}
 
 	application := map[string]any{"Platform": "GCM", "Name": "radius-rec-throttle", "PlatformCredential": "not-a-firebase-key"}
@@ -262,7 +262,7 @@ func Test_Replay_Throttles(t *testing.T) {
 	require.True(t, failure.Throttled)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 
-	err = all["AWS::OpenSearchService::VpcEndpoint"].Delete(ctx, awsreplay.Region, "aos-0123456789abcdef")
+	err = all["AWS::OpenSearchService::VpcEndpoint"].Delete(ctx, native.RegionScope(awsreplay.Region), "aos-0123456789abcdef")
 	requireThrottled(t, err, native.OutcomeRejected)
 	require.NotContains(t, err.Error(), "earlier attempt", "the read before the delete changed nothing, however the SDK retried it")
 }
@@ -287,7 +287,7 @@ func Test_Replay_ThrottledRemoval(t *testing.T) {
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
 	update := func() error {
-		return h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch, Owned: []map[string]any{current}})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch, Owned: []map[string]any{current}})
 	}
 	owned := func(err error) []map[string]any {
 		var failure *native.Failure

@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -176,7 +177,8 @@ func (h *Project) describe(ctx context.Context, region string, name string) (*ty
 }
 
 // Read returns the project's properties.
-func (h *Project) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Project) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	project, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -246,7 +248,7 @@ var separate = []string{"Arn", "ResourceAccessRole", "Tags", "Triggers", "Visibi
 func (h *Project) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
 	name := awsapi.String(p, "Name")
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	input := &codebuild.CreateProjectInput{}
 	if err := awsapi.Decode(awsapi.Without(p, separate...), input); err != nil {
 		return "", err
@@ -446,11 +448,11 @@ var removedDefaults = map[string]any{
 // Update makes the patch's changes with UpdateProject, then UpdateProjectVisibility, then the webhook's calls, each
 // only when the patch changes its properties.
 func (h *Project) Update(ctx context.Context, request native.UpdateRequest) error {
-	project, err := h.describe(ctx, request.Region, request.Identifier)
+	project, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	values := map[string]any{}
 	for _, name := range changed {
@@ -497,7 +499,8 @@ func (h *Project) Update(ctx context.Context, request native.UpdateRequest) erro
 
 // Delete deletes the project's webhook, so the source provider stops sending events, then the project. A project
 // that is gone by the time of the delete call is not an error: Progress then finds it gone.
-func (h *Project) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Project) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	project, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -518,7 +521,8 @@ func (h *Project) Delete(ctx context.Context, region string, identifier string) 
 }
 
 // List returns every project in the region.
-func (h *Project) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Project) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	opt := inRegion(region)
 	names := []string{}
 	input := &codebuild.ListProjectsInput{}
@@ -552,7 +556,8 @@ func (h *Project) List(ctx context.Context, region string) ([]native.Resource, e
 
 // Progress reads the project. Every call takes effect at once, so a create or update is done once the project
 // exists, and a delete once it is gone.
-func (h *Project) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Project) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if _, err := h.describe(ctx, region, identifier); err != nil {
 		return native.Progress{}, err
 	}

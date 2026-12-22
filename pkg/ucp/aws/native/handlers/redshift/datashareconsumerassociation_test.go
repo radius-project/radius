@@ -47,9 +47,9 @@ func newDataShareConsumer() (*DataShareConsumerAssociation, *dataShareFake) {
 // dataShareAssociated creates the association the properties give and waits until AWS reports it.
 func dataShareAssociated(t *testing.T, h *DataShareConsumerAssociation, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: properties})
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), dataShareRegionName, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(dataShareRegionName), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	return id
@@ -74,20 +74,20 @@ func Test_DataShareConsumerAssociation_Identifier(t *testing.T) {
 	}
 
 	for _, bad := range []string{"", dataShareSales, dataShareSales + "|", dataShareSales + "|arn:aws:glue:us-west-2:444455556666:catalog", "sales|entire-account"} {
-		_, err := h.Read(t.Context(), dataShareRegionName, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), bad)
 		dataShareRequireFailure(t, err, native.OutcomeRejected)
-		dataShareRequireFailure(t, h.Delete(t.Context(), dataShareRegionName, bad), native.OutcomeRejected)
-		_, err = h.Progress(t.Context(), dataShareRegionName, bad, native.OperationCreate)
+		dataShareRequireFailure(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), bad), native.OutcomeRejected)
+		_, err = h.Progress(t.Context(), native.RegionScope(dataShareRegionName), bad, native.OperationCreate)
 		dataShareRequireFailure(t, err, native.OutcomeRejected)
 	}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: map[string]any{"AssociateEntireAccount": true}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: map[string]any{"AssociateEntireAccount": true}})
 	dataShareRequireFailure(t, err, native.OutcomeRejected)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareWith(dataShareConsumerAssociation, map[string]any{"ConsumerRegion": "us-east-1"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareWith(dataShareConsumerAssociation, map[string]any{"ConsumerRegion": "us-east-1"})})
 	dataShareRequireFailure(t, err, native.OutcomeRejected)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName, Identifier: dataShareSales + "|" + dataShareNamespace,
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(dataShareRegionName), Identifier: dataShareSales + "|" + dataShareNamespace,
 		Desired: dataShareWith(dataShareConsumerAssociation, map[string]any{"AllowWrites": "yes"})})
 	dataShareRequireFailure(t, err, native.OutcomeRejected)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName, Identifier: "bad", Desired: dataShareConsumerAssociation,
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(dataShareRegionName), Identifier: "bad", Desired: dataShareConsumerAssociation,
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}}})
 	dataShareRequireFailure(t, err, native.OutcomeRejected)
 }
@@ -96,29 +96,29 @@ func Test_DataShareConsumerAssociation_Create(t *testing.T) {
 	h, f := newDataShareConsumer()
 	for _, properties := range []map[string]any{dataShareConsumerAssociation, dataShareEntireProperties, dataShareRegionProperties} {
 		id, _ := h.Identifier(properties)
-		_, err := h.Progress(t.Context(), dataShareRegionName, id, native.OperationCreate)
+		_, err := h.Progress(t.Context(), native.RegionScope(dataShareRegionName), id, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound, "a create that was never sent doesn't wait for an AVAILABLE data share")
 	}
 
 	id := dataShareAssociated(t, h, dataShareConsumerAssociation)
-	properties, err := h.Read(t.Context(), dataShareRegionName, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"DataShareArn": dataShareSales, "ConsumerArn": dataShareNamespace, "AssociateEntireAccount": false, "AllowWrites": false, "ProducerArn": dataShareProducerArn,
 	}, properties)
 	region := dataShareAssociated(t, h, dataShareRegionProperties)
-	properties, err = h.Read(t.Context(), dataShareRegionName, region)
+	properties, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), region)
 	require.NoError(t, err)
 	require.Equal(t, "us-east-1", properties["ConsumerRegion"], "a namespace and a Region association keep each other")
-	_, err = h.Read(t.Context(), dataShareRegionName, id)
+	_, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.NoError(t, err)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareUngranted})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareUngranted})})
 	require.Contains(t, dataShareRequireFailure(t, err, native.OutcomeRejected), dataShareAuthorizationType)
 	require.Equal(t, 2, f.calls["AssociateDataShareConsumer"], "a data share no producer authorized is never sent")
 
 	f.errs["DescribeDataSharesForConsumer"] = dataShareError("ThrottlingException", "slow down")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareEntireProperties})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareEntireProperties})
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -136,7 +136,7 @@ func (r dataShareRevokingAssociate) AssociateDataShareConsumer(ctx context.Conte
 func Test_DataShareConsumerAssociation_CreateRevoked(t *testing.T) {
 	_, f := newDataShareConsumer()
 	h := NewDataShareConsumerAssociation(dataShareRevokingAssociate{f})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareConsumerAssociation})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareConsumerAssociation})
 	message := dataShareRequireFailure(t, err, native.OutcomeRejected)
 	require.Contains(t, message, dataShareAuthorizationType)
 	require.Contains(t, message, dataShareFault)
@@ -149,20 +149,20 @@ func Test_DataShareConsumerAssociation_Replaced(t *testing.T) {
 	namespace := dataShareAssociated(t, h, dataShareConsumerAssociation)
 	region := dataShareAssociated(t, h, dataShareRegionProperties)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareEntireProperties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareEntireProperties})
 	require.Contains(t, dataShareRequireFailure(t, err, native.OutcomeRejected), "its 2 associations with a namespace or a Region")
 	require.Equal(t, 2, f.calls["AssociateDataShareConsumer"], "UCP sends nothing")
 	for _, id := range []string{namespace, region} {
-		_, err = h.Read(t.Context(), dataShareRegionName, id)
+		_, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 		require.NoError(t, err, "AWS keeps %s", id)
 	}
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareOrders})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareOrders})})
 	require.NoError(t, err, "another data share's associations don't count")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareWith(dataShareConsumerAssociation, map[string]any{"DataShareArn": dataShareOrders})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareWith(dataShareConsumerAssociation, map[string]any{"DataShareArn": dataShareOrders})})
 	require.Contains(t, dataShareRequireFailure(t, err, native.OutcomeRejected), "its association with the entire account")
 	entire, _ := h.Identifier(dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareOrders}))
-	_, err = h.Read(t.Context(), dataShareRegionName, entire)
+	_, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), entire)
 	require.NoError(t, err, "AWS keeps the association with the entire account")
 }
 
@@ -182,10 +182,10 @@ func Test_DataShareConsumerAssociation_Update(t *testing.T) {
 		without := dataShareWith(writes, map[string]any{"AllowWrites": nil})
 		require.NoError(t, dataShareUpdate(t, h, dataShareConsumerFile, id, writes, without))
 		require.Equal(t, before+1, f.calls["AssociateDataShareConsumer"])
-		progress, err := h.Progress(t.Context(), dataShareRegionName, id, native.OperationUpdate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(dataShareRegionName), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
-		read, err := h.Read(t.Context(), dataShareRegionName, id)
+		read, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 		require.NoError(t, err)
 		require.Equal(t, false, read["AllowWrites"], "removing AllowWrites sets it back to AWS's default")
 	}
@@ -193,7 +193,7 @@ func Test_DataShareConsumerAssociation_Update(t *testing.T) {
 
 	dataShareMarkInternal(dataShareConsumerType)(f.store, dataShareSales+"|"+dataShareNamespace)
 	err := h.Update(t.Context(), native.UpdateRequest{
-		Region: dataShareRegionName, Identifier: dataShareSales + "|" + dataShareNamespace, Desired: dataShareConsumerAssociation,
+		Scope: native.RegionScope(dataShareRegionName), Identifier: dataShareSales + "|" + dataShareNamespace, Desired: dataShareConsumerAssociation,
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}},
 	})
 	var other *native.OtherProductError
@@ -202,28 +202,28 @@ func Test_DataShareConsumerAssociation_Update(t *testing.T) {
 
 func Test_DataShareConsumerAssociation_Delete(t *testing.T) {
 	h, f := newDataShareConsumer()
-	require.ErrorIs(t, h.Delete(t.Context(), dataShareRegionName, dataShareUngranted+"|entire-account"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), dataShareUngranted+"|entire-account"), native.ErrNotFound)
 
 	for _, properties := range []map[string]any{dataShareConsumerAssociation, dataShareRegionProperties, dataShareWith(dataShareEntireProperties, map[string]any{"DataShareArn": dataShareOrders})} {
 		id := dataShareAssociated(t, h, properties)
-		require.NoError(t, h.Delete(t.Context(), dataShareRegionName, id))
-		progress, err := h.Progress(t.Context(), dataShareRegionName, id, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id))
+		progress, err := h.Progress(t.Context(), native.RegionScope(dataShareRegionName), id, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "ACTIVE", Waiting: "disassociated"}, progress, "AWS still reports the association once")
-		_, err = h.Progress(t.Context(), dataShareRegionName, id, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(dataShareRegionName), id, native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		require.ErrorIs(t, h.Delete(t.Context(), dataShareRegionName, id), native.ErrNotFound, "an association removed outside Radius is gone")
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id), native.ErrNotFound, "an association removed outside Radius is gone")
 	}
 
 	id := dataShareAssociated(t, h, dataShareConsumerAssociation)
 	f.errs["DisassociateDataShareConsumer"] = dataShareError(dataShareFault, "There is an error with the datashare.")
-	require.ErrorContains(t, h.Delete(t.Context(), dataShareRegionName, id), dataShareFault, "InvalidDataShareFault isn't not found while AWS still has the association")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id), dataShareFault, "InvalidDataShareFault isn't not found while AWS still has the association")
 
 	dataShareMarkInternal(dataShareConsumerType)(f.store, id)
 	var other *native.OtherProductError
 	delete(f.errs, "DisassociateDataShareConsumer")
-	require.ErrorAs(t, h.Delete(t.Context(), dataShareRegionName, id), &other)
-	_, err := h.Read(t.Context(), dataShareRegionName, id)
+	require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id), &other)
+	_, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.ErrorAs(t, err, &other)
 }
 
@@ -235,9 +235,9 @@ func Test_DataShareConsumerAssociation_ProducerAccount(t *testing.T) {
 	id := dataShareAssociated(t, consumer, dataShareEntireProperties)
 
 	h := NewDataShareConsumerAssociation(newDataShareFake(store, dataShareProducer))
-	_, err := h.Read(t.Context(), dataShareRegionName, id)
+	_, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	resources, err := h.List(t.Context(), dataShareRegionName)
+	resources, err := h.List(t.Context(), native.RegionScope(dataShareRegionName))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -254,12 +254,12 @@ func Test_DataShareConsumerAssociation_List(t *testing.T) {
 	} {
 		want = append(want, dataShareAssociated(t, h, properties))
 	}
-	resources, err := h.List(t.Context(), dataShareRegionName)
+	resources, err := h.List(t.Context(), native.RegionScope(dataShareRegionName))
 	require.NoError(t, err)
 	ids := []string{}
 	for _, r := range resources {
 		ids = append(ids, r.Identifier)
-		read, err := h.Read(t.Context(), dataShareRegionName, r.Identifier)
+		read, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), r.Identifier)
 		require.NoError(t, err)
 		require.Equal(t, read, r.Properties, "the list and a read agree")
 	}
@@ -267,12 +267,12 @@ func Test_DataShareConsumerAssociation_List(t *testing.T) {
 	require.Greater(t, f.calls["DescribeDataSharesForConsumer"], 1)
 
 	dataShareMarkInternal(dataShareConsumerType)(f.store, want[0])
-	resources, err = h.List(t.Context(), dataShareRegionName)
+	resources, err = h.List(t.Context(), native.RegionScope(dataShareRegionName))
 	require.NoError(t, err)
 	require.Len(t, resources, 2, "a list leaves out the associations of a data share Redshift made for itself")
 
 	f.errs["DescribeDataSharesForConsumer"] = dataShareError("ThrottlingException", "slow down")
-	_, err = h.List(t.Context(), dataShareRegionName)
+	_, err = h.List(t.Context(), native.RegionScope(dataShareRegionName))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -289,7 +289,7 @@ func Test_DataShareConsumerAssociation_DeleteFails(t *testing.T) {
 	h, f := newDataShareConsumer()
 	id := dataShareAssociated(t, h, dataShareConsumerAssociation)
 	f.errs["DescribeDataSharesForConsumer"] = dataShareError("ThrottlingException", "slow down")
-	require.ErrorContains(t, h.Delete(t.Context(), dataShareRegionName, id), "ThrottlingException")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id), "ThrottlingException")
 	require.Zero(t, f.calls["DisassociateDataShareConsumer"], "a delete that can't read the data share sends nothing")
 }
 
@@ -310,7 +310,7 @@ func Test_DataShareConsumerAssociation_DeleteRace(t *testing.T) {
 	_, f := newDataShareConsumer()
 	h := NewDataShareConsumerAssociation(dataShareRacingDisassociate{f})
 	id := dataShareAssociated(t, h, dataShareConsumerAssociation)
-	require.ErrorIs(t, h.Delete(t.Context(), dataShareRegionName, id), native.ErrNotFound, "an association another deploy removed first is gone")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(dataShareRegionName), id), native.ErrNotFound, "an association another deploy removed first is gone")
 }
 
 // Test_DataShareConsumerAssociation_UpdateReplaced checks that an update never brings back an association another
@@ -319,18 +319,18 @@ func Test_DataShareConsumerAssociation_UpdateReplaced(t *testing.T) {
 	h, f := newDataShareConsumer()
 	writes := dataShareWith(dataShareConsumerAssociation, map[string]any{"AllowWrites": true})
 	id := dataShareAssociated(t, h, writes)
-	current, err := h.Read(t.Context(), dataShareRegionName, id)
+	current, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.NoError(t, err)
 	_, err = f.AssociateDataShareConsumer(t.Context(), &redshift.AssociateDataShareConsumerInput{DataShareArn: aws.String(dataShareSales), AssociateEntireAccount: aws.Bool(true)})
 	require.NoError(t, err)
 	before := f.calls["AssociateDataShareConsumer"]
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName, Identifier: id, Current: current, Desired: dataShareConsumerAssociation,
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(dataShareRegionName), Identifier: id, Current: current, Desired: dataShareConsumerAssociation,
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: false}}})
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, before, f.calls["AssociateDataShareConsumer"], "UCP sends nothing")
 	entire, _ := h.Identifier(dataShareEntireProperties)
-	_, err = h.Read(t.Context(), dataShareRegionName, entire)
+	_, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), entire)
 	require.NoError(t, err, "AWS keeps the other client's association")
 }
 
@@ -339,14 +339,14 @@ func Test_DataShareConsumerAssociation_UpdateReplaced(t *testing.T) {
 func Test_DataShareConsumerAssociation_ConfirmsWrites(t *testing.T) {
 	h, f := newDataShareConsumer()
 	writes := dataShareWith(dataShareConsumerAssociation, map[string]any{"AllowWrites": true})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: writes})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: writes})
 	require.NoError(t, err)
-	properties, err := h.Read(t.Context(), dataShareRegionName, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.NoError(t, err)
 	require.Equal(t, true, properties["AllowWrites"], "the create finishes only once a read shows AllowWrites")
 
 	require.NoError(t, dataShareUpdate(t, h, dataShareConsumerFile, id, writes, dataShareConsumerAssociation))
-	properties, err = h.Read(t.Context(), dataShareRegionName, id)
+	properties, err = h.Read(t.Context(), native.RegionScope(dataShareRegionName), id)
 	require.NoError(t, err)
 	require.Equal(t, false, properties["AllowWrites"], "the update finishes only once a read shows AllowWrites")
 
@@ -380,7 +380,7 @@ func (r *dataShareReadFailsAfterAssociate) DescribeDataSharesForConsumer(ctx con
 func Test_DataShareConsumerAssociation_ConfirmFails(t *testing.T) {
 	_, f := newDataShareConsumer()
 	_, err := NewDataShareConsumerAssociation(&dataShareReadFailsAfterAssociate{dataShareFake: f}).Create(t.Context(),
-		native.CreateRequest{Region: dataShareRegionName, Properties: dataShareConsumerAssociation})
+		native.CreateRequest{Scope: native.RegionScope(dataShareRegionName), Properties: dataShareConsumerAssociation})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "a throttled read after an accepted associate is never reported as rejected")

@@ -85,7 +85,7 @@ func Test_Replay_EndpointAccessWorkgroupBusy(t *testing.T) {
 	s := awsreplay.New(t, "testdata/endpointaccessbusy.json")
 	api := redshiftserverless.NewFromConfig(s.Config(t.Context()))
 	limits := NewUsageLimit(api)
-	id, err := limits.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := limits.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"ResourceArn": s.Input("RADIUS_REC_WORKGROUP_ARN"),
 		"UsageType":   "serverless-compute",
 		"Amount":      float64(10),
@@ -93,11 +93,11 @@ func Test_Replay_EndpointAccessWorkgroupBusy(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// The test's context has ended by now, so the delete uses one that hasn't.
-		require.NoError(t, limits.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, id))
+		require.NoError(t, limits.Delete(context.WithoutCancel(t.Context()), native.RegionScope(awsreplay.Region), id))
 	})
 
 	workgroup := s.Input("RADIUS_REC_WORKGROUP")
-	identifier, err := NewEndpointAccess(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	identifier, err := NewEndpointAccess(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"EndpointName":        "radius-rec-" + s.Input("RADIUS_REC_RUN"),
 		"WorkgroupName":       workgroup,
 		"SubnetIds":           []any{s.Input("RADIUS_REC_SUBNET")},
@@ -140,7 +140,7 @@ func Test_Replay_CustomDomainAssociation(t *testing.T) {
 func Test_Replay_CustomDomainRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/customdomainrejected.json")
 	api := redshiftserverless.NewFromConfig(s.Config(t.Context()))
-	identifier, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	identifier, err := NewCustomDomainAssociation(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"WorkgroupName":              s.Input("RADIUS_REC_WORKGROUP"),
 		"CustomDomainName":           "radius-rec.example.com",
 		"CustomDomainCertificateArn": "arn:aws:acm:us-west-2:123456789012:certificate/00000000-0000-0000-0000-000000000000",

@@ -34,6 +34,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -247,7 +248,8 @@ func checkSecrets(platform string, properties map[string]any) error {
 }
 
 // Read returns the application with the identifier, or ErrNotFound.
-func (h *PlatformApplication) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *PlatformApplication) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	arn, attributes, err := h.find(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -273,12 +275,12 @@ func (h *PlatformApplication) Create(ctx context.Context, request native.CreateR
 		Name:       aws.String(name),
 		Platform:   aws.String(platform),
 		Attributes: sent,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		// AWS may have created the application before the error, so the identifier comes back with it.
 		return identifier, withoutSecrets(err, sent)
 	}
-	return identifier, h.confirm(ctx, request.Region, identifier, sent)
+	return identifier, h.confirm(ctx, request.Region(), identifier, sent)
 }
 
 // Update sets the attributes the update changes. A setting the template no longer sets is cleared, which AWS does for
@@ -317,18 +319,18 @@ func (h *PlatformApplication) Update(ctx context.Context, request native.UpdateR
 	if len(sent) == 0 {
 		return nil
 	}
-	arn, _, err := h.find(ctx, request.Region, request.Identifier)
+	arn, _, err := h.find(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
 	_, err = h.api.SetPlatformApplicationAttributes(ctx, &sns.SetPlatformApplicationAttributesInput{
 		PlatformApplicationArn: aws.String(arn),
 		Attributes:             sent,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return withoutSecrets(err, sent)
 	}
-	return h.confirm(ctx, request.Region, request.Identifier, sent)
+	return h.confirm(ctx, request.Region(), request.Identifier, sent)
 }
 
 // withoutSecrets returns err, from a call that sent attributes, with none of the secrets it sent in its message,
@@ -415,7 +417,7 @@ func (h *PlatformApplication) confirm(ctx context.Context, region string, identi
 			break
 		}
 		var got map[string]any
-		if got, err = h.Read(ctx, region, identifier); err == nil && shows(got, want) {
+		if got, err = h.Read(ctx, native.RegionScope(region), identifier); err == nil && shows(got, want) {
 			return nil
 		}
 	}
@@ -438,7 +440,8 @@ func shows(got map[string]any, want map[string]string) bool {
 }
 
 // Delete deletes the application. It returns ErrNotFound when AWS has no such application.
-func (h *PlatformApplication) Delete(ctx context.Context, region string, identifier string) error {
+func (h *PlatformApplication) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	arn, _, err := h.find(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -448,7 +451,8 @@ func (h *PlatformApplication) Delete(ctx context.Context, region string, identif
 }
 
 // List returns every application in the region.
-func (h *PlatformApplication) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *PlatformApplication) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := sns.NewListPlatformApplicationsPaginator(h.api, &sns.ListPlatformApplicationsInput{}, func(o *sns.ListPlatformApplicationsPaginatorOptions) {
 		o.StopOnDuplicateToken = true
@@ -484,17 +488,17 @@ func platformAndName(arn string) (string, string, bool) {
 // update as done, because the update already waited until a read showed it. A create whose response UCP lost never
 // waited, so a read may not find the application yet; UCP takes that as not shown for up to createVisibility
 // (native.Options.CreateVisibility). A delete is done once a read no longer finds the application.
-func (h *PlatformApplication) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *PlatformApplication) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationUpdate:
 		return native.Progress{Done: true}, nil
 	case native.OperationDelete:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
+		if _, err := h.Read(ctx, scope, identifier); err != nil {
 			return native.Progress{}, err
 		}
 		return native.Progress{State: "present", Waiting: "deleted"}, nil
 	}
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+	if _, err := h.Read(ctx, scope, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{Done: true}, nil

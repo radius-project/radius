@@ -89,10 +89,10 @@ func Test_NetworkAclEntry_RuleNumberBounds(t *testing.T) {
 		t.Run(identifier, func(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			h := NewNetworkAclEntry(api)
-			_, err := h.Read(t.Context(), testRegion, identifier)
+			_, err := h.Read(t.Context(), native.RegionScope(testRegion), identifier)
 			requireRejected(t, err)
 			require.ErrorContains(t, err, "RuleNumber one of 1 to 32766")
-			requireRejected(t, h.Delete(t.Context(), testRegion, identifier))
+			requireRejected(t, h.Delete(t.Context(), native.RegionScope(testRegion), identifier))
 			require.Empty(t, api.calls, "nothing reaches AWS")
 		})
 	}
@@ -152,7 +152,7 @@ func Test_NetworkAclEntry_IcmpEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "acl-1|200|true", id)
 
-	props, err := h.Read(t.Context(), testRegion, id)
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"Id":           "acl-1|200|true",
@@ -187,7 +187,7 @@ func Test_NetworkAclEntry_Update(t *testing.T) {
 	h := NewNetworkAclEntry(api)
 	id, err := h.Create(t.Context(), createRequest(icmpEntry()))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 
 	t.Run("only the identifier changes", func(t *testing.T) {
@@ -198,7 +198,7 @@ func Test_NetworkAclEntry_Update(t *testing.T) {
 	t.Run("move to TCP", func(t *testing.T) {
 		desired := with(current, map[string]any{"Protocol": float64(6), "Icmp": nil, "PortRange": map[string]any{"From": float64(22), "To": float64(22)}})
 		require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, desired)))
-		props, err := h.Read(t.Context(), testRegion, id)
+		props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		require.Equal(t, float64(6), props["Protocol"])
 		require.NotContains(t, props, "Icmp")
@@ -224,23 +224,23 @@ func Test_NetworkAclEntry_ReadDeleteProgress(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(icmpEntry()))
 	require.NoError(t, err)
 
-	_, err = h.Read(t.Context(), testRegion, "acl-404|100|false")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "acl-404|100|false")
 	require.ErrorIs(t, err, native.ErrNotFound, "the network ACL is gone")
-	_, err = h.Read(t.Context(), testRegion, "acl-1|100|false")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "acl-1|100|false")
 	require.ErrorIs(t, err, native.ErrNotFound, "the network ACL has no such entry")
-	_, err = h.Read(t.Context(), testRegion, "acl-1")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "acl-1")
 	require.Error(t, err)
 
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "present", Waiting: "deleted"}, progress)
-	_, err = h.Progress(t.Context(), testRegion, "acl-1", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), "acl-1", native.OperationCreate)
 	require.Error(t, err)
 
-	require.Error(t, h.Delete(t.Context(), testRegion, "acl-1"))
-	require.NoError(t, h.Delete(t.Context(), testRegion, id))
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, id), native.ErrNotFound)
-	_, err = h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	require.Error(t, h.Delete(t.Context(), native.RegionScope(testRegion), "acl-1"))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id))
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), native.ErrNotFound)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -250,12 +250,12 @@ func Test_NetworkAclEntry_List(t *testing.T) {
 	_, err := h.Create(t.Context(), createRequest(icmpEntry()))
 	require.NoError(t, err)
 
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 1, "the rules AWS adds to each network ACL are left out")
 	require.Equal(t, "acl-1|200|true", resources[0].Identifier)
 
 	api.errs["DescribeNetworkAcls"] = fault("UnauthorizedOperation")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), native.RegionScope(testRegion))
 	require.Error(t, err)
 }

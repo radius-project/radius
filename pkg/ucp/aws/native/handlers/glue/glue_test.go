@@ -116,26 +116,26 @@ func Test_Identifier(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"CatalogId": account}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"CatalogId": account}})
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("a|b", "year")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("a|b", "year")})
 	require.ErrorIs(t, err, badName)
 }
 
 func Test_CreateRejected(t *testing.T) {
 	h := NewPartitionIndex(newFakeAPI(awsfake.NewCloudControl()))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_price", "price")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_price", "price")})
 	require.ErrorContains(t, err, invalidInputCode, "AWS's error is returned")
 }
 
 func Test_ResolveIdentifier(t *testing.T) {
 	h := NewPartitionIndex(newFakeAPI(awsfake.NewCloudControl()))
-	id, err := h.ResolveIdentifier(t.Context(), region, account+"|Sales|ORDERS|By_Date")
+	id, err := h.ResolveIdentifier(t.Context(), native.RegionScope(region), account+"|Sales|ORDERS|By_Date")
 	require.NoError(t, err)
 	require.Equal(t, account+"|sales|orders|By_Date", id)
-	_, err = h.ResolveIdentifier(t.Context(), region, "sales|orders")
+	_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), "sales|orders")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 }
@@ -143,12 +143,12 @@ func Test_ResolveIdentifier(t *testing.T) {
 func Test_BadIdentifier(t *testing.T) {
 	h := NewPartitionIndex(newFakeAPI(awsfake.NewCloudControl()))
 	for _, identifier := range []string{"sales|orders|by_date", "a|b|c|d|e", account + "||orders|by_date"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, identifier)
 		require.True(t, failure.ClientError)
-		require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), &failure)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure)
 	}
 }
@@ -158,24 +158,24 @@ func Test_ReadPages(t *testing.T) {
 	h := NewPartitionIndex(api)
 	for i, key := range []string{"year", "month", "region"} {
 		name := "i" + string(rune('0'+i))
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex(name, key)})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex(name, key)})
 		require.NoError(t, err)
 		if i < 2 {
-			_, err = h.Progress(t.Context(), region, account+"|sales|orders|"+name, native.OperationCreate)
+			_, err = h.Progress(t.Context(), native.RegionScope(region), account+"|sales|orders|"+name, native.OperationCreate)
 			require.NoError(t, err, "Glue builds one index on a table at a time")
 		}
 	}
-	properties, err := h.Read(t.Context(), region, account+"|sales|orders|i2")
+	properties, err := h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|i2")
 	require.NoError(t, err, "the third index is on the second page")
 	require.Equal(t, map[string]any{"IndexName": "i2", "Keys": []any{"region"}}, properties["PartitionIndex"])
 	require.Equal(t, "CREATING", properties["IndexStatus"])
 
-	_, err = h.Read(t.Context(), region, account+"|sales|orders|missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, account+"|sales|gone|i0")
+	_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|gone|i0")
 	require.ErrorIs(t, err, native.ErrNotFound, "a table that doesn't exist has no index")
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -188,15 +188,15 @@ func Test_CreateFails(t *testing.T) {
 	h := NewPartitionIndex(api)
 	identifier := account + "|sales|secret|by_year"
 	properties := with(partitionIndex("by_year", "year"), map[string]any{"TableName": "secret"})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, progress.Done)
 	require.Equal(t, "ACTIVE", progress.Waiting)
 
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.NotNil(t, progress.Failure)
@@ -204,20 +204,20 @@ func Test_CreateFails(t *testing.T) {
 	require.Equal(t, native.OutcomeRejected, progress.Failure.Outcome, "no index was made, so the next deploy creates it again")
 	require.Equal(t, `AWS Glue failed to build the partition index "by_year" from the table's partitions (ENCRYPTED_PARTITION_ERROR). AWS keeps the failed index in the table's history. Fix the partitions, then deploy again to create the index again`, progress.Failure.Message)
 
-	_, err = h.Read(t.Context(), region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound, "a failed index reads as absent")
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound, "a delete removes only the record")
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound, "a delete removes only the record")
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a delete doesn't wait for a failed index")
 
 	// The next deploy creates the index again, with the same name, beside the failed one.
 	api.holdCreating = true
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, "CREATING", got["IndexStatus"], "Read skips the failed index listed first")
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "the create waits for the new index, not the failed one")
 }
@@ -237,38 +237,38 @@ func Test_Delete(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewPartitionIndex(api)
 	identifier := account + "|sales|orders|by_date"
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
 
 	api.holdCreating = true
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 	require.NoError(t, err)
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), invalidInputCode, "AWS doesn't delete an index it is creating")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), invalidInputCode, "AWS doesn't delete an index it is creating")
 
 	api.holdCreating = false
-	_, err = h.Read(t.Context(), region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "DELETING", Waiting: "deleted"}, progress)
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("other", "year")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("other", "year")})
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, account+"|sales|orders|other")
+	_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|other")
 	require.NoError(t, err)
 	require.NoError(t, api.deleteDirect("other"))
 	calls := api.deletes
-	require.NoError(t, h.Delete(t.Context(), region, account+"|sales|orders|other"), "an index AWS is deleting had a delete reach AWS")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), account+"|sales|orders|other"), "an index AWS is deleting had a delete reach AWS")
 	require.Equal(t, calls, api.deletes, "no delete is sent for an index AWS is deleting")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("third", "year")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("third", "year")})
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, account+"|sales|orders|third")
+	_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|third")
 	require.NoError(t, err)
 	api.errs["DeletePartitionIndex"] = fault("EntityNotFoundException")
-	require.ErrorIs(t, h.Delete(t.Context(), region, account+"|sales|orders|third"), native.ErrNotFound, "an index deleted since the read is not found")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), account+"|sales|orders|third"), native.ErrNotFound, "an index deleted since the read is not found")
 }
 
 // Test_TableBusy covers a create or delete while another index on the table is being built or deleted. Glue builds one
@@ -293,16 +293,16 @@ func Test_TableBusy(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			api.holdCreating = status == "CREATING"
 			h := NewPartitionIndex(api)
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_month", "month")})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_month", "month")})
 			require.NoError(t, err)
 			if status == "DELETING" {
-				_, err = h.Read(t.Context(), region, account+"|sales|orders|by_month")
+				_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|by_month")
 				require.NoError(t, err)
-				require.NoError(t, h.Delete(t.Context(), region, account+"|sales|orders|by_month"))
+				require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), account+"|sales|orders|by_month"))
 			}
 
 			calls := api.creates
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 			conflict(t, err, byMonth)
 			require.Equal(t, calls, api.creates, "no create is sent while the table is busy")
 		})
@@ -311,22 +311,22 @@ func Test_TableBusy(t *testing.T) {
 	t.Run("create the read didn't see as busy", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["CreatePartitionIndex"] = faultWith("ResourceNumberLimitExceededException", "Index by_month is in CREATING state. Only 1 index can be created or deleted simultaneously per table.")
-		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 		conflict(t, err, another)
 	})
 
 	t.Run("delete while another index is CREATING", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewPartitionIndex(api)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 		require.NoError(t, err)
-		_, err = h.Read(t.Context(), region, account+"|sales|orders|by_date")
+		_, err = h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|by_date")
 		require.NoError(t, err)
 		api.holdCreating = true
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_month", "month")})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_month", "month")})
 		require.NoError(t, err)
-		conflict(t, h.Delete(t.Context(), region, account+"|sales|orders|by_date"), another)
-		got, err := h.Read(t.Context(), region, account+"|sales|orders|by_date")
+		conflict(t, h.Delete(t.Context(), native.RegionScope(region), account+"|sales|orders|by_date"), another)
+		got, err := h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|by_date")
 		require.NoError(t, err)
 		require.Equal(t, "ACTIVE", got["IndexStatus"], "the index is kept")
 	})
@@ -334,7 +334,7 @@ func Test_TableBusy(t *testing.T) {
 	t.Run("the limit of 3 indexes isn't a conflict", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["CreatePartitionIndex"] = faultWith("ResourceNumberLimitExceededException", "Maximum number of indexes per table exceeded")
-		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 		require.ErrorContains(t, err, "Maximum number of indexes")
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure) && failure.Conflict)
@@ -343,7 +343,7 @@ func Test_TableBusy(t *testing.T) {
 	t.Run("a read that fails", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["GetPartitionIndexes"] = fault("ThrottlingException")
-		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+		_, err := NewPartitionIndex(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 		require.ErrorContains(t, err, "ThrottlingException")
 		require.Zero(t, api.creates)
 	})
@@ -361,8 +361,8 @@ func Test_SameName(t *testing.T) {
 
 func Test_Update(t *testing.T) {
 	h := NewPartitionIndex(newFakeAPI(awsfake.NewCloudControl()))
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region}))
-	progress, err := h.Progress(t.Context(), region, "anything", native.OperationUpdate)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region)}))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "anything", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -371,16 +371,16 @@ func Test_ReadFails(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewPartitionIndex(api)
 	api.errs["GetPartitionIndexes"] = fault("ThrottlingException")
-	_, err := h.Read(t.Context(), region, account+"|sales|orders|by_date")
+	_, err := h.Read(t.Context(), native.RegionScope(region), account+"|sales|orders|by_date")
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_CreateAlreadyExists(t *testing.T) {
 	h := NewPartitionIndex(newFakeAPI(awsfake.NewCloudControl()))
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 	require.NoError(t, err)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: partitionIndex("by_date", "year")})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: partitionIndex("by_date", "year")})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome, "the SDK sent the create once, so the index isn't one this deploy made")
@@ -395,10 +395,10 @@ func Test_FailedHistory(t *testing.T) {
 	h := NewPartitionIndex(api)
 	for i := range 11 {
 		name := "f" + string(rune('a'+i))
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(partitionIndex(name, "year"), map[string]any{"TableName": "secret"})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(partitionIndex(name, "year"), map[string]any{"TableName": "secret"})})
 		require.NoError(t, err)
 		for range 2 {
-			_, err = h.Progress(t.Context(), region, account+"|sales|secret|"+name, native.OperationCreate)
+			_, err = h.Progress(t.Context(), native.RegionScope(region), account+"|sales|secret|"+name, native.OperationCreate)
 			require.NoError(t, err)
 		}
 	}
@@ -426,7 +426,7 @@ func Test_ValueTypes(t *testing.T) {
 			_, err := h.Identifier(properties)
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.ErrorAs(t, err, &failure)
 			require.Zero(t, api.store.Count(partitionIndexType), "nothing is created")
 		})

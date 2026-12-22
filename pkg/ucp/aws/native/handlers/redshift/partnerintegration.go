@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const partnerType = "AWS::Redshift::PartnerIntegration"
@@ -184,7 +185,8 @@ func (h *PartnerIntegration) get(ctx context.Context, region string, p partner) 
 }
 
 // Read returns the partner integration's properties.
-func (h *PartnerIntegration) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *PartnerIntegration) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	p, err := splitPartner(identifier)
 	if err != nil {
 		return nil, err
@@ -226,7 +228,7 @@ func (h *PartnerIntegration) Create(ctx context.Context, request native.CreateRe
 		ClusterIdentifier: aws.String(values[1]),
 		DatabaseName:      aws.String(values[2]),
 		PartnerName:       aws.String(values[3]),
-	}, partnerRegion(request.Region), partnerOnce)
+	}, partnerRegion(request.Region()), partnerOnce)
 	if err = awsapi.Rejected(err); err != nil {
 		// AWS may have added the integration when it didn't reject the call, such as when the response was lost.
 		var failure *native.Failure
@@ -246,7 +248,8 @@ func (h *PartnerIntegration) Update(ctx context.Context, request native.UpdateRe
 
 // Delete deletes the partner integration. Data can still flow to the cluster until the integration is also deleted
 // at the partner's website.
-func (h *PartnerIntegration) Delete(ctx context.Context, region string, identifier string) error {
+func (h *PartnerIntegration) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	p, err := splitPartner(identifier)
 	if err != nil {
 		return err
@@ -261,14 +264,15 @@ func (h *PartnerIntegration) Delete(ctx context.Context, region string, identifi
 }
 
 // List isn't supported: AWS lists partner integrations only per cluster.
-func (h *PartnerIntegration) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *PartnerIntegration) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("%s can't be listed", partnerType)
 }
 
 // Progress reads the partner integration once. A create is done once AWS lists the integration, and a delete waits
 // until AWS no longer does. A create AWS doesn't list returns ErrNotFound, and UCP reads again while AWS may not list
 // it yet (native.Options.CreateVisibility).
-func (h *PartnerIntegration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *PartnerIntegration) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	p, err := splitPartner(identifier)
 	if err != nil {
 		return native.Progress{}, err

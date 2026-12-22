@@ -107,13 +107,13 @@ func Test_Replay_Rejected(t *testing.T) {
 	const id, instanceID = "radius-rec-rej", "radius-rec-rej-1"
 	properties := map[string]any{"DBClusterIdentifier": id, "MasterUsername": "radius", "MasterUserPassword": "Abcdefg 1"}
 	createCluster := func(properties map[string]any) error {
-		_, err := cluster.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+		_, err := cluster.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 		return err
 	}
 	update := func(h native.Handler, identifier string, current map[string]any, desired map[string]any) error {
 		patch, err := jsondiff.Compare(current, desired)
 		require.NoError(t, err)
-		return h.Update(ctx, native.UpdateRequest{Region: awsreplay.Region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+		return h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(awsreplay.Region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 	}
 
 	requireRejected(t, createCluster(properties), "InvalidParameterValue", "is not a valid password")
@@ -142,15 +142,15 @@ func Test_Replay_Rejected(t *testing.T) {
 
 	current := map[string]any{"DBClusterIdentifier": id, "MasterUsername": "radius", "MasterUserPassword": "Abcdefg-1"}
 	requireRejected(t, update(cluster, id, current, properties), "InvalidParameterValue", "is not a valid password")
-	requireRejected(t, cluster.DeleteWithToken(ctx, awsreplay.Region, id, id+"--final"), "InvalidParameterValue", "")
+	requireRejected(t, cluster.DeleteWithToken(ctx, native.RegionScope(awsreplay.Region), id, id+"--final"), "InvalidParameterValue", "")
 
-	_, err = instance.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	_, err = instance.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"DBInstanceIdentifier": instanceID, "DBClusterIdentifier": id, "DBInstanceClass": "db.t2.nano",
 	}})
 	requireRejected(t, err, "InvalidParameterValue", "")
 	currentInstance := map[string]any{"DBInstanceIdentifier": instanceID, "DBClusterIdentifier": id, "DBInstanceClass": "db.t3.medium"}
 	requireRejected(t, update(instance, instanceID, currentInstance, with(currentInstance, map[string]any{"PreferredMaintenanceWindow": "sun:10:00-sun:10:10"})), "InvalidParameterValue", "")
-	requireRejected(t, instance.Delete(ctx, awsreplay.Region, instanceID), "InvalidParameterCombination", "")
+	requireRejected(t, instance.Delete(ctx, native.RegionScope(awsreplay.Region), instanceID), "InvalidParameterCombination", "")
 }
 
 // requireRejected requires err to be a client failure that applied nothing, which UCP answers with 400 and AWS's

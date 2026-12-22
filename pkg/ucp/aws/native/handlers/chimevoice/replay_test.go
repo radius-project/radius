@@ -93,7 +93,7 @@ func Test_Replay_Errors(t *testing.T) {
 	pw := passwords(s, maxCredentials+1)
 	ctx := t.Context()
 	create := func(properties map[string]any) error {
-		_, err := h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: token})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties, ClientToken: token})
 		return err
 	}
 	requireFailed := func(err error, outcome native.Outcome, code string) {
@@ -106,16 +106,16 @@ func Test_Replay_Errors(t *testing.T) {
 	}
 
 	requireFailed(create(creds(missing, "radius-rec-1", pw[0])), native.OutcomeRejected, notFoundCode)
-	_, err := h.Read(ctx, awsreplay.Region, missing+"|x")
+	_, err := h.Read(ctx, native.RegionScope(awsreplay.Region), missing+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.DeleteScoped(ctx, awsreplay.Region, missing+"|x", []map[string]any{creds(missing, "radius-rec-1", "")}), native.ErrNotFound)
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(awsreplay.Region), missing+"|x", []map[string]any{creds(missing, "radius-rec-1", "")}), native.ErrNotFound)
 
 	requireFailed(create(creds("BAD_ID", "radius-rec-1", pw[0])), native.OutcomeRejected, voiceConnectorIDProperty)
-	_, err = h.Read(ctx, awsreplay.Region, "BAD_ID|x")
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), "BAD_ID|x")
 	requireReadError(t, err, validationCode)
 
 	requireFailed(create(creds(noTermination, "radius-rec-1", pw[0])), native.OutcomeUnknown, badRequestCode)
-	_, err = h.Read(ctx, awsreplay.Region, noTermination+"|x")
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), noTermination+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS applied none of this Put")
 
 	pairs := []string{}
@@ -123,8 +123,8 @@ func Test_Replay_Errors(t *testing.T) {
 		pairs = append(pairs, fmt.Sprintf("radius-rec-%d", i), p)
 	}
 	requireFailed(create(creds(vc, pairs...)), native.OutcomeUnknown, badRequestCode)
-	_, err = h.Read(ctx, awsreplay.Region, vc+"|x")
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), vc+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS applied none of this Put")
 
-	require.NoError(t, h.DeleteScoped(ctx, awsreplay.Region, vc+"|x", []map[string]any{creds(vc, "radius-rec-absent", "")}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(awsreplay.Region), vc+"|x", []map[string]any{creds(vc, "radius-rec-absent", "")}))
 }

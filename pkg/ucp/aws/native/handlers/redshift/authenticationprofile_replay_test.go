@@ -55,7 +55,7 @@ func Test_Replay_AuthenticationProfileRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/authenticationprofilerejected.json")
 	api := redshift.NewFromConfig(s.Config(t.Context()))
 	_, err := NewAuthenticationProfile(api).Create(t.Context(), native.CreateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Properties: profileProps("radius-rec-"+s.Input("RADIUS_REC_RUN"), `{"App_ID": "example", "Password": "not-a-secret"}`),
 	})
 	var failure *native.Failure

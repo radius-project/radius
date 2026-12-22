@@ -28,10 +28,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const profileTestRegion = "us-west-2"
@@ -91,23 +91,23 @@ func Test_Suite_AuthenticationProfile(t *testing.T) {
 // profileUpdate reads the profile and sends an update to desired, with the patch UCP computes from the template and
 // the last deploy, lastApplied.
 func profileUpdate(t *testing.T, h *AuthenticationProfile, lastApplied map[string]any, desired map[string]any) error {
-	current, err := h.Read(t.Context(), profileTestRegion, "odbc")
+	current, err := h.Read(t.Context(), native.RegionScope(profileTestRegion), "odbc")
 	require.NoError(t, err)
 	c, err := json.Marshal(current)
 	require.NoError(t, err)
 	d, err := json.Marshal(desired)
 	require.NoError(t, err)
-	patch, err := awsoperations.GeneratePatchWithOptions(c, d, []byte(profileSchema(t)), awsoperations.PatchOptions{LastApplied: lastApplied})
+	patch, err := propertypatch.GeneratePatchWithOptions(c, d, []byte(profileSchema(t)), propertypatch.PatchOptions{LastApplied: lastApplied})
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: profileTestRegion, Identifier: "odbc", Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(profileTestRegion), Identifier: "odbc", Current: current, Desired: desired, Patch: patch})
 }
 
 // profileCreated creates the profile properties give.
 func profileCreated(t *testing.T, h *AuthenticationProfile, properties map[string]any) {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: profileTestRegion, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: properties})
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), profileTestRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(profileTestRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -123,13 +123,13 @@ func Test_AuthenticationProfile_Update(t *testing.T) {
 
 	require.NoError(t, profileUpdate(t, h, created, profileProps("odbc", `{"b": 2}`)))
 	require.Equal(t, 1, api.calls["ModifyAuthenticationProfile"])
-	stored, err := h.Read(t.Context(), profileTestRegion, "odbc")
+	stored, err := h.Read(t.Context(), native.RegionScope(profileTestRegion), "odbc")
 	require.NoError(t, err)
 	require.Equal(t, `{"b":"2"}`, stored["AuthenticationProfileContent"], "the new content replaces the whole content")
 
 	patch := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AuthenticationProfileContent", Value: `{"b": [1]}`}}
 	for _, desired := range []map[string]any{profileProps("odbc", `{"b": [1]}`), {"AuthenticationProfileName": "odbc"}} {
-		err = h.Update(t.Context(), native.UpdateRequest{Region: profileTestRegion, Identifier: "odbc", Desired: desired, Patch: patch})
+		err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(profileTestRegion), Identifier: "odbc", Desired: desired, Patch: patch})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, "%v", desired)
 		require.True(t, failure.ClientError)
@@ -168,10 +168,10 @@ func Test_AuthenticationProfile_Errors(t *testing.T) {
 	api := newProfileFake(awsfake.NewCloudControl())
 	h := NewAuthenticationProfile(api)
 
-	_, err := h.Read(t.Context(), profileTestRegion, "missing")
+	_, err := h.Read(t.Context(), native.RegionScope(profileTestRegion), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), profileTestRegion, "missing"), native.ErrNotFound)
-	err = h.Update(t.Context(), native.UpdateRequest{Region: profileTestRegion, Identifier: "missing", Desired: profileProps("missing", `{"a":"1"}`),
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(profileTestRegion), "missing"), native.ErrNotFound)
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(profileTestRegion), Identifier: "missing", Desired: profileProps("missing", `{"a":"1"}`),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AuthenticationProfileContent", Value: `{"a":"1"}`}}})
 	require.ErrorIs(t, err, native.ErrNotFound)
 
@@ -179,30 +179,30 @@ func Test_AuthenticationProfile_Errors(t *testing.T) {
 		{"AuthenticationProfileContent": `{"a":"1"}`},
 		{"AuthenticationProfileName": "odbc"},
 	} {
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: profileTestRegion, Properties: properties})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: properties})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, "%v", properties)
 		require.True(t, failure.ClientError)
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: profileTestRegion, Properties: profileProps("odbc_profile", `{"a":"1"}`)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: profileProps("odbc_profile", `{"a":"1"}`)})
 	require.ErrorAs(t, err, new(*native.Failure))
 	require.Zero(t, api.calls["CreateAuthenticationProfile"], "an invalid value is never sent")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: profileTestRegion, Properties: profileProps("odbc", `{"Password":"x"}`)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: profileProps("odbc", `{"Password":"x"}`)})
 	require.ErrorContains(t, err, profileInvalid, "AWS's error is returned as it is; the real SDK's is a 400, which awsapi.Rejected reports as rejected")
 	require.Zero(t, api.store.Count(profileType))
 
 	profileCreated(t, h, profileProps("odbc", `{"a":"1"}`))
-	require.NoError(t, h.Delete(t.Context(), profileTestRegion, "odbc"))
-	progress, err := h.Progress(t.Context(), profileTestRegion, "odbc", native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(profileTestRegion), "odbc"))
+	progress, err := h.Progress(t.Context(), native.RegionScope(profileTestRegion), "odbc", native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "listed", Waiting: "deleted"}, progress, "AWS may still list a deleted profile")
-	_, err = h.Progress(t.Context(), profileTestRegion, "odbc", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(profileTestRegion), "odbc", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["DescribeAuthenticationProfiles"] = profileFault("Throttling", "slow down")
-	_, err = h.Progress(t.Context(), profileTestRegion, "odbc", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(profileTestRegion), "odbc", native.OperationCreate)
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.List(t.Context(), profileTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(profileTestRegion))
 	require.ErrorContains(t, err, "Throttling")
 }
 
@@ -211,7 +211,7 @@ func Test_AuthenticationProfile_List(t *testing.T) {
 	h := NewAuthenticationProfile(api)
 	profileCreated(t, h, profileProps("odbc", `{"a":"1"}`))
 	profileCreated(t, h, profileProps("jdbc", `{"a":"2"}`))
-	resources, err := h.List(t.Context(), profileTestRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(profileTestRegion))
 	require.NoError(t, err)
 	require.Equal(t, []native.Resource{
 		{Identifier: "jdbc", Properties: map[string]any{"AuthenticationProfileName": "jdbc", "AuthenticationProfileContent": `{"a":"2"}`}},
@@ -224,7 +224,7 @@ func Test_AuthenticationProfile_List(t *testing.T) {
 // which would drop the record of a profile AWS made.
 func Test_AuthenticationProfile_LostResponse(t *testing.T) {
 	cfg, calls := firstResponseLost(t, profileExists)
-	id, err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: profileTestRegion, Properties: profileProps("odbc", `{"a":"1"}`)})
+	id, err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(profileTestRegion), Properties: profileProps("odbc", `{"a":"1"}`)})
 	require.Error(t, err)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure), "a lost response is an unknown outcome, not %v", failure)

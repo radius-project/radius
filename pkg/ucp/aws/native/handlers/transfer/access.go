@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -280,7 +281,8 @@ func (h *Access) describe(ctx context.Context, region string, identifier string)
 // always set, and empty when the access has none, and so are a POSIX profile's SecondaryGids, so a template that sets
 // one empty matches AWS instead of sending an update on every deploy. A HomeDirectoryType or mapping Type AWS leaves
 // out is its default, PATH or DIRECTORY, for the same reason.
-func (h *Access) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Access) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, access, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -337,7 +339,7 @@ func (h *Access) Create(ctx context.Context, request native.CreateRequest) (stri
 		HomeDirectoryMappings: v.mappings,
 		Policy:                v.policy,
 		PosixProfile:          v.posix,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if awsapi.HasCode(err, "ResourceExistsException") {
 		// UCP reads AWS by the identifier before it creates an access, so this access may be the one an earlier
 		// attempt of this create made, such as when the SDK retried a call whose response was lost. The outcome is
@@ -429,12 +431,13 @@ func (h *Access) Update(ctx context.Context, request native.UpdateRequest) error
 	if !send {
 		return nil
 	}
-	_, err = h.api.UpdateAccess(ctx, input, inRegion(request.Region))
+	_, err = h.api.UpdateAccess(ctx, input, inRegion(request.Region()))
 	return awsapi.NotFound(err, notFound)
 }
 
 // Delete deletes the access.
-func (h *Access) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Access) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseID(identifier)
 	if err != nil {
 		return err
@@ -444,13 +447,14 @@ func (h *Access) Delete(ctx context.Context, region string, identifier string) e
 }
 
 // List returns nothing, because AWS lists accesses only by server.
-func (h *Access) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Access) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads the access. AWS creates, changes, and deletes an access in the call, so a create or an update is
 // done once AWS has the access, and a delete once it doesn't, which is ErrNotFound.
-func (h *Access) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Access) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if _, _, err := h.describe(ctx, region, identifier); err != nil {
 		return native.Progress{}, err
 	}

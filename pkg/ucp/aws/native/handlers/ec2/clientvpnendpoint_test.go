@@ -46,22 +46,22 @@ func Test_ClientVpnEndpoint_CreateWithPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, id, again, "a create sent again returns the first endpoint")
 
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, progress.Done)
 	require.Equal(t, "pending", progress.State)
 
-	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "the authorization policy is still updating")
 	require.Equal(t, "active", progress.Waiting)
 
-	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Nil(t, progress.Failure)
 
-	props, err := h.Read(t.Context(), testRegion, id)
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, testPolicy, props["AuthorizationPolicy"])
 	require.Equal(t, id, props["Id"])
@@ -113,13 +113,13 @@ func Test_ClientVpnEndpoint_UpdatePolicyDefaults(t *testing.T) {
 	h := NewClientVpnEndpoint(api)
 	id, err := h.Create(t.Context(), createRequest(with(endpointProperties(), map[string]any{"AuthorizationPolicy": testPolicy})))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 
 	// AWS keeps a policy value the call leaves out, so the handler sends the defaults of the values the template removed.
 	document := map[string]any{"PolicyDocument": testPolicy["PolicyDocument"]}
 	require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, with(current, map[string]any{"AuthorizationPolicy": document}))))
-	props, err := h.Read(t.Context(), testRegion, id)
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, with(document, map[string]any{"ShadowMode": "disabled"}), props["AuthorizationPolicy"])
 }
@@ -140,7 +140,7 @@ func Test_ClientVpnEndpoint_EmptyPolicyEnum(t *testing.T) {
 
 	id, err := h.Create(t.Context(), createRequest(endpointProperties()))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	api.calls = nil
 	changed := with(current, map[string]any{"Description": "app vpn, changed", "AuthorizationPolicy": invalid})
@@ -151,7 +151,7 @@ func Test_ClientVpnEndpoint_EmptyPolicyEnum(t *testing.T) {
 	corrected := with(changed, map[string]any{"AuthorizationPolicy": testPolicy})
 	require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, corrected)))
 	require.Equal(t, []string{"ModifyClientVpnEndpoint", "ModifyClientVpnEndpointAuthorizationPolicy"}, api.calls)
-	props, err := h.Read(t.Context(), testRegion, id)
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, "app vpn, changed", props["Description"])
 	require.Equal(t, testPolicy, props["AuthorizationPolicy"])
@@ -175,13 +175,13 @@ func Test_ClientVpnEndpoint_UpdatePolicyKeepsUnmanaged(t *testing.T) {
 	h := NewClientVpnEndpoint(api)
 	id, err := h.Create(t.Context(), createRequest(with(endpointProperties(), map[string]any{"AuthorizationPolicy": testPolicy})))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 
 	document := map[string]any{"PolicyDocument": "permit(principal, action == Action::\"connect\", resource);"}
 	api.inputs = nil
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{
-		Region: testRegion, Identifier: id, Current: current, Desired: with(current, map[string]any{"AuthorizationPolicy": document}),
+		Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: with(current, map[string]any{"AuthorizationPolicy": document}),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AuthorizationPolicy/PolicyDocument", Value: document["PolicyDocument"]}},
 	}))
 	require.Len(t, api.inputs, 1)
@@ -236,7 +236,7 @@ func Test_ClientVpnEndpoint_Read(t *testing.T) {
 	})
 	h := NewClientVpnEndpoint(newFakeAPI(store))
 
-	props, err := h.Read(t.Context(), testRegion, "cvpn-endpoint-9")
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-9")
 	require.NoError(t, err)
 	require.Equal(t, []any{
 		map[string]any{"Type": "directory-service-authentication", "ActiveDirectory": map[string]any{"DirectoryId": "d-1"}},
@@ -250,7 +250,7 @@ func Test_ClientVpnEndpoint_Read(t *testing.T) {
 	require.NotContains(t, props, "TagSpecifications", "tags AWS adds are left out")
 	require.Equal(t, float64(443), props["VpnPort"])
 
-	_, err = h.Read(t.Context(), testRegion, "cvpn-endpoint-404")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-404")
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, "", endpointStatus(&types.ClientVpnEndpoint{}))
 }
@@ -262,9 +262,9 @@ func Test_ClientVpnEndpoint_PolicyError(t *testing.T) {
 	require.NoError(t, err)
 	api.errs["GetClientVpnEndpointAuthorizationPolicy"] = fault("UnauthorizedOperation")
 
-	_, err = h.Read(t.Context(), testRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.ErrorContains(t, err, "UnauthorizedOperation", "only a missing policy reads as no policy")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), native.RegionScope(testRegion))
 	require.ErrorContains(t, err, "UnauthorizedOperation")
 }
 
@@ -276,7 +276,7 @@ func Test_ClientVpnEndpoint_PolicyFailed(t *testing.T) {
 	api.script[clientVpnEndpointType+"/"+id] = nil
 	api.script["policy/"+id] = []string{"failed"}
 
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.NotNil(t, progress.Failure)
@@ -288,14 +288,14 @@ func Test_ClientVpnEndpoint_Update(t *testing.T) {
 	h := NewClientVpnEndpoint(api)
 	id, err := h.Create(t.Context(), createRequest(with(endpointProperties(), map[string]any{"DnsServers": list("10.0.0.2"), "AuthorizationPolicy": testPolicy})))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, list("10.0.0.2"), current["DnsServers"])
 
 	t.Run("change the DNS servers", func(t *testing.T) {
 		desired := with(current, map[string]any{"DnsServers": list("10.0.0.3", "10.0.0.4")})
 		require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, desired)))
-		props, err := h.Read(t.Context(), testRegion, id)
+		props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		require.Equal(t, list("10.0.0.3", "10.0.0.4"), props["DnsServers"])
 		current = props
@@ -306,7 +306,7 @@ func Test_ClientVpnEndpoint_Update(t *testing.T) {
 		desired := with(current, map[string]any{"DnsServers": nil, "AuthorizationPolicy": nil, "VpcId": nil, "TagSpecifications": nil})
 		require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, desired)))
 		require.Equal(t, []string{"ModifyClientVpnEndpoint", "DeleteClientVpnEndpointAuthorizationPolicy"}, api.calls)
-		props, err := h.Read(t.Context(), testRegion, id)
+		props, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		require.NotContains(t, props, "DnsServers", "the endpoint uses the device's DNS servers again")
 		require.NotContains(t, props, "AuthorizationPolicy")
@@ -333,20 +333,20 @@ func Test_ClientVpnEndpoint_Delete(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(endpointProperties()))
 	require.NoError(t, err)
 
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, "cvpn-endpoint-404"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-404"), native.ErrNotFound)
 
 	api.script[clientVpnEndpointType+"/"+id] = []string{"deleting", "deleting"}
 	api.calls = nil
-	require.NoError(t, h.Delete(t.Context(), testRegion, id), "a delete AWS already runs succeeds")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), "a delete AWS already runs succeeds")
 	require.NotContains(t, api.calls, "DeleteClientVpnEndpoint")
 
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "deleting", Waiting: "deleted"}, progress)
 
 	api.script[clientVpnEndpointType+"/"+id] = nil
 	api.errs["DeleteClientVpnEndpoint"] = fault("InvalidClientVpnEndpointId.NotFound")
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), native.ErrNotFound)
 }
 
 func Test_ClientVpnEndpoint_List(t *testing.T) {
@@ -354,18 +354,18 @@ func Test_ClientVpnEndpoint_List(t *testing.T) {
 	h := NewClientVpnEndpoint(api)
 	first, err := h.Create(t.Context(), createRequest(endpointProperties()))
 	require.NoError(t, err)
-	second, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: endpointProperties(), ClientToken: "other-token"})
+	second, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: endpointProperties(), ClientToken: "other-token"})
 	require.NoError(t, err)
 	api.script[clientVpnEndpointType+"/"+second] = []string{"deleted"}
 
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 1, "a deleted endpoint is left out")
 	require.Equal(t, first, resources[0].Identifier)
 
 	api.errs["DescribeClientVpnEndpoints"] = fault("UnauthorizedOperation")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), native.RegionScope(testRegion))
 	require.Error(t, err)
-	_, err = h.Progress(t.Context(), testRegion, first, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), first, native.OperationCreate)
 	require.Error(t, err)
 }

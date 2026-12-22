@@ -34,6 +34,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -145,7 +146,7 @@ func (h *ClusterEndpoint) Identifier(properties map[string]any) (string, error) 
 }
 
 // ResolveIdentifier returns the identifier in lowercase, so a name in another case names the same endpoint.
-func (h *ClusterEndpoint) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *ClusterEndpoint) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return strings.ToLower(identifier), nil
 }
 
@@ -227,7 +228,8 @@ func (h *ClusterEndpoint) busyAfter(ctx context.Context, region string, identifi
 }
 
 // Read returns the endpoint's properties.
-func (h *ClusterEndpoint) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ClusterEndpoint) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -401,7 +403,7 @@ func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateReque
 		return "", err
 	}
 	clusterID := awsapi.String(request.Properties, "DBClusterIdentifier")
-	cluster, err := h.cluster(ctx, request.Region, clusterID)
+	cluster, err := h.cluster(ctx, request.Region(), clusterID)
 	if err != nil {
 		return "", err
 	}
@@ -423,13 +425,13 @@ func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateReque
 		Tags:                        awsapi.SDKTags[types.Tag](awsapi.Tags(request.Properties)),
 	}
 	identifier := strings.ToLower(aws.ToString(input.DBClusterEndpointIdentifier))
-	_, err = h.api.CreateDBClusterEndpoint(ctx, input, inRegion(request.Region), noRetry)
+	_, err = h.api.CreateDBClusterEndpoint(ctx, input, inRegion(request.Region()), noRetry)
 	if awsapi.HasCode(err, "DBClusterEndpointAlreadyExistsFault") {
 		return "", nameTaken(err)
 	}
 	if awsapi.HasCode(err, "InvalidDBClusterStateFault") && !awsapi.Retried(err) {
 		// AWS made nothing, so a busy cluster makes the create wait, and the identifier doesn't go back.
-		if cluster, readErr := h.cluster(ctx, request.Region, clusterID); readErr == nil && clusterBusyStates.Busy(aws.ToString(cluster.Status)) {
+		if cluster, readErr := h.cluster(ctx, request.Region(), clusterID); readErr == nil && clusterBusyStates.Busy(aws.ToString(cluster.Status)) {
 			return "", clusterNotReady(clusterID, aws.ToString(cluster.Status))
 		}
 	}
@@ -469,11 +471,11 @@ func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateReque
 	if err != nil {
 		return err
 	}
-	endpoint, cluster, err := h.describe(ctx, request.Region, request.Identifier)
+	endpoint, cluster, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	input := &neptune.ModifyDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(request.Identifier)}
 	modify := false
@@ -524,7 +526,7 @@ func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateReque
 	}
 	first := calls[0]
 	calls[0] = func() error {
-		return h.busyAfter(ctx, request.Region, request.Identifier, first())
+		return h.busyAfter(ctx, request.Region(), request.Identifier, first())
 	}
 	return awsapi.Rejected(awsapi.Calls(calls...))
 }
@@ -576,7 +578,8 @@ func (h *ClusterEndpoint) tagCalls(ctx context.Context, arn *string, request nat
 // Delete deletes the endpoint. An endpoint AWS is already deleting had a delete reach AWS before, so the delete
 // succeeds. A busy endpoint, or a busy cluster once Neptune rejects the delete for its state, returns NotReady, and AWS
 // changes nothing (see busyEndpoint).
-func (h *ClusterEndpoint) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ClusterEndpoint) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -608,7 +611,8 @@ func (h *ClusterEndpoint) Delete(ctx context.Context, region string, identifier 
 
 // List returns every custom endpoint of a Neptune cluster in the region. Endpoints of other products' clusters are
 // left out.
-func (h *ClusterEndpoint) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ClusterEndpoint) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	clusters := []string{}
 	clustersInput := &neptune.DescribeDBClustersInput{Filters: []types.Filter{{Name: aws.String("engine"), Values: []string{Engine}}}}
 	for {
@@ -652,7 +656,8 @@ func (h *ClusterEndpoint) List(ctx context.Context, region string) ([]native.Res
 
 // Progress reads the endpoint's status. A create or update waits for available, and a delete for the endpoint to be
 // gone.
-func (h *ClusterEndpoint) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ClusterEndpoint) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	endpoint, _, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

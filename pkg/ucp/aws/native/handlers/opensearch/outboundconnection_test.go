@@ -561,7 +561,7 @@ func newConnHandler() (*OutboundConnection, *connFake) {
 }
 
 func connRequest(properties map[string]any) native.CreateRequest {
-	return native.CreateRequest{Region: connRegion, Properties: properties, ClientToken: "token-1"}
+	return native.CreateRequest{Scope: native.RegionScope(connRegion), Properties: properties, ClientToken: "token-1"}
 }
 
 // connPut stores a connection the way AWS would have it, as if made outside Radius, in status.
@@ -598,7 +598,7 @@ func requireConnConflict(t *testing.T, err error, contains string) {
 func connWaitCreate(t *testing.T, h *OutboundConnection, id string) (native.Progress, int) {
 	t.Helper()
 	for i := 1; i <= 20; i++ {
-		p, err := h.Progress(t.Context(), connRegion, id, native.OperationCreate)
+		p, err := h.Progress(t.Context(), native.RegionScope(connRegion), id, native.OperationCreate)
 		if errors.Is(err, native.ErrNotFound) {
 			continue
 		}
@@ -625,7 +625,7 @@ func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 	require.NoError(t, err)
 
 	f.calls = map[string]int{}
-	_, err = h.Progress(t.Context(), connRegion, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(connRegion), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS doesn't list the connection yet")
 	require.Equal(t, 1, f.calls["DescribeOutboundConnections"])
 
@@ -634,7 +634,7 @@ func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 	require.Equal(t, "PENDING_ACCEPTANCE", p.State)
 	require.Greater(t, reads, 1, "the connection is VALIDATING first")
 
-	got, err := h.Read(t.Context(), connRegion, id)
+	got, err := h.Read(t.Context(), native.RegionScope(connRegion), id)
 	require.NoError(t, err)
 	nativetest.RequireSubset(t, properties, got)
 	require.Equal(t, map[string]any{"StatusCode": "PENDING_ACCEPTANCE"}, got["ConnectionStatus"])
@@ -643,7 +643,7 @@ func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 	// The destination domain's owner accepts it later, outside Radius.
 	f.accept(id)
 	for range 10 {
-		got, err = h.Read(t.Context(), connRegion, id)
+		got, err = h.Read(t.Context(), native.RegionScope(connRegion), id)
 		require.NoError(t, err)
 	}
 	require.Equal(t, map[string]any{"StatusCode": "ACTIVE"}, got["ConnectionStatus"])
@@ -662,7 +662,7 @@ func Test_OutboundConnection_CreateFails(t *testing.T) {
 		require.Contains(t, p.Failure.Message, "Domains don't meet the requirements")
 		require.Contains(t, p.Failure.Message, "requirements of cross-cluster search")
 
-		require.NoError(t, h.Delete(t.Context(), connRegion, id))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(connRegion), id))
 		requireConnDeleted(t, h, id)
 	})
 	t.Run("rejected", func(t *testing.T) {
@@ -688,20 +688,20 @@ func Test_OutboundConnection_CreateFails(t *testing.T) {
 // requireConnDeleted waits for a delete, which reports DELETING first and is done once AWS reports DELETED.
 func requireConnDeleted(t *testing.T, h *OutboundConnection, id string) {
 	t.Helper()
-	p, err := h.Progress(t.Context(), connRegion, id, native.OperationDelete)
+	p, err := h.Progress(t.Context(), native.RegionScope(connRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, p.Done)
 	require.Equal(t, "DELETING", p.State)
 	for range 10 {
-		if _, err = h.Progress(t.Context(), connRegion, id, native.OperationDelete); err != nil {
+		if _, err = h.Progress(t.Context(), native.RegionScope(connRegion), id, native.OperationDelete); err != nil {
 			break
 		}
 	}
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), connRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(connRegion), id)
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS lists the connection as DELETED")
-	require.ErrorIs(t, h.Delete(t.Context(), connRegion, id), native.ErrNotFound)
-	_, err = h.Progress(t.Context(), connRegion, id, native.OperationCreate)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(connRegion), id), native.ErrNotFound)
+	_, err = h.Progress(t.Context(), native.RegionScope(connRegion), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a deleted connection is gone, not lagging")
 }
 
@@ -981,8 +981,8 @@ func Test_OutboundConnection_Find(t *testing.T) {
 		found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
-		require.NoError(t, h.Delete(t.Context(), connRegion, found))
-		p, err := h.Progress(t.Context(), connRegion, found, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(connRegion), found))
+		p, err := h.Progress(t.Context(), native.RegionScope(connRegion), found, native.OperationDelete)
 		require.NoError(t, err)
 		require.False(t, p.Done)
 	})
@@ -1042,8 +1042,11 @@ func Test_OutboundConnection_Invalid(t *testing.T) {
 		})
 	}
 	for _, op := range []func() error{
-		func() error { _, err := h.Read(t.Context(), connRegion, "../cc-000000000001"); return err },
-		func() error { return h.Delete(t.Context(), connRegion, "../cc-000000000001") },
+		func() error {
+			_, err := h.Read(t.Context(), native.RegionScope(connRegion), "../cc-000000000001")
+			return err
+		},
+		func() error { return h.Delete(t.Context(), native.RegionScope(connRegion), "../cc-000000000001") },
 	} {
 		requireConnRejected(t, op(), "not the ID")
 	}
@@ -1064,7 +1067,7 @@ func Test_OutboundConnection_Busy(t *testing.T) {
 		h, f := newConnHandler()
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 		f.processing[connDomainKey(connAccount, connRegion, "logs")] = 5
-		requireConnConflict(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), "cc-outside00001")
+		requireConnConflict(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"), "cc-outside00001")
 		require.Equal(t, types.OutboundConnectionStatusCodeActive, f.statusOf("cc-outside00001"))
 	})
 	for _, status := range []types.OutboundConnectionStatusCode{
@@ -1075,7 +1078,7 @@ func Test_OutboundConnection_Busy(t *testing.T) {
 			h, f := newConnHandler()
 			f.hold = true
 			connPut(f, "cc-outside00001", nil, status)
-			requireConnConflict(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), string(status))
+			requireConnConflict(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"), string(status))
 			require.Zero(t, f.calls["DeleteOutboundConnection"])
 		})
 	}
@@ -1090,7 +1093,7 @@ func Test_OutboundConnection_Delete(t *testing.T) {
 		t.Run(string(status), func(t *testing.T) {
 			h, f := newConnHandler()
 			connPut(f, "cc-outside00001", nil, status)
-			require.NoError(t, h.Delete(t.Context(), connRegion, "cc-outside00001"))
+			require.NoError(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"))
 			requireConnDeleted(t, h, "cc-outside00001")
 		})
 	}
@@ -1098,24 +1101,24 @@ func Test_OutboundConnection_Delete(t *testing.T) {
 		h, f := newConnHandler()
 		f.hold = true
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeDeleting)
-		require.NoError(t, h.Delete(t.Context(), connRegion, "cc-outside00001"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"))
 		require.Zero(t, f.calls["DeleteOutboundConnection"])
 	})
 	t.Run("gone", func(t *testing.T) {
 		h, f := newConnHandler()
-		require.ErrorIs(t, h.Delete(t.Context(), connRegion, connFirstID), native.ErrNotFound)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(connRegion), connFirstID), native.ErrNotFound)
 		require.Zero(t, f.calls["DeleteOutboundConnection"])
 	})
 	t.Run("gone between the read and the delete", func(t *testing.T) {
 		h, f := newConnHandler()
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 		f.errs["DeleteOutboundConnection"] = connFault("ResourceNotFoundException", "not found")
-		require.ErrorIs(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), native.ErrNotFound)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"), native.ErrNotFound)
 	})
 	t.Run("read fails", func(t *testing.T) {
 		h, f := newConnHandler()
 		f.errs["DescribeOutboundConnections"] = connFault("AccessDeniedException", "denied")
-		requireConnRejected(t, h.Delete(t.Context(), connRegion, connFirstID), "denied")
+		requireConnRejected(t, h.Delete(t.Context(), native.RegionScope(connRegion), connFirstID), "denied")
 		require.Zero(t, f.calls["DeleteOutboundConnection"])
 	})
 	t.Run("moved on since the read", func(t *testing.T) {
@@ -1127,12 +1130,12 @@ func Test_OutboundConnection_Delete(t *testing.T) {
 			h, f := newConnHandler()
 			connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 			f.errs["DeleteOutboundConnection"] = fault
-			requireConnConflict(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), "PROVISIONING")
+			requireConnConflict(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"), "PROVISIONING")
 		}
 		h, f := newConnHandler()
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 		f.errs["DeleteOutboundConnection"] = connFault("ValidationException", "1 validation error detected")
-		err := h.Delete(t.Context(), connRegion, "cc-outside00001")
+		err := h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001")
 		require.ErrorContains(t, err, "1 validation error")
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure) && failure.Conflict, "another ValidationException isn't a conflict")
@@ -1141,7 +1144,7 @@ func Test_OutboundConnection_Delete(t *testing.T) {
 		h, f := newConnHandler()
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 		f.errs["DeleteOutboundConnection"] = errors.New("connection reset")
-		require.ErrorContains(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), "connection reset")
+		require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(connRegion), "cc-outside00001"), "connection reset")
 	})
 }
 
@@ -1170,7 +1173,7 @@ func Test_OutboundConnection_List(t *testing.T) {
 	connPut(f, "cc-outside00002", map[string]any{"ConnectionAlias": "b"}, types.OutboundConnectionStatusCodeDeleting)
 	connPut(f, "cc-outside00003", map[string]any{"ConnectionAlias": "c"}, types.OutboundConnectionStatusCodePendingAcceptance)
 	f.deleted["cc-outside00004"] = storedConnection("cc-outside00004", connCreateInput())
-	list, err := h.List(t.Context(), connRegion)
+	list, err := h.List(t.Context(), native.RegionScope(connRegion))
 	require.NoError(t, err)
 	ids := []string{}
 	for _, r := range list {
@@ -1180,15 +1183,15 @@ func Test_OutboundConnection_List(t *testing.T) {
 	require.ElementsMatch(t, []string{"cc-outside00001", "cc-outside00003"}, ids)
 
 	f.errs["DescribeOutboundConnections"] = errors.New("connection reset")
-	_, err = h.List(t.Context(), connRegion)
+	_, err = h.List(t.Context(), native.RegionScope(connRegion))
 	require.ErrorContains(t, err, "connection reset")
 }
 
 // Test_OutboundConnection_Update checks that an update changes nothing in AWS.
 func Test_OutboundConnection_Update(t *testing.T) {
 	h, f := newConnHandler()
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: connRegion, Identifier: connFirstID}))
-	p, err := h.Progress(t.Context(), connRegion, connFirstID, native.OperationUpdate)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(connRegion), Identifier: connFirstID}))
+	p, err := h.Progress(t.Context(), native.RegionScope(connRegion), connFirstID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Empty(t, f.calls)
@@ -1227,12 +1230,12 @@ func Test_OutboundConnection_OddAnswers(t *testing.T) {
 	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
 	require.ErrorContains(t, err, "can't tell", "a connection without domains may be the template's")
 	require.Empty(t, found)
-	p, err := h.Progress(t.Context(), connRegion, connFirstID, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(connRegion), connFirstID, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done)
 
 	h = NewOutboundConnection(&connStub{err: connFault("AccessDeniedException", "denied")}, connAccountStub{})
-	_, err = h.Progress(t.Context(), connRegion, connFirstID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(connRegion), connFirstID, native.OperationCreate)
 	require.ErrorContains(t, err, "denied")
 	require.False(t, errors.Is(err, native.ErrNotFound))
 }
@@ -1297,7 +1300,7 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 	})
 	accounts := &connCountingAccounts{}
 	h := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
-	got, err := h.Read(t.Context(), connRegion, "cc-outside00001")
+	got, err := h.Read(t.Context(), native.RegionScope(connRegion), "cc-outside00001")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"AWSDomainInformation": map[string]any{"DomainName": "archive", "Region": connRegion}}, got["RemoteDomainInfo"])
 	require.NotContains(t, got, "ConnectionMode")
@@ -1495,13 +1498,13 @@ func (s *connFailingCreate) CreateOutboundConnection(ctx context.Context, in *op
 func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) { c.ConnectionId = nil })}}
 	h := NewOutboundConnection(stub, connAccountStub{})
-	_, err := h.Read(t.Context(), connRegion, connFirstID)
+	_, err := h.Read(t.Context(), native.RegionScope(connRegion), connFirstID)
 	require.ErrorContains(t, err, "without an ID")
 	require.False(t, errors.Is(err, native.ErrNotFound))
-	_, err = h.Progress(t.Context(), connRegion, connFirstID, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(connRegion), connFirstID, native.OperationDelete)
 	require.False(t, errors.Is(err, native.ErrNotFound), "a delete isn't done while the connection may be listed")
 	require.Error(t, err)
-	require.False(t, errors.Is(h.Delete(t.Context(), connRegion, connFirstID), native.ErrNotFound))
+	require.False(t, errors.Is(h.Delete(t.Context(), native.RegionScope(connRegion), connFirstID), native.ErrNotFound))
 
 	// A connection that matches the template but has no ID may be the lost create's, so Find keeps the record.
 	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
@@ -1527,7 +1530,7 @@ func Test_OutboundConnection_DeleteRefusedAfterRetry(t *testing.T) {
 	for name, refused := range refusals {
 		t.Run(name, func(t *testing.T) {
 			client, c := sdkRetryingPackageAPI(listed, failed, refused)
-			err := NewOutboundConnection(client, nil).Delete(t.Context(), connRegion, connFirstID)
+			err := NewOutboundConnection(client, nil).Delete(t.Context(), native.RegionScope(connRegion), connFirstID)
 			require.Equal(t, 3, c.calls, "the read, the first attempt, and the retry")
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
@@ -1537,7 +1540,7 @@ func Test_OutboundConnection_DeleteRefusedAfterRetry(t *testing.T) {
 			require.Contains(t, failure.Message, "an earlier attempt may have reached AWS")
 
 			client, c = sdkRetryingPackageAPI(listed, refused)
-			err = NewOutboundConnection(client, nil).Delete(t.Context(), connRegion, connFirstID)
+			err = NewOutboundConnection(client, nil).Delete(t.Context(), native.RegionScope(connRegion), connFirstID)
 			require.Equal(t, 2, c.calls)
 			requireConnConflict(t, err, connFirstID)
 		})

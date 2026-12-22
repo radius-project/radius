@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -81,7 +82,8 @@ func (h *BucketRequestPayment) Identifier(properties map[string]any) (string, er
 }
 
 // Read returns the bucket's payer, or ErrNotFound when S3 has no such bucket.
-func (h *BucketRequestPayment) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *BucketRequestPayment) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.api.GetBucketRequestPayment(ctx, &s3.GetBucketRequestPaymentInput{Bucket: aws.String(identifier)}, inRegion(region))
 	if err != nil {
 		return nil, readFailed(err, noSuchBucketCode)
@@ -117,7 +119,7 @@ func (h *BucketRequestPayment) Create(ctx context.Context, request native.Create
 	if err != nil {
 		return "", err
 	}
-	if err := h.put(ctx, request.Region, bucket, payer); err != nil {
+	if err := h.put(ctx, request.Region(), bucket, payer); err != nil {
 		return "", awsapi.Rejected(err)
 	}
 	return bucket, nil
@@ -129,26 +131,27 @@ func (h *BucketRequestPayment) Update(ctx context.Context, request native.Update
 	if err != nil {
 		return err
 	}
-	return awsapi.Rejected(h.put(ctx, request.Region, request.Identifier, payer))
+	return awsapi.Rejected(h.put(ctx, request.Region(), request.Identifier, payer))
 }
 
 // Reset sets the payer of the bucket back to BucketOwner, S3's default. It returns ErrNotFound when S3 has no such
 // bucket.
-func (h *BucketRequestPayment) Reset(ctx context.Context, region string, identifier string) error {
+func (h *BucketRequestPayment) Reset(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	return awsapi.Rejected(awsapi.NotFound(h.put(ctx, region, identifier, types.PayerBucketOwner), noSuchBucketCode))
 }
 
 // Delete resets the setting, as Reset does. The type's metadata makes UCP call Reset.
-func (h *BucketRequestPayment) Delete(ctx context.Context, region string, identifier string) error {
-	return h.Reset(ctx, region, identifier)
+func (h *BucketRequestPayment) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	return h.Reset(ctx, scope, identifier)
 }
 
 // List fails, because the setting can't be listed.
-func (h *BucketRequestPayment) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *BucketRequestPayment) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", bucketRequestPaymentType)
 }
 
 // Progress reports every operation as done, because PutBucketRequestPayment takes effect at once.
-func (h *BucketRequestPayment) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *BucketRequestPayment) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

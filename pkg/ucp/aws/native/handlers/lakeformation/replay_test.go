@@ -157,7 +157,7 @@ func Test_Replay_PermissionsGrantOption(t *testing.T) {
 	}
 
 	properties := map[string]any{"DataLakePrincipal": principal, "Resource": database, "PermissionsWithGrantOption": list("DESCRIBE")}
-	_, err = h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	require.NoError(t, err)
 	perms, grants := held()
 	require.Equal(t, []string{"DESCRIBE", "DROP"}, perms, "a permission with grant option is listed in Permissions too")
@@ -229,7 +229,7 @@ func Test_Replay_PermissionsNextToWildcard(t *testing.T) {
 
 	// readsAsTemplate requires the permissions to read back as the template, so a redeploy has nothing to change.
 	readsAsTemplate := func(identifier string, properties map[string]any) {
-		got, err := h.ReadScoped(t.Context(), awsreplay.Region, identifier, []map[string]any{properties})
+		got, err := h.ReadScoped(t.Context(), native.RegionScope(awsreplay.Region), identifier, []map[string]any{properties})
 		require.NoError(t, err)
 		for _, name := range []string{"DataLakePrincipal", "Resource", "Permissions", "PermissionsWithGrantOption"} {
 			require.Equal(t, properties[name], got[name], name)

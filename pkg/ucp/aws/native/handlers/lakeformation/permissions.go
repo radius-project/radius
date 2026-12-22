@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const permissionsType = "AWS::LakeFormation::Permissions"
@@ -171,7 +172,8 @@ func dropEmpty(m map[string]any) {
 // without a CatalogId that names the current account. It asks STS for the current account only when the identifier
 // has a CatalogId. An identifier that isn't the JSON of a principal and a resource, such as one Cloud Control
 // assigned, stays as it is.
-func (h *Permissions) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *Permissions) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
+	region := native.Region(scope)
 	var t target
 	if err := json.Unmarshal([]byte(identifier), &t); err != nil || len(t.Principal) == 0 || len(t.Resource) == 0 {
 		return identifier, nil
@@ -515,13 +517,14 @@ func checkTemplate(properties map[string]any) error {
 }
 
 // Read returns every permission the principal has on the resource.
-func (h *Permissions) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *Permissions) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the permissions the principal has on the resource that one of managed grants, or ErrNotFound
 // when it has none of them.
-func (h *Permissions) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *Permissions) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	t, err := targetOf(identifier, managed...)
 	if err != nil {
 		return nil, err
@@ -554,7 +557,7 @@ func (h *Permissions) templateForm(ctx context.Context, region string, identifie
 			continue
 		}
 		if id != identifier {
-			if id, err = h.ResolveIdentifier(ctx, region, id); err != nil {
+			if id, err = h.ResolveIdentifier(ctx, native.RegionScope(region), id); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -589,13 +592,13 @@ func (h *Permissions) Create(ctx context.Context, request native.CreateRequest) 
 	if len(perms) == 0 {
 		return "", rejected("Set Permissions or PermissionsWithGrantOption of the Lake Formation permissions.")
 	}
-	if identifier, err = h.ResolveIdentifier(ctx, request.Region, identifier); err != nil {
+	if identifier, err = h.ResolveIdentifier(ctx, request.Scope, identifier); err != nil {
 		return "", err
 	}
 	adds := units(minus(perms, awsapi.Strings(request.Current, "Permissions")), minus(grants, awsapi.Strings(request.Current, "PermissionsWithGrantOption")))
 	if err := awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
 		return ownedAfter(request.Owned, request.Properties, removed, added)
-	}, awsapi.MemberCall{Adds: adds, Call: func() error { return h.grant(ctx, request.Region, t, perms, grants) }}); err != nil {
+	}, awsapi.MemberCall{Adds: adds, Call: func() error { return h.grant(ctx, request.Region(), t, perms, grants) }}); err != nil {
 		return "", err
 	}
 	return identifier, nil
@@ -646,14 +649,14 @@ func (h *Permissions) Update(ctx context.Context, request native.UpdateRequest) 
 	if len(c.revokePerms) > 0 || len(c.revokeGrants) > 0 {
 		calls = append(calls, awsapi.MemberCall{
 			Removes: units(c.revokePerms, union(c.revokeGrants, c.revokePerms)),
-			Call:    func() error { return h.revoke(ctx, request.Region, t, c.revokePerms, c.revokeGrants) },
+			Call:    func() error { return h.revoke(ctx, request.Region(), t, c.revokePerms, c.revokeGrants) },
 		})
 	}
 	// A grant option can only be granted with its permission. Granting a permission the principal has changes nothing.
 	if addPerms := union(c.newPerms, c.addGrants); len(addPerms) > 0 {
 		calls = append(calls, awsapi.MemberCall{
 			Adds: units(c.newPerms, c.addGrants),
-			Call: func() error { return h.grant(ctx, request.Region, t, addPerms, c.addGrants) },
+			Call: func() error { return h.grant(ctx, request.Region(), t, addPerms, c.addGrants) },
 		})
 	}
 	return awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
@@ -720,13 +723,14 @@ func ownedAfter(owned []map[string]any, desired map[string]any, removed []any, a
 }
 
 // Delete fails, because UCP deletes permissions with DeleteScoped, which revokes only the permissions the alias manages.
-func (h *Permissions) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Permissions) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return errors.New("Lake Formation permissions are deleted with DeleteScoped, which revokes only the permissions the alias manages")
 }
 
 // DeleteScoped revokes the permissions the principal has on the resource that one of managed grants, and leaves the
 // others. It returns ErrNotFound when the principal has none of them. A nil managed manages none, so it revokes nothing.
-func (h *Permissions) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *Permissions) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
+	region := native.Region(scope)
 	if len(managed) == 0 {
 		return native.ErrNotFound
 	}
@@ -742,11 +746,11 @@ func (h *Permissions) DeleteScoped(ctx context.Context, region string, identifie
 }
 
 // List is not supported.
-func (h *Permissions) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Permissions) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reports every operation as finished, because grants and revokes take effect at once.
-func (h *Permissions) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Permissions) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

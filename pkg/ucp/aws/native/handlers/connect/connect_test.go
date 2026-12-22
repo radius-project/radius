@@ -124,42 +124,42 @@ func Test_PhoneNumberContactFlowAssociation_Read(t *testing.T) {
 	ctx := t.Context()
 	// Three numbers, so the instance's associations take two pages.
 	for _, phone := range []string{testPhone, otherPhone, tdgPhone} {
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(phoneARN(phone), testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(phoneARN(phone), testInstance, testFlow)})
 		require.NoError(t, err)
 	}
 	api.stale = map[string]*stale{}
 
 	for _, phone := range []string{testPhone, otherPhone, tdgPhone} {
-		got, err := h.Read(ctx, region, phoneARN(phone)+"|"+testInstance)
+		got, err := h.Read(ctx, native.RegionScope(region), phoneARN(phone)+"|"+testInstance)
 		require.NoError(t, err)
 		require.Equal(t, association(phoneARN(phone), testInstance, flowARN(testFlow)), got)
 	}
 
 	t.Run("a flow AWS gives by ID is read as its ARN in the instance's Region, not the number's", func(t *testing.T) {
-		got, err := h.Read(ctx, region, phoneARN(tdgPhone)+"|"+testInstance)
+		got, err := h.Read(ctx, native.RegionScope(region), phoneARN(tdgPhone)+"|"+testInstance)
 		require.NoError(t, err)
 		require.Equal(t, flowARN(testFlow), got["ContactFlowId"])
 	})
 
 	t.Run("a number without a flow is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, phoneARN(missingPhone)+"|"+testInstance)
+		_, err := h.Read(ctx, native.RegionScope(region), phoneARN(missingPhone)+"|"+testInstance)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("another Region's number with the same ID is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, strings.Replace(testPhoneARN, region, tdgRegion, 1)+"|"+testInstance)
+		_, err := h.Read(ctx, native.RegionScope(region), strings.Replace(testPhoneARN, region, tdgRegion, 1)+"|"+testInstance)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("a missing instance is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, testPhoneARN+"|"+missingInstance)
+		_, err := h.Read(ctx, native.RegionScope(region), testPhoneARN+"|"+missingInstance)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("an error is returned as it is, so waiting for an operation AWS applied doesn't fail it", func(t *testing.T) {
 		api.errs["ListFlowAssociations"] = apiError(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
 		defer delete(api.errs, "ListFlowAssociations")
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorContains(t, err, "Rate exceeded")
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure))
@@ -171,7 +171,7 @@ func Test_PhoneNumberContactFlowAssociation_Read(t *testing.T) {
 			testPhoneARN, testPhoneARN + "|", "|" + testInstance, testPhone + "|" + testInstance,
 			testPhoneARN + "|" + instanceARN(testInstance), testPhoneARN + "|" + testInstance + "|x",
 		} {
-			_, err := h.Read(ctx, region, identifier)
+			_, err := h.Read(ctx, native.RegionScope(region), identifier)
 			requireRejected(t, err, "the phone number's ARN")
 		}
 		require.Empty(t, api.calls)
@@ -201,24 +201,24 @@ func Test_PhoneNumberContactFlowAssociation_Create(t *testing.T) {
 
 	t.Run("waits until a list shows the flow", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		require.NoError(t, err)
 		require.Equal(t, testIdentifier, identifier)
 		require.Equal(t, staleLists+1, count(api.calls, "ListFlowAssociations"))
-		progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+		progress, err := h.Progress(ctx, native.RegionScope(region), identifier, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 	})
 
 	t.Run("a number AWS doesn't have is rejected", func(t *testing.T) {
 		h, _ := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(phoneARN(missingPhone), testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(phoneARN(missingPhone), testInstance, testFlow)})
 		requireRejected(t, err, "Phone number not found")
 	})
 
 	t.Run("a number of a traffic distribution group is found by ARN in the other Region", func(t *testing.T) {
 		h, _ := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(phoneARN(tdgPhone), testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(phoneARN(tdgPhone), testInstance, testFlow)})
 		require.NoError(t, err)
 	})
 }
@@ -227,9 +227,9 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 	ctx := t.Context()
 	setup := func(t *testing.T) (*PhoneNumberContactFlowAssociation, *fakeAPI, map[string]any) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		api.calls = nil
 		return h, api, current
@@ -237,14 +237,14 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 	update := func(t *testing.T, current map[string]any, desired map[string]any) native.UpdateRequest {
 		patch, err := jsondiff.Compare(current, desired)
 		require.NoError(t, err)
-		return native.UpdateRequest{Region: region, Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch}
+		return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch}
 	}
 
 	t.Run("another flow replaces the number's flow, by ID or ARN", func(t *testing.T) {
 		for _, flow := range []string{otherFlow, flowARN(otherFlow)} {
 			h, api, current := setup(t)
 			require.NoError(t, h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, flow))))
-			got, err := h.Read(ctx, region, testIdentifier)
+			got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 			require.NoError(t, err)
 			require.Equal(t, flowARN(otherFlow), got["ContactFlowId"], "the update waits until a list shows the flow")
 			require.Equal(t, 1, count(api.calls, "AssociatePhoneNumberContactFlow"))
@@ -264,7 +264,7 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 		api.keepFlow = true
 		err := h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, otherFlow)))
 		requireUnknown(t, err, false, "no read showed it")
-		got, err := h.Read(ctx, region, testIdentifier)
+		got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		require.Equal(t, flowARN(testFlow), got["ContactFlowId"])
 	})
@@ -288,24 +288,24 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 func Test_PhoneNumberContactFlowAssociation_Delete(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 	require.NoError(t, err)
 
-	require.NoError(t, h.Delete(ctx, region, testIdentifier))
-	progress, err := h.Progress(ctx, region, testIdentifier, native.OperationDelete)
+	require.NoError(t, h.Delete(ctx, native.RegionScope(region), testIdentifier))
+	progress, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "a list right after the delete still shows the flow")
 	require.Equal(t, "disassociated", progress.Waiting)
 	for range staleLists {
-		_, err = h.Progress(ctx, region, testIdentifier, native.OperationDelete)
+		_, err = h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationDelete)
 	}
 	require.ErrorIs(t, err, native.ErrNotFound)
 	_, ok := api.store.Read(associationType, testIdentifier)
 	require.False(t, ok)
 
-	require.ErrorIs(t, h.Delete(ctx, region, phoneARN(missingPhone)+"|"+testInstance), native.ErrNotFound, "a delete of a number AWS doesn't have finishes")
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), phoneARN(missingPhone)+"|"+testInstance), native.ErrNotFound, "a delete of a number AWS doesn't have finishes")
 
-	_, err = h.List(ctx, region)
+	_, err = h.List(ctx, native.RegionScope(region))
 	require.ErrorContains(t, err, "can't be listed")
 }
 
@@ -330,7 +330,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		h.wait = func(context.Context, time.Duration) {
 			api.errs["ListFlowAssociations"] = apiError(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
 		}
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		requireUnknown(t, err, true, "Rate exceeded")
 		require.Equal(t, testIdentifier, identifier, "UCP keeps the identifier of a create AWS accepted")
 		require.Equal(t, confirmReads, count(api.calls, "ListFlowAssociations"))
@@ -342,7 +342,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusInternalServerError}},
 			Err:      &smithy.GenericAPIError{Code: "InternalServiceException", Message: "internal error", Fault: smithy.FaultServer},
 		}}
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		require.ErrorContains(t, err, "internal error")
 		require.Equal(t, testIdentifier, identifier, "AWS may have associated the flow")
 	})
@@ -350,7 +350,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 	t.Run("a create no list shows in time is unknown", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		h.wait = func(context.Context, time.Duration) { api.stale[testIdentifier].lists = confirmReads }
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		requireUnknown(t, err, false, "no read showed it")
 	})
 
@@ -358,21 +358,21 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		h, _ := newHandler(awsfake.NewCloudControl())
 		ctx, cancel := context.WithCancel(ctx)
 		h.wait = func(context.Context, time.Duration) { cancel() }
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		requireUnknown(t, err, false, "context canceled")
 	})
 
 	t.Run("an update no list shows in time is unknown", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhoneARN, testInstance, testFlow)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		h.wait = func(context.Context, time.Duration) { api.stale[testIdentifier].lists = confirmReads }
 		desired := association(testPhoneARN, testInstance, otherFlow)
 		patch, err := jsondiff.Compare(current, desired)
 		require.NoError(t, err)
-		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch})
+		err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch})
 		requireUnknown(t, err, false, "no read showed it")
 	})
 }
@@ -384,13 +384,13 @@ func Test_PhoneNumberContactFlowAssociation_CreateProgress(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		require.NoError(t, associate(ctx, api.store, testPhoneARN, testInstance, testFlow))
 		api.stale[testIdentifier] = &stale{after: association(testPhoneARN, testInstance, testFlow), lists: staleLists}
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, []string{"ListFlowAssociations"}, api.calls, "Progress lists once")
 
 		// Once the lists AWS lags by pass, Progress finds the association.
 		api.stale[testIdentifier].lists = 0
-		progress, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		progress, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 	})
@@ -398,7 +398,7 @@ func Test_PhoneNumberContactFlowAssociation_CreateProgress(t *testing.T) {
 	t.Run("a list that fails returns its error", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		api.errs["ListFlowAssociations"] = apiError(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorContains(t, err, "Rate exceeded")
 		require.NotErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, 1, count(api.calls, "ListFlowAssociations"))
@@ -407,10 +407,10 @@ func Test_PhoneNumberContactFlowAssociation_CreateProgress(t *testing.T) {
 
 func Test_PhoneNumberContactFlowAssociation_InvalidIdentifier(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: association(testPhone, testInstance, testFlow)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: association(testPhone, testInstance, testFlow)})
 	requireRejected(t, err, "the phone number's ARN")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"PhoneNumberId": testPhoneARN, "ContactFlowId": testFlow}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"PhoneNumberId": testPhoneARN, "ContactFlowId": testFlow}})
 	requireRejected(t, err, "the phone number's ARN")
-	requireRejected(t, h.Delete(t.Context(), region, testPhoneARN), "the phone number's ARN")
+	requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), testPhoneARN), "the phone number's ARN")
 	require.Empty(t, api.calls)
 }

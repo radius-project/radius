@@ -29,6 +29,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -192,7 +193,8 @@ func (h *FolderMembership) find(ctx context.Context, region string, id membershi
 }
 
 // Read returns the membership's properties.
-func (h *FolderMembership) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *FolderMembership) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseMembershipID(identifier)
 	if err != nil {
 		return nil, err
@@ -225,7 +227,7 @@ func (h *FolderMembership) Create(ctx context.Context, request native.CreateRequ
 		FolderId:     aws.String(id.folder),
 		MemberType:   id.kind,
 		MemberId:     aws.String(id.member),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err == nil || awsapi.HasCode(err, "ResourceExistsException") {
 		return id.String(), nil
 	}
@@ -243,7 +245,8 @@ func (h *FolderMembership) Update(ctx context.Context, request native.UpdateRequ
 }
 
 // Delete removes the asset from the folder. It returns ErrNotFound when the folder or the asset doesn't exist.
-func (h *FolderMembership) Delete(ctx context.Context, region string, identifier string) error {
+func (h *FolderMembership) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseMembershipID(identifier)
 	if err != nil {
 		return err
@@ -258,7 +261,7 @@ func (h *FolderMembership) Delete(ctx context.Context, region string, identifier
 }
 
 // List returns nothing, because AWS lists members only by folder.
-func (h *FolderMembership) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *FolderMembership) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
@@ -266,7 +269,8 @@ func (h *FolderMembership) List(ctx context.Context, region string) ([]native.Re
 // while it doesn't, which UCP reads again while AWS may not show the create yet (see native.Options.CreateVisibility).
 // A delete is done once the folder doesn't list the asset, when Progress returns ErrNotFound. An update changes
 // nothing.
-func (h *FolderMembership) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *FolderMembership) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

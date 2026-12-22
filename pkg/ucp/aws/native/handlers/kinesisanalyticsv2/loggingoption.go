@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const loggingOptionType = "AWS::KinesisAnalyticsV2::ApplicationCloudWatchLoggingOption"
@@ -158,7 +159,8 @@ func properties(app *types.ApplicationDetail, o *types.CloudWatchLoggingOptionDe
 }
 
 // Read returns the logging option's properties.
-func (h *LoggingOption) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *LoggingOption) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	name, id, err := parse(identifier)
 	if err != nil {
 		return nil, err
@@ -177,7 +179,7 @@ func (h *LoggingOption) Read(ctx context.Context, region string, identifier stri
 // Create adds the logging option to the application, and returns its identifier from AWS's answer.
 func (h *LoggingOption) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	name := awsapi.String(request.Properties, "ApplicationName")
-	app, err := h.describe(ctx, request.Region, name)
+	app, err := h.describe(ctx, request.Region(), name)
 	if err != nil {
 		return "", err
 	}
@@ -186,7 +188,7 @@ func (h *LoggingOption) Create(ctx context.Context, request native.CreateRequest
 		ApplicationName:             aws.String(name),
 		CloudWatchLoggingOption:     &types.CloudWatchLoggingOption{LogStreamARN: aws.String(stream)},
 		CurrentApplicationVersionId: app.ApplicationVersionId,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +206,7 @@ func (h *LoggingOption) Create(ctx context.Context, request native.CreateRequest
 // application has none.
 func (h *LoggingOption) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	name := awsapi.String(request.Properties, "ApplicationName")
-	app, err := h.application(ctx, request.Region, name)
+	app, err := h.application(ctx, request.Region(), name)
 	if errors.Is(err, native.ErrNotFound) {
 		return "", nil
 	}
@@ -230,7 +232,7 @@ func (h *LoggingOption) Update(ctx context.Context, request native.UpdateRequest
 	if err != nil {
 		return err
 	}
-	app, err := h.application(ctx, request.Region, name)
+	app, err := h.application(ctx, request.Region(), name)
 	if err != nil {
 		return err
 	}
@@ -244,12 +246,13 @@ func (h *LoggingOption) Update(ctx context.Context, request native.UpdateRequest
 			CloudWatchLoggingOptionId: aws.String(id),
 			LogStreamARNUpdate:        aws.String(logStream(request.Desired)),
 		}},
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	return err
 }
 
 // Delete removes the logging option from the application.
-func (h *LoggingOption) Delete(ctx context.Context, region string, identifier string) error {
+func (h *LoggingOption) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	name, id, err := parse(identifier)
 	if err != nil {
 		return err
@@ -270,7 +273,8 @@ func (h *LoggingOption) Delete(ctx context.Context, region string, identifier st
 }
 
 // List returns the logging options of every application in the region.
-func (h *LoggingOption) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *LoggingOption) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var token *string
 	for {
@@ -299,7 +303,8 @@ func (h *LoggingOption) List(ctx context.Context, region string) ([]native.Resou
 
 // Progress reads the application's status, which AWS sets to UPDATING while it applies a change to a logging option.
 // A delete finishes once the logging option is gone and the application is no longer updating.
-func (h *LoggingOption) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *LoggingOption) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	name, id, err := parse(identifier)
 	if err != nil {
 		return native.Progress{}, err

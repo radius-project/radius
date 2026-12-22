@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const dataShareAuthorizationType = "AWS::Redshift::DataShareAuthorization"
@@ -194,7 +195,8 @@ func dataShareAuthorizationProperties(share *types.DataShare, a *types.DataShare
 }
 
 // Read returns the authorization's properties, or ErrNotFound when the data share isn't authorized for the consumer.
-func (h *DataShareAuthorization) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *DataShareAuthorization) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	share, a, err := h.find(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -217,10 +219,10 @@ func (h *DataShareAuthorization) Create(ctx context.Context, request native.Crea
 	}
 	arn, consumer := awsapi.String(request.Properties, "DataShareArn"), awsapi.String(request.Properties, "ConsumerIdentifier")
 	allowWrites := dataShareBool(request.Properties, "AllowWrites")
-	if err := h.authorize(ctx, request.Region, arn, consumer, allowWrites); err != nil {
+	if err := h.authorize(ctx, request.Region(), arn, consumer, allowWrites); err != nil {
 		return identifier, err
 	}
-	return identifier, h.confirm(ctx, request.Region, identifier, allowWrites)
+	return identifier, h.confirm(ctx, request.Region(), identifier, allowWrites)
 }
 
 // confirm waits until a read shows the authorization with allowWrites.
@@ -267,20 +269,21 @@ func (h *DataShareAuthorization) Update(ctx context.Context, request native.Upda
 	if err != nil {
 		return err
 	}
-	if _, _, err := h.find(ctx, request.Region, request.Identifier); err != nil {
+	if _, _, err := h.find(ctx, request.Region(), request.Identifier); err != nil {
 		return err
 	}
 	allowWrites := dataShareBool(request.Desired, "AllowWrites")
-	if err := h.authorize(ctx, request.Region, arn, consumer, allowWrites); err != nil {
+	if err := h.authorize(ctx, request.Region(), arn, consumer, allowWrites); err != nil {
 		return err
 	}
-	return h.confirm(ctx, request.Region, request.Identifier, allowWrites)
+	return h.confirm(ctx, request.Region(), request.Identifier, allowWrites)
 }
 
 // Delete removes the authorization. AWS then also removes the consumer's associations with the data share. It first
 // reads the data share, so it never removes the authorization of one Redshift made for itself, and sends nothing for
 // an authorization that is already gone.
-func (h *DataShareAuthorization) Delete(ctx context.Context, region string, identifier string) error {
+func (h *DataShareAuthorization) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	arn, consumer, err := h.split(identifier)
 	if err != nil {
 		return err
@@ -297,13 +300,14 @@ func (h *DataShareAuthorization) Delete(ctx context.Context, region string, iden
 		ConsumerIdentifier: aws.String(consumer),
 	}, dataShareInRegion(region))
 	return dataShareGone(err, func() bool {
-		_, readErr := h.Read(ctx, region, identifier)
+		_, readErr := h.Read(ctx, scope, identifier)
 		return errors.Is(readErr, native.ErrNotFound)
 	})
 }
 
 // List returns the authorization of every data share the account produces for each consumer.
-func (h *DataShareAuthorization) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *DataShareAuthorization) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshift.NewDescribeDataSharesForProducerPaginator(h.api, &redshift.DescribeDataSharesForProducerInput{})
 	for pages.HasMorePages() {
@@ -336,7 +340,8 @@ func (h *DataShareAuthorization) List(ctx context.Context, region string) ([]nat
 // PENDING_AUTHORIZATION whether or not a create was sent, so a create that doesn't find the authorization returns
 // ErrNotFound: UCP reads again while AWS may not show it yet (native.Options.CreateVisibility), and otherwise the next
 // deploy authorizes again. A delete is done once the authorization is gone.
-func (h *DataShareAuthorization) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *DataShareAuthorization) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	_, a, err := h.find(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

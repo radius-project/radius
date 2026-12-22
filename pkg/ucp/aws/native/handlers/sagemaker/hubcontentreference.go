@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const hubReferenceType = "AWS::SageMaker::HubContentReference"
@@ -231,7 +232,8 @@ func unversioned(arn *string) string {
 
 // Read returns the reference's properties. AWS reports the ARNs with the version of the public model at their end,
 // which Read leaves out, so they match the template and the tag calls take them.
-func (h *HubContentReference) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *HubContentReference) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -302,7 +304,7 @@ func (h *HubContentReference) Create(ctx context.Context, request native.CreateR
 	if v := awsapi.String(request.Properties, "MinVersion"); v != "" {
 		input.MinVersion = aws.String(v)
 	}
-	_, err = h.api.CreateHubContentReference(ctx, input, inRegion(request.Region))
+	_, err = h.api.CreateHubContentReference(ctx, input, inRegion(request.Region()))
 	switch {
 	case err == nil:
 		return identifier, nil
@@ -341,7 +343,7 @@ func (h *HubContentReference) Update(ctx context.Context, request native.UpdateR
 				HubContentName: aws.String(name),
 				HubContentType: types.HubContentTypeModelReference,
 				MinVersion:     aws.String(awsapi.String(request.Desired, "MinVersion")),
-			}, inRegion(request.Region))
+			}, inRegion(request.Region()))
 			return err
 		})
 	}
@@ -353,13 +355,13 @@ func (h *HubContentReference) Update(ctx context.Context, request native.UpdateR
 	arn := aws.String(awsapi.String(request.Current, "HubContentArn"))
 	if len(remove) > 0 {
 		calls = append(calls, func() error {
-			_, err := h.api.DeleteTags(ctx, &sagemaker.DeleteTagsInput{ResourceArn: arn, TagKeys: remove}, inRegion(request.Region))
+			_, err := h.api.DeleteTags(ctx, &sagemaker.DeleteTagsInput{ResourceArn: arn, TagKeys: remove}, inRegion(request.Region()))
 			return err
 		})
 	}
 	if len(set) > 0 {
 		calls = append(calls, func() error {
-			_, err := h.api.AddTags(ctx, &sagemaker.AddTagsInput{ResourceArn: arn, Tags: awsapi.SDKTags[types.Tag](set)}, inRegion(request.Region))
+			_, err := h.api.AddTags(ctx, &sagemaker.AddTagsInput{ResourceArn: arn, Tags: awsapi.SDKTags[types.Tag](set)}, inRegion(request.Region()))
 			return err
 		})
 	}
@@ -367,7 +369,8 @@ func (h *HubContentReference) Update(ctx context.Context, request native.UpdateR
 }
 
 // Delete removes the reference from its hub. The public model stays as it is.
-func (h *HubContentReference) Delete(ctx context.Context, region string, identifier string) error {
+func (h *HubContentReference) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	hub, name, err := splitHubReference(identifier)
 	if err != nil {
 		return err
@@ -382,13 +385,14 @@ func (h *HubContentReference) Delete(ctx context.Context, region string, identif
 
 // List is not supported: AWS lists a hub's contents only per hub (see Options). UCP calls it only for types it can
 // list in a region.
-func (h *HubContentReference) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *HubContentReference) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", hubReferenceType)
 }
 
 // Progress reads the reference's status. A create is done once AWS shows it available, and a delete once AWS no
 // longer has it.
-func (h *HubContentReference) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *HubContentReference) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	out, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

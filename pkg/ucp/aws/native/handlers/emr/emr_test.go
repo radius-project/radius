@@ -33,11 +33,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const testRegion = "us-west-2"
@@ -220,10 +220,10 @@ func taskGroup(policy any) map[string]any {
 
 // create creates a cluster from properties through the handler and returns its ID, once it runs.
 func create(t *testing.T, h *Cluster, properties map[string]any) string {
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, properties), ClientToken: "token-1"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, properties), ClientToken: "token-1"})
 	require.NoError(t, err)
 	for range 3 {
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -236,10 +236,10 @@ func create(t *testing.T, h *Cluster, properties map[string]any) string {
 
 // update makes the handler update the cluster to desired, with the patch UCP computes.
 func update(t *testing.T, h *Cluster, id string, desired map[string]any, removed ...string) error {
-	current, err := h.Read(t.Context(), testRegion, id)
+	current, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	desired = jsonValue(t, desired)
-	return h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Current: current, Desired: desired, Patch: patchFor(t, current, desired, removed)})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: desired, Patch: patchFor(t, current, desired, removed)})
 }
 
 // patchFor returns the patch UCP computes from current to desired. UCP leaves out write-only values that didn't
@@ -249,7 +249,7 @@ func patchFor(t *testing.T, current map[string]any, desired map[string]any, remo
 	require.NoError(t, err)
 	b, err := json.Marshal(awsapi.Without(desired, "Steps", "LogEncryptionKmsKeyId", "AdditionalInfo"))
 	require.NoError(t, err)
-	patch, err := awsoperations.GeneratePatchWithOptions(a, b, []byte(schema(t)), awsoperations.PatchOptions{Removed: removed, Equivalent: equivalent})
+	patch, err := propertypatch.GeneratePatchWithOptions(a, b, []byte(schema(t)), propertypatch.PatchOptions{Removed: removed, Equivalent: equivalent})
 	require.NoError(t, err)
 	return patch
 }
@@ -257,7 +257,7 @@ func patchFor(t *testing.T, current map[string]any, desired map[string]any, remo
 // finish reads the progress of an operation until it is done.
 func finish(t *testing.T, h *Cluster, id string, op native.Operation) native.Progress {
 	for range 5 {
-		progress, err := h.Progress(t.Context(), testRegion, id, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, op)
 		require.NoError(t, err)
 		if progress.Done {
 			return progress
@@ -282,10 +282,10 @@ func Test_Read_KerberosPasswords(t *testing.T) {
 		},
 	}))
 
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Realm": "EC2.INTERNAL"}, read["KerberosAttributes"])
-	listed, err := h.List(t.Context(), testRegion)
+	listed, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	for _, v := range []any{read, listed} {
 		b, err := json.Marshal(v)
@@ -318,7 +318,7 @@ func Test_Schema(t *testing.T) {
 func Test_Find(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
-	request := native.CreateRequest{Region: testRegion, Properties: jsonValue(t, clusterProperties()), ClientToken: "token-a"}
+	request := native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, clusterProperties()), ClientToken: "token-a"}
 
 	found, err := h.Find(t.Context(), request)
 	require.NoError(t, err)
@@ -359,7 +359,7 @@ func Test_Find_SkipsAClusterThatEnds(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	api := newFakeAPI(store)
 	h := NewCluster(api)
-	request := native.CreateRequest{Region: testRegion, Properties: jsonValue(t, clusterProperties()), ClientToken: "token-a"}
+	request := native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, clusterProperties()), ClientToken: "token-a"}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	api.errs["DescribeCluster"] = fault("InvalidRequestException", "Cluster id is not valid.")
@@ -422,7 +422,7 @@ func Test_Update(t *testing.T) {
 				}
 			}
 			api.calls = nil
-			require.NoError(t, update(t, h, id, tt.desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, tt.desired))...))
+			require.NoError(t, update(t, h, id, tt.desired, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, tt.desired))...))
 			changes := []string{}
 			for _, c := range api.calls {
 				if !strings.HasPrefix(c, "Describe") && !strings.HasPrefix(c, "List") && !strings.HasPrefix(c, "Get") {
@@ -432,7 +432,7 @@ func Test_Update(t *testing.T) {
 			require.ElementsMatch(t, tt.calls, changes)
 			require.Nil(t, finish(t, h, id, native.OperationUpdate).Failure)
 
-			read, err := h.Read(t.Context(), testRegion, id)
+			read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 			require.NoError(t, err)
 			want := tt.want
 			if want == nil {
@@ -475,7 +475,7 @@ func Test_Update_Unchangeable(t *testing.T) {
 			h := NewCluster(api)
 			id := create(t, h, base)
 			api.calls = nil
-			err := update(t, h, id, tt.desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, tt.desired))...)
+			err := update(t, h, id, tt.desired, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, tt.desired))...)
 			failure := &native.Failure{}
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, native.OutcomeRejected, failure.Outcome)
@@ -488,7 +488,7 @@ func Test_Update_Unchangeable(t *testing.T) {
 	t.Run("a top-level property UCP lets through", func(t *testing.T) {
 		h := NewCluster(newFakeAPI(awsfake.NewCloudControl()))
 		id := create(t, h, base)
-		err := h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Current: jsonValue(t, base), Desired: jsonValue(t, base),
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: jsonValue(t, base), Desired: jsonValue(t, base),
 			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Name", Value: "other"}}})
 		require.ErrorContains(t, err, "EMR can't change these properties of a running cluster: Name.")
 	})
@@ -510,7 +510,7 @@ func Test_Update_EmptyWhereAWSHasNone(t *testing.T) {
 	id := create(t, h, base)
 	api.calls = nil
 	desired := core(2, "")
-	require.NoError(t, update(t, h, id, desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...))
+	require.NoError(t, update(t, h, id, desired, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...))
 	require.Contains(t, api.calls, "ModifyInstanceGroups")
 }
 
@@ -520,7 +520,7 @@ func Test_Progress(t *testing.T) {
 		h := NewCluster(api)
 		id := create(t, h, clusterProperties())
 		api.state[id] = types.ClusterStateTerminating
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 		require.Equal(t, "AWS reports the cluster as TERMINATING: Terminated by user request", progress.Failure.Message)
@@ -531,7 +531,7 @@ func Test_Progress(t *testing.T) {
 		h := NewCluster(api)
 		id := create(t, h, clusterProperties())
 		require.NoError(t, update(t, h, id, with(clusterProperties(), map[string]any{"Instances": instances(3, nil)})))
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "RESIZING", Waiting: "RUNNING"}, progress)
 		require.Equal(t, native.Progress{Done: true, State: "WAITING"}, finish(t, h, id, native.OperationUpdate))
@@ -541,18 +541,18 @@ func Test_Progress(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewCluster(api)
 		id := create(t, h, clusterProperties())
-		require.NoError(t, h.Delete(t.Context(), testRegion, id))
-		progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id))
+		progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "TERMINATING", Waiting: "TERMINATED"}, progress)
-		_, err = h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 		require.ErrorIs(t, err, native.ErrNotFound)
 
-		_, err = h.Read(t.Context(), testRegion, id)
+		_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.ErrorIs(t, err, native.ErrNotFound, "a terminated cluster AWS still lists reads as not found")
-		require.ErrorIs(t, h.Delete(t.Context(), testRegion, id), native.ErrNotFound)
-		require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id}), native.ErrNotFound)
-		listed, err := h.List(t.Context(), testRegion)
+		require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), native.ErrNotFound)
+		require.ErrorIs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id}), native.ErrNotFound)
+		listed, err := h.List(t.Context(), native.RegionScope(testRegion))
 		require.NoError(t, err)
 		require.Empty(t, listed)
 	})
@@ -561,10 +561,10 @@ func Test_Progress(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		h := NewCluster(api)
 		id := create(t, h, clusterProperties())
-		_, err := h.Progress(t.Context(), testRegion, "j-MISSING", native.OperationCreate)
+		_, err := h.Progress(t.Context(), native.RegionScope(testRegion), "j-MISSING", native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		api.errs["ListInstanceGroups"] = fault("ThrottlingException", "slow down")
-		_, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+		_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 		require.ErrorContains(t, err, "slow down")
 	})
 }
@@ -573,10 +573,10 @@ func Test_Delete_TerminationProtected(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
 	id := create(t, h, with(clusterProperties(), map[string]any{"Instances": instances(1, map[string]any{"TerminationProtected": true})}))
-	err := h.Delete(t.Context(), testRegion, id)
+	err := h.Delete(t.Context(), native.RegionScope(testRegion), id)
 	require.True(t, awsapi.HasCode(err, "ValidationException"))
 	require.ErrorContains(t, err, "termination protected")
-	_, err = h.Read(t.Context(), testRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err, "the cluster stays")
 }
 
@@ -600,7 +600,7 @@ func Test_InstanceFleets(t *testing.T) {
 	properties := with(clusterProperties(), map[string]any{"Instances": fleets})
 	id := create(t, h, properties)
 
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	got := asMap(read["Instances"])
 	for k, v := range jsonValue(t, fleets) {
@@ -609,15 +609,15 @@ func Test_InstanceFleets(t *testing.T) {
 	require.Equal(t, jsonValue(t, ebs), asMap(asList(asMap(got["MasterInstanceFleet"])["InstanceTypeConfigs"])[0])["EbsConfiguration"])
 
 	api.resizing[id] = true
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, "RESIZING", progress.State)
 	require.True(t, finish(t, h, id, native.OperationUpdate).Done)
 
 	api.errs["ListInstanceFleets"] = fault("ThrottlingException", "slow down")
-	_, err = h.Read(t.Context(), testRegion, id)
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.ErrorContains(t, err, "slow down")
-	_, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationUpdate)
 	require.ErrorContains(t, err, "slow down")
 }
 
@@ -648,7 +648,7 @@ func Test_Read_InstanceGroupDetails(t *testing.T) {
 		"AdditionalInfo":          map[string]any{"instanceAwsClientConfiguration": map[string]any{"proxyPort": 8099}},
 	})
 	id := create(t, h, properties)
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	for _, k := range []string{"Configurations", "Instances", "PlacementGroupConfigs", "MonitoringConfiguration", "ManagedScalingPolicy"} {
 		v := jsonValue(t, properties)[k]
@@ -666,22 +666,22 @@ func Test_Errors(t *testing.T) {
 			h := NewCluster(api)
 			id := create(t, h, clusterProperties())
 			api.errs[method] = fault("ThrottlingException", "slow down")
-			_, err := h.Read(t.Context(), testRegion, id)
+			_, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 			require.ErrorContains(t, err, "slow down")
-			_, err = h.List(t.Context(), testRegion)
+			_, err = h.List(t.Context(), native.RegionScope(testRegion))
 			require.ErrorContains(t, err, "slow down")
 		})
 	}
 	t.Run("List when ListClusters fails", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["ListClusters"] = fault("AccessDeniedException", "denied")
-		_, err := NewCluster(api).List(t.Context(), testRegion)
+		_, err := NewCluster(api).List(t.Context(), native.RegionScope(testRegion))
 		require.ErrorContains(t, err, "denied")
 	})
 	t.Run("Create when AWS rejects it", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["RunJobFlow"] = fault("ValidationException", "invalid release label")
-		_, err := NewCluster(api).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, clusterProperties()), ClientToken: "t"})
+		_, err := NewCluster(api).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, clusterProperties()), ClientToken: "t"})
 		require.ErrorContains(t, err, "invalid release label")
 	})
 	t.Run("Create with properties of the wrong type", func(t *testing.T) {
@@ -693,7 +693,7 @@ func Test_Errors(t *testing.T) {
 			{"Name": "a", "Instances": map[string]any{"MasterInstanceFleet": map[string]any{"Name": 1}}},
 			{"Name": "a", "AdditionalInfo": func() {}},
 		} {
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "t"})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: properties, ClientToken: "t"})
 			require.Error(t, err)
 		}
 	})
@@ -705,7 +705,7 @@ func Test_Errors(t *testing.T) {
 		current := jsonValue(t, clusterProperties())
 		desired := jsonValue(t, with(clusterProperties(), map[string]any{"Instances": instances(2, nil)}))
 		patch := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Instances/CoreInstanceGroup/InstanceCount", Value: 2}}
-		err := h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Current: current, Desired: desired, Patch: patch})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: desired, Patch: patch})
 		require.ErrorContains(t, err, "slow down")
 
 		for _, bad := range []map[string]any{
@@ -716,7 +716,7 @@ func Test_Errors(t *testing.T) {
 			for k := range bad {
 				patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/" + k})
 			}
-			err := h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id, Current: current, Desired: bad, Patch: patch})
+			err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id, Current: current, Desired: bad, Patch: patch})
 			require.Error(t, err)
 		}
 	})
@@ -806,7 +806,7 @@ func Test_Options(t *testing.T) {
 
 func Test_DescribeWithoutCluster(t *testing.T) {
 	h := NewCluster(emptyDescribe{newFakeAPI(awsfake.NewCloudControl())})
-	_, err := h.Read(t.Context(), testRegion, "j-1")
+	_, err := h.Read(t.Context(), native.RegionScope(testRegion), "j-1")
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.True(t, errors.Is(err, native.ErrNotFound))
 }
@@ -826,11 +826,11 @@ func Test_UpdateRemovals(t *testing.T) {
 
 	desired := with(base, map[string]any{"VisibleToAllUsers": nil, "ManagedScalingPolicy": nil, "Instances": instances(1, nil), "Tags": tags("team", "a")})
 	api.calls = nil
-	require.NoError(t, update(t, h, id, desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...))
+	require.NoError(t, update(t, h, id, desired, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...))
 	require.Subset(t, api.calls, []string{"SetVisibleToAllUsers", "RemoveManagedScalingPolicy", "RemoveTags"})
 	require.NotContains(t, api.calls, "SetUnhealthyNodeReplacement", "AWS keeps its value when the template no longer sets it")
 
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, true, read["VisibleToAllUsers"])
 	require.NotContains(t, read, "ManagedScalingPolicy")
@@ -843,7 +843,7 @@ func Test_UpdateRemovals(t *testing.T) {
 
 func Test_ReadSparseCluster(t *testing.T) {
 	h := NewCluster(sparseDescribe{newFakeAPI(awsfake.NewCloudControl())})
-	read, err := h.Read(t.Context(), testRegion, "j-1")
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), "j-1")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"Id": "j-1"}, read)
 }
@@ -853,7 +853,7 @@ func Test_ListSkipsAClusterThatEnds(t *testing.T) {
 	h := NewCluster(api)
 	create(t, h, clusterProperties())
 	api.errs["DescribeCluster"] = fault("InvalidRequestException", "Cluster id is not valid.")
-	listed, err := h.List(t.Context(), testRegion)
+	listed, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Empty(t, listed)
 }
@@ -905,7 +905,7 @@ func Test_Update_EmptyConfigurationProperty(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
 	id := create(t, h, core(1))
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.NotContains(t, asMap(asList(asMap(asMap(read["Instances"])["CoreInstanceGroup"])["Configurations"])[0]), "ConfigurationProperties", "AWS reports no properties")
 
@@ -968,7 +968,7 @@ func Test_ScaledCounts(t *testing.T) {
 			asMap(inst["CoreInstanceGroup"])["InstanceCount"] = 3.0
 			asMap(asList(inst["TaskInstanceGroups"])[0])["InstanceCount"] = 4.0
 		})
-		read, err := h.Read(t.Context(), testRegion, id)
+		read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 		require.NoError(t, err)
 		tasks := jsonValue(t, base)["Instances"].(map[string]any)["TaskInstanceGroups"]
 		require.True(t, equivalent("Instances/TaskInstanceGroups", tasks, asMap(read["Instances"])["TaskInstanceGroups"]), "a task group's scaled count is no change")
@@ -1078,7 +1078,7 @@ func Test_FleetDefaults(t *testing.T) {
 			})
 			changes(api)
 			desired := with(base, map[string]any{"Instances": fleets(nil)})
-			err := update(t, h, id, desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...)
+			err := update(t, h, id, desired, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...)
 			if tt.err != "" {
 				require.ErrorContains(t, err, tt.err)
 				return
@@ -1120,15 +1120,15 @@ func Test_RemovedAutoScalingPolicy(t *testing.T) {
 	changed := jsonValue(t, base)
 	rules := asList(asMap(asMap(asMap(changed["Instances"])["CoreInstanceGroup"])["AutoScalingPolicy"])["Rules"])
 	asMap(rules[0])["Name"] = "scale-out-faster"
-	err := update(t, h, id, changed, awsoperations.RemovedPaths(jsonValue(t, base), changed)...)
+	err := update(t, h, id, changed, propertypatch.RemovedPaths(jsonValue(t, base), changed)...)
 	require.ErrorContains(t, err, "Instances/CoreInstanceGroup", "a change inside the policy can't be applied")
 	require.Empty(t, changes(api))
 
 	removed := cluster(nil, nil)
-	require.NoError(t, update(t, h, id, removed, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, removed))...))
+	require.NoError(t, update(t, h, id, removed, propertypatch.RemovedPaths(jsonValue(t, base), jsonValue(t, removed))...))
 	require.Equal(t, []string{"RemoveAutoScalingPolicy", "RemoveAutoScalingPolicy", "ModifyInstanceGroups"}, changes(api), "the policies go first, then the counts")
 	finish(t, h, id, native.OperationUpdate)
-	read, err := h.Read(t.Context(), testRegion, id)
+	read, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	inst := asMap(read["Instances"])
 	require.Nil(t, asMap(inst["CoreInstanceGroup"])["AutoScalingPolicy"])
@@ -1146,7 +1146,7 @@ func Test_ReservedTags(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
 	reserved := with(clusterProperties(), map[string]any{"Tags": tags(awsapi.OperationTag, "token-1")})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, reserved), ClientToken: "token-1"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, reserved), ClientToken: "token-1"})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -1166,32 +1166,32 @@ func Test_Cleanup(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
 	id := create(t, h, clusterProperties())
-	request := native.CreateRequest{Region: testRegion, Properties: jsonValue(t, clusterProperties()), ClientToken: "token-1"}
+	request := native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, clusterProperties()), ClientToken: "token-1"}
 	found, err := h.Find(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, id, found, "until the cleanup, a lost create is found by its tag")
-	before, err := h.Read(t.Context(), testRegion, id)
+	before, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, ""))
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, "token-other"))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, ""))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, "token-other"))
 	found, err = h.Find(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, id, found, "the tag of another alias's create stays, so that alias still finds it")
 
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, "token-1"))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, "token-1"))
 	found, err = h.Find(t.Context(), request)
 	require.NoError(t, err)
 	require.Empty(t, found)
-	after, err := h.Read(t.Context(), testRegion, id)
+	after, err := h.Read(t.Context(), native.RegionScope(testRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "Read never showed the tag")
 
 	api.calls = nil
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, "token-1"))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, "token-1"))
 	require.NotContains(t, api.calls, "RemoveTags")
 
-	require.ErrorIs(t, h.Cleanup(t.Context(), testRegion, "j-missing", "token-1"), native.ErrNotFound)
+	require.ErrorIs(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), "j-missing", "token-1"), native.ErrNotFound)
 }
 
 // Test_TagLimit checks that a template whose tags, with the operation tag, are more than EMR's 50 fails with 400
@@ -1206,7 +1206,7 @@ func Test_TagLimit(t *testing.T) {
 	}
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, with(clusterProperties(), map[string]any{"Tags": many(50)})), ClientToken: "token-1"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: jsonValue(t, with(clusterProperties(), map[string]any{"Tags": many(50)})), ClientToken: "token-1"})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -1219,7 +1219,7 @@ func Test_TagLimit(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, "so Tags can have at most 49", "the operation tag is still there")
 
-	require.NoError(t, h.Cleanup(t.Context(), testRegion, id, "token-1"))
+	require.NoError(t, h.Cleanup(t.Context(), native.RegionScope(testRegion), id, "token-1"))
 	require.NoError(t, update(t, h, id, full), "once the operation tag is gone, the template gets all 50")
 	replaced := with(full, map[string]any{"Tags": append(many(49), map[string]any{"Key": "replaced", "Value": "v"})})
 	require.NoError(t, update(t, h, id, replaced), "a tag is removed before its replacement is added")

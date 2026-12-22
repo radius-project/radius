@@ -40,6 +40,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const managedInsightRuleType = "AWS::CloudWatch::ManagedInsightRule"
@@ -337,7 +338,8 @@ func (h *ManagedInsightRule) ruleARN(ctx context.Context, region string, name st
 
 // Read returns the rule's properties, without Tags, which CloudWatch doesn't let anyone read on a managed rule. AWS may
 // report a state in another case, so Read returns it in uppercase.
-func (h *ManagedInsightRule) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ManagedInsightRule) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseRuleID(identifier)
 	if err != nil {
 		return nil, err
@@ -387,7 +389,7 @@ func (h *ManagedInsightRule) Create(ctx context.Context, request native.CreateRe
 	if tags := awsapi.Tags(request.Properties); len(tags) > 0 {
 		rule.Tags = awsapi.SDKTags[types.Tag](tags)
 	}
-	out, err := h.api.PutManagedInsightRules(ctx, &cloudwatch.PutManagedInsightRulesInput{ManagedRules: []types.ManagedRule{rule}}, inRegion(request.Region))
+	out, err := h.api.PutManagedInsightRules(ctx, &cloudwatch.PutManagedInsightRulesInput{ManagedRules: []types.ManagedRule{rule}}, inRegion(request.Region()))
 	if err != nil {
 		// Only a call AWS rejected made no rule. Otherwise AWS may have made it, so UCP keeps the identifier.
 		if err = awsapi.Rejected(err); outcomeRejected(err) {
@@ -399,14 +401,14 @@ func (h *ManagedInsightRule) Create(ctx context.Context, request native.CreateRe
 		return id.String(), err
 	}
 	if desiredState(request.Properties) == ruleDisabled {
-		if err := h.disableNew(ctx, request.Region, id); err != nil {
+		if err := h.disableNew(ctx, request.Region(), id); err != nil {
 			return id.String(), &native.Failure{
 				Message:   fmt.Sprintf("AWS made the managed Contributor Insights rule of the template %q for %q enabled, and Radius couldn't disable it: %v. Deploy again to disable it", id.template, id.resourceARN, err),
 				Throttled: awsapi.Throttled(err),
 				Outcome:   native.OutcomePartial,
 			}
 		}
-		if err := h.confirm(ctx, id, "disabling", h.showsState(ctx, request.Region, id, ruleDisabled)); err != nil {
+		if err := h.confirm(ctx, id, "disabling", h.showsState(ctx, request.Region(), id, ruleDisabled)); err != nil {
 			return id.String(), err
 		}
 	}
@@ -541,7 +543,7 @@ func (h *ManagedInsightRule) Update(ctx context.Context, request native.UpdateRe
 	if !changes(request, "State") {
 		return nil
 	}
-	state, err := h.find(ctx, request.Region, id)
+	state, err := h.find(ctx, request.Region(), id)
 	if err != nil {
 		return beforeRuleChange(err)
 	}
@@ -553,11 +555,11 @@ func (h *ManagedInsightRule) Update(ctx context.Context, request native.UpdateRe
 	if want == ruleEnabled {
 		setState, what = h.enable, "enabling"
 	}
-	if err := awsapi.Rejected(setState(ctx, request.Region, id, aws.ToString(state.RuleName))); err != nil {
+	if err := awsapi.Rejected(setState(ctx, request.Region(), id, aws.ToString(state.RuleName))); err != nil {
 		return err
 	}
 	// AWS accepted the change, so the update is done once AWS's reads show it.
-	return h.confirm(ctx, id, what, h.showsState(ctx, request.Region, id, want))
+	return h.confirm(ctx, id, what, h.showsState(ctx, request.Region(), id, want))
 }
 
 // beforeRuleChange returns err, from a call made before any call that changes AWS, as a failure AWS applied none of,
@@ -575,7 +577,8 @@ func beforeRuleChange(err error) error {
 
 // Delete deletes the rule. It returns ErrNotFound when AWS lists no rule for the template. When AWS rejects the list,
 // such as after the resource was deleted, see unlisted.
-func (h *ManagedInsightRule) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ManagedInsightRule) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseRuleID(identifier)
 	if err != nil {
 		return err
@@ -672,7 +675,7 @@ func isManaged(r types.InsightRule) bool {
 }
 
 // List returns nothing, because AWS lists managed rules only by resource.
-func (h *ManagedInsightRule) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ManagedInsightRule) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
@@ -681,7 +684,8 @@ func (h *ManagedInsightRule) List(ctx context.Context, region string) ([]native.
 // while AWS may not list the create yet (see native.Options.CreateVisibility). A delete is done once AWS doesn't list
 // the rule, and, when AWS rejects the list, as Delete does, once the Region has no managed rule (see unlisted). An
 // update's calls take effect when they return.
-func (h *ManagedInsightRule) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ManagedInsightRule) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

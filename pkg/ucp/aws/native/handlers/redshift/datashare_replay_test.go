@@ -67,7 +67,7 @@ func Test_Replay_DataShareAuthorizationRejected(t *testing.T) {
 	api := redshift.NewFromConfig(s.Config(t.Context()))
 	h := NewDataShareAuthorization(api)
 	arn := s.Input("RADIUS_REC_DATASHARE_ARN")
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"DataShareArn": arn, "ConsumerIdentifier": "111122223333"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"DataShareArn": arn, "ConsumerIdentifier": "111122223333"}})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
@@ -111,7 +111,7 @@ func Test_Replay_DataShareConsumerAssociationRejected(t *testing.T) {
 		{s.Input("RADIUS_REC_MISSING_NAMESPACE_ARN"), dataShareNamespaceFault},
 		{"arn:aws:redshift-serverless:us-west-2:111122223333:namespace/00000000-0000-0000-0000-000000000000", dataShareParameterFault},
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{"DataShareArn": arn, "ConsumerArn": tt.namespace}})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{"DataShareArn": arn, "ConsumerArn": tt.namespace}})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, tt.namespace)
 		require.True(t, failure.ClientError)

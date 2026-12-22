@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const instanceType = "AWS::DMS::ReplicationInstance"
@@ -162,7 +163,8 @@ func deleted(instance *types.ReplicationInstance) bool {
 }
 
 // Read returns the replication instance's properties.
-func (h *ReplicationInstance) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ReplicationInstance) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -220,7 +222,7 @@ func (h *ReplicationInstance) Create(ctx context.Context, request native.CreateR
 		return "", err
 	}
 	input.Tags = awsapi.SDKTags[types.Tag](awsapi.Tags(request.Properties))
-	if _, err := h.api.CreateReplicationInstance(ctx, input, inRegion(request.Region)); err != nil {
+	if _, err := h.api.CreateReplicationInstance(ctx, input, inRegion(request.Region())); err != nil {
 		return "", err
 	}
 	return h.Identifier(request.Properties)
@@ -243,11 +245,11 @@ var removedDefaults = map[string]any{
 // change of EngineVersion sends the template's AllowMajorVersionUpgrade. A change of AllowMajorVersionUpgrade alone
 // changes nothing in AWS, because it only applies to the modify it is sent with.
 func (h *ReplicationInstance) Update(ctx context.Context, request native.UpdateRequest) error {
-	instance, err := h.describe(ctx, request.Region, request.Identifier)
+	instance, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	values := map[string]any{}
 	for _, name := range changed {
@@ -305,7 +307,8 @@ func (h *ReplicationInstance) tagCalls(ctx context.Context, arn *string, request
 
 // Delete deletes the replication instance. An instance DMS is already deleting had a delete reach AWS before, so the
 // delete succeeds.
-func (h *ReplicationInstance) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ReplicationInstance) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -324,7 +327,8 @@ func (h *ReplicationInstance) Delete(ctx context.Context, region string, identif
 }
 
 // List returns every replication instance in the region.
-func (h *ReplicationInstance) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ReplicationInstance) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -351,7 +355,8 @@ func (h *ReplicationInstance) List(ctx context.Context, region string) ([]native
 
 // Progress reads the instance's status. A create or update waits for available with no modification pending, and a
 // delete for the instance to be gone.
-func (h *ReplicationInstance) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ReplicationInstance) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

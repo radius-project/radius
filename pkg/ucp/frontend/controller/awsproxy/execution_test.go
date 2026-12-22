@@ -35,6 +35,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
@@ -104,8 +105,8 @@ type cleanupRevoker struct {
 	after func()
 }
 
-func (h *cleanupRevoker) Progress(ctx context.Context, region, identifier string, op native.Operation) (native.Progress, error) {
-	progress, err := h.Handler.Progress(ctx, region, identifier, op)
+func (h *cleanupRevoker) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	progress, err := h.Handler.Progress(ctx, scope, identifier, op)
 	h.after()
 	return progress, err
 }

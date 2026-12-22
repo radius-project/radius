@@ -16,10 +16,7 @@ limitations under the License.
 
 // Package propertypatch compares a resource's properties with a template's and the last deploy's, and computes the
 // JSON patch that updates them, from a schema whose property paths are JSON Pointers, such as /properties/labels/team.
-// It is cloud-neutral: UCP's cloud resource core uses it for every cloud.
-//
-// It started as a copy of pkg/aws/operations, which the AWS plane still uses. Moving the AWS plane onto this package
-// removes that copy.
+// It is cloud-neutral: UCP's cloud resource core and its AWS plane both use it.
 package propertypatch
 
 import (

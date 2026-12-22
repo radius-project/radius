@@ -67,7 +67,7 @@ func Test_Cluster_Restore(t *testing.T) {
 	t.Run("from a snapshot", func(t *testing.T) {
 		h, api := newCluster(t)
 		api.snapshots = []string{"snap-1"}
-		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+		id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 			"DBClusterIdentifier": "Restored",
 			"SnapshotIdentifier":  "snap-1",
 			"Port":                27018,
@@ -82,7 +82,7 @@ func Test_Cluster_Restore(t *testing.T) {
 	t.Run("to a point in time", func(t *testing.T) {
 		h, api := newCluster(t)
 		addClusters(api.store, "source")
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 			"DBClusterIdentifier":       "copy",
 			"SourceDBClusterIdentifier": "source",
 			"UseLatestRestorableTime":   true,
@@ -93,7 +93,7 @@ func Test_Cluster_Restore(t *testing.T) {
 
 	t.Run("a restore that sets what the restore can't take", func(t *testing.T) {
 		h, api := newCluster(t)
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 			"DBClusterIdentifier":   "restored",
 			"SnapshotIdentifier":    "snap-1",
 			"MasterUserPassword":    "secret-value",
@@ -107,7 +107,7 @@ func Test_Cluster_Restore(t *testing.T) {
 		require.NotContains(t, failure.Message, "secret-value")
 		require.Empty(t, api.calls)
 
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{
 			"DBClusterIdentifier":       "copy",
 			"SourceDBClusterIdentifier": "source",
 			"EngineVersion":             "5.0",
@@ -119,7 +119,7 @@ func Test_Cluster_Restore(t *testing.T) {
 	t.Run("AWS rejects the create", func(t *testing.T) {
 		h, api := newCluster(t)
 		api.errs["CreateDBCluster"] = fault("InvalidParameterValue")
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBClusterIdentifier": "app"}})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DBClusterIdentifier": "app"}})
 		require.ErrorContains(t, err, "InvalidParameterValue")
 	})
 
@@ -130,7 +130,7 @@ func Test_Cluster_Restore(t *testing.T) {
 			{"DBClusterIdentifier": "app", "SnapshotIdentifier": "s", "Port": "not a number"},
 			{"DBClusterIdentifier": "app", "SourceDBClusterIdentifier": "s", "Port": "not a number"},
 		} {
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.ErrorContains(t, err, "failed to read the properties")
 		}
 	})
@@ -139,7 +139,7 @@ func Test_Cluster_Restore(t *testing.T) {
 // deployed creates the cluster and waits until it is available after its create and first backup, as UCP's create and
 // a later request would see it.
 func deployed(t *testing.T, h *Cluster, properties map[string]any) {
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	waitAvailable(t, func() (string, error) {
 		cluster, err := h.describe(t.Context(), region, identifier)
@@ -149,7 +149,7 @@ func deployed(t *testing.T, h *Cluster, properties map[string]any) {
 
 // deployedInstance is deployed for an instance.
 func deployedInstance(t *testing.T, h *Instance, properties map[string]any) {
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	waitAvailable(t, func() (string, error) {
 		instance, err := h.describe(t.Context(), region, identifier)
@@ -180,11 +180,11 @@ func Test_Cluster_Update(t *testing.T) {
 	t.Run("logs and removed values", func(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app", "DeletionProtection": true, "EnableCloudwatchLogsExports": []any{"audit"}})
-		current, err := h.Read(t.Context(), region, "app")
+		current, err := h.Read(t.Context(), native.RegionScope(region), "app")
 		require.NoError(t, err)
 
 		desired := map[string]any{"DBClusterIdentifier": "app", "EnableCloudwatchLogsExports": []any{"profiler"}, "EngineVersion": "5.0"}
-		err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Current: current, Desired: desired, Patch: jsondiff.Patch{
+		err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app", Current: current, Desired: desired, Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationRemove, Path: "/DeletionProtection"},
 			{Type: jsondiff.OperationReplace, Path: "/EnableCloudwatchLogsExports/0", Value: "profiler"},
 			{Type: jsondiff.OperationRemove, Path: "/PreferredBackupWindow"},
@@ -199,14 +199,14 @@ func Test_Cluster_Update(t *testing.T) {
 
 	t.Run("a cluster AWS no longer has", func(t *testing.T) {
 		h, _ := newCluster(t)
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "gone", Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: 1}}})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "gone", Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: 1}}})
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("a value of the wrong type", func(t *testing.T) {
 		h, _ := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Desired: map[string]any{"Port": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: "x"}}})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app", Desired: map[string]any{"Port": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: "x"}}})
 		require.ErrorContains(t, err, "failed to read the properties")
 	})
 }
@@ -224,7 +224,7 @@ func Test_Cluster_Delete(t *testing.T) {
 	t.Run("Delete takes a final snapshot", func(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
-		require.NoError(t, h.Delete(t.Context(), region, "app"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "app"))
 		require.Len(t, api.snapshots, 1)
 		require.Contains(t, api.snapshots[0], "app-final-")
 	})
@@ -233,7 +233,7 @@ func Test_Cluster_Delete(t *testing.T) {
 		h, api := newCluster(t)
 		identifier := "a" + strings.Repeat("b", 62)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": identifier})
-		require.NoError(t, h.Delete(t.Context(), region, identifier))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
 		require.Len(t, api.snapshots, 1)
 		require.Len(t, api.snapshots[0], 63)
 	})
@@ -242,7 +242,7 @@ func Test_Cluster_Delete(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.snapshots = []string{"taken"}
-		err := h.DeleteWithToken(t.Context(), region, "app", "taken")
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", "taken")
 		require.ErrorContains(t, err, "DBClusterSnapshotAlreadyExistsFault")
 		require.NotNil(t, api.store.Resource(clusterType, "app"))
 	})
@@ -251,7 +251,7 @@ func Test_Cluster_Delete(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.errs["DeleteDBCluster"] = fault("InvalidDBClusterStateFault")
-		err := h.DeleteWithToken(t.Context(), region, "app", "snap")
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", "snap")
 		require.ErrorContains(t, err, "InvalidDBClusterStateFault", "a cluster that isn't deleting keeps AWS's error")
 	})
 
@@ -259,7 +259,7 @@ func Test_Cluster_Delete(t *testing.T) {
 		h, api := newCluster(t)
 		api.store.Put(clusterType, "app", map[string]any{"DBClusterIdentifier": "app", "Engine": "neptune"})
 		var other *native.OtherProductError
-		require.ErrorAs(t, h.DeleteWithToken(t.Context(), region, "app", "snap"), &other)
+		require.ErrorAs(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", "snap"), &other)
 		require.Empty(t, api.snapshots)
 	})
 
@@ -269,7 +269,7 @@ func Test_Cluster_Delete(t *testing.T) {
 		api.errs["DeleteDBCluster"] = fault("InvalidDBClusterStateFault")
 		api.goneAfterDelete = true
 		api.calls = nil
-		err := h.DeleteWithToken(t.Context(), region, "app", "snap")
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", "snap")
 		require.Contains(t, api.calls, "DeleteDBCluster")
 		require.ErrorIs(t, err, native.ErrNotFound, "the cluster is gone, so the delete is done")
 	})
@@ -280,15 +280,15 @@ func Test_Cluster_ReadErrors(t *testing.T) {
 	deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 
 	api.errs["ListTagsForResource"] = errors.New("throttled")
-	_, err := h.Read(t.Context(), region, "app")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "app")
 	require.ErrorContains(t, err, "throttled")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "throttled")
 
 	api.errs["DescribeDBClusters"] = errors.New("unavailable")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "unavailable")
-	_, err = h.Progress(t.Context(), region, "app", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "app", native.OperationCreate)
 	require.ErrorContains(t, err, "unavailable")
 }
 
@@ -307,9 +307,9 @@ func (e emptyAPI) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBI
 
 func Test_EmptyDescribe(t *testing.T) {
 	api := emptyAPI{newFakeAPI(awsfake.NewCloudControl())}
-	_, err := NewCluster(api).Read(t.Context(), region, "app")
+	_, err := NewCluster(api).Read(t.Context(), native.RegionScope(region), "app")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = NewInstance(api).Read(t.Context(), region, "app-1")
+	_, err = NewInstance(api).Read(t.Context(), native.RegionScope(region), "app-1")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -318,7 +318,7 @@ func Test_ListPages(t *testing.T) {
 	deployed(t, h, map[string]any{"DBClusterIdentifier": "one"})
 	api.store.Put(clusterType, "aurora", map[string]any{"DBClusterIdentifier": "aurora", "Engine": "aurora-postgresql"})
 	paged := &pagedAPI{fakeAPI: api}
-	list, err := NewCluster(paged).List(t.Context(), region)
+	list, err := NewCluster(paged).List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	require.Equal(t, "one", list[0].Identifier)
@@ -345,29 +345,29 @@ func Test_Instance_Errors(t *testing.T) {
 	h := NewInstance(api)
 
 	api.errs["CreateDBInstance"] = fault("DBClusterNotFoundFault")
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBInstanceIdentifier": "one"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DBInstanceIdentifier": "one"}})
 	require.ErrorContains(t, err, "DBClusterNotFoundFault")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBInstanceIdentifier": "one", "PromotionTier": "x"}})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DBInstanceIdentifier": "one", "PromotionTier": "x"}})
 	require.ErrorContains(t, err, "failed to read the properties")
 	delete(api.errs, "CreateDBInstance")
 
 	deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"})
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"PromotionTier": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/PromotionTier"}}})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: map[string]any{"PromotionTier": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/PromotionTier"}}})
 	require.NoError(t, err, "PromotionTier isn't a property of the type, so it is ignored")
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "gone", Patch: jsondiff.Patch{}})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "gone", Patch: jsondiff.Patch{}})
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["DeleteDBInstance"] = fault("InvalidDBInstanceState")
-	require.ErrorContains(t, h.Delete(t.Context(), region, "one"), "InvalidDBInstanceState")
-	require.ErrorIs(t, h.Delete(t.Context(), region, "gone"), native.ErrNotFound)
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), "one"), "InvalidDBInstanceState")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "gone"), native.ErrNotFound)
 
 	api.errs["ListTagsForResource"] = errors.New("throttled")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "throttled")
 	api.errs["DescribeDBInstances"] = errors.New("unavailable")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "unavailable")
-	_, err = h.Progress(t.Context(), region, "one", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "one", native.OperationCreate)
 	require.ErrorContains(t, err, "unavailable")
 }
 
@@ -394,7 +394,7 @@ func Test_Instance_RemovedDefaults(t *testing.T) {
 	})
 	api.calls = nil
 
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{}, Patch: jsondiff.Patch{
+	err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: map[string]any{}, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationRemove, Path: "/AutoMinorVersionUpgrade"},
 		{Type: jsondiff.OperationRemove, Path: "/EnablePerformanceInsights"},
 		{Type: jsondiff.OperationRemove, Path: "/PreferredMaintenanceWindow"},
@@ -419,7 +419,7 @@ func Test_Instance_CertificateRotationRestart(t *testing.T) {
 		deployedInstance(t, h, properties)
 
 		desired := map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "CACertificateIdentifier": "rds-ca-rsa2048-g1", "CertificateRotationRestart": restart}
-		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
+		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationReplace, Path: "/CACertificateIdentifier", Value: "rds-ca-rsa2048-g1"},
 		}}))
 		require.NotNil(t, api.lastModifyInstance.CertificateRotationRestart, "restart %v", restart)
@@ -430,7 +430,7 @@ func Test_Instance_CertificateRotationRestart(t *testing.T) {
 	addClusters(api.store, "app")
 	h := NewInstance(api)
 	deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"})
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"CACertificateIdentifier": "rds-ca-rsa2048-g1"}, Patch: jsondiff.Patch{
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: map[string]any{"CACertificateIdentifier": "rds-ca-rsa2048-g1"}, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationAdd, Path: "/CACertificateIdentifier", Value: "rds-ca-rsa2048-g1"},
 	}}))
 	require.Nil(t, api.lastModifyInstance.CertificateRotationRestart, "a template without the flag leaves DocumentDB's default")
@@ -441,7 +441,7 @@ func Test_SnapshotName(t *testing.T) {
 	h := NewCluster(nil)
 	h.now = func() time.Time { return at }
 	name := func(identifier string) string {
-		token, err := h.DeleteToken(t.Context(), "us-west-2", identifier)
+		token, err := h.DeleteToken(t.Context(), native.RegionScope("us-west-2"), identifier)
 		require.NoError(t, err)
 		return token
 	}
@@ -583,10 +583,10 @@ func retriedFault(code string) error {
 // created creates the cluster and waits for the create as UCP does, until a read shows it available. DocumentDB
 // backs a new cluster up right after that.
 func created(t *testing.T, h *Cluster) {
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBClusterIdentifier": "app"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DBClusterIdentifier": "app"}})
 	require.NoError(t, err)
 	for range 5 {
-		progress, err := h.Progress(t.Context(), region, "app", native.OperationCreate)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), "app", native.OperationCreate)
 		require.NoError(t, err)
 		if progress.Done {
 			return
@@ -597,7 +597,7 @@ func created(t *testing.T, h *Cluster) {
 
 func updateRetention(t *testing.T, h *Cluster) error {
 	return h.Update(t.Context(), native.UpdateRequest{
-		Region:     region,
+		Scope:      native.RegionScope(region),
 		Identifier: "app",
 		Current:    map[string]any{"DBClusterIdentifier": "app", "BackupRetentionPeriod": 1},
 		Desired:    map[string]any{"DBClusterIdentifier": "app", "BackupRetentionPeriod": 7},
@@ -618,7 +618,7 @@ func Test_Cluster_Busy(t *testing.T) {
 			api.holdStatus(clusterType, "app", status)
 			api.calls = nil
 
-			requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), `the DocumentDB cluster "app" is `+status)
+			requireNotReady(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token), `the DocumentDB cluster "app" is `+status)
 			requireNotReady(t, updateRetention(t, h), `the DocumentDB cluster "app" is `+status)
 			require.NotContains(t, api.calls, "DeleteDBCluster")
 			require.NotContains(t, api.calls, "ModifyDBCluster")
@@ -632,7 +632,7 @@ func Test_Cluster_Busy(t *testing.T) {
 			deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 			api.holdStatus(clusterType, "app", status)
 
-			err := h.DeleteWithToken(t.Context(), region, "app", token)
+			err := h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token)
 			requireNotNotReady(t, err)
 			require.ErrorContains(t, err, "InvalidDBClusterStateFault")
 			err = updateRetention(t, h)
@@ -644,7 +644,7 @@ func Test_Cluster_Busy(t *testing.T) {
 	t.Run("an available cluster is deleted with one snapshot", func(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token))
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token))
 		require.Equal(t, []string{token}, api.snapshots)
 	})
 
@@ -652,17 +652,17 @@ func Test_Cluster_Busy(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.holdStatus(clusterType, "app", "deleting")
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token))
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token))
 		require.Empty(t, api.snapshots)
 	})
 
 	t.Run("a delete right after the create waits for the first backup, then takes one snapshot", func(t *testing.T) {
 		h, api := newCluster(t)
 		created(t, h)
-		requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), "is backing-up")
+		requireNotReady(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token), "is backing-up")
 		require.Empty(t, api.snapshots)
 
-		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token), "the backup ended, so the same delete goes ahead")
+		require.NoError(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token), "the backup ended, so the same delete goes ahead")
 		require.Equal(t, []string{token}, api.snapshots)
 	})
 
@@ -681,7 +681,7 @@ func Test_Cluster_Busy(t *testing.T) {
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.calls = nil
 		api.backupBefore = "DeleteDBCluster"
-		requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), "is backing-up")
+		requireNotReady(t, h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token), "is backing-up")
 		require.Contains(t, api.calls, "DeleteDBCluster", "AWS rejected the delete")
 		require.Empty(t, api.snapshots)
 
@@ -696,7 +696,7 @@ func Test_Cluster_Busy(t *testing.T) {
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.backupBefore = "DeleteDBCluster"
 		api.errs["DeleteDBCluster"] = retriedFault("InvalidDBClusterStateFault")
-		err := h.DeleteWithToken(t.Context(), region, "app", token)
+		err := h.DeleteWithToken(t.Context(), native.RegionScope(region), "app", token)
 		requireNotNotReady(t, err)
 		require.True(t, awsapi.Retried(err), "an earlier attempt may have started the delete, which reads as backing-up")
 
@@ -711,7 +711,7 @@ func Test_Cluster_Busy(t *testing.T) {
 		h, api := newCluster(t)
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.holdStatus(clusterType, "app", "backing-up")
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Desired: map[string]any{"Port": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: "x"}}})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app", Desired: map[string]any{"Port": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: "x"}}})
 		require.ErrorContains(t, err, "failed to read the properties")
 	})
 
@@ -720,7 +720,7 @@ func Test_Cluster_Busy(t *testing.T) {
 		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
 		api.holdStatus(clusterType, "app", "backing-up")
 		api.calls = nil
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Desired: map[string]any{"Tags": tags("team", "a")}, Patch: jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Tags", Value: tags("team", "a")}}})
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "app", Desired: map[string]any{"Tags": tags("team", "a")}, Patch: jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Tags", Value: tags("team", "a")}}})
 		require.NoError(t, err)
 		require.Contains(t, api.calls, "AddTagsToResource")
 	})
@@ -738,7 +738,7 @@ func Test_Instance_Busy(t *testing.T) {
 		return h, api
 	}
 	update := func(t *testing.T, h *Instance) error {
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationReplace, Path: "/DBInstanceClass", Value: "db.r6g.large"},
 		}})
 	}
@@ -747,7 +747,7 @@ func Test_Instance_Busy(t *testing.T) {
 		t.Run("an instance that is "+status+" waits and AWS gets no call", func(t *testing.T) {
 			h, api := newInstance(t)
 			api.holdStatus(instanceType, "one", status)
-			requireNotReady(t, h.Delete(t.Context(), region, "one"), `the DocumentDB instance "one" is `+status)
+			requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "one"), `the DocumentDB instance "one" is `+status)
 			requireNotReady(t, update(t, h), `the DocumentDB instance "one" is `+status)
 			require.NotContains(t, api.calls, "DeleteDBInstance")
 			require.NotContains(t, api.calls, "ModifyDBInstance")
@@ -758,7 +758,7 @@ func Test_Instance_Busy(t *testing.T) {
 		t.Run("an instance that is "+status+" keeps AWS's error", func(t *testing.T) {
 			h, api := newInstance(t)
 			api.holdStatus(instanceType, "one", status)
-			err := h.Delete(t.Context(), region, "one")
+			err := h.Delete(t.Context(), native.RegionScope(region), "one")
 			requireNotNotReady(t, err)
 			require.ErrorContains(t, err, "InvalidDBInstanceState")
 			err = update(t, h)
@@ -770,27 +770,27 @@ func Test_Instance_Busy(t *testing.T) {
 	t.Run("an instance AWS is already deleting counts as deleted", func(t *testing.T) {
 		h, api := newInstance(t)
 		api.holdStatus(instanceType, "one", "deleting")
-		require.NoError(t, h.Delete(t.Context(), region, "one"))
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "one"))
 	})
 
 	t.Run("a backup that starts between the read and the call makes it wait", func(t *testing.T) {
 		h, api := newInstance(t)
 		api.backupBefore = "DeleteDBInstance"
-		requireNotReady(t, h.Delete(t.Context(), region, "one"), "is backing-up")
+		requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), "one"), "is backing-up")
 		require.Contains(t, api.calls, "DeleteDBInstance", "AWS rejected the delete")
 
 		api.backupBefore = "ModifyDBInstance"
 		requireNotReady(t, update(t, h), "is backing-up")
 		require.Contains(t, api.calls, "ModifyDBInstance", "AWS rejected the update")
 
-		require.NoError(t, h.Delete(t.Context(), region, "one"), "the backup ended, so the delete goes ahead")
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "one"), "the backup ended, so the delete goes ahead")
 	})
 
 	t.Run("a retried call AWS rejects keeps its error", func(t *testing.T) {
 		h, api := newInstance(t)
 		api.backupBefore = "DeleteDBInstance"
 		api.errs["DeleteDBInstance"] = retriedFault("InvalidDBInstanceState")
-		err := h.Delete(t.Context(), region, "one")
+		err := h.Delete(t.Context(), native.RegionScope(region), "one")
 		requireNotNotReady(t, err)
 		require.ErrorContains(t, err, "InvalidDBInstanceState")
 
@@ -836,7 +836,7 @@ func Test_BusyRereadFails(t *testing.T) {
 	require.ErrorContains(t, err, "InvalidDBClusterStateFault")
 
 	api.errs["ModifyDBInstance"] = fault("InvalidDBInstanceState")
-	err = NewInstance(&failingReread{fakeAPI: api}).Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
+	err = NewInstance(&failingReread{fakeAPI: api}).Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationReplace, Path: "/DBInstanceClass", Value: "db.r6g.large"},
 	}})
 	requireNotNotReady(t, err)
@@ -852,7 +852,7 @@ func Test_Instance_BusyCertificateRotation(t *testing.T) {
 		if restart != nil {
 			desired["CertificateRotationRestart"] = *restart
 		}
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationReplace, Path: "/CACertificateIdentifier", Value: "rds-ca-rsa2048-g1"},
 		}})
 	}
@@ -898,11 +898,11 @@ func Test_DeleteRetriedRereadFails(t *testing.T) {
 	}
 
 	api.errs["DeleteDBCluster"] = retriedFault("InvalidDBClusterStateFault")
-	requireUnknown(t, NewCluster(&failingReread{fakeAPI: api}).DeleteWithToken(t.Context(), region, "app", "app-final"))
+	requireUnknown(t, NewCluster(&failingReread{fakeAPI: api}).DeleteWithToken(t.Context(), native.RegionScope(region), "app", "app-final"))
 	api.errs["DeleteDBInstance"] = retriedFault("InvalidDBInstanceState")
-	requireUnknown(t, NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), region, "one"))
+	requireUnknown(t, NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), native.RegionScope(region), "one"))
 
 	api.errs["DeleteDBInstance"] = fault("InvalidDBInstanceState")
-	err := NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), region, "one")
+	err := NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), native.RegionScope(region), "one")
 	require.ErrorContains(t, err, "unavailable", "a delete the SDK sent once changed nothing, so the read's error stays")
 }

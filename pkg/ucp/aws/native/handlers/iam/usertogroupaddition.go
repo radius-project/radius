@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const userToGroupAdditionType = "AWS::IAM::UserToGroupAddition"
@@ -142,13 +143,14 @@ func without(from map[string]any, other map[string]any) []string {
 }
 
 // Read returns every user of the group.
-func (h *UserToGroupAddition) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *UserToGroupAddition) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the users of the group that managed lists, with the template's spelling, or every user when
 // managed is nil. It returns ErrNotFound when the group has none of them, or AWS has no such group.
-func (h *UserToGroupAddition) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *UserToGroupAddition) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	group, users, err := h.managedUsers(ctx, region, identifier, managed)
 	if err != nil {
 		return nil, err
@@ -219,7 +221,7 @@ func (h *UserToGroupAddition) Create(ctx context.Context, request native.CreateR
 	identifier := group + "|" + native.GenerateName(request.ClientToken)
 	calls := []awsapi.MemberCall{}
 	for _, u := range without(request.Properties, request.Current) {
-		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
+		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region(), group, u)})
 	}
 	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, group, calls...); err != nil {
 		return awsapi.CreatedMembers(identifier, err)
@@ -238,22 +240,23 @@ func (h *UserToGroupAddition) Update(ctx context.Context, request native.UpdateR
 	}
 	calls := []awsapi.MemberCall{}
 	for _, u := range without(request.Current, request.Desired) {
-		calls = append(calls, awsapi.MemberCall{Removes: []any{u}, Call: h.remove(ctx, request.Region, group, u)})
+		calls = append(calls, awsapi.MemberCall{Removes: []any{u}, Call: h.remove(ctx, request.Region(), group, u)})
 	}
 	for _, u := range without(request.Desired, request.Current) {
-		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
+		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region(), group, u)})
 	}
 	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["GroupName"], calls...)
 }
 
 // Delete fails, because a delete removes only the users the template added. UCP calls DeleteScoped instead.
-func (h *UserToGroupAddition) Delete(ctx context.Context, region string, identifier string) error {
+func (h *UserToGroupAddition) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return fmt.Errorf("the native handler for %s removes only the users Radius manages, with DeleteScoped", userToGroupAdditionType)
 }
 
 // DeleteScoped removes the users managed lists that are still in the group, one call each. It returns ErrNotFound
 // when none are there, or AWS has no such group. Unlike ReadScoped, a nil managed lists no users.
-func (h *UserToGroupAddition) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *UserToGroupAddition) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
+	region := native.Region(scope)
 	if managed == nil {
 		managed = []map[string]any{}
 	}
@@ -269,11 +272,11 @@ func (h *UserToGroupAddition) DeleteScoped(ctx context.Context, region string, i
 }
 
 // List fails, because users added to groups can't be listed by the identifiers UCP generates.
-func (h *UserToGroupAddition) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *UserToGroupAddition) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", userToGroupAdditionType)
 }
 
 // Progress reports every operation as done, because adding and removing users takes effect at once.
-func (h *UserToGroupAddition) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *UserToGroupAddition) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

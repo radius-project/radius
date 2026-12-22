@@ -64,7 +64,7 @@ type AWSResourceProperties struct {
 	// distinct from nil.
 	OwnedMembers []map[string]any `json:"ownedMembers"`
 
-	// UnresolvedPaths are paths of LastApplied, like the keys of FlattenProperties in pkg/aws/operations, whose value
+	// UnresolvedPaths are paths of LastApplied, like the keys of FlattenProperties in pkg/ucp/cloudresource/propertypatch, whose value
 	// isn't confirmed in AWS: an operation that changed them failed partway, or UCP can't tell how it ended, and its
 	// values were kept as possibly applied. AWS may still hold values LastApplied no longer has at these paths, such
 	// as a field inside a list item. A deploy sends the template's value at them, and they are cleared once a deploy

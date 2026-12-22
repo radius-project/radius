@@ -44,7 +44,7 @@ func newEndpointHandler() (*VpcEndpoint, *fakeAPI) {
 func wait(t *testing.T, h native.Handler, identifier string, op native.Operation) native.Progress {
 	t.Helper()
 	for range 10 {
-		p, err := h.Progress(t.Context(), region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return native.Progress{Done: true}
 		}
@@ -60,7 +60,7 @@ func wait(t *testing.T, h native.Handler, identifier string, op native.Operation
 // createEndpointWith creates an endpoint with the handler and waits until it is active.
 func createEndpointWith(t *testing.T, h *VpcEndpoint, properties map[string]any, clientToken string) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: clientToken})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: clientToken})
 	require.NoError(t, err)
 	require.Nil(t, wait(t, h, id, native.OperationCreate).Failure)
 	return id
@@ -69,11 +69,11 @@ func createEndpointWith(t *testing.T, h *VpcEndpoint, properties map[string]any,
 // updateRequest returns the update of the endpoint from what AWS has to desired, with the patch UCP computes.
 func updateRequest(t *testing.T, h *VpcEndpoint, id string, desired map[string]any) native.UpdateRequest {
 	t.Helper()
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired, Patch: patch}
 }
 
 func requireConflict(t *testing.T, err error) {
@@ -107,18 +107,18 @@ func requireRejected(t *testing.T, err error) {
 // until it is.
 func Test_VpcEndpoint_FirstLook(t *testing.T) {
 	h, _ := newEndpointHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "t"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "t"})
 	require.NoError(t, err)
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done)
 	require.Equal(t, "ACTIVE", p.Waiting)
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.NotContains(t, properties, "Endpoint", "AWS sets the DNS name once the endpoint is active")
 
 	wait(t, h, id, native.OperationCreate)
-	properties, err = h.Read(t.Context(), region, id)
+	properties, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, "ACTIVE", properties["Status"])
 	require.NotEmpty(t, properties["Endpoint"])
@@ -132,7 +132,7 @@ func Test_VpcEndpoint_FirstLook(t *testing.T) {
 // makes no second endpoint.
 func Test_VpcEndpoint_Resend(t *testing.T) {
 	h, api := newEndpointHandler()
-	request := native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), list("sg-web")), ClientToken: "token-1"}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), list("sg-web")), ClientToken: "token-1"}
 	first, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	again, err := h.Create(t.Context(), request)
@@ -152,14 +152,14 @@ func Test_VpcEndpoint_Resend(t *testing.T) {
 func Test_VpcEndpoint_DomainBusy(t *testing.T) {
 	h, api := newEndpointHandler()
 	api.processing["logs"] = 3
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
 	requireConflict(t, err)
 	require.Empty(t, api.store.List(vpcEndpointType))
 
 	delete(api.processing, "logs")
-	first, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
+	first, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
 	require.NoError(t, err)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-b"), nil), ClientToken: "b"})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-b"), nil), ClientToken: "b"})
 	requireConflict(t, err)
 	require.Len(t, api.store.List(vpcEndpointType), 1, "a second endpoint of a domain waits for the first")
 
@@ -177,24 +177,24 @@ func Test_VpcEndpoint_DomainBusy(t *testing.T) {
 func Test_VpcEndpoint_ChangingEndpoint(t *testing.T) {
 	h, api := newEndpointHandler()
 	api.hold = true
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, id)
+	current, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	desired := endpointTemplate(list("subnet-a", "subnet-b"), nil)
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	requireConflict(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: desired, Patch: patch}))
-	requireConflict(t, h.Delete(t.Context(), region, id))
+	requireConflict(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: desired, Patch: patch}))
+	requireConflict(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	require.Zero(t, api.calls["UpdateVpcEndpoint"]+api.calls["DeleteVpcEndpoint"])
 
 	api.hold = false
 	wait(t, h, id, native.OperationCreate)
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	require.NoError(t, h.Delete(t.Context(), region, id), "AWS is already deleting it")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id), "AWS is already deleting it")
 	require.Equal(t, 1, api.calls["DeleteVpcEndpoint"])
 	wait(t, h, id, native.OperationDelete)
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
 }
 
 // Test_VpcEndpoint_SecurityGroups checks what an update sends for security groups: the template's, the VPC's default
@@ -206,7 +206,7 @@ func Test_VpcEndpoint_SecurityGroups(t *testing.T) {
 
 	require.NoError(t, h.Update(t.Context(), updateRequest(t, h, id, endpointTemplate(list("subnet-a"), nil))))
 	wait(t, h, id, native.OperationUpdate)
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, list("sg-default-vpc-1"), properties["VpcOptions"].(map[string]any)["SecurityGroupIds"])
 	require.Equal(t, 1, api.calls["DescribeSecurityGroups"])
@@ -221,7 +221,7 @@ func Test_VpcEndpoint_SecurityGroups(t *testing.T) {
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/VpcOptions/SubnetIds/-", Value: "subnet-b"}}
 	require.NoError(t, h.Update(t.Context(), request))
 	wait(t, h, id, native.OperationUpdate)
-	properties, err = h.Read(t.Context(), region, id)
+	properties, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, list("sg-web"), properties["VpcOptions"].(map[string]any)["SecurityGroupIds"])
 	require.Equal(t, list("subnet-a", "subnet-b"), properties["VpcOptions"].(map[string]any)["SubnetIds"])
@@ -273,14 +273,14 @@ func Test_VpcEndpoint_DefaultGroupNotFound(t *testing.T) {
 func Test_VpcEndpoint_CreateFailed(t *testing.T) {
 	h, api := newEndpointHandler()
 	api.failCreate = true
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "a"})
 	require.NoError(t, err)
 	p := wait(t, h, id, native.OperationCreate)
 	require.NotNil(t, p.Failure)
 	require.Contains(t, p.Failure.Message, id)
 	require.Contains(t, p.Failure.Message, "CREATE_FAILED")
 	require.Contains(t, p.Failure.Message, "Delete the resource first", "a redeploy alone returns the same failed endpoint")
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	wait(t, h, id, native.OperationDelete)
 }
 
@@ -289,11 +289,11 @@ func Test_VpcEndpoint_DeleteFailed(t *testing.T) {
 	h, api := newEndpointHandler()
 	id := createEndpointWith(t, h, endpointTemplate(list("subnet-a"), nil), "a")
 	api.status[id] = types.VpcEndpointStatusDeleteFailed
-	p, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Contains(t, p.Failure.Message, "Delete again")
-	require.NoError(t, h.Delete(t.Context(), region, id), "a failed delete can be sent again")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id), "a failed delete can be sent again")
 }
 
 // describeOnly is an OpenSearch API whose DescribeVpcEndpoints returns out.
@@ -319,7 +319,7 @@ func Test_VpcEndpoint_Describe(t *testing.T) {
 		{out: &opensearch.DescribeVpcEndpointsOutput{VpcEndpointErrors: []types.VpcEndpointError{{VpcEndpointId: aws.String("aos-other"), ErrorCode: types.VpcEndpointErrorCodeEndpointNotFound}}}, want: "returned nothing"},
 	} {
 		h := NewVpcEndpoint(describeOnly{out: tc.out}, nil)
-		_, err := h.Read(t.Context(), region, id)
+		_, err := h.Read(t.Context(), native.RegionScope(region), id)
 		if tc.want == "" {
 			require.ErrorIs(t, err, native.ErrNotFound)
 			continue
@@ -334,10 +334,10 @@ func Test_VpcEndpoint_Describe(t *testing.T) {
 func Test_VpcEndpoint_BadInput(t *testing.T) {
 	h, api := newEndpointHandler()
 	for _, identifier := range []string{"vpce-1", "aos", "aos-a/b"} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRejected(t, err)
-		requireRejected(t, h.Delete(t.Context(), region, identifier))
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireRejected(t, err)
 	}
 	for _, properties := range []map[string]any{
@@ -346,7 +346,7 @@ func Test_VpcEndpoint_BadInput(t *testing.T) {
 		{"DomainArn": domainArn("logs"), "VpcOptions": map[string]any{"SubnetIds": "subnet-a"}},
 		{"DomainArn": domainArn("logs"), "VpcOptions": map[string]any{"SubnetIds": list("subnet-a"), "SecurityGroupIds": []any{1}}},
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: "a"})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "a"})
 		requireRejected(t, err)
 	}
 	require.Zero(t, api.calls["CreateVpcEndpoint"]+api.calls["DescribeVpcEndpoints"])
@@ -361,8 +361,8 @@ func Test_VpcEndpoint_List(t *testing.T) {
 		properties["DomainArn"] = domainArn(name)
 		ids = append(ids, createEndpointWith(t, h, properties, string(rune('a'+i))))
 	}
-	require.NoError(t, h.Delete(t.Context(), region, ids[1]))
-	resources, err := h.List(t.Context(), region)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), ids[1]))
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	got := []string{}
 	for _, r := range resources {
@@ -381,17 +381,17 @@ func Test_VpcEndpoint_AWSErrors(t *testing.T) {
 	boom := errors.New("boom")
 
 	api.errs["DescribeVpcEndpoints"] = boom
-	_, err := h.Read(t.Context(), region, id)
+	_, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, boom)
 	requireRejectedBefore(t, h.Update(t.Context(), request), "boom")
-	requireRejectedBefore(t, h.Delete(t.Context(), region, id), "boom")
-	_, err = h.List(t.Context(), region)
+	requireRejectedBefore(t, h.Delete(t.Context(), native.RegionScope(region), id), "boom")
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorIs(t, err, boom)
 	require.Zero(t, api.calls["UpdateVpcEndpoint"]+api.calls["DeleteVpcEndpoint"])
 
 	delete(api.errs, "DescribeVpcEndpoints")
 	api.errs["ListVpcEndpoints"] = boom
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorIs(t, err, boom)
 
 	bad := request
@@ -408,7 +408,7 @@ func Test_VpcEndpoint_UnsetSubnets(t *testing.T) {
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/VpcOptions/SecurityGroupIds/0", Value: "sg-db"}}
 	require.NoError(t, h.Update(t.Context(), request))
 	wait(t, h, id, native.OperationUpdate)
-	properties, err := h.Read(t.Context(), region, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, list("subnet-a", "subnet-b"), properties["VpcOptions"].(map[string]any)["SubnetIds"])
 	require.Equal(t, list("sg-db"), properties["VpcOptions"].(map[string]any)["SecurityGroupIds"])
@@ -442,17 +442,17 @@ func Test_VpcEndpoint_OddAnswers(t *testing.T) {
 	o := &odd{fakeAPI: api}
 	h := NewVpcEndpoint(o, api)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "b"})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "b"})
 	require.ErrorContains(t, err, "returned no ID")
 
 	// With no VpcOptions from AWS, an update that removes the groups can't find the VPC, and sends nothing.
-	request := native.UpdateRequest{Region: region, Identifier: id, Desired: endpointTemplate(list("subnet-a"), nil),
+	request := native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: endpointTemplate(list("subnet-a"), nil),
 		Patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/VpcOptions/SecurityGroupIds"}}}
 	require.ErrorContains(t, h.Update(t.Context(), request), "no VPC")
 	require.Zero(t, api.calls["UpdateVpcEndpoint"])
 
 	o.describeStatus = types.VpcEndpointStatusDeleting
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources, "an endpoint AWS started deleting after the list is left out")
 }
@@ -478,7 +478,7 @@ func Test_VpcEndpoint_FailsBeforeChange(t *testing.T) {
 	requireRejectedBefore(t, NewVpcEndpoint(api, fixedGroups{err: errors.New("ec2 down")}).Update(t.Context(), removeGroups), "ec2 down")
 	api.errs["DescribeVpcEndpoints"] = errors.New("describe down")
 	requireRejectedBefore(t, h.Update(t.Context(), removeGroups), "describe down")
-	requireRejectedBefore(t, h.Delete(t.Context(), region, id), "describe down")
+	requireRejectedBefore(t, h.Delete(t.Context(), native.RegionScope(region), id), "describe down")
 	require.Zero(t, api.calls["UpdateVpcEndpoint"]+api.calls["DeleteVpcEndpoint"])
 }
 
@@ -500,7 +500,7 @@ func (s serverErrors) DescribeVpcEndpoints(_ context.Context, in *opensearch.Des
 func Test_VpcEndpoint_ListServerError(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	createEndpointWith(t, NewVpcEndpoint(api, api), endpointTemplate(list("subnet-a"), nil), "a")
-	_, err := NewVpcEndpoint(serverErrors{api}, api).List(t.Context(), region)
+	_, err := NewVpcEndpoint(serverErrors{api}, api).List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "try later")
 }
 
@@ -510,7 +510,7 @@ func Test_VpcEndpoint_UpdateFailed(t *testing.T) {
 	h, api := newEndpointHandler()
 	id := createEndpointWith(t, h, endpointTemplate(list("subnet-a"), nil), "a")
 	api.status[id] = types.VpcEndpointStatusUpdateFailed
-	p, err := h.Progress(t.Context(), region, id, native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Contains(t, p.Failure.Message, "UPDATE_FAILED")
@@ -528,7 +528,7 @@ func Test_VpcEndpoint_EmptyLists(t *testing.T) {
 		endpointTemplate([]any{}, nil),
 		endpointTemplate(list("subnet-a"), []any{}),
 	} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: "a"})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "a"})
 		requireRejected(t, err)
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure, "rejected by the handler, not by AWS")
@@ -579,13 +579,13 @@ func Test_SendOnce(t *testing.T) {
 	id := createEndpointWith(t, endpoints, endpointTemplate(list("subnet-a"), nil), "a")
 	require.NoError(t, endpoints.Update(t.Context(), updateRequest(t, endpoints, id, endpointTemplate(list("subnet-b"), nil))))
 	wait(t, endpoints, id, native.OperationUpdate)
-	require.NoError(t, endpoints.Delete(t.Context(), region, id))
+	require.NoError(t, endpoints.Delete(t.Context(), native.RegionScope(region), id))
 	wait(t, endpoints, id, native.OperationDelete)
 
 	access := NewVpcEndpointAccess(api)
-	accessID, err := access.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DomainName": "logs", "Account": otherAccount}})
+	accessID, err := access.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"DomainName": "logs", "Account": otherAccount}})
 	require.NoError(t, err)
-	require.NoError(t, access.Delete(t.Context(), region, accessID))
+	require.NoError(t, access.Delete(t.Context(), native.RegionScope(region), accessID))
 
 	for _, method := range []string{"UpdateVpcEndpoint", "DeleteVpcEndpoint", "AuthorizeVpcEndpointAccess", "RevokeVpcEndpointAccess"} {
 		require.Contains(t, api.options, method)
@@ -601,7 +601,7 @@ func Test_SendOnce(t *testing.T) {
 func Test_VpcEndpoint_ConflictAfterRetry(t *testing.T) {
 	failed := pkgAnswer{status: http.StatusInternalServerError, errorType: "InternalException", body: `{"message":"internal error"}`}
 	conflict := pkgAnswer{status: http.StatusConflict, errorType: "ConflictException", body: `{"message":"the domain is being modified"}`}
-	request := native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "token-1"}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "token-1"}
 
 	client, c := sdkRetryingPackageAPI(failed, conflict)
 	_, err := NewVpcEndpoint(client, nil).Create(t.Context(), request)

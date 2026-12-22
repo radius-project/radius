@@ -56,7 +56,7 @@ func Test_Replay_SnapshotAuthorizationRejected(t *testing.T) {
 	api := redshift.NewFromConfig(s.Config(t.Context()))
 	h := NewSnapshotAuthorization(api)
 	snapshot, consumer := s.Input("RADIUS_REC_SNAPSHOT_ARN"), s.Input("RADIUS_REC_CONSUMER")
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: map[string]any{
 		"SnapshotArn":              snapshot + "-missing",
 		"AccountWithRestoreAccess": consumer,
 	}})
@@ -67,5 +67,5 @@ func Test_Replay_SnapshotAuthorizationRejected(t *testing.T) {
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Contains(t, failure.Message, "a snapshot AWS has")
 
-	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, snapshot+"|"+consumer), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), snapshot+"|"+consumer), native.ErrNotFound)
 }

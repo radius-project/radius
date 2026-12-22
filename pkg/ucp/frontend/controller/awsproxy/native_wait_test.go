@@ -40,6 +40,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
@@ -355,7 +356,7 @@ func Test_Native_Wait_NotEligible(t *testing.T) {
 	t.Run("update whose call sends a write-only value the patch doesn't hold", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.deploy(nativePath, nativeProperties(1))
-		h.fake.Errors["Update"] = native.MarkWriteOnly(&native.NotReady{Reason: nativefake.BusyReason})
+		h.fake.Errors["Update"] = cloudresource.MarkWriteOnly(&native.NotReady{Reason: nativefake.BusyReason})
 		resp := h.put(nativePath, nativeProperties(2))
 		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
 		require.Equal(t, busyMessage, resp.message())

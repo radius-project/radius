@@ -33,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const registrationType = "AWS::Redshift::NamespaceRegistration"
@@ -379,7 +380,8 @@ func (h *NamespaceRegistration) serverlessNamespace(ctx context.Context, region 
 
 // Read returns the registration's properties, or ErrNotFound when AWS lists no association for it, or only one it
 // ended or the consumer rejected.
-func (h *NamespaceRegistration) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *NamespaceRegistration) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	r, err := splitRegistration(identifier)
 	if err != nil {
 		return nil, err
@@ -405,14 +407,14 @@ func (h *NamespaceRegistration) Create(ctx context.Context, request native.Creat
 		return "", awsapi.Invalid(registrationType, "NamespaceIdentifier and ConsumerIdentifiers", "set")
 	}
 	if r.Cluster == "" {
-		if err := h.checkWorkgroup(ctx, request.Region, r); err != nil {
+		if err := h.checkWorkgroup(ctx, request.Region(), r); err != nil {
 			return "", err
 		}
 	}
 	_, err = h.api.RegisterNamespace(ctx, &redshift.RegisterNamespaceInput{
 		NamespaceIdentifier: r.namespaceIdentifier(),
 		ConsumerIdentifiers: []string{r.Consumer},
-	}, registrationRegion(request.Region), registrationOnce)
+	}, registrationRegion(request.Region()), registrationOnce)
 	if awsapi.HasCode(err, registrationBusy) {
 		return "", registrationBusyFailure(r, err)
 	}
@@ -459,7 +461,8 @@ func (h *NamespaceRegistration) Update(ctx context.Context, request native.Updat
 
 // Delete deregisters the namespace. DeregisterNamespace succeeds for a consumer AWS has no registration for, so a
 // registration that is already gone is found by Progress.
-func (h *NamespaceRegistration) Delete(ctx context.Context, region string, identifier string) error {
+func (h *NamespaceRegistration) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	r, err := splitRegistration(identifier)
 	if err != nil {
 		return err
@@ -481,7 +484,7 @@ func (h *NamespaceRegistration) Delete(ctx context.Context, region string, ident
 }
 
 // List isn't supported: AWS lists registrations only as data shares of each namespace.
-func (h *NamespaceRegistration) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *NamespaceRegistration) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("%s can't be listed", registrationType)
 }
 
@@ -491,7 +494,8 @@ func (h *NamespaceRegistration) List(ctx context.Context, region string) ([]nati
 // free, a create AWS doesn't list returns ErrNotFound: UCP reads again while AWS may not list it yet
 // (native.Options.CreateVisibility), and otherwise the next deploy registers it again. A delete waits until AWS no
 // longer lists it and the cluster or namespace is free, so the next change to it isn't rejected.
-func (h *NamespaceRegistration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *NamespaceRegistration) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	r, err := splitRegistration(identifier)
 	if err != nil {
 		return native.Progress{}, err

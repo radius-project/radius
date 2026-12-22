@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
@@ -81,9 +82,9 @@ func (h *boundStartHandler) Update(ctx context.Context, request native.UpdateReq
 	return h.Handler.Update(ctx, request)
 }
 
-func (h *boundStartHandler) Delete(ctx context.Context, region, identifier string) error {
+func (h *boundStartHandler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	h.capture(ctx)
-	return h.Handler.Delete(ctx, region, identifier)
+	return h.Handler.Delete(ctx, scope, identifier)
 }
 
 // startBound saves the execution work of a deferred native op on a new start fixture and returns a controller that

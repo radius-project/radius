@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
@@ -37,9 +38,9 @@ type recordReader struct {
 	busy *bool
 }
 
-func (r recordReader) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+func (r recordReader) ReadRecorded(ctx context.Context, scope cloudresource.Scope, identifier string, recorded map[string]any) (map[string]any, []string, error) {
 	*r.got = append(*r.got, recorded)
-	properties, err := r.Read(ctx, region, identifier)
+	properties, err := r.Read(ctx, scope, identifier)
 	if err != nil || !*r.busy {
 		return properties, nil, err
 	}

@@ -35,6 +35,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const anomalyDetectorType = "AWS::CloudWatch::AnomalyDetector"
@@ -392,7 +393,8 @@ func (h *AnomalyDetector) describe(ctx context.Context, region string, input *cl
 }
 
 // Read returns the detector's properties.
-func (h *AnomalyDetector) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *AnomalyDetector) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseIdentifier(identifier)
 	if err != nil {
 		return nil, err
@@ -577,7 +579,8 @@ func btoi(b bool) int {
 // ResolveIdentifier returns identifier in the form List and Create return: the form Identifier gives, without AccountId
 // when that is the current account. It asks STS for the current account only when the identifier has an AccountId. A
 // detector of another account keeps its AccountId.
-func (h *AnomalyDetector) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *AnomalyDetector) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
+	region := native.Region(scope)
 	id, err := parseIdentifier(identifier)
 	if err != nil {
 		return "", err
@@ -604,10 +607,10 @@ func (h *AnomalyDetector) Create(ctx context.Context, request native.CreateReque
 	if err != nil {
 		return "", err
 	}
-	if identifier, err = h.ResolveIdentifier(ctx, request.Region, identifier); err != nil {
+	if identifier, err = h.ResolveIdentifier(ctx, request.Scope, identifier); err != nil {
 		return "", err
 	}
-	if err := h.put(ctx, request.Region, request.Properties); err != nil {
+	if err := h.put(ctx, request.Region(), request.Properties); err != nil {
 		return "", err
 	}
 	return identifier, nil
@@ -623,12 +626,13 @@ func (h *AnomalyDetector) Update(ctx context.Context, request native.UpdateReque
 		desired = maps.Clone(desired)
 		desired["Configuration"] = map[string]any{"ExcludedTimeRanges": []any{}}
 	}
-	return h.put(ctx, request.Region, desired)
+	return h.put(ctx, request.Region(), desired)
 }
 
 // Delete deletes the detector. One without AccountId is the current account's, which AWS deletes when the request has
 // no AccountId.
-func (h *AnomalyDetector) Delete(ctx context.Context, region string, identifier string) error {
+func (h *AnomalyDetector) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseIdentifier(identifier)
 	if err != nil {
 		return err
@@ -658,7 +662,8 @@ func (h *AnomalyDetector) Delete(ctx context.Context, region string, identifier 
 
 // List returns every anomaly detector in the region. A detector of the current account gets the identifier a template
 // without AccountId gives, so the identifier check finds an alias that created it.
-func (h *AnomalyDetector) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *AnomalyDetector) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	input := &cloudwatch.DescribeAnomalyDetectorsInput{
 		AnomalyDetectorTypes: []types.AnomalyDetectorType{types.AnomalyDetectorTypeSingleMetric, types.AnomalyDetectorTypeMetricMath},
@@ -697,7 +702,8 @@ func (h *AnomalyDetector) List(ctx context.Context, region string) ([]native.Res
 
 // Progress reads the detector. A create or update takes effect at once, and a delete waits for the detector to be
 // gone.
-func (h *AnomalyDetector) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *AnomalyDetector) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	id, err := parseIdentifier(identifier)
 	if err != nil {
 		return native.Progress{}, err

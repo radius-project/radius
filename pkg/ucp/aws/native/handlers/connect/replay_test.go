@@ -81,11 +81,11 @@ func Test_Replay_Errors(t *testing.T) {
 	// The instance's ARN gives the account and Region of a phone number ARN.
 	unclaimed := strings.Replace(s.Input(instanceARNInput), "instance/"+instance, "phone-number/"+unclaimedPhoneID, 1)
 
-	_, err := h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: association(unclaimed, instance, flow)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: association(unclaimed, instance, flow)})
 	requireRejected(t, err, "Phone number not found")
-	_, err = h.Read(ctx, awsreplay.Region, unclaimed+"|"+instance)
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), unclaimed+"|"+instance)
 	require.ErrorIs(t, err, native.ErrNotFound, "an instance with no flow for the number")
-	_, err = h.Read(ctx, awsreplay.Region, unclaimed+"|"+missingInstance)
+	_, err = h.Read(ctx, native.RegionScope(awsreplay.Region), unclaimed+"|"+missingInstance)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(ctx, awsreplay.Region, unclaimed+"|"+instance), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(awsreplay.Region), unclaimed+"|"+instance), native.ErrNotFound)
 }

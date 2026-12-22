@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const schemaType = "AWS::AppSync::GraphQLSchema"
@@ -93,7 +94,8 @@ func (h *GraphQLSchema) Identifier(properties map[string]any) (string, error) {
 }
 
 // Read returns the schema's API ID, or ErrNotFound when AWS has no such API.
-func (h *GraphQLSchema) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *GraphQLSchema) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	_, err := h.api.GetGraphqlApi(ctx, &appsync.GetGraphqlApiInput{ApiId: aws.String(identifier)}, func(o *appsync.Options) { o.Region = region })
 	if err != nil {
 		return nil, awsapi.NotFound(err, "NotFoundException")
@@ -104,7 +106,7 @@ func (h *GraphQLSchema) Read(ctx context.Context, region string, identifier stri
 // Create starts creating the schema of the API ApiId names.
 func (h *GraphQLSchema) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, _ := h.Identifier(request.Properties)
-	if err := h.start(ctx, request.Region, identifier, request.Properties); err != nil {
+	if err := h.start(ctx, request.Region(), identifier, request.Properties); err != nil {
 		return "", err
 	}
 	return identifier, nil
@@ -120,7 +122,7 @@ func (h *GraphQLSchema) Update(ctx context.Context, request native.UpdateRequest
 	if awsapi.String(request.Desired, "Definition") == "" && awsapi.String(request.Desired, "DefinitionS3Location") == "" {
 		return emptyDefinition(request.Desired)
 	}
-	return h.start(ctx, request.Region, request.Identifier, request.Desired)
+	return h.start(ctx, request.Region(), request.Identifier, request.Desired)
 }
 
 // emptyDefinition returns the failure for properties that give no definition but set Definition or
@@ -187,17 +189,18 @@ func (h *GraphQLSchema) definition(ctx context.Context, region string, propertie
 
 // Delete does nothing: AppSync has no call that removes a schema. UCP never calls it, because the type's metadata sets
 // onDelete to nothing.
-func (h *GraphQLSchema) Delete(ctx context.Context, region string, identifier string) error {
+func (h *GraphQLSchema) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // List returns nothing: UCP can't list the type.
-func (h *GraphQLSchema) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *GraphQLSchema) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads the state of the API's last schema creation. A delete changes nothing, so it is done.
-func (h *GraphQLSchema) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *GraphQLSchema) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationDelete {
 		return native.Progress{Done: true}, nil
 	}

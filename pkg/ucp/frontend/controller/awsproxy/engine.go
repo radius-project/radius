@@ -39,7 +39,6 @@ import (
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/aws/extraproperties"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
@@ -47,6 +46,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/aws/servicecontext"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -75,6 +76,9 @@ type request struct {
 	id       resources.ID
 	typeName string
 	region   string
+
+	// scope is the scope of id, which native handlers take. region is its region.
+	scope cloudresource.Scope
 
 	// route is the handler that serves the request. put, get, and delete set it.
 	route
@@ -359,7 +363,7 @@ func addMembers(properties map[string]any, previous map[string]any) {
 // begin reads the region and rejects legacy and deprecated types. A non-nil response ends the request.
 func (e *engine) begin(ctx context.Context, httpReq *http.Request) (*request, armrpc_rest.Response) {
 	serviceCtx := servicecontext.AWSRequestContextFromContext(ctx)
-	region, errResponse := readRegionFromRequest(httpReq.URL.Path, e.pathBase)
+	scope, errResponse := readScopeFromRequest(httpReq.URL.Path, e.pathBase)
 	if errResponse != nil {
 		return nil, errResponse
 	}
@@ -367,7 +371,7 @@ func (e *engine) begin(ctx context.Context, httpReq *http.Request) (*request, ar
 	if errResponse := unsupportedTypeResponse(typeName); errResponse != nil {
 		return nil, errResponse
 	}
-	return &request{id: serviceCtx.ResourceID, typeName: typeName, region: region}, nil
+	return &request{id: serviceCtx.ResourceID, typeName: typeName, region: native.Region(scope), scope: scope}, nil
 }
 
 // ownerFromRequest returns the owner the caller sent. PUT and DELETE require it, so a missing header returns a 400.
@@ -581,7 +585,7 @@ func (e *engine) readResource(ctx context.Context, r *request, identifier string
 	var out *cloudcontrol.GetResourceOutput
 	var err error
 	if r.handler != nil {
-		out, r.unknown, err = readNative(ctx, r.handler, r.region, identifier, r.managed, r.recorded)
+		out, r.unknown, err = readNative(ctx, r.handler, r.scope, identifier, r.managed, r.recorded)
 	} else {
 		out, err = e.clients.CloudControl.GetResource(ctx, &cloudcontrol.GetResourceInput{
 			TypeName:   aws.String(r.typeName),
@@ -642,7 +646,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err := e.route(ctx, r); err != nil {
 		return handleError(ctx, r.id, err)
 	}
-	if name, err = resolveIdentifier(ctx, r.native, r.region, name); err != nil {
+	if name, err = resolveIdentifier(ctx, r.native, r.scope, name); err != nil {
 		return handleError(ctx, r.id, err)
 	}
 	typeInfo := r.typeInfo
@@ -673,7 +677,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return nil, err
 	}
 	parsed.addCreateTimeOnly(r.typeName, body.Properties)
-	r.writeOnly = awsoperations.PropertyPaths(parsed.WriteOnlyProperties)
+	r.writeOnly = propertypatch.PropertyPaths(parsed.WriteOnlyProperties)
 	fingerprints, resp, err := e.fingerprints(r, parsed, body.Properties)
 	if resp != nil || err != nil {
 		return resp, err
@@ -755,7 +759,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 			if err != nil {
 				return identifierError(ctx, r, err)
 			}
-			if lookup, err = resolveIdentifier(ctx, r.native, r.region, lookup); err != nil {
+			if lookup, err = resolveIdentifier(ctx, r.native, r.scope, lookup); err != nil {
 				return handleError(ctx, r.id, err)
 			}
 		}
@@ -819,7 +823,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if len(createOnly) > 0 {
 		return badRequest(fmt.Sprintf("These create-only properties of the AWS resource %q were removed from the template, but AWS cannot clear them after create: %s. Set them again, or delete the resource and deploy again.", r.id.Name(), strings.Join(createOnly, ", "))), nil
 	}
-	var uncertain *awsoperations.UncertainError
+	var uncertain *propertypatch.UncertainError
 	if errors.As(err, &uncertain) {
 		paths := strings.Join(uncertain.Paths, ", ")
 		return conflict("UCP can't tell whether AWS added the values at %s of the AWS resource %q beyond the template's, or an earlier deploy set them, and an update can restart or interrupt a resource of type %s. UCP changed nothing. To keep AWS's values, set %s to the value AWS reports. After that deploy, UCP can tell what a later template removes.", paths, r.id.Name(), r.typeName, paths), nil
@@ -949,7 +953,7 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if err != nil {
 		return identifierError(ctx, r, err)
 	}
-	if known, err = resolveIdentifier(ctx, r.native, r.region, known); err != nil {
+	if known, err = resolveIdentifier(ctx, r.native, r.scope, known); err != nil {
 		return handleError(ctx, r.id, err)
 	}
 	if name != "" && known != name {
@@ -1540,7 +1544,7 @@ func (e *engine) recoverCloudControlCreate(ctx context.Context, r *request, rec 
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
 		})
 	}
-	_, err := r.routed.Progress(ctx, r.region, rec.Properties.AWSIdentifier, native.OperationCreate)
+	_, err := r.routed.Progress(ctx, r.scope, rec.Properties.AWSIdentifier, native.OperationCreate)
 	switch {
 	case err == nil:
 		r.handler = r.routed
@@ -1652,7 +1656,7 @@ func identifierFromProperties(properties map[string]any, schema string) (string,
 // withoutSecrets returns a copy of properties without write-only and other secret values, which are never stored.
 func withoutSecrets(properties map[string]any, secrets []string) map[string]any {
 	out, _ := deepCopy(properties).(map[string]any)
-	awsoperations.RemovePaths(out, secrets)
+	propertypatch.RemovePaths(out, secrets)
 	return out
 }
 

@@ -29,6 +29,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const instanceType = "AWS::DocDB::DBInstance"
@@ -93,7 +94,8 @@ func (h *Instance) describe(ctx context.Context, region string, identifier strin
 }
 
 // Read returns the instance's properties.
-func (h *Instance) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Instance) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -136,7 +138,7 @@ func (h *Instance) Create(ctx context.Context, request native.CreateRequest) (st
 	}
 	input.Engine = aws.String(Engine)
 	input.Tags = awsapi.SDKTags[types.Tag](awsapi.Tags(request.Properties))
-	if _, err := h.api.CreateDBInstance(ctx, input, inRegion(request.Region)); err != nil {
+	if _, err := h.api.CreateDBInstance(ctx, input, inRegion(request.Region())); err != nil {
 		return "", awsapi.Rejected(err)
 	}
 	return h.Identifier(request.Properties)
@@ -159,11 +161,11 @@ var removedInstanceDefaults = map[string]any{
 // modifies an instance only while it is available, so a busy instance returns NotReady and AWS changes nothing (see
 // busyInstance).
 func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) error {
-	instance, err := h.describe(ctx, request.Region, request.Identifier)
+	instance, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	values := map[string]any{}
 	for _, name := range changed {
@@ -185,7 +187,7 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 		// whether this CA change restarts the instance.
 		if restart, ok := request.Desired["CertificateRotationRestart"]; ok {
 			values["CertificateRotationRestart"] = restart
-			mark = native.MarkWriteOnly
+			mark = cloudresource.MarkWriteOnly
 		}
 	}
 	calls := []func() error{}
@@ -201,7 +203,7 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 		input.ApplyImmediately = aws.Bool(true)
 		calls = append(calls, func() error {
 			_, err := h.api.ModifyDBInstance(ctx, input, opt)
-			return mark(h.busyInstance(ctx, request.Region, request.Identifier, err))
+			return mark(h.busyInstance(ctx, request.Region(), request.Identifier, err))
 		})
 	}
 	if slices.Contains(changed, "Tags") {
@@ -232,7 +234,8 @@ func (h *Instance) busyInstance(ctx context.Context, region string, identifier s
 // Delete deletes the instance. An instance AWS is already deleting had a delete reach AWS before, so the delete
 // succeeds. DocumentDB deletes an instance only while it is available, so a busy instance returns NotReady, and AWS
 // changes nothing (see busyInstance).
-func (h *Instance) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Instance) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -261,7 +264,8 @@ func (h *Instance) Delete(ctx context.Context, region string, identifier string)
 }
 
 // List returns every DocumentDB instance in the region. Instances of other products are left out.
-func (h *Instance) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Instance) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -291,7 +295,8 @@ func (h *Instance) List(ctx context.Context, region string) ([]native.Resource, 
 
 // Progress reads the instance's status. A create or update waits for available, and a delete for the instance to be
 // gone.
-func (h *Instance) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Instance) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	instance, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

@@ -46,7 +46,7 @@ func newHandler() (*ThingGroupMembership, *fakeAPI) {
 }
 
 func create(t *testing.T, h *ThingGroupMembership, group string, thing string) string {
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membership(group, thing)})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membership(group, thing)})
 	require.NoError(t, err)
 	return identifier
 }
@@ -113,11 +113,11 @@ func Test_BadIdentifier(t *testing.T) {
 	h, api := newHandler()
 	for _, identifier := range []string{"fleet-east", "|sensor-1", "fleet-east|", "a|b|c"} {
 		var failure *native.Failure
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		require.ErrorAs(t, err, &failure, identifier)
 		require.True(t, failure.ClientError)
-		require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), &failure)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		require.ErrorAs(t, err, &failure)
 	}
 	require.Zero(t, api.removes)
@@ -126,21 +126,21 @@ func Test_BadIdentifier(t *testing.T) {
 func Test_Create(t *testing.T) {
 	h, api := newHandler()
 	var failure *native.Failure
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"ThingName": "sensor-1"}})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"ThingName": "sensor-1"}})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, "an AWS::IoT::ThingGroupMembership needs ThingGroupName and ThingName", failure.Message)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membership("fleet-east", 3)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membership("fleet-east", 3)})
 	require.ErrorAs(t, err, &failure)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membership("online", "sensor-1")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membership("online", "sensor-1")})
 	require.ErrorContains(t, err, invalidRequest, "AWS's error is returned, such as for a dynamic group")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membership("fleet-east", "missing")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membership("fleet-east", "missing")})
 	require.ErrorContains(t, err, notFound)
 	require.Zero(t, api.store.Count(membershipType), "nothing is created")
 
 	require.Equal(t, "fleet-east|sensor-1", create(t, h, "fleet-east", "sensor-1"))
-	properties, err := h.Read(t.Context(), region, "fleet-east|sensor-1")
+	properties, err := h.Read(t.Context(), native.RegionScope(region), "fleet-east|sensor-1")
 	require.NoError(t, err)
 	require.Equal(t, membership("fleet-east", "sensor-1"), properties)
 }
@@ -150,48 +150,48 @@ func Test_ReadPages(t *testing.T) {
 	for _, group := range []string{"fleet-east", "labs", "depot"} {
 		create(t, h, group, "sensor-1")
 	}
-	_, err := h.Read(t.Context(), region, "depot|sensor-1")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "depot|sensor-1")
 	require.NoError(t, err, "the third group is on the second page")
 
-	_, err = h.Read(t.Context(), region, "fleet-west|sensor-1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "fleet-west|sensor-1")
 	require.ErrorIs(t, err, native.ErrNotFound, "the thing isn't in the group")
-	_, err = h.Read(t.Context(), region, "fleet-east|missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "fleet-east|missing")
 	require.ErrorIs(t, err, native.ErrNotFound, "a thing that doesn't exist is in no group")
 
 	api.errs["ListThingGroupsForThing"] = fault("ThrottlingException")
-	_, err = h.Read(t.Context(), region, "fleet-east|sensor-1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "fleet-east|sensor-1")
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
 
 func Test_Delete(t *testing.T) {
 	h, api := newHandler()
-	require.ErrorIs(t, h.Delete(t.Context(), region, "fleet-east|sensor-1"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "fleet-east|sensor-1"), native.ErrNotFound)
 	require.Zero(t, api.removes, "nothing is removed for a thing that isn't in the group")
 
 	create(t, h, "fleet-east", "sensor-1")
 	create(t, h, "labs", "sensor-1")
-	require.NoError(t, h.Delete(t.Context(), region, "fleet-east|sensor-1"))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), "fleet-east|sensor-1"))
 	require.Equal(t, 1, api.removes)
-	_, err := h.Read(t.Context(), region, "labs|sensor-1")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "labs|sensor-1")
 	require.NoError(t, err, "the thing stays in its other groups")
 
 	api.errs["RemoveThingFromThingGroup"] = fault(notFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "labs|sensor-1"), native.ErrNotFound, "a group deleted since the read is not found")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "labs|sensor-1"), native.ErrNotFound, "a group deleted since the read is not found")
 	api.errs["RemoveThingFromThingGroup"] = fault("ThrottlingException")
-	err = h.Delete(t.Context(), region, "labs|sensor-1")
+	err = h.Delete(t.Context(), native.RegionScope(region), "labs|sensor-1")
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_Update(t *testing.T) {
 	h, _ := newHandler()
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region}))
-	progress, err := h.Progress(t.Context(), region, "anything", native.OperationUpdate)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region)}))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), "anything", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -200,22 +200,22 @@ func Test_Update(t *testing.T) {
 // it doesn't.
 func Test_Progress(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Progress(t.Context(), region, "fleet-east|sensor-1", native.OperationCreate)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), "fleet-east|sensor-1", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a create that never reached AWS is not found, so the next deploy sends it again")
 
 	identifier := create(t, h, "fleet-east", "sensor-1")
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
-	progress, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "in the group", Waiting: "removed"}, progress)
 
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "the delete is done once AWS no longer lists the thing in the group")
 
 	api.store.Remove(thingType, "sensor-2")
-	_, err = h.Progress(t.Context(), region, "fleet-east|sensor-2", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "fleet-east|sensor-2", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a thing deleted outside Radius is in no group")
 }

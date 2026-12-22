@@ -32,6 +32,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const scheduledActionType = "AWS::RedshiftServerless::ScheduledAction"
@@ -420,7 +421,8 @@ func (h *ScheduledAction) get(ctx context.Context, region string, name string) (
 }
 
 // Read returns the scheduled action's properties.
-func (h *ScheduledAction) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *ScheduledAction) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	return h.get(ctx, region, identifier)
 }
 
@@ -444,12 +446,12 @@ func (h *ScheduledAction) Create(ctx context.Context, request native.CreateReque
 		StartTime:                  in.start,
 		EndTime:                    in.end,
 		ScheduledActionDescription: in.description,
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if awsapi.HasCode(err, conflict) && !awsapi.Retried(err) {
 		// UCP reads AWS by the name before it creates a scheduled action, so one AWS has now may be the one an earlier
 		// attempt of this create made, such as one whose response was lost. The outcome is then unknown, so UCP keeps
 		// the record and the next deploy finds it.
-		_, getErr := h.get(ctx, request.Region, name)
+		_, getErr := h.get(ctx, request.Region(), name)
 		switch {
 		case getErr == nil:
 			return name, &native.Failure{
@@ -526,12 +528,13 @@ func (h *ScheduledAction) Update(ctx context.Context, request native.UpdateReque
 			update.TargetAction = in.target
 		}
 	}
-	_, err := h.api.UpdateScheduledAction(ctx, update, inRegion(request.Region), noRetry)
+	_, err := h.api.UpdateScheduledAction(ctx, update, inRegion(request.Region()), noRetry)
 	return scheduleRejected("update", awsapi.NotFound(err, notFound))
 }
 
 // Delete deletes the scheduled action.
-func (h *ScheduledAction) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ScheduledAction) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	if _, err := h.Identifier(map[string]any{"ScheduledActionName": identifier}); err != nil || identifier == "" {
 		return &native.Failure{
 			Message:     fmt.Sprintf("the identifier %q of an %s must be its ScheduledActionName", identifier, scheduledActionType),
@@ -545,7 +548,8 @@ func (h *ScheduledAction) Delete(ctx context.Context, region string, identifier 
 
 // List returns every scheduled action in the region. AWS lists only their names, so List reads each one, and leaves
 // out one deleted in between.
-func (h *ScheduledAction) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ScheduledAction) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshiftserverless.NewListScheduledActionsPaginator(h.api, &redshiftserverless.ListScheduledActionsInput{})
 	for pages.HasMorePages() {
@@ -570,7 +574,8 @@ func (h *ScheduledAction) List(ctx context.Context, region string) ([]native.Res
 
 // Progress reads the scheduled action. A create or an update is done once AWS has it, and a delete once AWS no longer
 // does.
-func (h *ScheduledAction) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ScheduledAction) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	properties, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

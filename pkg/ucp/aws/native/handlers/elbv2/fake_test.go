@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // outsideType is the pseudo type under which the store keeps the certificates added to a listener outside Radius,
@@ -310,12 +311,12 @@ func (t *tracked) Update(ctx context.Context, request native.UpdateRequest) erro
 	return t.ListenerCertificate.Update(ctx, request)
 }
 
-func (t *tracked) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (t *tracked) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	t.api.use(identifier)
-	return t.ListenerCertificate.ReadScoped(ctx, region, identifier, managed)
+	return t.ListenerCertificate.ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (t *tracked) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (t *tracked) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	t.api.use(identifier)
-	return t.ListenerCertificate.DeleteScoped(ctx, region, identifier, managed)
+	return t.ListenerCertificate.DeleteScoped(ctx, scope, identifier, managed)
 }

@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const microvmType = "AWS::Lambda::Microvm"
@@ -185,7 +186,8 @@ func (h *Microvm) get(ctx context.Context, region string, identifier string) (*l
 }
 
 // Read returns the MicroVM's properties. A MicroVM AWS is terminating, or has terminated, is not found.
-func (h *Microvm) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *Microvm) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	out, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -284,7 +286,7 @@ func (h *Microvm) Create(ctx context.Context, request native.CreateRequest) (str
 	default:
 		input.Logging = &types.LoggingMemberCloudWatch{Value: types.CloudWatchLogging{LogGroup: l.CloudWatch.LogGroup, LogStream: l.CloudWatch.LogStream}}
 	}
-	out, err := h.api.RunMicrovm(ctx, input, inRegion(request.Region))
+	out, err := h.api.RunMicrovm(ctx, input, inRegion(request.Region()))
 	if err != nil {
 		return "", err
 	}
@@ -297,14 +299,16 @@ func (h *Microvm) Update(ctx context.Context, request native.UpdateRequest) erro
 }
 
 // Delete terminates the MicroVM. AWS succeeds for a MicroVM it already terminated.
-func (h *Microvm) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Microvm) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.TerminateMicrovm(ctx, &lambdamicrovms.TerminateMicrovmInput{MicrovmIdentifier: aws.String(identifier)}, inRegion(region))
 	return awsapi.NotFound(err, "ResourceNotFoundException")
 }
 
 // List returns the MicroVMs in the region that AWS isn't terminating and hasn't terminated, with what AWS lists about
 // them.
-func (h *Microvm) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Microvm) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	paginator := lambdamicrovms.NewListMicrovmsPaginator(h.api, &lambdamicrovms.ListMicrovmsInput{})
 	for paginator.HasMorePages() {
@@ -327,7 +331,8 @@ func (h *Microvm) List(ctx context.Context, region string) ([]native.Resource, e
 // AWS has since suspended it for lack of traffic. A MicroVM that terminated before it ran fails the create. The
 // create still counts as applied, so UCP saves the MicroVM, and the next deploy finds it gone and runs a new one. A
 // delete waits until AWS has terminated the MicroVM. An update changes nothing, so it is done.
-func (h *Microvm) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Microvm) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

@@ -79,9 +79,9 @@ func Test_NetworkInterfacePermission_Find(t *testing.T) {
 	_, err = h.Find(t.Context(), request)
 	require.ErrorContains(t, err, "can't tell", "with two matches, UCP can't tell which one it created")
 
-	require.NoError(t, h.Delete(t.Context(), testRegion, second))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), second))
 	for range 2 {
-		_, err = h.Progress(t.Context(), testRegion, second, native.OperationDelete)
+		_, err = h.Progress(t.Context(), native.RegionScope(testRegion), second, native.OperationDelete)
 	}
 	require.ErrorIs(t, err, native.ErrNotFound)
 	found, err = h.Find(t.Context(), request)
@@ -99,14 +99,14 @@ func Test_NetworkInterfacePermission_Delete(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(permissionProps()))
 	require.NoError(t, err)
 
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, "eni-perm-404"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), "eni-perm-404"), native.ErrNotFound)
 
 	api.script[networkInterfacePermissionType+"/"+id] = []string{"revoking"}
 	api.calls = nil
-	require.NoError(t, h.Delete(t.Context(), testRegion, id), "a delete AWS already runs succeeds")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), "a delete AWS already runs succeeds")
 	require.NotContains(t, api.calls, "DeleteNetworkInterfacePermission")
 
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: id}), "every property is create-only")
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: id}), "every property is create-only")
 }
 
 func Test_NetworkInterfacePermission_List(t *testing.T) {
@@ -118,13 +118,13 @@ func Test_NetworkInterfacePermission_List(t *testing.T) {
 	require.NoError(t, err)
 	api.script[networkInterfacePermissionType+"/"+revoked] = []string{"revoked"}
 
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 1, "a revoked permission is left out")
 	require.Equal(t, kept, resources[0].Identifier)
 	require.Equal(t, map[string]any{"Id": kept, "NetworkInterfaceId": "eni-1", "AwsAccountId": "111122223333", "Permission": "INSTANCE-ATTACH"}, resources[0].Properties)
 
 	api.errs["DescribeNetworkInterfacePermissions"] = fault("UnauthorizedOperation")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), native.RegionScope(testRegion))
 	require.Error(t, err)
 }

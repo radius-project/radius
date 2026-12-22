@@ -27,6 +27,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // Test_ChangeNoReadShows checks that each change a read never shows fails with an unknown outcome that says to deploy
@@ -49,7 +50,7 @@ func Test_ChangeNoReadShows(t *testing.T) {
 			broken(api)
 			h := NewEmailIdentityPolicy(api)
 			h.wait = noWait
-			return h.Create(ctx, native.CreateRequest{Region: region, Properties: identityPolicy("p1", testPolicy(testIdentity))})
+			return h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: identityPolicy("p1", testPolicy(testIdentity))})
 		},
 		"policy update": func(t *testing.T, ctx context.Context, store *awsfake.CloudControl, broken func(*fakeAPI)) (string, error) {
 			current := identityPolicy("p1", testPolicy(testIdentity))
@@ -66,7 +67,7 @@ func Test_ChangeNoReadShows(t *testing.T) {
 			broken(api)
 			h := NewIdentityNotificationTopic(api)
 			h.wait = noWait
-			return h.Create(ctx, native.CreateRequest{Region: region, Properties: notificationTopic("Bounce", topicA, false)})
+			return h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: notificationTopic("Bounce", topicA, false)})
 		},
 		"headers update": func(t *testing.T, ctx context.Context, store *awsfake.CloudControl, broken func(*fakeAPI)) (string, error) {
 			current := notificationTopic("Bounce", topicA, false)
@@ -116,7 +117,7 @@ func Test_EmailIdentityPolicy_CreateAlreadyExists(t *testing.T) {
 	h := NewEmailIdentityPolicy(newFakeAPI(store))
 	h.wait = noWait
 
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: identityPolicy("p1", testPolicy(testIdentity))})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: identityPolicy("p1", testPolicy(testIdentity))})
 	requireUnknown(t, err, testIdentity+"|p1")
 	require.Equal(t, testIdentity+"|p1", identifier)
 }
@@ -149,13 +150,13 @@ func Test_ThrottledRead(t *testing.T) {
 				var failure *native.Failure
 				require.False(t, errors.As(err, &failure), "a throttled read is not a failure: %v", err)
 			}
-			_, err := c.handler.Read(ctx, region, c.identifier)
+			_, err := c.handler.Read(ctx, native.RegionScope(region), c.identifier)
 			requireNotFailure(t, err)
 			if c.handler.TypeName() == dedicatedIPType {
 				return // Its Progress doesn't read.
 			}
 			for _, op := range []native.Operation{native.OperationCreate, native.OperationDelete} {
-				_, err := c.handler.Progress(ctx, region, c.identifier, op)
+				_, err := c.handler.Progress(ctx, native.RegionScope(region), c.identifier, op)
 				requireNotFailure(t, err)
 			}
 		})
@@ -182,7 +183,7 @@ func Test_CreateKeepsIdentifier(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			api := newFakeAPI(awsfake.NewCloudControl())
 			api.errs[c.call] = lost
-			identifier, err := c.handler(api).Create(ctx, native.CreateRequest{Region: region, Properties: c.properties})
+			identifier, err := c.handler(api).Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: c.properties})
 			require.ErrorIs(t, err, lost)
 			require.Equal(t, c.identifier, identifier)
 		})
@@ -198,7 +199,7 @@ func Test_Confirm_Canceled(t *testing.T) {
 			cancel()
 		}
 		reads := 0
-		err := confirm(ctx, awsapi.Sleep, func(context.Context, string, string) (map[string]any, error) {
+		err := confirm(ctx, awsapi.Sleep, func(context.Context, cloudresource.Scope, string) (map[string]any, error) {
 			reads++
 			if reads == cancelAfter {
 				cancel()

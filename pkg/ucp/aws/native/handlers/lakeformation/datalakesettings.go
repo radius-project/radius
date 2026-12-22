@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -94,7 +95,7 @@ func (h *DataLakeSettings) Identifier(properties map[string]any) (string, error)
 
 // ResolveIdentifier returns the settings' one identifier for any identifier, because an account has one set of
 // settings in a region.
-func (h *DataLakeSettings) ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error) {
+func (h *DataLakeSettings) ResolveIdentifier(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return settingsIdentifier, nil
 }
 
@@ -110,14 +111,15 @@ func (h *DataLakeSettings) get(ctx context.Context, region string) (*types.DataL
 }
 
 // Read returns the settings with every admin.
-func (h *DataLakeSettings) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *DataLakeSettings) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the settings. When one of managed sets MutationType to APPEND, Admins has only the admins that
 // one of managed lists, so admins added outside Radius don't count as a change. The settings always exist, so a
 // read never returns ErrNotFound because no managed admin is left.
-func (h *DataLakeSettings) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *DataLakeSettings) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	settings, err := h.get(ctx, region)
 	if err != nil {
 		return nil, err
@@ -223,7 +225,7 @@ func mergeAdmins(appendMode bool, have []string, owned []string, desired []strin
 // alias owns the admins it owned (request.Owned), and, unless AWS rejected the Put, the admins the Put adds that its
 // read didn't show (see awsapi.ChangeOwned).
 func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	settings, err := h.get(ctx, request.Region)
+	settings, err := h.get(ctx, request.Region())
 	if errors.Is(err, native.ErrNotFound) {
 		settings = &types.DataLakeSettings{}
 	} else if err != nil {
@@ -243,7 +245,7 @@ func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequ
 	if desired.Parameters != nil {
 		settings.Parameters = mergeParameters(settings.Parameters, desired.Parameters)
 	}
-	put := func() error { return h.put(ctx, request.Region, settings) }
+	put := func() error { return h.put(ctx, request.Region(), settings) }
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
 	if err := awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
@@ -306,7 +308,7 @@ func applyParameters(settings *types.DataLakeSettings, patch jsondiff.Patch, des
 // didn't show (see awsapi.ChangeOwned), which UCP saves before the Put. An admin added outside Radius before the update
 // stays theirs, even when the template lists it.
 func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequest) error {
-	settings, err := h.get(ctx, request.Region)
+	settings, err := h.get(ctx, request.Region())
 	if err != nil {
 		if errors.Is(err, native.ErrNotFound) {
 			return err
@@ -338,7 +340,7 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	if admins {
 		settings.DataLakeAdmins = mergeAdmins(appends(request.Desired), had, ownedAdminIDs(request.Owned), sdkPrincipalIDs(desired.DataLakeAdmins))
 	}
-	put := func() error { return h.put(ctx, request.Region, settings) }
+	put := func() error { return h.put(ctx, request.Region(), settings) }
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
 	return awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
@@ -378,21 +380,21 @@ func ownedAdminIDs(owned []map[string]any) []string {
 }
 
 // Delete changes nothing. The type's metadata makes a delete leave the settings as they are, so UCP never calls it.
-func (h *DataLakeSettings) Delete(ctx context.Context, region string, identifier string) error {
+func (h *DataLakeSettings) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return nil
 }
 
 // DeleteScoped changes nothing, as Delete.
-func (h *DataLakeSettings) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *DataLakeSettings) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	return nil
 }
 
 // List is not supported.
-func (h *DataLakeSettings) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *DataLakeSettings) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reports every operation as finished, because PutDataLakeSettings takes effect at once.
-func (h *DataLakeSettings) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *DataLakeSettings) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

@@ -273,7 +273,7 @@ func withVideo(t *testing.T, properties map[string]any, videos string) map[strin
 func Test_ReadReturnsSecrets(t *testing.T) {
 	h, _ := newChannel(t)
 	id := created(t, h, channel(t, outputGroups(t, staticKey, akamaiSalt)))
-	got, err := h.Read(t.Context(), region, id)
+	got, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)

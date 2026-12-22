@@ -28,6 +28,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // lateShown is a handler whose AWS shows a create only after hidden reads of its Progress.
@@ -41,7 +42,7 @@ type lateShown struct {
 	firstRead func()
 }
 
-func (h *lateShown) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *lateShown) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	h.mu.Lock()
 	h.reads++
 	hide := op == native.OperationCreate && h.reads <= h.hidden
@@ -53,7 +54,7 @@ func (h *lateShown) Progress(ctx context.Context, region string, identifier stri
 	if hide {
 		return native.Progress{}, native.ErrNotFound
 	}
-	return h.Handler.Progress(ctx, region, identifier, op)
+	return h.Handler.Progress(ctx, scope, identifier, op)
 }
 
 // fakeClock makes records.Sleep move records.Now ahead instead of waiting, until the test ends. It returns how far
@@ -119,7 +120,7 @@ func Test_Run_CreateShownLate(t *testing.T) {
 			_, err = f.store.Save(t.Context(), rec, etag)
 			require.NoError(t, err)
 			advance(tt.age)
-			_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
+			_, err = f.fake.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope("us-west-2"), Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
 			require.NoError(t, err)
 
 			result := f.run(v1.OperationPut, f.db)
@@ -165,7 +166,7 @@ func Test_Run_CreateMissStraddlesWindow(t *testing.T) {
 	records.MarkCreateSent(rec)
 	_, err = f.store.Save(t.Context(), rec, etag)
 	require.NoError(t, err)
-	_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
+	_, err = f.fake.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope("us-west-2"), Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
 	require.NoError(t, err)
 
 	result := f.run(v1.OperationPut, f.db)
@@ -184,7 +185,7 @@ func Test_Run_SavesLegacySendTime(t *testing.T) {
 		records.ClearStart(rec)
 		_, err = f.store.Save(t.Context(), rec, etag)
 		require.NoError(t, err)
-		_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
+		_, err = f.fake.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope("us-west-2"), Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
 		require.NoError(t, err)
 		return f, records.LastModified(f.record()).UTC()
 	}

@@ -32,6 +32,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const vpcEndpointAccessType = "AWS::OpenSearchService::VpcEndpointAccess"
@@ -231,7 +232,8 @@ func (h *VpcEndpointAccess) find(ctx context.Context, region string, id accessID
 }
 
 // Read returns the authorization's properties.
-func (h *VpcEndpointAccess) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *VpcEndpointAccess) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseAccessID(identifier)
 	if err != nil {
 		return nil, err
@@ -317,7 +319,7 @@ func (h *VpcEndpointAccess) Create(ctx context.Context, request native.CreateReq
 	if err != nil {
 		return "", err
 	}
-	switch p, err := h.find(ctx, request.Region, id); {
+	switch p, err := h.find(ctx, request.Region(), id); {
 	case err == nil:
 		if err := sameServiceOptions(id, options, p.ServiceOptions); err != nil {
 			return "", err
@@ -332,7 +334,7 @@ func (h *VpcEndpointAccess) Create(ctx context.Context, request native.CreateReq
 	} else {
 		input.Service = types.AWSServicePrincipal(id.principal)
 	}
-	if _, err := h.api.AuthorizeVpcEndpointAccess(ctx, input, inRegion(request.Region), sendWithoutRetry); err != nil {
+	if _, err := h.api.AuthorizeVpcEndpointAccess(ctx, input, inRegion(request.Region()), sendWithoutRetry); err != nil {
 		// AWS may have applied a call that failed without rejecting it, so the identifier goes back with the error,
 		// for UCP to keep the record and find the authorization by it.
 		err = awsapi.Rejected(err)
@@ -352,7 +354,8 @@ func (h *VpcEndpointAccess) Update(ctx context.Context, request native.UpdateReq
 
 // Delete revokes the principal's access, sending the service options AWS lists for it. It returns ErrNotFound when
 // the domain doesn't list the principal.
-func (h *VpcEndpointAccess) Delete(ctx context.Context, region string, identifier string) error {
+func (h *VpcEndpointAccess) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseAccessID(identifier)
 	if err != nil {
 		return err
@@ -372,14 +375,15 @@ func (h *VpcEndpointAccess) Delete(ctx context.Context, region string, identifie
 }
 
 // List returns nothing, because AWS lists access only by domain.
-func (h *VpcEndpointAccess) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *VpcEndpointAccess) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
 // Progress reads the domain's list once. A create is done once the principal is listed, and returns ErrNotFound when
 // it isn't yet, which UCP looks at again within accessVisibility. A delete is done once it isn't, when Progress returns
 // ErrNotFound. An update changes nothing.
-func (h *VpcEndpointAccess) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *VpcEndpointAccess) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

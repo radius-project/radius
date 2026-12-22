@@ -135,7 +135,7 @@ func update(t *testing.T, current map[string]any, desired map[string]any, secret
 	}
 	patch, err := jsondiff.Compare(from, to)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: region, Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(region), Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch}
 }
 
 // requireRejected requires err to be a client failure AWS applied none of, whose message contains text.
@@ -160,10 +160,10 @@ func withoutWriteOnly(properties map[string]any) map[string]any {
 func Test_PlatformApplication_Read(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 	require.NoError(t, err)
 
-	got, err := h.Read(ctx, region, testIdentifier)
+	got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"Platform":               "APNS",
@@ -180,7 +180,7 @@ func Test_PlatformApplication_Read(t *testing.T) {
 		props, _ := api.store.Read(platformApplicationType, testIdentifier)
 		props["SomeNewSecret"] = "secret"
 		api.store.Put(platformApplicationType, testIdentifier, props)
-		got, err := h.Read(ctx, region, testIdentifier)
+		got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		require.NotContains(t, got, "SomeNewSecret")
 	})
@@ -189,7 +189,7 @@ func Test_PlatformApplication_Read(t *testing.T) {
 		props, _ := api.store.Read(platformApplicationType, testIdentifier)
 		props["SuccessFeedbackRoleArn"] = ""
 		api.store.Put(platformApplicationType, testIdentifier, props)
-		got, err := h.Read(ctx, region, testIdentifier)
+		got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		require.NotContains(t, got, "SuccessFeedbackRoleArn")
 	})
@@ -197,7 +197,7 @@ func Test_PlatformApplication_Read(t *testing.T) {
 	t.Run("an identifier that isn't a platform and a name is rejected before any call", func(t *testing.T) {
 		api.calls = nil
 		for _, identifier := range []string{testName, "APNS|a/b", "apns|" + testName, "APNS|"} {
-			_, err := h.Read(ctx, region, identifier)
+			_, err := h.Read(ctx, native.RegionScope(region), identifier)
 			requireRejected(t, err, "Platform and Name")
 		}
 		require.Empty(t, api.calls)
@@ -206,14 +206,14 @@ func Test_PlatformApplication_Read(t *testing.T) {
 	t.Run("an error is returned as it is, so waiting for an operation AWS applied doesn't fail it", func(t *testing.T) {
 		api.errs["ListPlatformApplications"] = apiError(http.StatusBadRequest, "Throttling", "Rate exceeded")
 		defer delete(api.errs, "ListPlatformApplications")
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorContains(t, err, "Rate exceeded")
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure))
 	})
 
 	t.Run("a missing application is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, "GCM|missing")
+		_, err := h.Read(ctx, native.RegionScope(region), "GCM|missing")
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -221,12 +221,12 @@ func Test_PlatformApplication_Read(t *testing.T) {
 func Test_PlatformApplication_CreateWaitsForRead(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
 	ctx := t.Context()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 	require.NoError(t, err)
 	require.Equal(t, testIdentifier, identifier)
 	require.Equal(t, staleReads+1, count(api.calls, "ListPlatformApplications"), "the create reads until a read finds the application")
 
-	progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+	progress, err := h.Progress(ctx, native.RegionScope(region), identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
@@ -244,9 +244,9 @@ func Test_PlatformApplication_Update(t *testing.T) {
 	}
 	setup := func(t *testing.T) (*PlatformApplication, *fakeAPI, map[string]any) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: withRate(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: withRate(nil)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		api.calls = nil
 		return h, api, current
@@ -255,7 +255,7 @@ func Test_PlatformApplication_Update(t *testing.T) {
 	t.Run("a removed topic is cleared", func(t *testing.T) {
 		h, _, current := setup(t)
 		require.NoError(t, h.Update(ctx, update(t, current, withRate(func(p map[string]any) { delete(p, "EventEndpointCreated") }), false)))
-		got, err := h.Read(ctx, region, testIdentifier)
+		got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		require.NotContains(t, got, "EventEndpointCreated")
 	})
@@ -296,7 +296,7 @@ func Test_PlatformApplication_Update(t *testing.T) {
 			p["PlatformCredential"] = "private-key"
 		})
 		require.NoError(t, h.Update(ctx, update(t, current, desired, true)))
-		got, err := h.Read(ctx, region, testIdentifier)
+		got, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		require.Equal(t, "Certificate", got["AuthenticationMethod"], "the update waits until a read shows the new credentials")
 		require.NotContains(t, got, "ApplePlatformTeamID")
@@ -321,9 +321,9 @@ func Test_PlatformApplication_Update(t *testing.T) {
 	t.Run("an empty team ID AWS doesn't have doesn't resend the credentials", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		gcm := map[string]any{"Platform": "GCM", "Name": testName, "PlatformCredential": "key", "ApplePlatformTeamID": ""}
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: gcm})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: gcm})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, "GCM|"+testName)
+		current, err := h.Read(ctx, native.RegionScope(region), "GCM|"+testName)
 		require.NoError(t, err)
 		api.calls = nil
 		request := update(t, current, gcm, false)
@@ -360,9 +360,9 @@ func Test_PlatformApplication_Update(t *testing.T) {
 	t.Run("an empty principal of a GCM application, which has none, is no change", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		gcm := map[string]any{"Platform": "GCM", "Name": testName, "PlatformCredential": "key"}
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: gcm})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: gcm})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, "GCM|"+testName)
+		current, err := h.Read(ctx, native.RegionScope(region), "GCM|"+testName)
 		require.NoError(t, err)
 		api.calls = nil
 		gcm["PlatformPrincipal"] = ""
@@ -392,20 +392,20 @@ func Test_PlatformApplication_Update(t *testing.T) {
 func Test_PlatformApplication_Delete(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
 	ctx := t.Context()
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 	require.NoError(t, err)
 
-	require.NoError(t, h.Delete(ctx, region, testIdentifier))
-	progress, err := h.Progress(ctx, region, testIdentifier, native.OperationDelete)
+	require.NoError(t, h.Delete(ctx, native.RegionScope(region), testIdentifier))
+	progress, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, progress.Done, "a read right after the delete still finds the application")
 	require.Equal(t, "deleted", progress.Waiting)
 	for range staleReads {
-		_, err = h.Progress(ctx, region, testIdentifier, native.OperationDelete)
+		_, err = h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationDelete)
 	}
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	require.ErrorIs(t, h.Delete(ctx, region, testIdentifier), native.ErrNotFound, "a delete of a deleted application finishes")
+	require.ErrorIs(t, h.Delete(ctx, native.RegionScope(region), testIdentifier), native.ErrNotFound, "a delete of a deleted application finishes")
 	_, ok := api.store.Read(platformApplicationType, testIdentifier)
 	require.False(t, ok)
 }
@@ -414,10 +414,10 @@ func Test_PlatformApplication_List(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
 	ctx := t.Context()
 	for _, name := range []string{"a", "b", "c"} {
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: map[string]any{"Platform": "GCM", "Name": name, "PlatformCredential": "key"}})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: map[string]any{"Platform": "GCM", "Name": name, "PlatformCredential": "key"}})
 		require.NoError(t, err)
 	}
-	resources, err := h.List(ctx, region)
+	resources, err := h.List(ctx, native.RegionScope(region))
 	require.NoError(t, err)
 	identifiers := []string{}
 	for _, r := range resources {
@@ -427,7 +427,7 @@ func Test_PlatformApplication_List(t *testing.T) {
 	require.Equal(t, []string{"GCM|a", "GCM|b", "GCM|c"}, identifiers, "every page")
 
 	api.errs["ListPlatformApplications"] = apiError(http.StatusForbidden, "AuthorizationError", "denied")
-	_, err = h.List(ctx, region)
+	_, err = h.List(ctx, native.RegionScope(region))
 	requireRejected(t, err, "denied")
 }
 
@@ -478,7 +478,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 		h.wait = func(context.Context, time.Duration) {
 			api.errs["ListPlatformApplications"] = apiError(http.StatusBadRequest, "Throttling", "Rate exceeded")
 		}
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		requireUnknown(t, err, true, "Rate exceeded")
 		require.Equal(t, testIdentifier, identifier, "UCP keeps the identifier of a create AWS accepted")
 		require.Equal(t, confirmReads, count(api.calls, "ListPlatformApplications"))
@@ -492,7 +492,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 			reads++
 			api.stale[testIdentifier].reads = confirmReads
 		}
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		requireUnknown(t, err, false, "no read showed it")
 		require.Equal(t, confirmReads-1, reads)
 	})
@@ -501,15 +501,15 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 		h, _ := newHandler(awsfake.NewCloudControl())
 		ctx, cancel := context.WithCancel(ctx)
 		h.wait = func(context.Context, time.Duration) { cancel() }
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		requireUnknown(t, err, false, "context canceled")
 	})
 
 	t.Run("an update no read shows in time is unknown", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		h.wait = func(context.Context, time.Duration) { api.stale[testIdentifier].reads = confirmReads }
 		err = h.Update(ctx, update(t, current, application(func(p map[string]any) { p["EventEndpointCreated"] = otherTopic }), false))
@@ -525,13 +525,13 @@ func Test_PlatformApplication_CreateProgress(t *testing.T) {
 		_, err := api.CreatePlatformApplication(ctx, &sns.CreatePlatformApplicationInput{Name: aws.String(testName), Platform: aws.String("APNS"), Attributes: attributes(application(nil), credentialAttributes...)})
 		require.NoError(t, err)
 		api.calls = nil
-		_, err = h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err = h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, []string{"ListPlatformApplications"}, api.calls, "Progress reads once")
 
 		// Once the lists AWS lags by pass, Progress finds the application.
 		api.stale[testIdentifier].reads = 0
-		progress, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		progress, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 	})
@@ -539,7 +539,7 @@ func Test_PlatformApplication_CreateProgress(t *testing.T) {
 	t.Run("a read that fails returns its error", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		api.errs["ListPlatformApplications"] = apiError(http.StatusBadRequest, "Throttling", "Rate exceeded")
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		_, err := h.Progress(ctx, native.RegionScope(region), testIdentifier, native.OperationCreate)
 		require.ErrorContains(t, err, "Rate exceeded")
 		require.NotErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, 1, count(api.calls, "ListPlatformApplications"))
@@ -548,11 +548,11 @@ func Test_PlatformApplication_CreateProgress(t *testing.T) {
 
 func Test_PlatformApplication_InvalidIdentifier(t *testing.T) {
 	h, api := newHandler(awsfake.NewCloudControl())
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: application(func(p map[string]any) { p["Name"] = "a/b" })})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: application(func(p map[string]any) { p["Name"] = "a/b" })})
 	requireRejected(t, err, "Platform and Name")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: application(func(p map[string]any) { delete(p, "Name") })})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: application(func(p map[string]any) { delete(p, "Name") })})
 	requireRejected(t, err, "Platform and Name")
-	requireRejected(t, h.Delete(t.Context(), region, testName), "Platform and Name")
+	requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), testName), "Platform and Name")
 	require.Empty(t, api.calls)
 }
 
@@ -564,7 +564,7 @@ func Test_PlatformApplication_EmptyCredentials(t *testing.T) {
 		}
 		_, err := h.Identifier(template("", "principal"))
 		requireRejected(t, err, "PlatformCredential")
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template("", "principal")})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template("", "principal")})
 		requireRejected(t, err, "PlatformCredential")
 
 		_, err = h.Identifier(template("key", ""))
@@ -573,7 +573,7 @@ func Test_PlatformApplication_EmptyCredentials(t *testing.T) {
 			continue
 		}
 		requireRejected(t, err, "PlatformPrincipal")
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template("key", "")})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template("key", "")})
 		requireRejected(t, err, "PlatformPrincipal")
 	}
 	require.Empty(t, api.calls)
@@ -598,7 +598,7 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 	t.Run("a create AWS rejects", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		api.errs["CreatePlatformApplication"] = invalid("%s", echoed)
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(secrets)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(secrets)})
 		requireRejected(t, err, "were rejected")
 		requireHidden(t, err.Error())
 	})
@@ -606,7 +606,7 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 	t.Run("a create AWS throttles", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		api.errs["CreatePlatformApplication"] = apiError(http.StatusTooManyRequests, "Throttled", echoed)
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(secrets)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(secrets)})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.Throttled)
@@ -621,7 +621,7 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusInternalServerError}},
 			Err:      &smithy.GenericAPIError{Code: "InternalError", Message: echoed, Fault: smithy.FaultServer},
 		}}
-		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(secrets)})
+		identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(secrets)})
 		require.Equal(t, testIdentifier, identifier, "AWS may have created the application")
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
@@ -632,9 +632,9 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 
 	t.Run("an update AWS rejects", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		api.errs["SetPlatformApplicationAttributes"] = invalid("%s", echoed)
 		err = h.Update(ctx, update(t, current, application(secrets), true))
@@ -644,9 +644,9 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 
 	t.Run("an update of an application deleted meanwhile", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: application(nil)})
 		require.NoError(t, err)
-		current, err := h.Read(ctx, region, testIdentifier)
+		current, err := h.Read(ctx, native.RegionScope(region), testIdentifier)
 		require.NoError(t, err)
 		api.errs["SetPlatformApplicationAttributes"] = apiError(http.StatusNotFound, notFoundCode, echoed)
 		err = h.Update(ctx, update(t, current, application(secrets), true))

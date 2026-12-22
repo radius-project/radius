@@ -134,7 +134,7 @@ func newHandler() (*Grant, *fakeAPI) {
 // create creates the grant the properties give, with a new client token, and returns its identifier.
 func create(t *testing.T, h *Grant, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: uuid.NewString()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: uuid.NewString()})
 	require.NoError(t, err)
 	return id
 }
@@ -187,26 +187,26 @@ func Test_Identifier(t *testing.T) {
 
 func Test_ResolveIdentifier(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.ResolveIdentifier(t.Context(), region, keyID+"|g1")
+	id, err := h.ResolveIdentifier(t.Context(), native.RegionScope(region), keyID+"|g1")
 	require.NoError(t, err)
 	require.Equal(t, keyARN(keyID)+"|g1", id, "a key ID resolves to the key ARN AWS reports")
 
 	api.calls = nil
-	id, err = h.ResolveIdentifier(t.Context(), region, keyARN(keyID)+"|g1")
+	id, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), keyARN(keyID)+"|g1")
 	require.NoError(t, err)
 	require.Equal(t, keyARN(keyID)+"|g1", id)
 	require.Empty(t, api.calls, "a key ARN needs no call")
 
 	for _, bad := range []string{keyID, "|g1", keyID + "|", keyID + "|g1|g2", "alias/app|g1"} {
-		_, err = h.ResolveIdentifier(t.Context(), region, bad)
+		_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), bad)
 		requireRejected(t, err, "key ID or key ARN", "grant ID")
 	}
 
-	_, err = h.ResolveIdentifier(t.Context(), region, "ffffffff-ffff-ffff-ffff-ffffffffffff|g1")
+	_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), "ffffffff-ffff-ffff-ffff-ffffffffffff|g1")
 	require.ErrorContains(t, err, "NotFoundException")
 
 	h = NewGrant(noARN{api})
-	_, err = h.ResolveIdentifier(t.Context(), region, keyID+"|g1")
+	_, err = h.ResolveIdentifier(t.Context(), native.RegionScope(region), keyID+"|g1")
 	require.ErrorContains(t, err, "without its ARN")
 }
 
@@ -235,11 +235,11 @@ func Test_sameKey(t *testing.T) {
 
 func Test_Create(t *testing.T) {
 	h, api := newHandler()
-	request := native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": keyID}), ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": keyID}), ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, keyARN(keyID)+"|"+firstGrant, id, "the identifier has the key ARN, as ListGrants reports it")
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, native.GenerateName(request.ClientToken), read["Name"], "the grant is named from the client token")
 
@@ -249,31 +249,31 @@ func Test_Create(t *testing.T) {
 	require.NotEqual(t, id, create(t, h, template), "another create makes another grant")
 	require.Len(t, api.grantsOf(keyID), 2)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": "ffffffff-ffff-ffff-ffff-ffffffffffff"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": "ffffffff-ffff-ffff-ffff-ffffffffffff"})})
 	require.ErrorContains(t, err, "NotFoundException")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"Operations": []any{"Sign"}})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"Operations": []any{"Sign"}})})
 	requireRejected(t, err, validationCode)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: without(template, "Operations")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: without(template, "Operations")})
 	requireRejected(t, err, "KeyId and Operations")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"Operations": 1})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"Operations": 1})})
 	requireRejected(t, err)
 
 	// The AWS SDK doesn't know ValidationError, so its fault is unknown, but AWS rejected the create.
 	api.errs["CreateGrant"] = &smithy.GenericAPIError{Code: validationCode, Message: "1 validation error detected"}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()})
 	requireRejected(t, err, "1 validation error detected")
 	api.errs["CreateGrant"] = errors.New("connection reset")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()})
 	require.EqualError(t, err, "connection reset", "AWS may have made the grant")
 	delete(api.errs, "CreateGrant")
 
 	api.errs["ListGrants"] = errors.New("throttled")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()})
 	require.ErrorContains(t, err, "throttled")
 	delete(api.errs, "ListGrants")
 
 	h = NewGrant(noARN{api})
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()})
 	require.ErrorContains(t, err, "no grant ID")
 }
 
@@ -293,7 +293,7 @@ func Test_CreateFailsBeforeSending(t *testing.T) {
 		} {
 			h, api := newHandler()
 			api.errs[call] = failure.err
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": keyID}), ClientToken: uuid.NewString()})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": keyID}), ClientToken: uuid.NewString()})
 			var f *native.Failure
 			require.ErrorAs(t, err, &f, call)
 			require.Equal(t, native.OutcomeRejected, f.Outcome, call)
@@ -314,16 +314,16 @@ func Test_FindRejectedValues(t *testing.T) {
 		with(template, map[string]any{"Operations": []any{"Sign"}}),
 		with(template, map[string]any{"KeyId": "arn:aws:kms:us-west-2:123:key"}),
 	} {
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: properties, ClientToken: uuid.NewString()})
+		found, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: uuid.NewString()})
 		require.NoError(t, err)
 		require.Empty(t, found)
 	}
 	require.Empty(t, api.grantsOf(keyID))
 
-	_, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": keyARN(disabledKeyID)}), ClientToken: uuid.NewString()})
+	_, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": keyARN(disabledKeyID)}), ClientToken: uuid.NewString()})
 	require.ErrorContains(t, err, "DisabledException", "a key disabled after the create may hold its grant")
 	api.errs["CreateGrant"] = errors.New("connection reset")
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()})
 	require.EqualError(t, err, "connection reset")
 }
 
@@ -334,7 +334,7 @@ func Test_FindAfterPrincipalChanged(t *testing.T) {
 	for _, code := range []string{"InvalidArnException", "NotFoundException"} {
 		h, api := newHandler()
 		api.lagNew = true
-		request := native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()}
+		request := native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()}
 		_, err := h.Create(t.Context(), request)
 		require.NoError(t, err)
 		api.errs["CreateGrant"] = fault(code)
@@ -348,7 +348,7 @@ func Test_FindAfterPrincipalChanged(t *testing.T) {
 // the create, so Create returns it instead of making a second grant, and UCP then compares it with the template.
 func Test_CreateAfterChange(t *testing.T) {
 	h, api := newHandler()
-	request := native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	// Grants on other keys and with other names make ListGrants return more than one page.
@@ -377,7 +377,7 @@ func Test_CreateAfterChange(t *testing.T) {
 func Test_Find(t *testing.T) {
 	h, api := newHandler()
 	api.lagNew = true
-	request := native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 
@@ -387,12 +387,12 @@ func Test_Find(t *testing.T) {
 	require.Len(t, api.grantsOf(keyID), 1)
 	require.Empty(t, api.grantsOf(otherKeyID))
 
-	never := native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": keyARN(otherKeyID)}), ClientToken: uuid.NewString()}
+	never := native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": keyARN(otherKeyID)}), ClientToken: uuid.NewString()}
 	made, err := h.Find(t.Context(), never)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(made, keyARN(otherKeyID)+"|"), "a create that never reached AWS makes the grant, so the record manages it")
 
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{"KeyId": "ffffffff-ffff-ffff-ffff-ffffffffffff"}), ClientToken: uuid.NewString()})
+	found, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"KeyId": "ffffffff-ffff-ffff-ffff-ffffffffffff"}), ClientToken: uuid.NewString()})
 	require.NoError(t, err)
 	require.Empty(t, found, "a key that no longer exists has no grants")
 
@@ -406,7 +406,7 @@ func Test_Find(t *testing.T) {
 func Test_CreateListedLate(t *testing.T) {
 	h, api := newHandler()
 	api.lagNew = true
-	request := native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	api.calls = nil
@@ -426,10 +426,10 @@ func Test_CreateServiceGrant(t *testing.T) {
 		"Operations":               []any{"Decrypt"},
 		"Constraints":              map[string]any{"SourceArn": "arn:aws:rds:us-west-2:" + account + ":db:app"},
 	}
-	request := native.CreateRequest{Region: region, Properties: properties, ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, with(properties, map[string]any{
 		"GrantId": firstGrant, "Name": native.GenerateName(request.ClientToken), "IssuingAccount": "arn:aws:iam::" + account + ":root",
@@ -450,7 +450,7 @@ func Test_ReadConstraints(t *testing.T) {
 		h, _ := newHandler()
 		properties := with(template, map[string]any{"Constraints": c})
 		id := create(t, h, properties)
-		read, err := h.Read(t.Context(), region, id)
+		read, err := h.Read(t.Context(), native.RegionScope(region), id)
 		require.NoError(t, err)
 		require.Equal(t, c, read["Constraints"])
 	}
@@ -464,7 +464,7 @@ func Test_ReadConstraints(t *testing.T) {
 func Test_CreateAgainWithAwkwardContext(t *testing.T) {
 	h, api := newHandler()
 	api.lagNew = true
-	request := native.CreateRequest{Region: region, Properties: with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": awkwardContext}}), ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": awkwardContext}}), ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	again, err := h.Create(t.Context(), request)
@@ -475,34 +475,34 @@ func Test_CreateAgainWithAwkwardContext(t *testing.T) {
 
 func Test_ReadDelete(t *testing.T) {
 	h, api := newHandler()
-	request := native.CreateRequest{Region: region, Properties: template, ClientToken: uuid.NewString()}
+	request := native.CreateRequest{Scope: native.RegionScope(region), Properties: template, ClientToken: uuid.NewString()}
 	id, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, with(template, map[string]any{
 		"Name": native.GenerateName(request.ClientToken), "GrantId": firstGrant, "IssuingAccount": "arn:aws:iam::" + account + ":root",
 	}), read)
 
-	_, err = h.Read(t.Context(), region, keyARN(keyID)+"|missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), keyARN(keyID)+"|missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), region, "ffffffff-ffff-ffff-ffff-ffffffffffff|"+firstGrant)
+	_, err = h.Read(t.Context(), native.RegionScope(region), "ffffffff-ffff-ffff-ffff-ffffffffffff|"+firstGrant)
 	require.ErrorIs(t, err, native.ErrNotFound, "a key that is gone has no grants")
-	_, err = h.Read(t.Context(), region, keyID)
+	_, err = h.Read(t.Context(), native.RegionScope(region), keyID)
 	requireRejected(t, err, "grant ID")
-	require.ErrorIs(t, h.Delete(t.Context(), region, keyARN(keyID)+"|missing"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), keyARN(keyID)+"|missing"), native.ErrNotFound)
 
 	api.errs["RetireGrant"] = fault("NotFoundException")
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound, "a grant AWS already retired is gone")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound, "a grant AWS already retired is gone")
 	api.errs["RetireGrant"] = errors.New("throttled")
-	require.ErrorContains(t, h.Delete(t.Context(), region, id), "throttled")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), id), "throttled")
 	delete(api.errs, "RetireGrant")
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "listed", Waiting: "retired"}, progress, "a retired grant can still be listed for a while")
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -510,26 +510,26 @@ func Test_Progress(t *testing.T) {
 	h, api := newHandler()
 	api.lagNew = true
 	id := create(t, h, template)
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "not listed", Waiting: "listed"}, progress, "a new grant can take a while to be listed")
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
-	progress, err = h.Progress(t.Context(), region, "not an identifier", native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), "not an identifier", native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done, "an update changes nothing")
 
 	api.errs["ListGrants"] = errors.New("throttled")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "throttled")
 }
 
 func Test_UpdateList(t *testing.T) {
 	h, api := newHandler()
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: keyARN(keyID) + "|g1"}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: keyARN(keyID) + "|g1"}))
 	require.Empty(t, api.calls)
-	_, err := h.List(t.Context(), region)
+	_, err := h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "can't be listed")
 }

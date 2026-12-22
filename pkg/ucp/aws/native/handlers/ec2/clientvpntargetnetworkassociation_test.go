@@ -46,23 +46,23 @@ func (o oddAssociations) AssociateClientVpnTargetNetwork(ctx context.Context, in
 func Test_ClientVpnTargetNetworkAssociation_Read(t *testing.T) {
 	h := NewClientVpnTargetNetworkAssociation(newFakeAPI(awsfake.NewCloudControl()))
 
-	_, err := h.Read(t.Context(), testRegion, "cvpn-endpoint-1")
+	_, err := h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-1")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Contains(t, failure.Message, "ClientVpnEndpointId|AssociationId")
 
-	_, err = h.Read(t.Context(), testRegion, "cvpn-endpoint-missing|cvpn-assoc-1")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-missing|cvpn-assoc-1")
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	other := types.TargetNetwork{AssociationId: aws.String("cvpn-assoc-2"), Status: &types.AssociationStatus{Code: types.AssociationStatusCodeAssociated}}
 	h = NewClientVpnTargetNetworkAssociation(oddAssociations{fakeAPI: newFakeAPI(awsfake.NewCloudControl()), networks: []types.TargetNetwork{other}})
-	_, err = h.Read(t.Context(), testRegion, "cvpn-endpoint-1|cvpn-assoc-1")
+	_, err = h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-1|cvpn-assoc-1")
 	require.ErrorIs(t, err, native.ErrNotFound, "another association is not this one")
 
 	az := types.TargetNetwork{AssociationId: aws.String("cvpn-assoc-1"), ClientVpnEndpointId: aws.String("cvpn-endpoint-1"), TargetNetworkId: aws.String("tgw-attach-1")}
 	h = NewClientVpnTargetNetworkAssociation(oddAssociations{fakeAPI: newFakeAPI(awsfake.NewCloudControl()), networks: []types.TargetNetwork{az}})
-	props, err := h.Read(t.Context(), testRegion, "cvpn-endpoint-1|cvpn-assoc-1")
+	props, err := h.Read(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-1|cvpn-assoc-1")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"AssociationId": "cvpn-assoc-1", "ClientVpnEndpointId": "cvpn-endpoint-1"}, props, "a target that is not a subnet has no SubnetId")
 }
@@ -79,7 +79,7 @@ func Test_ClientVpnTargetNetworkAssociation_Create(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, id, again, "a create sent again with the client token returns the first association")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "other"})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: properties, ClientToken: "other"})
 	require.ErrorContains(t, err, "InvalidClientVpnDuplicateAssociationException")
 
 	_, err = h.Create(t.Context(), createRequest(map[string]any{"ClientVpnEndpointId": "cvpn-endpoint-1", "SubnetId": 1}))
@@ -96,26 +96,26 @@ func Test_ClientVpnTargetNetworkAssociation_Delete(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(map[string]any{"ClientVpnEndpointId": "cvpn-endpoint-1", "SubnetId": "subnet-1"}))
 	require.NoError(t, err)
 
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, "cvpn-endpoint-1|cvpn-assoc-404"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(testRegion), "cvpn-endpoint-1|cvpn-assoc-404"), native.ErrNotFound)
 
 	api.script[clientVpnTargetNetworkAssociationType+"/"+id] = []string{"disassociating"}
 	api.calls = nil
-	require.NoError(t, h.Delete(t.Context(), testRegion, id), "a delete AWS already runs succeeds")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id), "a delete AWS already runs succeeds")
 	require.NotContains(t, api.calls, "DisassociateClientVpnTargetNetwork")
 
-	require.NoError(t, h.Delete(t.Context(), testRegion, id))
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(testRegion), id))
+	progress, err := h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "disassociating", Waiting: "disassociated"}, progress)
-	_, err = h.Progress(t.Context(), testRegion, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(testRegion), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a disassociated association is gone")
 }
 
 func Test_ClientVpnTargetNetworkAssociation_NoUpdateNoList(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewClientVpnTargetNetworkAssociation(api)
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: "cvpn-endpoint-1|cvpn-assoc-1"}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: "cvpn-endpoint-1|cvpn-assoc-1"}))
 	require.Empty(t, api.calls)
-	_, err := h.List(t.Context(), testRegion)
+	_, err := h.List(t.Context(), native.RegionScope(testRegion))
 	require.ErrorContains(t, err, "can't be listed")
 }

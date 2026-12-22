@@ -94,7 +94,7 @@ func connReplayCleanup(t *testing.T, s *awsreplay.Session) {
 func connReplayWait(t *testing.T, s *awsreplay.Session, h *OutboundConnection, id string, op native.Operation) error {
 	t.Helper()
 	for range 60 {
-		p, err := h.Progress(t.Context(), awsreplay.Region, id, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(awsreplay.Region), id, op)
 		if err != nil || p.Done {
 			if err == nil && p.Failure != nil {
 				return p.Failure
@@ -134,8 +134,8 @@ func Test_Replay_OutboundConnectionHeld(t *testing.T) {
 	api := connReplayAPI(t, s)
 	connReplayCleanup(t, s)
 	h := newConnReplayHandler(t, s, api)
-	request := native.CreateRequest{Region: awsreplay.Region, Properties: connReplayTemplate(s)}
-	other := native.CreateRequest{Region: awsreplay.Region, Properties: maps.Clone(request.Properties)}
+	request := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: connReplayTemplate(s)}
+	other := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: maps.Clone(request.Properties)}
 	other.Properties["ConnectionAlias"] = "archive2"
 
 	id, err := h.Create(t.Context(), request)
@@ -162,7 +162,7 @@ func Test_Replay_OutboundConnectionHeld(t *testing.T) {
 	found, err := h.Find(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, id, found)
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, found))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), found))
 	require.ErrorIs(t, connReplayWait(t, s, h, found, native.OperationDelete), native.ErrNotFound)
 
 	// AWS lists the deleted connection as DELETED, which holds nothing: Find reports none, and Create sends.
@@ -182,7 +182,7 @@ func Test_Replay_OutboundConnectionErrors(t *testing.T) {
 	api := connReplayAPI(t, s)
 	h := newConnReplayHandler(t, s, api)
 	owner := s.Input("RADIUS_REC_OPENSEARCH_REMOTE_OWNER")
-	request := native.CreateRequest{Region: awsreplay.Region, Properties: connReplayTemplate(s)}
+	request := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: connReplayTemplate(s)}
 	request.Properties["RemoteDomainInfo"] = connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN"), owner, "us-wst-2")
 	_, err := h.Create(t.Context(), request)
 	requireConnRejected(t, err, "ValidationException")
@@ -192,17 +192,17 @@ func Test_Replay_OutboundConnectionErrors(t *testing.T) {
 	require.NoError(t, err)
 
 	stale := &connStaleList{ConnectionAPI: api, id: id, status: types.OutboundConnectionStatusCodePendingAcceptance}
-	requireConnConflict(t, newConnReplayHandler(t, s, stale).Delete(t.Context(), awsreplay.Region, id), "VALIDATING")
+	requireConnConflict(t, newConnReplayHandler(t, s, stale).Delete(t.Context(), native.RegionScope(awsreplay.Region), id), "VALIDATING")
 
 	err = connReplayWait(t, s, h, id, native.OperationCreate)
 	require.ErrorContains(t, err, "VALIDATION_FAILED")
 	require.ErrorContains(t, err, "Remote domain information is incorrect")
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), id))
 	require.ErrorIs(t, connReplayWait(t, s, h, id, native.OperationDelete), native.ErrNotFound)
 
 	gone := "cc-00000000-0000-0000-0000-000000000000"
 	listed := &connStaleList{ConnectionAPI: api, extra: connListed(func(c *types.OutboundConnection) { c.ConnectionId = aws.String(gone) })}
-	err = newConnReplayHandler(t, s, listed).Delete(t.Context(), awsreplay.Region, gone)
+	err = newConnReplayHandler(t, s, listed).Delete(t.Context(), native.RegionScope(awsreplay.Region), gone)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	var failure *native.Failure
 	require.False(t, errors.As(err, &failure))

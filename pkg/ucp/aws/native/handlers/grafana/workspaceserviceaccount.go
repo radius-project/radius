@@ -34,6 +34,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const serviceAccountType = "AWS::Grafana::WorkspaceServiceAccount"
@@ -238,7 +239,8 @@ func (h *WorkspaceServiceAccount) find(ctx context.Context, region string, id ac
 }
 
 // Read returns the service account's properties.
-func (h *WorkspaceServiceAccount) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *WorkspaceServiceAccount) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	id, err := parseAccountID(identifier)
 	if err != nil {
 		return nil, err
@@ -285,7 +287,7 @@ func (h *WorkspaceServiceAccount) Create(ctx context.Context, request native.Cre
 		WorkspaceId: aws.String(a.workspace),
 		Name:        aws.String(a.name),
 		GrafanaRole: a.role,
-	}, inRegion(request.Region), noRetry)
+	}, inRegion(request.Region()), noRetry)
 	if err != nil {
 		err = callError(err, a.workspace)
 		var failure *native.Failure
@@ -313,7 +315,7 @@ func (h *WorkspaceServiceAccount) Find(ctx context.Context, request native.Creat
 		return "", err
 	}
 	var found []*types.ServiceAccountSummary
-	err = h.list(ctx, request.Region, a.workspace, func(s *types.ServiceAccountSummary) {
+	err = h.list(ctx, request.Region(), a.workspace, func(s *types.ServiceAccountSummary) {
 		if aws.ToString(s.Name) == a.name {
 			found = append(found, s)
 		}
@@ -350,7 +352,8 @@ func (h *WorkspaceServiceAccount) Update(ctx context.Context, request native.Upd
 
 // Delete deletes the service account, and with it its tokens. It returns ErrNotFound when AWS has no such service
 // account or workspace.
-func (h *WorkspaceServiceAccount) Delete(ctx context.Context, region string, identifier string) error {
+func (h *WorkspaceServiceAccount) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	id, err := parseAccountID(identifier)
 	if err != nil {
 		return err
@@ -363,7 +366,7 @@ func (h *WorkspaceServiceAccount) Delete(ctx context.Context, region string, ide
 }
 
 // List returns nothing, because AWS lists service accounts only by workspace.
-func (h *WorkspaceServiceAccount) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *WorkspaceServiceAccount) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, nil
 }
 
@@ -371,7 +374,8 @@ func (h *WorkspaceServiceAccount) List(ctx context.Context, region string) ([]na
 // ErrNotFound while it isn't, which UCP reads again while AWS may not list the create yet (see
 // native.Options.CreateVisibility). A delete is done once it isn't listed. An update changes nothing. While the
 // workspace is changing, AWS may not list its service accounts, so Progress waits.
-func (h *WorkspaceServiceAccount) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *WorkspaceServiceAccount) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
 	}

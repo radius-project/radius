@@ -41,6 +41,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // errFailNow stops a Lifecycle run that fakeTB failed, as testing.T's FailNow does.
@@ -96,11 +97,11 @@ type doneOnDelete struct {
 	*nativefake.Handler
 }
 
-func (d doneOnDelete) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (d doneOnDelete) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationDelete {
 		return native.Progress{Done: true}, nil
 	}
-	return d.Handler.Progress(ctx, region, identifier, op)
+	return d.Handler.Progress(ctx, scope, identifier, op)
 }
 
 // createFails makes Create return its identifier with err, after the create reached AWS, or before it when reached is
@@ -135,25 +136,25 @@ func (s showsLate) stillHidden() bool {
 	return true
 }
 
-func (s showsLate) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (s showsLate) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	if s.stillHidden() {
 		return nil, native.ErrNotFound
 	}
-	return s.Handler.Read(ctx, region, identifier)
+	return s.Handler.Read(ctx, scope, identifier)
 }
 
-func (s showsLate) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (s showsLate) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if s.stillHidden() {
 		return native.Progress{}, native.ErrNotFound
 	}
-	return s.Handler.Progress(ctx, region, identifier, op)
+	return s.Handler.Progress(ctx, scope, identifier, op)
 }
 
-func (s showsLate) Delete(ctx context.Context, region string, identifier string) error {
+func (s showsLate) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	if s.stillHidden() {
 		return native.ErrNotFound
 	}
-	return s.Handler.Delete(ctx, region, identifier)
+	return s.Handler.Delete(ctx, scope, identifier)
 }
 
 // tokenDeleteShowsLate sends a delete token, and its first hidden DeleteWithToken calls find no resource though AWS has
@@ -165,18 +166,18 @@ type tokenDeleteShowsLate struct {
 	tokens   *[]string
 }
 
-func (d tokenDeleteShowsLate) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (d tokenDeleteShowsLate) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	*d.prepared++
-	return d.Handler.(native.DeletePreparer).DeleteToken(ctx, region, identifier)
+	return d.Handler.(native.DeletePreparer).DeleteToken(ctx, scope, identifier)
 }
 
-func (d tokenDeleteShowsLate) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+func (d tokenDeleteShowsLate) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
 	*d.tokens = append(*d.tokens, token)
 	if *d.hidden > 0 {
 		*d.hidden--
 		return native.ErrNotFound
 	}
-	return d.Handler.(native.DeletePreparer).DeleteWithToken(ctx, region, identifier, token)
+	return d.Handler.(native.DeletePreparer).DeleteWithToken(ctx, scope, identifier, token)
 }
 
 // firstDeleteFails reports the first delete as failed while AWS is still deleting the resource.
@@ -185,12 +186,12 @@ type firstDeleteFails struct {
 	failed *bool
 }
 
-func (d firstDeleteFails) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (d firstDeleteFails) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationDelete && !*d.failed {
 		*d.failed = true
 		return native.Progress{Done: true, Failure: &native.Failure{Message: "AWS reported the delete as failed"}}, nil
 	}
-	return d.Handler.Progress(ctx, region, identifier, op)
+	return d.Handler.Progress(ctx, scope, identifier, op)
 }
 
 func Test_Lifecycle_Cleanup(t *testing.T) {
@@ -402,7 +403,7 @@ func Test_Lifecycle_Cleanup(t *testing.T) {
 		l, _, _ := newRun(t, true)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err := l.Handler.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: l.Properties, ClientToken: "token"})
+		_, err := l.Handler.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: l.Properties, ClientToken: "token"})
 		require.NoError(t, err)
 		require.ErrorIs(t, l.cleanup(ctx, "missing", false, ""), context.Canceled, "a cleanup that ends before the settle time doesn't conclude there is nothing")
 		require.ErrorIs(t, l.cleanup(ctx, "app", false, ""), context.Canceled)
@@ -473,7 +474,7 @@ func (h *stsHandler) call(ctx context.Context, method string) error {
 func (h *stsHandler) TypeName() string        { return "AWS::SES::EmailIdentityPolicy" }
 func (h *stsHandler) Options() native.Options { return native.Options{} }
 
-func (h *stsHandler) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *stsHandler) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	return map[string]any{"EmailIdentity": "a@example.com", "PolicyName": "p", "Policy": "{}"}, h.call(ctx, "Read")
 }
 
@@ -485,15 +486,15 @@ func (h *stsHandler) Update(ctx context.Context, request native.UpdateRequest) e
 	return h.call(ctx, "Update")
 }
 
-func (h *stsHandler) Delete(ctx context.Context, region string, identifier string) error {
+func (h *stsHandler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return h.call(ctx, "Delete")
 }
 
-func (h *stsHandler) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *stsHandler) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, h.call(ctx, "List")
 }
 
-func (h *stsHandler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *stsHandler) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if err := h.call(ctx, "Progress "+string(op)); err != nil || op != native.OperationDelete {
 		return native.Progress{Done: true}, err
 	}
@@ -566,14 +567,14 @@ type lateHandler struct {
 	reads  *int
 }
 
-func (h lateHandler) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h lateHandler) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationCreate {
 		*h.reads++
 		if *h.reads <= h.misses {
 			return native.Progress{}, native.ErrNotFound
 		}
 	}
-	return h.Handler.Progress(ctx, region, identifier, op)
+	return h.Handler.Progress(ctx, scope, identifier, op)
 }
 
 // Test_Lifecycle_CreateVisibility checks that a lifecycle reads a create's progress again while the handler's

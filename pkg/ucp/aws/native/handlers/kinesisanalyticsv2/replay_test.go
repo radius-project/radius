@@ -60,7 +60,7 @@ func Test_Replay_LoggingOption(t *testing.T) {
 func requireDuplicateRejected(t *testing.T, s *awsreplay.Session, h *LoggingOption, api *kinesisanalyticsv2.Client, properties map[string]any) {
 	ctx := t.Context()
 	region := awsreplay.Region
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties, ClientToken: "22222222-3333-4444-5555-666666666666"})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: "22222222-3333-4444-5555-666666666666"})
 	var failure *native.Failure
 	switch {
 	case err == nil:

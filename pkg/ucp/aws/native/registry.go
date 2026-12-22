@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"strings"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 // Type is a type a native handler serves.
@@ -79,11 +79,11 @@ func NewRegistry(catalog schemas.Catalog, handlers ...Handler) (*Registry, error
 		} else {
 			return nil, fmt.Errorf("the native handler for the AWS type %s has no schema in pkg/aws/schemas", name)
 		}
-		var parsed awsoperations.ResourceTypeSchema
+		var parsed propertypatch.ResourceTypeSchema
 		if err := json.Unmarshal([]byte(t.Schema), &parsed); err != nil {
 			return nil, fmt.Errorf("the schema of the AWS type %s can't be read: %w", name, err)
 		}
-		t.WriteOnly = awsoperations.PropertyPaths(parsed.WriteOnlyProperties)
+		t.WriteOnly = propertypatch.PropertyPaths(parsed.WriteOnlyProperties)
 		t.Metadata = catalog.MetadataOf(name)
 		if t.HandWritten {
 			if err := checkListHandler(t.Schema, h.Options().List); err != nil {

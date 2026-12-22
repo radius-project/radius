@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -269,7 +270,8 @@ func dataShareConsumerProperties(share *types.DataShare, c dataShareConsumer, a 
 
 // Read returns the association's properties, or ErrNotFound when it isn't ACTIVE. The consumer account reports a data
 // share authorized for it, but not associated, as AVAILABLE.
-func (h *DataShareConsumerAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *DataShareConsumerAssociation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	share, c, a, err := h.association(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -291,7 +293,7 @@ func (h *DataShareConsumerAssociation) Create(ctx context.Context, request nativ
 		return "", dataShareInvalid(dataShareConsumerType, "DataShareArn", "set")
 	}
 	identifier := arn + "|" + c.String()
-	share, err := h.find(ctx, request.Region, arn, identifier)
+	share, err := h.find(ctx, request.Region(), arn, identifier)
 	if errors.Is(err, native.ErrNotFound) {
 		return "", dataShareNotAuthorized(nil)
 	} else if err != nil {
@@ -301,10 +303,10 @@ func (h *DataShareConsumerAssociation) Create(ctx context.Context, request nativ
 		return "", err
 	}
 	allowWrites := dataShareBool(request.Properties, "AllowWrites")
-	if err := h.associate(ctx, request.Region, arn, c, allowWrites); err != nil {
+	if err := h.associate(ctx, request.Region(), arn, c, allowWrites); err != nil {
 		return identifier, err
 	}
-	return identifier, h.confirm(ctx, request.Region, identifier, allowWrites)
+	return identifier, h.confirm(ctx, request.Region(), identifier, allowWrites)
 }
 
 // confirm waits until a read shows the association ACTIVE with allowWrites.
@@ -385,7 +387,7 @@ func (h *DataShareConsumerAssociation) Update(ctx context.Context, request nativ
 	if !slices.Contains(awsapi.Changed(request), "AllowWrites") {
 		return nil
 	}
-	_, c, a, err := h.association(ctx, request.Region, request.Identifier)
+	_, c, a, err := h.association(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
@@ -395,15 +397,16 @@ func (h *DataShareConsumerAssociation) Update(ctx context.Context, request nativ
 	}
 	arn, _, _ := strings.Cut(request.Identifier, "|")
 	allowWrites := dataShareBool(request.Desired, "AllowWrites")
-	if err := h.associate(ctx, request.Region, arn, c, allowWrites); err != nil {
+	if err := h.associate(ctx, request.Region(), arn, c, allowWrites); err != nil {
 		return err
 	}
-	return h.confirm(ctx, request.Region, request.Identifier, allowWrites)
+	return h.confirm(ctx, request.Region(), request.Identifier, allowWrites)
 }
 
 // Delete removes the association. It first reads the data share, so it never removes an association with one
 // Redshift made for itself, and sends nothing for an association that is already gone.
-func (h *DataShareConsumerAssociation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *DataShareConsumerAssociation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	arn, c, err := h.split(identifier)
 	if err != nil {
 		return err
@@ -426,13 +429,14 @@ func (h *DataShareConsumerAssociation) Delete(ctx context.Context, region string
 	}
 	_, err = h.api.DisassociateDataShareConsumer(ctx, input, dataShareInRegion(region))
 	return dataShareGone(err, func() bool {
-		_, readErr := h.Read(ctx, region, identifier)
+		_, readErr := h.Read(ctx, scope, identifier)
 		return errors.Is(readErr, native.ErrNotFound)
 	})
 }
 
 // List returns every ACTIVE association of the data shares producers authorized for the account.
-func (h *DataShareConsumerAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *DataShareConsumerAssociation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshift.NewDescribeDataSharesForConsumerPaginator(h.api, &redshift.DescribeDataSharesForConsumerInput{})
 	for pages.HasMorePages() {
@@ -465,7 +469,8 @@ func (h *DataShareConsumerAssociation) List(ctx context.Context, region string) 
 // ACTIVE reads the same whether or not a create was sent, so a create that doesn't find it returns ErrNotFound: UCP
 // reads again while AWS may not show it yet (native.Options.CreateVisibility), and otherwise the next deploy
 // associates again. A delete is done once it is gone.
-func (h *DataShareConsumerAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *DataShareConsumerAssociation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	_, _, a, err := h.association(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

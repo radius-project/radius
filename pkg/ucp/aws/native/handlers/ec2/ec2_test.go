@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const testRegion = "us-west-2"
@@ -41,11 +42,11 @@ const testRegion = "us-west-2"
 func updateRequest(t *testing.T, identifier string, current map[string]any, desired map[string]any) native.UpdateRequest {
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: testRegion, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Scope: native.RegionScope(testRegion), Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
 func createRequest(properties map[string]any) native.CreateRequest {
-	return native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
+	return native.CreateRequest{Scope: native.RegionScope(testRegion), Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
 }
 
 func schema(t *testing.T, file string) string {
@@ -252,14 +253,14 @@ func (p propagationTest) Update(ctx context.Context, request native.UpdateReques
 	return p.VPNGatewayRoutePropagation.Update(ctx, request)
 }
 
-func (p propagationTest) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (p propagationTest) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	p.api.setCurrent(identifier)
-	return p.VPNGatewayRoutePropagation.ReadScoped(ctx, region, identifier, managed)
+	return p.VPNGatewayRoutePropagation.ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (p propagationTest) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (p propagationTest) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	p.api.setCurrent(identifier)
-	return p.VPNGatewayRoutePropagation.DeleteScoped(ctx, region, identifier, managed)
+	return p.VPNGatewayRoutePropagation.DeleteScoped(ctx, scope, identifier, managed)
 }
 
 func propagation(gateway string, tables ...string) map[string]any {

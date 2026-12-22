@@ -129,7 +129,7 @@ func Test_ControlRegion(t *testing.T) {
 
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewMultiRegionAccessPointRoutes(&regionRecorder{fakeAPI: api})
-	_, err := h.Read(t.Context(), "eu-north-1", mrapARN(testMrap))
+	_, err := h.Read(t.Context(), native.RegionScope("eu-north-1"), mrapARN(testMrap))
 	require.NoError(t, err, "a request in a Region that doesn't take route calls goes to us-east-1")
 	require.Equal(t, []string{"us-east-1"}, h.api.(*regionRecorder).regions)
 }

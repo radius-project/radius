@@ -29,10 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 const (
@@ -77,10 +77,10 @@ func newHandler() (*Access, *fakeAPI) {
 // update reads the access and sends an update to desired, with the patch UCP computes from AWS's values, the
 // template, and the last deploy, lastApplied.
 func update(t *testing.T, h *Access, lastApplied map[string]any, desired map[string]any) error {
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	patch := patchOf(t, current, lastApplied, desired)
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 }
 
 // patchOf returns the patch UCP computes from AWS's values, current, to the template, desired, after a deploy of
@@ -95,8 +95,8 @@ func patchOf(t *testing.T, current map[string]any, lastApplied map[string]any, d
 	require.NoError(t, err)
 	d, err := json.Marshal(desired)
 	require.NoError(t, err)
-	removed := awsoperations.RemovedPaths(lastApplied, desired)
-	patch, err := awsoperations.GeneratePatchWithOptions(c, d, []byte(readFile(t, "aws-transfer-access.json")), awsoperations.PatchOptions{LastApplied: lastApplied, Removed: removed, Equivalent: samePolicy})
+	removed := propertypatch.RemovedPaths(lastApplied, desired)
+	patch, err := propertypatch.GeneratePatchWithOptions(c, d, []byte(readFile(t, "aws-transfer-access.json")), propertypatch.PatchOptions{LastApplied: lastApplied, Removed: removed, Equivalent: samePolicy})
 	require.NoError(t, err)
 	return patch
 }
@@ -171,13 +171,13 @@ func Test_BadIdentifier(t *testing.T) {
 	h, api := newHandler()
 	for _, id := range []string{server, "|" + externalID, server + "|", server + "|a|b"} {
 		var failure *native.Failure
-		_, err := h.Read(t.Context(), region, id)
+		_, err := h.Read(t.Context(), native.RegionScope(region), id)
 		require.ErrorAs(t, err, &failure, id)
 		require.True(t, failure.ClientError)
-		require.ErrorAs(t, h.Delete(t.Context(), region, id), &failure)
-		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), id), &failure)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.ErrorAs(t, err, &failure)
-		require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: access}), &failure)
+		require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Desired: access}), &failure)
 		require.Contains(t, failure.Message, "is not the identifier of an AWS Transfer Family access")
 	}
 	require.Zero(t, api.updates)
@@ -187,25 +187,25 @@ func Test_CreateAndRead(t *testing.T) {
 	h, api := newHandler()
 	var failure *native.Failure
 	for _, name := range []string{"ServerId", "Role"} {
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(access, map[string]any{name: nil})})
+		_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(access, map[string]any{name: nil})})
 		require.ErrorAs(t, err, &failure, name)
 		require.Equal(t, "an AWS::Transfer::Access needs ServerId, ExternalId, and Role", failure.Message)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS never saw the create")
 	}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(access, map[string]any{"Policy": 1})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(access, map[string]any{"Policy": 1})})
 	require.ErrorAs(t, err, &failure)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(access, map[string]any{"HomeDirectoryType": "LOGICAL"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(access, map[string]any{"HomeDirectoryType": "LOGICAL"})})
 	require.ErrorContains(t, err, invalidRequest, "AWS's error is returned")
 	require.Zero(t, api.store.Count(accessType))
 
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(access, map[string]any{
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(access, map[string]any{
 		"HomeDirectoryType":     "LOGICAL",
 		"HomeDirectoryMappings": []any{map[string]any{"Entry": "/", "Target": "/bucket/home"}},
 		"PosixProfile":          map[string]any{"Uid": float64(0), "Gid": float64(4294967295)},
 	})})
 	require.NoError(t, err)
 	require.Equal(t, identifier, id)
-	properties, err := h.Read(t.Context(), region, identifier)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, with(access, map[string]any{
 		"Role":                  nil,
@@ -214,7 +214,7 @@ func Test_CreateAndRead(t *testing.T) {
 		"PosixProfile":          map[string]any{"Uid": float64(0), "Gid": float64(4294967295), "SecondaryGids": []any{}},
 	}), properties, "AWS fills in a mapping's Type, a profile without secondary groups has an empty list, and Role isn't read")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the access, so UCP keeps the record")
 	require.Contains(t, failure.Message, "ResourceExistsException")
@@ -222,14 +222,14 @@ func Test_CreateAndRead(t *testing.T) {
 
 func Test_ReadFails(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Read(t.Context(), region, identifier)
+	_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	api.errs["DescribeAccess"] = fault("ThrottlingException")
-	_, err = h.Read(t.Context(), region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -239,7 +239,7 @@ func Test_ReadFails(t *testing.T) {
 func Test_UpdateRemovals(t *testing.T) {
 	h, api := newHandler()
 	start := with(access, map[string]any{"HomeDirectoryType": "LOGICAL", "HomeDirectoryMappings": mappings})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: start})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: start})
 	require.NoError(t, err)
 
 	for _, name := range []string{"HomeDirectoryMappings", "PosixProfile"} {
@@ -255,7 +255,7 @@ func Test_UpdateRemovals(t *testing.T) {
 	require.Equal(t, aws.String(""), api.lastUpdate.HomeDirectory)
 	require.Equal(t, aws.String(""), api.lastUpdate.Policy)
 	require.Nil(t, api.lastUpdate.Role, "a Role the fingerprint shows unchanged isn't sent")
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, "", current["HomeDirectory"])
 	require.Equal(t, "", current["Policy"])
@@ -284,14 +284,14 @@ func Test_EmptyEnums(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, api := newHandler()
 			var failure *native.Failure
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: tc.desired})
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: tc.desired})
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, tc.message, failure.Message)
 			require.Equal(t, native.OutcomeRejected, failure.Outcome)
 			require.Nil(t, api.store.Resource(accessType, identifier), "nothing reaches AWS")
 
 			// Leaving the values out deploys, and so does a value.
-			_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+			_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 			require.NoError(t, err)
 			require.NoError(t, update(t, h, access, logical))
 			updates := api.updates
@@ -304,7 +304,7 @@ func Test_EmptyEnums(t *testing.T) {
 
 func Test_UpdateSends(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 	require.NoError(t, err)
 
 	require.NoError(t, update(t, h, access, access), "an update with no change")
@@ -320,7 +320,7 @@ func Test_UpdateSends(t *testing.T) {
 	require.Equal(t, desired["Policy"], aws.ToString(api.lastUpdate.Policy))
 	require.Nil(t, api.lastUpdate.Role)
 	require.Equal(t, []int64{}, api.lastUpdate.PosixProfile.SecondaryGids, "removed secondary groups are sent as an empty list")
-	properties, err := h.Read(t.Context(), region, identifier)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, with(desired, map[string]any{
 		"Role":              nil,
@@ -336,28 +336,28 @@ func Test_UpdateSends(t *testing.T) {
 
 func Test_DeleteAndProgress(t *testing.T) {
 	h, api := newHandler()
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
-	_, err := h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
+	_, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 	require.NoError(t, err)
 	for _, op := range []native.Operation{native.OperationCreate, native.OperationUpdate} {
-		progress, err := h.Progress(t.Context(), region, identifier, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		require.NoError(t, err)
 		require.True(t, progress.Done, op)
 	}
-	progress, err := h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "exists", Waiting: "deleted"}, progress)
 
 	api.errs["DeleteAccess"] = fault("ThrottlingException")
-	err = h.Delete(t.Context(), region, identifier)
+	err = h.Delete(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	delete(api.errs, "DeleteAccess")
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -370,9 +370,9 @@ func Test_RedeployEmptyValues(t *testing.T) {
 		"Policy":        "",
 		"PosixProfile":  map[string]any{"Uid": float64(1000), "Gid": float64(100), "SecondaryGids": []any{}},
 	})
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: template})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Empty(t, patchOf(t, current, template, template))
 	require.Empty(t, patchOf(t, current, nil, template), "a take-over sends nothing either")
@@ -390,7 +390,7 @@ func Test_UpdateKeepsValuesOutsideTemplate(t *testing.T) {
 	for name, lastApplied := range map[string]map[string]any{"after a deploy": template, "on a take-over": nil} {
 		t.Run(name, func(t *testing.T) {
 			h, api := newHandler()
-			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(template, map[string]any{
+			_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(template, map[string]any{
 				"PosixProfile":          map[string]any{"Uid": float64(1000), "Gid": float64(100), "SecondaryGids": []any{float64(4), float64(5)}},
 				"HomeDirectoryMappings": []any{map[string]any{"Entry": "/", "Target": "/bucket/home", "Type": "FILE"}},
 			})})
@@ -405,7 +405,7 @@ func Test_UpdateKeepsValuesOutsideTemplate(t *testing.T) {
 				return
 			}
 			require.Nil(t, api.lastUpdate.HomeDirectoryMappings, "a list whose values the template sets as AWS has them isn't sent")
-			properties, err := h.Read(t.Context(), region, identifier)
+			properties, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 			require.NoError(t, err)
 			require.Equal(t, "FILE", properties["HomeDirectoryMappings"].([]any)[0].(map[string]any)["Type"])
 		})
@@ -416,7 +416,7 @@ func Test_UpdatePatchDoesNotApply(t *testing.T) {
 	h, api := newHandler()
 	patch := jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/Missing"}}
 	var failure *native.Failure
-	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: access, Desired: access, Patch: patch}), &failure)
+	require.ErrorAs(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: access, Desired: access, Patch: patch}), &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.True(t, strings.HasPrefix(failure.Message, "UCP's update doesn't apply to the AWS::Transfer::Access access AWS has: "), failure.Message)
 	require.Zero(t, api.updates)
@@ -425,13 +425,13 @@ func Test_UpdatePatchDoesNotApply(t *testing.T) {
 // Test_UpdateRole checks that a Role UCP's patch adds, because its fingerprint changed, is sent.
 func Test_UpdateRole(t *testing.T) {
 	h, api := newHandler()
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: access})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: access})
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	other := "arn:aws:iam::123456789012:role/other"
 	patch := jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Role", Value: other}}
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: with(access, map[string]any{"Role": other}), Patch: patch}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: with(access, map[string]any{"Role": other}), Patch: patch}))
 	require.Equal(t, other, aws.ToString(api.lastUpdate.Role))
 	require.Nil(t, api.lastUpdate.HomeDirectory, "only Role is sent")
 	require.Equal(t, other, api.store.Resource(accessType, identifier)["Role"])
@@ -445,7 +445,7 @@ func Test_ReadDefaults(t *testing.T) {
 		"ServerId": server, "ExternalId": externalID, "Role": role,
 		"HomeDirectoryMappings": []any{map[string]any{"Entry": "/", "Target": "/bucket"}},
 	})
-	properties, err := h.Read(t.Context(), region, identifier)
+	properties, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"ServerId": server, "ExternalId": externalID, "HomeDirectory": "", "Policy": "", "HomeDirectoryType": "PATH",

@@ -102,48 +102,48 @@ func Test_SnapshotAuthorization_Identifier(t *testing.T) {
 	require.Empty(t, id, "a template without the account doesn't give the identifier")
 
 	for _, bad := range []string{"", snapshotTestArn, snapshotTestArn + "|", "|" + snapshotTestConsumer, snapshotTestID + "|x"} {
-		_, err := h.Read(t.Context(), domainTestRegion, bad)
+		_, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), bad)
 		_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
-		_ = requireDomainFailure(t, h.Delete(t.Context(), domainTestRegion, bad), native.OutcomeRejected, true)
-		_, err = h.Progress(t.Context(), domainTestRegion, bad, native.OperationCreate)
+		_ = requireDomainFailure(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), bad), native.OutcomeRejected, true)
+		_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), bad, native.OperationCreate)
 		_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 	}
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"SnapshotArn": nil})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"SnapshotArn": nil})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "must be set")
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: snapshotTestID, Desired: snapshotProps(nil)}))
-	_ = requireDomainFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: domainTestRegion, Identifier: snapshotTestID, Desired: snapshotProps(map[string]any{"SnapshotArn": "x"})}), native.OutcomeRejected, true)
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: snapshotTestID, Desired: snapshotProps(nil)}))
+	_ = requireDomainFailure(t, h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(domainTestRegion), Identifier: snapshotTestID, Desired: snapshotProps(map[string]any{"SnapshotArn": "x"})}), native.OutcomeRejected, true)
 }
 
 func Test_SnapshotAuthorization_Create(t *testing.T) {
 	api := newSnapshotAPI()
 	h := NewSnapshotAuthorization(api)
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.NoError(t, err)
 	require.Equal(t, snapshotTestID, id)
-	progress, err := h.Progress(t.Context(), domainTestRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
-	properties, err := h.Read(t.Context(), domainTestRegion, id)
+	properties, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), id)
 	require.NoError(t, err)
 	require.Equal(t, snapshotProps(nil), properties)
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeUnknown, true), "an earlier attempt of this deploy may have done")
 
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"SnapshotArn": snapshotTestShared})})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"SnapshotArn": snapshotTestShared})})
 	require.Empty(t, id)
 	require.ErrorContains(t, err, snapshotNotFound, "AWS answers a snapshot another account shared as one it doesn't have")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"SnapshotArn": "arn:aws:redshift:us-west-2:" + snapshotTestAccount + ":snapshot:analytics/gone"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"SnapshotArn": "arn:aws:redshift:us-west-2:" + snapshotTestAccount + ":snapshot:analytics/gone"})})
 	require.Contains(t, requireDomainFailure(t, err, native.OutcomeRejected, true), "a snapshot AWS has")
 
 	free := api.hold(snapshotTestArn)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": snapshotTestOther})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": snapshotTestOther})})
 	require.Equal(t, `the Redshift snapshot "`+snapshotTestArn+`" is creating`, requireNotReady(t, err))
 	free()
 	require.Equal(t, 2, api.calls["AuthorizeSnapshotAccess"], "nothing is sent for a snapshot AWS doesn't have, or one AWS is still taking")
 
 	automated := "arn:aws:redshift:us-west-2:" + snapshotTestAccount + ":snapshot:analytics/rs-analytics"
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"SnapshotArn": automated})})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"SnapshotArn": automated})})
 	require.Empty(t, id)
 	require.ErrorContains(t, err, "Automated snapshot", "AWS's answer stands for a snapshot that won't become shareable")
 }
@@ -190,7 +190,7 @@ func Test_SnapshotAuthorization_CreateAnswers(t *testing.T) {
 			api := newSnapshotAPI()
 			api.errs["AuthorizeSnapshotAccess"] = tc.err
 			h := NewSnapshotAuthorization(&creatingOnAuthorize{snapshotFake: api, creating: tc.creating})
-			id, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+			id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 			tc.check(t, id, err)
 		})
 	}
@@ -213,26 +213,26 @@ func (c *creatingOnAuthorize) AuthorizeSnapshotAccess(ctx context.Context, in *r
 func Test_SnapshotAuthorization_Delete(t *testing.T) {
 	api := newSnapshotAPI()
 	h := NewSnapshotAuthorization(api)
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, snapshotTestID), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID), native.ErrNotFound)
 	gone := "arn:aws:redshift:us-west-2:" + snapshotTestAccount + ":snapshot:analytics/gone|" + snapshotTestConsumer
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, gone), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), gone), native.ErrNotFound)
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.NoError(t, err)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": snapshotTestOther})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": snapshotTestOther})})
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), domainTestRegion, snapshotTestID))
-	_, err = h.Progress(t.Context(), domainTestRegion, snapshotTestID, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID))
+	_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Read(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther)
+	_, err = h.Read(t.Context(), native.RegionScope(domainTestRegion), snapshotTestArn+"|"+snapshotTestOther)
 	require.NoError(t, err, "a revoke leaves the other accounts")
 
 	api.errs["RevokeSnapshotAccess"] = snapshotAPIFault(snapshotAuthNotFound, "The account is not authorized.")
-	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther), native.ErrNotFound, "the code the API reference names")
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(domainTestRegion), snapshotTestArn+"|"+snapshotTestOther), native.ErrNotFound, "the code the API reference names")
 	api.errs["RevokeSnapshotAccess"] = snapshotAPIFault("UnsupportedOperation", "no")
-	err = h.Delete(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther)
+	err = h.Delete(t.Context(), native.RegionScope(domainTestRegion), snapshotTestArn+"|"+snapshotTestOther)
 	require.ErrorContains(t, err, "UnsupportedOperation")
-	progress, err := h.Progress(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), native.RegionScope(domainTestRegion), snapshotTestArn+"|"+snapshotTestOther, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "authorized", Waiting: "revoked"}, progress)
 }
@@ -240,19 +240,19 @@ func Test_SnapshotAuthorization_Delete(t *testing.T) {
 func Test_SnapshotAuthorization_Read(t *testing.T) {
 	api := newSnapshotAPI()
 	h := NewSnapshotAuthorization(api)
-	_, err := h.Read(t.Context(), domainTestRegion, snapshotTestShared+"|"+snapshotTestConsumer)
+	_, err := h.Read(t.Context(), native.RegionScope(domainTestRegion), snapshotTestShared+"|"+snapshotTestConsumer)
 	require.ErrorIs(t, err, native.ErrNotFound, "another account's snapshot shows no authorizations")
-	_, err = h.Progress(t.Context(), domainTestRegion, snapshotTestID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "a create AWS doesn't list is gone")
 
 	api.errs["DescribeClusterSnapshots"] = snapshotAPIFault("Throttling", "Rate exceeded")
-	_, err = h.Read(t.Context(), domainTestRegion, snapshotTestID)
+	_, err = h.Read(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID)
 	require.ErrorContains(t, err, "Throttling")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.ClientError)
-	_, err = h.List(t.Context(), domainTestRegion)
+	_, err = h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.ErrorContains(t, err, "Throttling")
 }
 
@@ -266,9 +266,9 @@ func Test_SnapshotAuthorization_List(t *testing.T) {
 			api.store.Put(snapshotAuthType, arn+"|"+snapshotTestConsumer, map[string]any{"SnapshotArn": arn, "AccountWithRestoreAccess": snapshotTestConsumer})
 		}
 	}
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.NoError(t, err)
-	resources, err := h.List(t.Context(), domainTestRegion)
+	resources, err := h.List(t.Context(), native.RegionScope(domainTestRegion))
 	require.NoError(t, err)
 	require.Len(t, resources, 41, "the authorizations of the account's manual snapshots, across pages")
 	require.Contains(t, resources, native.Resource{Identifier: snapshotTestID, Properties: snapshotProps(nil)})
@@ -291,7 +291,7 @@ func Test_SnapshotAuthorization_SentOnce(t *testing.T) {
 		}
 		return http.StatusBadRequest, domainErrorXML(snapshotAuthExists)
 	})
-	id, err := NewSnapshotAuthorization(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	id, err := NewSnapshotAuthorization(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.Error(t, err)
 	require.False(t, errors.As(err, new(*native.Failure)), "AWS may have authorized the account, so the outcome is unknown: %v", err)
 	require.Equal(t, snapshotTestID, id)
@@ -302,17 +302,17 @@ func Test_SnapshotAuthorization_SentOnce(t *testing.T) {
 // snapshots, a snapshot without an ARN in a list, and a template the create checks before any call.
 func Test_SnapshotAuthorization_Edges(t *testing.T) {
 	api := newSnapshotAPI()
-	_, err := NewSnapshotAuthorization(&sharedOnly{snapshotFake: api}).Read(t.Context(), domainTestRegion, snapshotTestID)
+	_, err := NewSnapshotAuthorization(&sharedOnly{snapshotFake: api}).Read(t.Context(), native.RegionScope(domainTestRegion), snapshotTestID)
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS lists only a snapshot another account shared")
 
 	h := NewSnapshotAuthorization(api)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(nil)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(nil)})
 	require.NoError(t, err)
-	resources, err := NewSnapshotAuthorization(&withoutArns{snapshotFake: api}).List(t.Context(), domainTestRegion)
+	resources, err := NewSnapshotAuthorization(&withoutArns{snapshotFake: api}).List(t.Context(), native.RegionScope(domainTestRegion))
 	require.NoError(t, err)
 	require.Empty(t, resources, "a snapshot without an ARN can't be named")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": "1"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(domainTestRegion), Properties: snapshotProps(map[string]any{"AccountWithRestoreAccess": "1"})})
 	_ = requireDomainFailure(t, err, native.OutcomeRejected, true)
 	require.Equal(t, 1, api.calls["AuthorizeSnapshotAccess"], "an account AWS wouldn't take is never sent")
 }

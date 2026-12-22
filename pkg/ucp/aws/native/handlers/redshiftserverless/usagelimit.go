@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -186,7 +187,8 @@ func (h *UsageLimit) get(ctx context.Context, region string, identifier string) 
 }
 
 // Read returns the usage limit's properties.
-func (h *UsageLimit) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *UsageLimit) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	limit, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -218,7 +220,7 @@ func (h *UsageLimit) Create(ctx context.Context, request native.CreateRequest) (
 	// The call takes no idempotency token and AWS accepts duplicates, so the SDK must not send it again after a lost
 	// response: that would make a second limit no record tracks. The outcome is then unknown, and the next deploy finds
 	// the limit by its values.
-	out, err := h.api.CreateUsageLimit(ctx, input, inRegion(request.Region), noRetry)
+	out, err := h.api.CreateUsageLimit(ctx, input, inRegion(request.Region()), noRetry)
 	if err != nil {
 		return "", rejected("The workgroup "+awsapi.String(p, "ResourceArn"), err)
 	}
@@ -252,7 +254,7 @@ func (h *UsageLimit) Find(ctx context.Context, request native.CreateRequest) (st
 	found := []string{}
 	pages := redshiftserverless.NewListUsageLimitsPaginator(h.api, input)
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx, inRegion(request.Region))
+		page, err := pages.NextPage(ctx, inRegion(request.Region()))
 		if awsapi.HasCode(err, notFound, validation) {
 			// AWS has no workgroup with the ARN, so it has no usage limit of it either.
 			return "", nil
@@ -321,18 +323,20 @@ func (h *UsageLimit) Update(ctx context.Context, request native.UpdateRequest) e
 	if !send {
 		return nil
 	}
-	_, err := h.api.UpdateUsageLimit(ctx, input, inRegion(request.Region), noRetry)
+	_, err := h.api.UpdateUsageLimit(ctx, input, inRegion(request.Region()), noRetry)
 	return rejected("The usage limit's workgroup", awsapi.NotFound(err, notFound))
 }
 
 // Delete deletes the usage limit.
-func (h *UsageLimit) Delete(ctx context.Context, region string, identifier string) error {
+func (h *UsageLimit) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteUsageLimit(ctx, &redshiftserverless.DeleteUsageLimitInput{UsageLimitId: aws.String(identifier)}, inRegion(region))
 	return rejected("The usage limit's workgroup", awsapi.NotFound(err, notFound))
 }
 
 // List returns every usage limit in the region.
-func (h *UsageLimit) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *UsageLimit) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	pages := redshiftserverless.NewListUsageLimitsPaginator(h.api, &redshiftserverless.ListUsageLimitsInput{})
 	for pages.HasMorePages() {
@@ -350,7 +354,8 @@ func (h *UsageLimit) List(ctx context.Context, region string) ([]native.Resource
 
 // Progress reads the usage limit. A create or an update has nothing of its own to wait for, but it changes the
 // workgroup, so it waits until the workgroup is free. A delete waits for the limit to be gone.
-func (h *UsageLimit) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *UsageLimit) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	limit, err := h.get(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

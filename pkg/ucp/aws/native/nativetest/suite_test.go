@@ -35,6 +35,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // Test_Suite_NativeType runs the suite for a fake handler of a type that has a CloudFormation type. Its identifier
@@ -401,11 +402,11 @@ type waitsToDelete struct {
 	until time.Time
 }
 
-func (h waitsToDelete) Delete(ctx context.Context, region string, identifier string) error {
+func (h waitsToDelete) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	if records.Now().Before(h.until) {
 		return &native.Failure{Message: "AWS is busy. Delete again in 300 seconds.", Conflict: true, Outcome: native.OutcomeRejected}
 	}
-	return h.Handler.Delete(ctx, region, identifier)
+	return h.Handler.Delete(ctx, scope, identifier)
 }
 
 // Test_RemoveEventually_WaitsAsAsked checks that the suite's delete after an interrupted create moves its clock
@@ -443,8 +444,8 @@ type scopedHandler interface {
 	native.ScopedDeleter
 }
 
-func (s scopedTokens) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
-	return s.tokens.DeleteToken(ctx, region, identifier)
+func (s scopedTokens) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
+	return s.tokens.DeleteToken(ctx, scope, identifier)
 }
 
 // FailOn fails a call of the scoped handler, as nativefake.Handler.FailOn does.
@@ -452,8 +453,8 @@ func (s scopedTokens) FailOn(call int, err error) {
 	s.scopedHandler.(interface{ FailOn(int, error) }).FailOn(call, err)
 }
 
-func (s scopedTokens) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
-	return s.tokens.DeleteWithToken(ctx, region, identifier, token)
+func (s scopedTokens) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	return s.tokens.DeleteWithToken(ctx, scope, identifier, token)
 }
 
 // Test_Suite_ScopedWithDeleteToken runs the suite for a type whose resource is some members of a parent and whose

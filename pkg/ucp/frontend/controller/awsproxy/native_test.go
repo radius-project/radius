@@ -41,6 +41,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -693,7 +694,7 @@ type nilPropertiesHandler struct {
 	*nativefake.Handler
 }
 
-func (h nilPropertiesHandler) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h nilPropertiesHandler) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return []native.Resource{{Identifier: "app-native"}}, nil
 }
 
@@ -714,12 +715,12 @@ type failingToken struct {
 	*nativefake.Handler
 }
 
-func (failingToken) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (failingToken) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	return "", nativefake.ServerError("InternalFailure", "the clock is unavailable")
 }
 
-func (f failingToken) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
-	return f.Delete(ctx, region, identifier)
+func (f failingToken) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	return f.Delete(ctx, scope, identifier)
 }
 
 // Test_Native_DeleteToken checks that a delete whose token can't be made fails before it calls AWS, and keeps the

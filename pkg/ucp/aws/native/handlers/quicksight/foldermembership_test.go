@@ -68,7 +68,7 @@ func requireConflict(t *testing.T, err error) {
 func wait(t *testing.T, h native.Handler, identifier string, op native.Operation) {
 	t.Helper()
 	for range 10 {
-		p, err := h.Progress(t.Context(), region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
@@ -85,7 +85,7 @@ func wait(t *testing.T, h native.Handler, identifier string, op native.Operation
 
 func addTo(t *testing.T, h *FolderMembership, properties map[string]any) string {
 	t.Helper()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	wait(t, h, id, native.OperationCreate)
 	return id
@@ -102,7 +102,7 @@ func Test_FolderMembership_Identifier(t *testing.T) {
 		id, err := h.Identifier(properties)
 		require.NoError(t, err)
 		require.Empty(t, id, "without %s", partial)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		requireRejected(t, err)
 	}
 	for _, change := range []map[string]any{
@@ -113,17 +113,17 @@ func Test_FolderMembership_Identifier(t *testing.T) {
 	} {
 		_, err := h.Identifier(with(membershipTemplate(), change))
 		requireRejected(t, err)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(membershipTemplate(), change)})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(membershipTemplate(), change)})
 		requireRejected(t, err)
 	}
 	for _, identifier := range []string{
 		"", account + "|sales|DASHBOARD", account + "|sales|REPORT|dash-1", "1234|sales|DASHBOARD|dash-1",
 		account + "|sales|DASHBOARD|dash 1", account + "|sales|DASHBOARD|dash-1|x",
 	} {
-		_, err := h.Read(t.Context(), region, identifier)
+		_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRejected(t, err)
-		requireRejected(t, h.Delete(t.Context(), region, identifier))
-		_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+		requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+		_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 		requireRejected(t, err)
 	}
 	require.Empty(t, api.calls, "a bad identifier never reaches AWS")
@@ -134,7 +134,7 @@ func Test_FolderMembership_Identifier(t *testing.T) {
 func Test_FolderMembership_CreateFindsExisting(t *testing.T) {
 	h, api := newMembershipHandler()
 	id := addTo(t, h, membershipTemplate())
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	again, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	require.Equal(t, 2, api.calls["CreateFolderMembership"])
@@ -149,16 +149,16 @@ func Test_FolderMembership_SameIDOtherType(t *testing.T) {
 	dataset := with(membershipTemplate(), map[string]any{"MemberType": "DATASET"})
 	id, err := h.Identifier(dataset)
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "UCP sends a create again for a member the folder doesn't list")
 
 	addTo(t, h, dataset)
-	read, err := h.Read(t.Context(), region, id)
+	read, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, memberArn(types.MemberTypeDataset, "dash-1"), read["MemberArn"])
-	read, err = h.Read(t.Context(), region, dashboard)
+	read, err = h.Read(t.Context(), native.RegionScope(region), dashboard)
 	require.NoError(t, err)
 	require.Equal(t, with(membershipTemplate(), map[string]any{"MemberArn": memberArn(types.MemberTypeDashboard, "dash-1")}), read)
 }
@@ -169,7 +169,7 @@ func Test_FolderMembership_BadArn(t *testing.T) {
 	h, api := newMembershipHandler()
 	id := addTo(t, h, membershipTemplate())
 	api.noArn = true
-	_, err := h.Read(t.Context(), region, id)
+	_, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorContains(t, err, "isn't the ARN")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 
@@ -210,20 +210,20 @@ func Test_FolderMembership_Pages(t *testing.T) {
 	} {
 		addTo(t, h, with(membershipTemplate(), member))
 	}
-	_, err := h.Read(t.Context(), region, account+"|sales|DATASET|dash-1")
+	_, err := h.Read(t.Context(), native.RegionScope(region), account+"|sales|DATASET|dash-1")
 	require.NoError(t, err)
 
 	missing := with(membershipTemplate(), map[string]any{"FolderId": "missing"})
 	id, err := h.Identifier(missing)
 	require.NoError(t, err)
-	_, err = h.Read(t.Context(), region, id)
+	_, err = h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: missing})
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: missing})
 	requireRejected(t, err)
 	require.NotErrorIs(t, err, native.ErrNotFound, "a create in a missing folder is AWS's rejection, not a missing resource")
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 }
@@ -233,18 +233,18 @@ func Test_FolderMembership_Pages(t *testing.T) {
 func Test_FolderMembership_Delete(t *testing.T) {
 	h, api := newMembershipHandler()
 	id := addTo(t, h, membershipTemplate())
-	p, err := h.Progress(t.Context(), region, id, native.OperationUpdate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{}))
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	other := with(membershipTemplate(), map[string]any{"MemberId": "dash-2"})
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: other})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: other})
 	requireConflict(t, err)
-	requireConflict(t, h.Delete(t.Context(), region, id))
+	requireConflict(t, h.Delete(t.Context(), native.RegionScope(region), id))
 
-	p, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	p, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.False(t, p.Done, "the first read after the delete still lists the member")
 	wait(t, h, id, native.OperationDelete)
@@ -259,19 +259,19 @@ func Test_FolderMembership_Errors(t *testing.T) {
 	id := addTo(t, h, membershipTemplate())
 	boom := errors.New("boom")
 	api.errs["ListFolderMembers"] = boom
-	_, err := h.Read(t.Context(), region, id)
+	_, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.ErrorIs(t, err, boom)
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, boom)
 
 	api.errs = map[string]error{}
 	api.standard = true
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(membershipTemplate(), map[string]any{"MemberId": "dash-2"})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(membershipTemplate(), map[string]any{"MemberId": "dash-2"})})
 	requireRejected(t, err)
-	requireRejected(t, h.Delete(t.Context(), region, id))
+	requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), id))
 
 	api.standard = false
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(membershipTemplate(), map[string]any{"AwsAccountId": otherAccount})})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(membershipTemplate(), map[string]any{"AwsAccountId": otherAccount})})
 	requireRejected(t, err)
 }
 
@@ -280,7 +280,7 @@ func Test_FolderMembership_Request(t *testing.T) {
 	api := &membershipInputs{fakeAPI: newFakeAPI(awsfake.NewCloudControl())}
 	h := NewFolderMembership(api)
 	id := addTo(t, h, with(membershipTemplate(), map[string]any{"MemberType": "ANALYSIS", "MemberId": "analysis-1"}))
-	require.NoError(t, h.Delete(t.Context(), region, id))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
 	want := struct{ account, folder, kind, member string }{account, "sales", "ANALYSIS", "analysis-1"}
 	require.Equal(t, want, api.created)
 	require.Equal(t, want, api.deleted)
@@ -318,18 +318,18 @@ func (m *membershipInputs) DeleteFolderMembership(ctx context.Context, in *quick
 func Test_FolderMembership_CreateKeepsIdentifier(t *testing.T) {
 	h, api := newMembershipHandler()
 	api.errs["CreateFolderMembership"] = &smithy.GenericAPIError{Code: "InternalFailureException", Message: "lost", Fault: smithy.FaultServer}
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	require.Error(t, err)
 	require.Equal(t, account+"|sales|DASHBOARD|dash-1", id)
 
 	api.errs["CreateFolderMembership"] = fault("InvalidParameterValueException", "bad value")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	requireRejected(t, err)
 	require.Empty(t, id)
 
 	// A throttle applied nothing too, but UCP answers it with 429, not 400.
 	api.errs["CreateFolderMembership"] = fault("ThrottlingException", "slow down")
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Throttled)
@@ -347,12 +347,12 @@ func Test_FolderMembership_UnsupportedTypes(t *testing.T) {
 		_, err := h.Identifier(properties)
 		requireRejected(t, err)
 		require.ErrorContains(t, err, "isn't supported yet")
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		require.ErrorContains(t, err, "isn't supported yet")
 		identifier := account + "|sales|" + kind + "|x"
-		_, err = h.Read(t.Context(), region, identifier)
+		_, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 		requireRejected(t, err)
-		requireRejected(t, h.Delete(t.Context(), region, identifier))
+		requireRejected(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
 	}
 	require.Empty(t, api.calls)
 }
@@ -362,14 +362,14 @@ func Test_FolderMembership_UnsupportedTypes(t *testing.T) {
 // CreateVisibility, and once the folder lists it, the create is done.
 func Test_FolderMembership_CreateLooksOnce(t *testing.T) {
 	h, api := newMembershipHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	require.NoError(t, err)
 	for i := range settleReads {
-		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, i+1, api.calls["ListFolderMembers"], "one read per progress")
 	}
-	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	p, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Equal(t, settleReads+1, api.calls["ListFolderMembers"])
@@ -379,10 +379,10 @@ func Test_FolderMembership_CreateLooksOnce(t *testing.T) {
 // not ErrNotFound, so UCP doesn't take it as a member AWS doesn't show.
 func Test_FolderMembership_CreateReadError(t *testing.T) {
 	h, api := newMembershipHandler()
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: membershipTemplate()})
 	require.NoError(t, err)
 	api.errs["ListFolderMembers"] = fault("ThrottlingException", "slow down")
-	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.ErrorContains(t, err, "ThrottlingException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, 1, api.calls["ListFolderMembers"])

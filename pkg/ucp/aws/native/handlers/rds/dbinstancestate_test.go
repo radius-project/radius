@@ -124,7 +124,7 @@ func Test_DBInstanceState_Identifier(t *testing.T) {
 	id, err = h.Identifier(map[string]any{"DBInstanceIdentifier": testDBInstance})
 	require.NoError(t, err, "`existing` leaves State out")
 	require.Equal(t, testDBInstance, id)
-	id, err = h.ResolveIdentifier(t.Context(), dbRegion, "APP-DB")
+	id, err = h.ResolveIdentifier(t.Context(), native.RegionScope(dbRegion), "APP-DB")
 	require.NoError(t, err)
 	require.Equal(t, testDBInstance, id)
 
@@ -145,19 +145,19 @@ func Test_DBInstanceState_Read(t *testing.T) {
 		"incompatible-parameters": "incompatible-parameters",
 	} {
 		h, _ := newDBInstanceState(status, nil)
-		got, err := h.Read(t.Context(), dbRegion, testDBInstance)
+		got, err := h.Read(t.Context(), native.RegionScope(dbRegion), testDBInstance)
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"DBInstanceIdentifier": testDBInstance, "State": state, "DBInstanceStatus": status}, got)
 	}
 
 	h, _ := newDBInstanceState("deleting", nil)
-	_, err := h.Read(t.Context(), dbRegion, testDBInstance)
+	_, err := h.Read(t.Context(), native.RegionScope(dbRegion), testDBInstance)
 	require.ErrorIs(t, err, native.ErrNotFound, "a DB instance being deleted can't run again")
-	_, err = h.Read(t.Context(), dbRegion, "other-db")
+	_, err = h.Read(t.Context(), native.RegionScope(dbRegion), "other-db")
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	h, _ = newDBInstanceState("available", map[string]any{"Engine": "docdb", "DBClusterIdentifier": "docs"})
-	_, err = h.Read(t.Context(), dbRegion, testDBInstance)
+	_, err = h.Read(t.Context(), native.RegionScope(dbRegion), testDBInstance)
 	var other *native.OtherProductError
 	require.ErrorAs(t, err, &other)
 	require.Equal(t, native.OtherProductError{Identifier: testDBInstance, Product: "docdb"}, *other)
@@ -170,9 +170,9 @@ func Test_DBInstanceState_Cluster(t *testing.T) {
 	multiAZ := `The DB instance "app-db" belongs to the Multi-AZ DB cluster "app-cluster", which RDS can't stop or start.`
 	for engine, want := range map[string]string{"aurora-postgresql": aurora, "aurora-mysql": aurora, "mysql": multiAZ, "postgres": multiAZ} {
 		h, api := newDBInstanceState("available", map[string]any{"Engine": engine, "DBClusterIdentifier": "app-cluster"})
-		_, err := h.Read(t.Context(), dbRegion, testDBInstance)
+		_, err := h.Read(t.Context(), native.RegionScope(dbRegion), testDBInstance)
 		requireDBRejected(t, err, want)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: dbRegion, Properties: dbInstanceState("stopped")})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dbRegion), Properties: dbInstanceState("stopped")})
 		requireDBRejected(t, err, want)
 		requireDBRejected(t, h.Update(t.Context(), dbUpdateRequest(t, "", "stopped")), want)
 		require.NotContains(t, api.calls, "StopDBInstance", engine)
@@ -182,18 +182,18 @@ func Test_DBInstanceState_Cluster(t *testing.T) {
 func Test_DBInstanceState_Create(t *testing.T) {
 	// The read before the create found no DB instance, and RDS reports it now.
 	h, api := newDBInstanceState("stopped", nil)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: dbRegion, Properties: dbInstanceState("running")})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dbRegion), Properties: dbInstanceState("running")})
 	requireDBRejected(t, err, `RDS reported no DB instance "app-db" when the deploy read it, and reports it now. Deploy again.`)
 	require.Equal(t, []string{"DescribeDBInstances"}, api.calls, "the create starts nothing")
 
 	h, api = newDBInstanceState("deleting", nil)
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: dbRegion, Properties: dbInstanceState("running")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dbRegion), Properties: dbInstanceState("running")})
 	requireDBRejected(t, err, `AWS has no RDS DB instance "app-db" that can run`)
 	require.Equal(t, []string{"DescribeDBInstances"}, api.calls)
 
 	for _, properties := range []map[string]any{{"DBInstanceIdentifier": 5, "State": "running"}, {"DBInstanceIdentifier": testDBInstance}} {
 		h, api = newDBInstanceState("stopped", nil)
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: dbRegion, Properties: properties})
+		_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(dbRegion), Properties: properties})
 		requireDBRejected(t, err, "of an AWS::RDS::DBInstanceState must be")
 		require.Empty(t, api.calls, "nothing reaches AWS")
 	}
@@ -203,7 +203,7 @@ func Test_DBInstanceState_Create(t *testing.T) {
 func dbUpdateRequest(t *testing.T, before string, desired string) native.UpdateRequest {
 	patch, err := jsondiff.Compare(map[string]any{}, dbInstanceState(desired))
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: dbRegion, Identifier: testDBInstance, Desired: dbInstanceState(desired), Patch: patch, State: before}
+	return native.UpdateRequest{Scope: native.RegionScope(dbRegion), Identifier: testDBInstance, Desired: dbInstanceState(desired), Patch: patch, State: before}
 }
 
 func Test_DBInstanceState_Update(t *testing.T) {
@@ -223,7 +223,7 @@ func Test_DBInstanceState_Update(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api := newDBInstanceState(tt.status, nil)
-			before, err := h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
+			before, err := h.UpdateState(t.Context(), native.RegionScope(dbRegion), testDBInstance, nil)
 			require.NoError(t, err)
 			require.Equal(t, tt.status, before)
 			if tt.status == "creating" {
@@ -245,7 +245,7 @@ func Test_DBInstanceState_Update(t *testing.T) {
 func waitDBInstance(t *testing.T, h *DBInstanceState, before string, want string) {
 	t.Helper()
 	for range 3 {
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, before)
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, before)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -358,28 +358,28 @@ func Test_DBInstanceState_LostResponse(t *testing.T) {
 
 func Test_DBInstanceState_Progress(t *testing.T) {
 	h, api := newDBInstanceState("starting", nil)
-	progress, err := h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(dbRegion), testDBInstance, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "starting", Waiting: "running"}, progress)
-	progress, err = h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(dbRegion), testDBInstance, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "available"}, progress)
 
 	putDBInstance(api.store, testDBInstance, "incompatible-parameters", nil)
-	progress, err = h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(dbRegion), testDBInstance, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Equal(t, `the DB instance "app-db" is incompatible-parameters`, progress.Failure.Message)
 
 	api.store.Remove(dbInstanceStateType, testDBInstance)
-	_, err = h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(dbRegion), testDBInstance, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
 func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 	t.Run("a read that doesn't show the change yet", func(t *testing.T) {
 		h, _ := newDBInstanceState("stopped", nil)
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "stopped")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "stopped")
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "stopped", Waiting: "running"}, progress)
 	})
@@ -388,10 +388,10 @@ func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 		h, api := newDBInstanceState("stopped", nil)
 		api.failStart[testDBInstance] = "incompatible-parameters"
 		require.NoError(t, h.Update(t.Context(), dbUpdateRequest(t, "stopped", "running")))
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "stopped")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "stopped")
 		require.NoError(t, err)
 		require.Equal(t, "running", progress.Waiting, "the DB instance is starting")
-		progress, err = h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "stopped")
+		progress, err = h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "stopped")
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 		require.Equal(t, `the DB instance "app-db" is incompatible-parameters, not running`, progress.Failure.Message)
@@ -401,14 +401,14 @@ func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 	// the stop yet.
 	t.Run("a read that shows another status in which the DB instance runs", func(t *testing.T) {
 		h, _ := newDBInstanceState("available", nil)
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "backing-up")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "backing-up")
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "available", Waiting: "stopped"}, progress)
 	})
 
 	t.Run("a started DB instance that backs up", func(t *testing.T) {
 		h, _ := newDBInstanceState("backing-up", nil)
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "stopped")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "stopped")
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{Done: true, State: "backing-up"}, progress, "a DB instance that backs up runs")
 	})
@@ -418,16 +418,16 @@ func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 		h, api := newDBInstanceState("available", nil)
 		require.NoError(t, h.Update(t.Context(), dbUpdateRequest(t, "available", "stopped")))
 		api.incomplete = true
-		_, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "available")
+		_, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "available")
 		require.ErrorContains(t, err, `RDS returned the DB instance "app-db" without its status`)
 		api.incomplete = true
-		_, err = h.Read(t.Context(), dbRegion, testDBInstance)
+		_, err = h.Read(t.Context(), native.RegionScope(dbRegion), testDBInstance)
 		require.ErrorContains(t, err, "without its status")
 	})
 
 	t.Run("state UCP can't read", func(t *testing.T) {
 		h, _ := newDBInstanceState("stopping", nil)
-		progress, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "")
+		progress, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "")
 		require.NoError(t, err)
 		require.Equal(t, native.Progress{State: "stopping", Waiting: "stopped"}, progress, "it waits as Progress does")
 	})
@@ -435,17 +435,17 @@ func Test_DBInstanceState_UpdateProgress(t *testing.T) {
 	t.Run("a deleted DB instance", func(t *testing.T) {
 		h, api := newDBInstanceState("available", nil)
 		api.store.Remove(dbInstanceStateType, testDBInstance)
-		_, err := h.UpdateProgress(t.Context(), dbRegion, testDBInstance, "available")
+		_, err := h.UpdateProgress(t.Context(), native.RegionScope(dbRegion), testDBInstance, "available")
 		require.ErrorIs(t, err, native.ErrNotFound)
-		_, err = h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
+		_, err = h.UpdateState(t.Context(), native.RegionScope(dbRegion), testDBInstance, nil)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
 
 func Test_DBInstanceState_DeleteAndList(t *testing.T) {
 	h, api := newDBInstanceState("available", nil)
-	require.NoError(t, h.Delete(t.Context(), dbRegion, testDBInstance))
-	resources, err := h.List(t.Context(), dbRegion)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(dbRegion), testDBInstance))
+	resources, err := h.List(t.Context(), native.RegionScope(dbRegion))
 	require.NoError(t, err)
 	require.Empty(t, resources)
 	require.Empty(t, api.calls, "neither calls AWS")
@@ -464,9 +464,9 @@ func (describeDBErr) DescribeDBInstances(context.Context, *rds.DescribeDBInstanc
 
 func Test_DBInstanceState_DescribeFails(t *testing.T) {
 	h := NewDBInstanceState(describeDBErr{})
-	_, err := h.UpdateState(t.Context(), dbRegion, testDBInstance, nil)
+	_, err := h.UpdateState(t.Context(), native.RegionScope(dbRegion), testDBInstance, nil)
 	require.ErrorContains(t, err, "RDS failed")
-	_, err = h.Progress(t.Context(), dbRegion, testDBInstance, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(dbRegion), testDBInstance, native.OperationCreate)
 	require.ErrorContains(t, err, "RDS failed")
 	require.ErrorContains(t, h.Update(t.Context(), dbUpdateRequest(t, "", "stopped")), "RDS failed")
 }

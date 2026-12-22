@@ -30,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const listenerCertificateType = "AWS::ElasticLoadBalancingV2::ListenerCertificate"
@@ -152,14 +153,15 @@ func (h *ListenerCertificate) certificates(ctx context.Context, region string, l
 }
 
 // Read returns every certificate in the listener's certificate list, except the default certificate.
-func (h *ListenerCertificate) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *ListenerCertificate) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the certificates in the listener's certificate list that one of managed lists, or every one
 // when managed is nil, but never the default certificate. It returns ErrNotFound when none are there, or the listener
 // is gone.
-func (h *ListenerCertificate) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *ListenerCertificate) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	listener, err := listenerOf(identifier, managed...)
 	if err != nil {
 		return nil, err
@@ -228,7 +230,7 @@ func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateR
 	calls := []awsapi.MemberCall{}
 	for _, arn := range arns {
 		if !slices.Contains(current, arn) {
-			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
+			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region(), listener, arn)})
 		}
 	}
 	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, listener, calls...); err != nil {
@@ -253,12 +255,12 @@ func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateR
 	calls := []awsapi.MemberCall{}
 	for _, arn := range current {
 		if !slices.Contains(desired, arn) {
-			calls = append(calls, awsapi.MemberCall{Removes: []any{certificateItem(arn)}, Call: h.remove(ctx, request.Region, listener, arn)})
+			calls = append(calls, awsapi.MemberCall{Removes: []any{certificateItem(arn)}, Call: h.remove(ctx, request.Region(), listener, arn)})
 		}
 	}
 	for _, arn := range desired {
 		if !slices.Contains(current, arn) {
-			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
+			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region(), listener, arn)})
 		}
 	}
 	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["ListenerArn"], calls...)
@@ -271,18 +273,19 @@ func certificateItem(arn string) map[string]any {
 
 // Delete is not used: UCP deletes listener certificates with DeleteScoped, so certificates Radius doesn't manage
 // stay on the listener.
-func (h *ListenerCertificate) Delete(ctx context.Context, region string, identifier string) error {
+func (h *ListenerCertificate) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return fmt.Errorf("the native handler for %s deletes only the certificates Radius manages, with DeleteScoped", listenerCertificateType)
 }
 
 // DeleteScoped removes the certificates managed lists that are still on the listener, one call each. It returns
 // ErrNotFound when none are there, or the listener is gone.
-func (h *ListenerCertificate) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *ListenerCertificate) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
+	region := native.Region(scope)
 	if managed == nil {
 		// With no record of what the alias added, remove nothing rather than every certificate on the listener.
 		managed = []map[string]any{}
 	}
-	current, err := h.ReadScoped(ctx, region, identifier, managed)
+	current, err := h.ReadScoped(ctx, scope, identifier, managed)
 	if err != nil {
 		return err
 	}
@@ -296,11 +299,11 @@ func (h *ListenerCertificate) DeleteScoped(ctx context.Context, region string, i
 }
 
 // List is not supported: UCP calls it only for types it can list (native.ListRegion).
-func (h *ListenerCertificate) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *ListenerCertificate) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", listenerCertificateType)
 }
 
 // Progress reports every operation as finished, because adding and removing certificates takes effect at once.
-func (h *ListenerCertificate) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *ListenerCertificate) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

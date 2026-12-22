@@ -61,12 +61,12 @@ func Test_Permissions_CoveredByWildcard(t *testing.T) {
 			grantOutside(t, store, wildcard, "SELECT")
 			outside := identifierOf(t, permissionsOf(wildcard, list("SELECT"), nil))
 			properties := permissionsOf(resource, list("SELECT"), nil)
-			id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+			id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.NoError(t, err)
-			got, err := h.ReadScoped(ctx, region, id, []map[string]any{properties})
+			got, err := h.ReadScoped(ctx, native.RegionScope(region), id, []map[string]any{properties})
 			require.NoError(t, err, "the grant AWS lists only as the wildcard's is still the template's")
 			require.Equal(t, properties["Permissions"], got["Permissions"], "a redeploy changes nothing")
-			require.NoError(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}))
+			require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties}))
 			require.Equal(t, list("SELECT"), store.Resource(outsideType, outside)["Permissions"], "the delete leaves the wildcard grant")
 		})
 	}
@@ -111,21 +111,21 @@ func Test_Permissions_Resources(t *testing.T) {
 				grantOutside(t, store, table, "ALTER")
 			}
 			properties := permissionsOf(tt.resource, tt.perms, tt.grants)
-			id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+			id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.NoError(t, err)
-			resolved, err := h.ResolveIdentifier(ctx, region, identifierOf(t, properties))
+			resolved, err := h.ResolveIdentifier(ctx, native.RegionScope(region), identifierOf(t, properties))
 			require.NoError(t, err)
 			require.Equal(t, resolved, id, "Create returns the resolved identifier")
 
-			got, err := h.ReadScoped(ctx, region, id, []map[string]any{properties})
+			got, err := h.ReadScoped(ctx, native.RegionScope(region), id, []map[string]any{properties})
 			require.NoError(t, err)
 			require.Equal(t, properties["Permissions"], got["Permissions"])
 			require.Equal(t, properties["PermissionsWithGrantOption"], got["PermissionsWithGrantOption"])
 			require.Equal(t, tt.resource, got["Resource"])
 			require.Equal(t, id, got["Id"])
 
-			require.NoError(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}))
-			_, err = h.Read(ctx, region, id)
+			require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties}))
+			_, err = h.Read(ctx, native.RegionScope(region), id)
 			if _, isTable := tt.resource["TableResource"]; isTable && tt.name == "table" {
 				require.NoError(t, err, "the permission granted outside Radius stays")
 			} else {
@@ -142,21 +142,21 @@ func Test_Permissions_GrantOptionOnly(t *testing.T) {
 	h, _, store := newPermissions()
 	properties := permissionsOf(salesDatabase, nil, list("DESCRIBE"))
 	delete(properties, "Permissions")
-	id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
-	got, err := h.ReadScoped(ctx, region, id, []map[string]any{properties})
+	got, err := h.ReadScoped(ctx, native.RegionScope(region), id, []map[string]any{properties})
 	require.NoError(t, err)
 	require.Equal(t, list("DESCRIBE"), got["Permissions"])
 
 	// Adding a permission keeps the one with grant option.
 	desired := with(properties, map[string]any{"Permissions": list("ALTER")})
-	require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: got, Desired: desired, Patch: patchOf(t, got, desired)}))
-	got, err = h.Read(ctx, region, id)
+	require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: got, Desired: desired, Patch: patchOf(t, got, desired)}))
+	got, err = h.Read(ctx, native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, list("DESCRIBE", "ALTER"), got["Permissions"])
 	require.Equal(t, list("DESCRIBE"), got["PermissionsWithGrantOption"])
 
-	require.NoError(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties, desired}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties, desired}))
 	require.Zero(t, store.Count(permissionsType))
 }
 
@@ -168,12 +168,12 @@ func Test_Permissions_IdentifierFromCloudControl(t *testing.T) {
 	properties := permissionsOf(salesDatabase, list("ALTER"), nil)
 	store.Put(permissionsType, "id-1", properties)
 
-	_, err := h.Read(ctx, region, "id-1")
+	_, err := h.Read(ctx, native.RegionScope(region), "id-1")
 	require.ErrorContains(t, err, "names no DataLakePrincipal and Resource")
-	got, err := h.ReadScoped(ctx, region, "id-1", []map[string]any{{"Permissions": list("ALTER")}, properties})
+	got, err := h.ReadScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{{"Permissions": list("ALTER")}, properties})
 	require.NoError(t, err)
 	require.Equal(t, list("ALTER"), got["Permissions"])
-	require.NoError(t, h.DeleteScoped(ctx, region, "id-1", []map[string]any{properties}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{properties}))
 	require.Zero(t, store.Count(permissionsType))
 }
 
@@ -184,17 +184,17 @@ func Test_Permissions_Delete(t *testing.T) {
 	h, api, store := newPermissions()
 	grantOutside(t, store, salesDatabase, "CREATE_TABLE")
 	properties := permissionsOf(salesDatabase, list("ALTER"), nil)
-	id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	api.takeCalls()
 
-	require.ErrorContains(t, h.Delete(ctx, region, id), "DeleteScoped")
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, id, nil), native.ErrNotFound)
+	require.ErrorContains(t, h.Delete(ctx, native.RegionScope(region), id), "DeleteScoped")
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), id, nil), native.ErrNotFound)
 	require.Empty(t, api.takeCalls(), "nothing is revoked")
 	require.Equal(t, 1, store.Count(permissionsType))
 	require.Equal(t, 1, store.Count(outsideType))
 
-	require.NoError(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties}))
 	require.Zero(t, store.Count(permissionsType))
 	require.Equal(t, 1, store.Count(outsideType), "a delete keeps a permission granted outside Radius")
 }
@@ -218,19 +218,19 @@ func Test_Permissions_TableShapes(t *testing.T) {
 			ctx := t.Context()
 			h, api, store := newPermissions()
 			properties := permissionsOf(tt.resource, tt.perms, list("SELECT"))
-			id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+			id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 			require.NoError(t, err)
 
-			got, err := h.ReadScoped(ctx, region, id, []map[string]any{properties})
+			got, err := h.ReadScoped(ctx, native.RegionScope(region), id, []map[string]any{properties})
 			require.NoError(t, err)
 			require.Equal(t, tt.perms, got["Permissions"])
 			require.Equal(t, list("SELECT"), got["PermissionsWithGrantOption"])
 
 			api.takeCalls()
-			require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: got, Desired: properties, Patch: patchOf(t, got, properties)}))
+			require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: got, Desired: properties, Patch: patchOf(t, got, properties)}))
 			require.Empty(t, api.takeCalls(), "a redeploy grants nothing again")
 
-			require.NoError(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}))
+			require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties}))
 			require.Zero(t, store.Count(permissionsType))
 		})
 	}
@@ -240,7 +240,7 @@ func Test_Permissions_Errors(t *testing.T) {
 	ctx := t.Context()
 	h, api, _ := newPermissions()
 	create := func(properties map[string]any) error {
-		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+		_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 		return err
 	}
 
@@ -250,7 +250,7 @@ func Test_Permissions_Errors(t *testing.T) {
 	requireRejected(t, create(noID), "DataLakePrincipalIdentifier")
 	requireRejected(t, create(permissionsOf(map[string]any{"CatalogResource": map[string]any{}}, list("ALTER"), nil)), "Set one of DatabaseResource")
 	requireRejected(t, create(permissionsOf(salesDatabase, list(), nil)), "Set Permissions or PermissionsWithGrantOption")
-	_, err := h.Permissions.Create(ctx, native.CreateRequest{Region: region, Properties: permissionsOf(map[string]any{"DatabaseResource": map[string]any{"Name": math.NaN()}}, list("ALTER"), nil)})
+	_, err := h.Permissions.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: permissionsOf(map[string]any{"DatabaseResource": map[string]any{"Name": math.NaN()}}, list("ALTER"), nil)})
 	require.ErrorContains(t, err, "unsupported value")
 
 	api.errs["GrantPermissions"] = nativefake.ClientError(notFoundCode, "no such database")
@@ -262,13 +262,13 @@ func Test_Permissions_Errors(t *testing.T) {
 	require.NoError(t, create(properties))
 
 	api.errs["ListPermissions"] = nativefake.ClientError(notFoundCode, "no such database")
-	_, err = h.Read(ctx, region, id)
+	_, err = h.Read(ctx, native.RegionScope(region), id)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	failure := nativefake.ServerError("InternalServiceException", "failed")
 	api.errs["ListPermissions"] = failure
-	_, err = h.Read(ctx, region, id)
+	_, err = h.Read(ctx, native.RegionScope(region), id)
 	require.ErrorIs(t, err, failure)
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}), failure)
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), id, []map[string]any{properties}), failure)
 	delete(api.errs, "ListPermissions")
 
 	// A revoke AWS rejected applied none of it. One whose answer doesn't show whether it took effect is unknown.
@@ -284,7 +284,7 @@ func Test_Permissions_Errors(t *testing.T) {
 		{nativefake.ClientError("ThrottlingException", "Rate exceeded"), native.OutcomeRejected, false, true},
 	} {
 		api.errs["RevokePermissions"] = tt.err
-		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: properties, Desired: desired, Patch: patchOf(t, properties, desired), Owned: []map[string]any{properties}})
+		err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: properties, Desired: desired, Patch: patchOf(t, properties, desired), Owned: []map[string]any{properties}})
 		var f *native.Failure
 		require.ErrorAs(t, err, &f)
 		require.Equal(t, tt.outcome, f.Outcome)
@@ -297,16 +297,16 @@ func Test_Permissions_Errors(t *testing.T) {
 	delete(api.errs, "RevokePermissions")
 
 	api.errs["GrantPermissions"] = nativefake.ClientError(notFoundCode, "no such database")
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: properties, Desired: with(properties, map[string]any{grantOptionsKey: list("ALTER")})})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: properties, Desired: with(properties, map[string]any{grantOptionsKey: list("ALTER")})})
 	requireRejected(t, err, grantOptionsKey)
 	require.ErrorContains(t, create(with(properties, map[string]any{grantOptionsKey: list("ALTER")})), grantOptionsKey)
 	delete(api.errs, "GrantPermissions")
 
-	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
+	err = h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
 	require.ErrorContains(t, err, "names no DataLakePrincipal and Resource")
-	err = h.DeleteScoped(ctx, region, "id-1", []map[string]any{{}})
+	err = h.DeleteScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{{}})
 	require.ErrorContains(t, err, "names no DataLakePrincipal and Resource")
-	_, err = h.ReadScoped(ctx, region, "id-1", []map[string]any{permissionsOf(map[string]any{"Other": map[string]any{}}, nil, nil)})
+	_, err = h.ReadScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{permissionsOf(map[string]any{"Other": map[string]any{}}, nil, nil)})
 	requireRejected(t, err, "Set one of DatabaseResource")
 }
 
@@ -334,15 +334,15 @@ func Test_Permissions_OwnedAfterFailure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api, store := newPermissions()
 			grantOutside(t, store, salesDatabase, "DROP")
-			id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: last})
+			id, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: last})
 			require.NoError(t, err)
 			owned := []map[string]any{last}
-			current, err := h.ReadScoped(ctx, region, id, append(owned, next))
+			current, err := h.ReadScoped(ctx, native.RegionScope(region), id, append(owned, next))
 			require.NoError(t, err)
 			require.Equal(t, list("ALTER", "DESCRIBE", "DROP"), current["Permissions"], "the template lists DROP, which the principal has")
 
 			saved := [][]map[string]any{}
-			request := native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: next, Patch: patchOf(t, current, next), Owned: owned,
+			request := native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: current, Desired: next, Patch: patchOf(t, current, next), Owned: owned,
 				Checkpoint: func(sets []map[string]any) error { saved = append(saved, sets); return nil }}
 
 			api.errs[tt.call] = tt.err
@@ -366,16 +366,16 @@ func Test_Permissions_OwnedAfterFailure(t *testing.T) {
 				api.errs = map[string]error{}
 				require.NoError(t, h.grant(ctx, region, mustTarget(t, id), []string{"CREATE_TABLE", "DROP"}, []string{"DROP"}), "the grant took effect before its response was lost")
 			}
-			rollback, err := h.ReadScoped(ctx, region, id, append(failure.Owned, last))
+			rollback, err := h.ReadScoped(ctx, native.RegionScope(region), id, append(failure.Owned, last))
 			require.NoError(t, err)
-			require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: rollback, Desired: last, Patch: patchOf(t, rollback, last), Owned: failure.Owned}))
-			all, err := h.Read(ctx, region, id)
+			require.NoError(t, h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Current: rollback, Desired: last, Patch: patchOf(t, rollback, last), Owned: failure.Owned}))
+			all, err := h.Read(ctx, native.RegionScope(region), id)
 			require.NoError(t, err)
 			require.ElementsMatch(t, list("ALTER", "DESCRIBE", "DROP"), all["Permissions"])
 			require.Empty(t, all["PermissionsWithGrantOption"], "the rollback revokes the grant option the alias may have added")
 
-			require.NoError(t, h.DeleteScoped(ctx, region, id, append(failure.Owned, last)))
-			all, err = h.Read(ctx, region, id)
+			require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), id, append(failure.Owned, last)))
+			all, err = h.Read(ctx, native.RegionScope(region), id)
 			require.NoError(t, err)
 			require.Equal(t, list("DROP"), all["Permissions"], "the delete leaves DROP, granted outside Radius")
 		})
@@ -535,7 +535,7 @@ func Test_Permissions_ResolveIdentifier(t *testing.T) {
 
 	t.Run("no CatalogId makes no STS call", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
-		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), region, idOf(table("")))
+		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), native.RegionScope(region), idOf(table("")))
 		require.NoError(t, err)
 		require.Equal(t, idOf(table("")), id)
 		require.Empty(t, api.calls)
@@ -543,14 +543,14 @@ func Test_Permissions_ResolveIdentifier(t *testing.T) {
 
 	t.Run("the current account's CatalogId is dropped", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
-		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), region, idOf(table(account)))
+		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), native.RegionScope(region), idOf(table(account)))
 		require.NoError(t, err)
 		require.Equal(t, idOf(table("")), id)
 	})
 
 	t.Run("another account's CatalogId stays", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
-		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), region, idOf(table("210987654321")))
+		id, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), native.RegionScope(region), idOf(table("210987654321")))
 		require.NoError(t, err)
 		require.Equal(t, idOf(table("210987654321")), id)
 	})
@@ -558,12 +558,12 @@ func Test_Permissions_ResolveIdentifier(t *testing.T) {
 	t.Run("an STS failure is returned", func(t *testing.T) {
 		api := newFakeAPI(awsfake.NewCloudControl())
 		api.errs["GetCallerIdentity"] = clientError("ExpiredToken")
-		_, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), region, idOf(table(account)))
+		_, err := NewPermissions(api, api).ResolveIdentifier(t.Context(), native.RegionScope(region), idOf(table(account)))
 		require.ErrorContains(t, err, "ExpiredToken")
 	})
 
 	t.Run("an identifier Cloud Control assigned stays", func(t *testing.T) {
-		id, err := NewPermissions(nil, nil).ResolveIdentifier(t.Context(), region, "abc123")
+		id, err := NewPermissions(nil, nil).ResolveIdentifier(t.Context(), native.RegionScope(region), "abc123")
 		require.NoError(t, err)
 		require.Equal(t, "abc123", id)
 	})
@@ -575,10 +575,10 @@ func Test_Permissions_ReadNamesTarget(t *testing.T) {
 	ctx := t.Context()
 	h, _, _ := newPermissions()
 	sales := permissionsOf(salesDatabase, list("DESCRIBE"), nil)
-	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: sales})
+	_, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: sales})
 	require.NoError(t, err)
 
 	marketing := identifierOf(t, permissionsOf(map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}}, list("DESCRIBE"), nil))
-	_, err = h.ReadScoped(ctx, region, marketing, []map[string]any{sales})
+	_, err = h.ReadScoped(ctx, native.RegionScope(region), marketing, []map[string]any{sales})
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

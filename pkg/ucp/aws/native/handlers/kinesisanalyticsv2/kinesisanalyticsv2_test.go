@@ -73,7 +73,7 @@ func newHandler() (*LoggingOption, *fakeAPI) {
 }
 
 func create(t *testing.T, h *LoggingOption, properties map[string]any) string {
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	return id
 }
@@ -98,12 +98,12 @@ func Test_Identifier(t *testing.T) {
 func Test_InvalidIdentifier(t *testing.T) {
 	h, _ := newHandler()
 	for _, id := range []string{"app-one", "|1.1", "app-one|"} {
-		_, err := h.Read(t.Context(), region, id)
+		_, err := h.Read(t.Context(), native.RegionScope(region), id)
 		require.ErrorContains(t, err, "is not an application name and a CloudWatch logging option ID", id)
-		require.ErrorContains(t, h.Delete(t.Context(), region, id), "is not an application name")
-		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), id), "is not an application name")
+		_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 		require.ErrorContains(t, err, "is not an application name")
-		err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Patch: replace("CloudWatchLoggingOption")})
+		err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: id, Patch: replace("CloudWatchLoggingOption")})
 		require.ErrorContains(t, err, "is not an application name")
 	}
 }
@@ -114,12 +114,12 @@ func Test_Create(t *testing.T) {
 	require.Equal(t, "app-one|1.1", id)
 	require.Equal(t, int64(2), api.apps["app-one"].version, "the add sent the application's current version")
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("missing", streamOne)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("missing", streamOne)})
 	require.ErrorContains(t, err, "ResourceNotFoundException")
 	require.NotErrorIs(t, err, native.ErrNotFound, "AWS's error is returned as it is")
 
 	api.errs["AddApplicationCloudWatchLoggingOption"] = fault("InvalidArgumentException")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamTwo)})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamTwo)})
 	require.ErrorContains(t, err, "InvalidArgumentException")
 }
 
@@ -129,35 +129,35 @@ func Test_Create_Duplicate(t *testing.T) {
 	h, _ := newHandler()
 	create(t, h, loggingOption("app-one", streamOne))
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamOne)})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamOne)})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeApplied, failure.Outcome)
 	require.NotContains(t, failure.Message, streamOne)
 
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamOne)})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamOne)})
 	require.ErrorContains(t, err, "2 CloudWatch logging options")
 	require.NotContains(t, err.Error(), streamOne)
 }
 
 func Test_Find(t *testing.T) {
 	h, api := newHandler()
-	id, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamOne)})
+	id, err := h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamOne)})
 	require.NoError(t, err)
 	require.Empty(t, id, "the application has no logging option")
 
-	id, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("missing", streamOne)})
+	id, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("missing", streamOne)})
 	require.NoError(t, err)
 	require.Empty(t, id, "AWS has no such application")
 
 	want := create(t, h, loggingOption("app-one", streamOne))
 	create(t, h, loggingOption("app-one", streamTwo))
-	id, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamOne)})
+	id, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamOne)})
 	require.NoError(t, err)
 	require.Equal(t, want, id)
 
 	api.errs["DescribeApplication"] = errors.New("boom")
-	_, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: loggingOption("app-one", streamOne)})
+	_, err = h.Find(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: loggingOption("app-one", streamOne)})
 	require.EqualError(t, err, "boom", "UCP can't tell, so it doesn't create again")
 }
 
@@ -173,14 +173,14 @@ func Test_Update(t *testing.T) {
 	h, api := newHandler()
 	id := create(t, h, loggingOption("app-one", streamOne))
 	update := func(identifier string, desired map[string]any, patch jsondiff.Patch) error {
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Desired: desired, Patch: patch})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Desired: desired, Patch: patch})
 	}
 
 	require.NoError(t, update(id, loggingOption("app-one", streamOne), nil), "nothing changed")
 	require.Equal(t, int64(2), api.apps["app-one"].version)
 
 	require.NoError(t, update(id, loggingOption("app-one", streamTwo), replace("CloudWatchLoggingOption")))
-	props, err := h.Read(t.Context(), region, id)
+	props, err := h.Read(t.Context(), native.RegionScope(region), id)
 	require.NoError(t, err)
 	require.Equal(t, loggingOption("app-one", streamTwo)["CloudWatchLoggingOption"], props["CloudWatchLoggingOption"])
 
@@ -190,40 +190,40 @@ func Test_Update(t *testing.T) {
 
 func Test_Delete(t *testing.T) {
 	h, api := newHandler()
-	require.ErrorIs(t, h.Delete(t.Context(), region, "app-one|1.1"), native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, "missing|1.1"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "app-one|1.1"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), "missing|1.1"), native.ErrNotFound)
 
 	id := create(t, h, loggingOption("app-one", streamOne))
 	api.errs["DeleteApplicationCloudWatchLoggingOption"] = fault("ResourceNotFoundException")
-	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), id), native.ErrNotFound)
 }
 
 func Test_Progress(t *testing.T) {
 	h, api := newHandler()
 	id := create(t, h, loggingOption("app-two", streamOne))
 
-	progress, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "UPDATING", Waiting: "READY"}, progress)
-	progress, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "RUNNING"}, progress, "a running application is done")
 
-	_, err = h.Progress(t.Context(), region, "app-two|9.1", native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "app-two|9.1", native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	require.NoError(t, h.Delete(t.Context(), region, id))
-	progress, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), id))
+	progress, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "UPDATING", Waiting: "deleted"}, progress, "the application is still updating")
-	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), id, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	_, err = h.Progress(t.Context(), region, "missing|1.1", native.OperationDelete)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), "missing|1.1", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.apps["app-two"].status = types.ApplicationStatusDeleting
-	_, err = h.Read(t.Context(), region, "app-two|1.1")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "app-two|1.1")
 	require.ErrorIs(t, err, native.ErrNotFound, "an application AWS is deleting has no logging options")
 }
 
@@ -233,7 +233,7 @@ func Test_List(t *testing.T) {
 	two := create(t, h, loggingOption("app-two", streamTwo))
 	api.apps["app-deleting"] = &application{status: types.ApplicationStatusDeleting}
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Equal(t, []native.Resource{
 		{Identifier: one, Properties: map[string]any{"Id": one, "ApplicationName": "app-one", "CloudWatchLoggingOption": map[string]any{"LogStreamARN": streamOne}}},
@@ -241,11 +241,11 @@ func Test_List(t *testing.T) {
 	}, resources)
 
 	api.errs["DescribeApplication"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 
 	api.errs["ListApplications"] = fault("ThrottlingException")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -260,6 +260,6 @@ func (n noDetail) DescribeApplication(ctx context.Context, in *kinesisanalyticsv
 
 func Test_Read_NoDetail(t *testing.T) {
 	h := NewLoggingOption(noDetail{newFakeAPI(awsfake.NewCloudControl())})
-	_, err := h.Read(t.Context(), region, "app-one|1.1")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "app-one|1.1")
 	require.EqualError(t, err, "AWS described the application without its details")
 }

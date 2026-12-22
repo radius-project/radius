@@ -132,7 +132,7 @@ func Test_Suite_Cluster(t *testing.T) {
 
 // deploy creates the cluster from properties with h and waits until it is available.
 func deploy(t *testing.T, h *Cluster, properties map[string]any) string {
-	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: properties})
 	require.NoError(t, err)
 	wait(t, h, identifier, native.OperationCreate)
 	return identifier
@@ -140,7 +140,7 @@ func deploy(t *testing.T, h *Cluster, properties map[string]any) string {
 
 func wait(t *testing.T, h *Cluster, identifier string, op native.Operation) {
 	for range 5 {
-		progress, err := h.Progress(t.Context(), region, identifier, op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, op)
 		require.NoError(t, err)
 		if progress.Done {
 			require.Nil(t, progress.Failure)
@@ -152,11 +152,11 @@ func wait(t *testing.T, h *Cluster, identifier string, op native.Operation) {
 
 // update updates the cluster from current to desired with h.
 func update(t *testing.T, h *Cluster, identifier string, desired map[string]any) error {
-	current, err := h.Read(t.Context(), region, identifier)
+	current, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 }
 
 func Test_Read(t *testing.T) {
@@ -171,7 +171,7 @@ func Test_Read(t *testing.T) {
 	}))
 	require.Equal(t, "app-dax", identifier)
 
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"ClusterName":                   "app-dax",
@@ -192,7 +192,7 @@ func Test_Read(t *testing.T) {
 		"Tags":                          map[string]any{"owner": "", "team": "a"},
 	}, got, "AWS's tags and the write-only AvailabilityZones are left out")
 
-	_, err = h.Read(t.Context(), region, "missing")
+	_, err = h.Read(t.Context(), native.RegionScope(region), "missing")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -208,13 +208,13 @@ func Test_Update_NotificationTopicAndParameterGroup(t *testing.T) {
 	identifier := deploy(t, h, with(cluster, map[string]any{"NotificationTopicARN": topic, "ParameterGroupName": "params"}))
 
 	require.NoError(t, update(t, h, identifier, with(cluster, map[string]any{"NotificationTopicARN": nil, "ParameterGroupName": nil})))
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.NotContains(t, got, "NotificationTopicARN", "a removed topic is made inactive")
 	require.Equal(t, defaultParameterGroup, got["ParameterGroupName"], "a removed parameter group goes back to the default")
 
 	require.NoError(t, update(t, h, identifier, with(cluster, map[string]any{"NotificationTopicARN": topic})))
-	got, err = h.Read(t.Context(), region, identifier)
+	got, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, topic, got["NotificationTopicARN"])
 }
@@ -294,7 +294,7 @@ func Test_Update_DecreaseReplicationFactor(t *testing.T) {
 			require.Equal(t, tt.removed, api.lastDecrease.AvailabilityZones)
 			wait(t, h, identifier, native.OperationUpdate)
 
-			got, err := h.Read(t.Context(), region, identifier)
+			got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, got["ReplicationFactor"])
 		})
@@ -311,7 +311,7 @@ func Test_Update_Errors(t *testing.T) {
 	err = update(t, h, identifier, with(cluster, map[string]any{"ReplicationFactor": "three"}))
 	require.Error(t, err)
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "missing"})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "missing"})
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	api.errs["IncreaseReplicationFactor"] = fault("InvalidClusterStateFault")
@@ -324,16 +324,16 @@ func Test_Update_Errors(t *testing.T) {
 func Test_Create_Errors(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewCluster(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(cluster, map[string]any{"ReplicationFactor": "one"})})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: with(cluster, map[string]any{"ReplicationFactor": "one"})})
 	require.Error(t, err)
 
 	api.errs["CreateCluster"] = fault("InsufficientClusterCapacityFault")
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: cluster})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(region), Properties: cluster})
 	require.ErrorContains(t, err, "InsufficientClusterCapacityFault")
 
 	delete(api.errs, "CreateCluster")
 	identifier := deploy(t, h, with(cluster, map[string]any{"SSESpecification": map[string]any{}, "Tags": nil}))
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"SSEEnabled": false}, got["SSESpecification"], "an empty SSESpecification sends nothing")
 	require.NotContains(t, got, "Tags")
@@ -345,21 +345,21 @@ func Test_ReadErrors(t *testing.T) {
 	identifier := deploy(t, h, cluster)
 
 	api.errs["ListTags"] = fault("InvalidClusterStateFault")
-	_, err := h.Read(t.Context(), region, identifier)
+	_, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.ErrorContains(t, err, "InvalidClusterStateFault")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "InvalidClusterStateFault")
 
 	api.errs["DescribeClusters"] = errors.New("throttled")
-	_, err = h.List(t.Context(), region)
+	_, err = h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "throttled")
-	_, err = h.Progress(t.Context(), region, identifier, native.OperationCreate)
+	_, err = h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationCreate)
 	require.ErrorContains(t, err, "throttled")
 }
 
 func Test_DescribeReturnsNone(t *testing.T) {
 	h := NewCluster(emptyAPI{})
-	_, err := h.Read(t.Context(), region, "app-dax")
+	_, err := h.Read(t.Context(), native.RegionScope(region), "app-dax")
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -379,7 +379,7 @@ func Test_List_Pages(t *testing.T) {
 	deploy(t, h, with(cluster, map[string]any{"ClusterName": "other", "Tags": map[string]any{"a": "1", "b": "2"}}))
 	api.pageSize = 1
 
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 2)
 	require.Equal(t, "app-dax", resources[0].Identifier)
@@ -392,18 +392,18 @@ func Test_Delete(t *testing.T) {
 	h := NewCluster(api)
 	identifier := deploy(t, h, cluster)
 
-	require.NoError(t, h.Delete(t.Context(), region, identifier))
-	require.NoError(t, h.Delete(t.Context(), region, identifier), "a cluster AWS is already deleting counts as deleted")
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "a cluster AWS is already deleting counts as deleted")
 	wait := func() error {
 		for range 5 {
-			if _, err := h.Progress(t.Context(), region, identifier, native.OperationDelete); err != nil {
+			if _, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	require.ErrorIs(t, wait(), native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), native.ErrNotFound)
 }
 
 func Test_Delete_InvalidState(t *testing.T) {
@@ -412,10 +412,10 @@ func Test_Delete_InvalidState(t *testing.T) {
 	identifier := deploy(t, h, cluster)
 
 	api.errs["DeleteCluster"] = fault("InvalidClusterStateFault")
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "InvalidClusterStateFault", "a cluster that isn't being deleted fails")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "InvalidClusterStateFault", "a cluster that isn't being deleted fails")
 
 	api.errs["DescribeClusters"] = errors.New("throttled")
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "throttled")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "throttled")
 }
 
 func Test_Equivalent(t *testing.T) {
@@ -477,7 +477,7 @@ func Test_Update_SettingsAndNodes(t *testing.T) {
 	wait(t, h, identifier, native.OperationUpdate)
 	require.NoError(t, update(t, h, identifier, with(settings, map[string]any{"ReplicationFactor": 3})))
 	wait(t, h, identifier, native.OperationUpdate)
-	got, err := h.Read(t.Context(), region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.EqualValues(t, 3, got["ReplicationFactor"])
 	require.Equal(t, []any{"sg-3"}, got["SecurityGroupIds"])
@@ -492,31 +492,31 @@ func Test_Read_Unavailable(t *testing.T) {
 	recorded := with(cluster, map[string]any{"Tags": map[string]any{"team": "recorded"}})
 
 	api.status[identifier] = "modifying"
-	got, unknown, err := h.ReadRecorded(t.Context(), region, identifier, recorded)
+	got, unknown, err := h.ReadRecorded(t.Context(), native.RegionScope(region), identifier, recorded)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"team": "recorded"}, got["Tags"])
 	require.Empty(t, unknown)
 
 	api.status[identifier] = "modifying"
-	got, unknown, err = h.ReadRecorded(t.Context(), region, identifier, nil)
+	got, unknown, err = h.ReadRecorded(t.Context(), native.RegionScope(region), identifier, nil)
 	require.NoError(t, err)
 	require.NotContains(t, got, "Tags")
 	require.Equal(t, []string{"Tags"}, unknown, "without a record, the tags are unknown, not absent")
 	require.Equal(t, "dax.t3.small", got["NodeType"])
 
 	api.status[identifier] = "modifying"
-	got, err = h.Read(t.Context(), region, identifier)
+	got, err = h.Read(t.Context(), native.RegionScope(region), identifier)
 	require.NoError(t, err)
 	require.NotContains(t, got, "Tags")
 
 	api.status[identifier] = "modifying"
-	resources, err := h.List(t.Context(), region)
+	resources, err := h.List(t.Context(), native.RegionScope(region))
 	require.NoError(t, err)
 	require.Len(t, resources, 1)
 	require.NotContains(t, resources[0].Properties, "Tags")
 	require.NotContains(t, api.calls, "ListTags")
 
-	got, unknown, err = h.ReadRecorded(t.Context(), region, identifier, nil)
+	got, unknown, err = h.ReadRecorded(t.Context(), native.RegionScope(region), identifier, nil)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"owner": "", "team": "a"}, got["Tags"], "an available cluster's tags come from DAX")
 	require.Empty(t, unknown)
@@ -530,21 +530,21 @@ func Test_Update_TagsUnavailable(t *testing.T) {
 	identifier := deploy(t, h, cluster)
 
 	api.status[identifier] = "modifying"
-	current, _, err := h.ReadRecorded(t.Context(), region, identifier, cluster)
+	current, _, err := h.ReadRecorded(t.Context(), native.RegionScope(region), identifier, cluster)
 	require.NoError(t, err)
 	desired := with(cluster, map[string]any{"Tags": map[string]any{"team": "b"}})
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
 	api.status[identifier] = "modifying"
 	api.calls = nil
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 	var notReady *native.NotReady
 	require.ErrorAs(t, err, &notReady)
 	require.Equal(t, `the DAX cluster "app-dax" is modifying, and DAX changes or deletes it only while it is available`, notReady.Reason)
 	require.Equal(t, []string{"DescribeClusters"}, api.calls)
 
 	api.status[identifier] = "deleting"
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	err = h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 	require.Error(t, err)
 	require.False(t, errors.As(err, &notReady), "a deleting cluster won't be available, so the update doesn't wait: %v", err)
 }

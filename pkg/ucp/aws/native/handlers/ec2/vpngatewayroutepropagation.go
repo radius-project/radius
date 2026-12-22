@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const vpnGatewayRoutePropagationType = "AWS::EC2::VPNGatewayRoutePropagation"
@@ -139,13 +140,14 @@ func (h *VPNGatewayRoutePropagation) propagating(ctx context.Context, region str
 }
 
 // Read returns every route table the gateway propagates to.
-func (h *VPNGatewayRoutePropagation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	return h.ReadScoped(ctx, region, identifier, nil)
+func (h *VPNGatewayRoutePropagation) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	return h.ReadScoped(ctx, scope, identifier, nil)
 }
 
 // ReadScoped returns the route tables the gateway propagates to that one of managed lists, or every one when managed
 // is nil. It returns ErrNotFound when there are none.
-func (h *VPNGatewayRoutePropagation) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (h *VPNGatewayRoutePropagation) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
+	region := native.Region(scope)
 	gateway, err := gatewayOf(identifier, managed...)
 	if err != nil {
 		return nil, err
@@ -211,7 +213,7 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 	calls := []awsapi.MemberCall{}
 	for _, table := range tables {
 		if !slices.Contains(current, table) {
-			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
+			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region(), gateway, table)})
 		}
 	}
 	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, gateway, calls...); err != nil {
@@ -236,30 +238,31 @@ func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.
 	calls := []awsapi.MemberCall{}
 	for _, table := range current {
 		if !slices.Contains(desired, table) {
-			calls = append(calls, awsapi.MemberCall{Removes: []any{table}, Call: h.disable(ctx, request.Region, gateway, table)})
+			calls = append(calls, awsapi.MemberCall{Removes: []any{table}, Call: h.disable(ctx, request.Region(), gateway, table)})
 		}
 	}
 	for _, table := range desired {
 		if !slices.Contains(current, table) {
-			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
+			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region(), gateway, table)})
 		}
 	}
 	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["VpnGatewayId"], calls...)
 }
 
 // Delete is not used: UCP deletes with DeleteScoped, so propagation Radius doesn't manage stays on.
-func (h *VPNGatewayRoutePropagation) Delete(ctx context.Context, region string, identifier string) error {
+func (h *VPNGatewayRoutePropagation) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
 	return fmt.Errorf("the native handler for %s deletes only the route propagation Radius manages, with DeleteScoped", vpnGatewayRoutePropagationType)
 }
 
 // DeleteScoped turns off propagation to the route tables managed lists that still have it, one call each. It returns
 // ErrNotFound when none have it.
-func (h *VPNGatewayRoutePropagation) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (h *VPNGatewayRoutePropagation) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
+	region := native.Region(scope)
 	if managed == nil {
 		// With no record of what the alias turned on, turn off nothing rather than every propagation from the gateway.
 		managed = []map[string]any{}
 	}
-	current, err := h.ReadScoped(ctx, region, identifier, managed)
+	current, err := h.ReadScoped(ctx, scope, identifier, managed)
 	if err != nil {
 		return err
 	}
@@ -278,11 +281,11 @@ func (h *VPNGatewayRoutePropagation) DeleteScoped(ctx context.Context, region st
 }
 
 // List is not supported: UCP calls it only for types it can list (native.ListRegion).
-func (h *VPNGatewayRoutePropagation) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *VPNGatewayRoutePropagation) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", vpnGatewayRoutePropagationType)
 }
 
 // Progress reports every operation as finished, because turning propagation on and off takes effect at once.
-func (h *VPNGatewayRoutePropagation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *VPNGatewayRoutePropagation) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
 	return native.Progress{Done: true}, nil
 }

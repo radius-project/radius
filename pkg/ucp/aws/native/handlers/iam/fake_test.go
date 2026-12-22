@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -264,12 +265,12 @@ func (t *tracked) Update(ctx context.Context, request native.UpdateRequest) erro
 	return t.UserToGroupAddition.Update(ctx, request)
 }
 
-func (t *tracked) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+func (t *tracked) ReadScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) (map[string]any, error) {
 	t.api.setCurrent(identifier)
-	return t.UserToGroupAddition.ReadScoped(ctx, region, identifier, managed)
+	return t.UserToGroupAddition.ReadScoped(ctx, scope, identifier, managed)
 }
 
-func (t *tracked) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+func (t *tracked) DeleteScoped(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any) error {
 	t.api.setCurrent(identifier)
-	return t.UserToGroupAddition.DeleteScoped(ctx, region, identifier, managed)
+	return t.UserToGroupAddition.DeleteScoped(ctx, scope, identifier, managed)
 }

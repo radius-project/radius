@@ -33,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const (
@@ -153,15 +154,16 @@ func (h *Cluster) describe(ctx context.Context, region string, name string) (*ty
 }
 
 // Read returns the cluster's properties, without Tags while the cluster isn't available.
-func (h *Cluster) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
-	properties, _, err := h.ReadRecorded(ctx, region, identifier, nil)
+func (h *Cluster) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	properties, _, err := h.ReadRecorded(ctx, scope, identifier, nil)
 	return properties, err
 }
 
 // ReadRecorded returns the cluster's properties. DAX returns a cluster's tags only while it is available, so in any
 // other state, such as modifying during maintenance, Tags are recorded's, the tags the last deploy applied. When
 // recorded is nil, Tags are left out and returned as unknown.
-func (h *Cluster) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+func (h *Cluster) ReadRecorded(ctx context.Context, scope cloudresource.Scope, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, nil, err
@@ -282,7 +284,7 @@ func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (str
 		}
 	}
 	input.Tags = awsapi.SDKTags[types.Tag](tagList(p))
-	if _, err := h.api.CreateCluster(ctx, input, inRegion(request.Region)); err != nil {
+	if _, err := h.api.CreateCluster(ctx, input, inRegion(request.Region())); err != nil {
 		return "", err
 	}
 	return h.Identifier(p)
@@ -297,11 +299,11 @@ var modifiable = []string{"Description", "NotificationTopicARN", "ParameterGroup
 // settings and the number of nodes is rejected before any call: UCP can't wait for the cluster between them. A busy
 // cluster returns NotReady, and AWS changes nothing (see busyAfter).
 func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) error {
-	cluster, err := h.describe(ctx, request.Region, request.Identifier)
+	cluster, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return err
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	update, err := h.updateCall(ctx, cluster, request, changed, opt)
 	if err != nil {
@@ -324,7 +326,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 	// write-only, so UCP's worker wouldn't have them, and DAX would choose the zones itself.
 	mark := func(err error) error { return err }
 	if replication != nil && len(awsapi.Strings(request.Desired, "AvailabilityZones")) > 0 {
-		mark = native.MarkWriteOnly
+		mark = cloudresource.MarkWriteOnly
 	}
 	if status := aws.ToString(cluster.Status); clusterBusy(status) && (update != nil || replication != nil || slices.Contains(changed, "Tags")) {
 		return mark(notReady(request.Identifier, status))
@@ -349,7 +351,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 		// Only the first call can wait: after it, AWS has changed something.
 		first := calls[0]
 		calls[0] = func() error {
-			return h.busyAfter(ctx, request.Region, request.Identifier, first())
+			return h.busyAfter(ctx, request.Region(), request.Identifier, first())
 		}
 	}
 	return mark(awsapi.Calls(calls...))
@@ -509,7 +511,8 @@ func (h *Cluster) tagCalls(ctx context.Context, arn *string, request native.Upda
 // succeeds. DAX deletes a cluster only while it is available, so when DAX rejects the delete for the cluster's state,
 // Delete reads the cluster, and a busy one returns NotReady: AWS changed nothing. Delete doesn't read the cluster
 // before the call, so the usual delete makes one call.
-func (h *Cluster) Delete(ctx context.Context, region string, identifier string) error {
+func (h *Cluster) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	_, err := h.api.DeleteCluster(ctx, &dax.DeleteClusterInput{ClusterName: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, "InvalidClusterStateFault") {
 		cluster, describeErr := h.describe(ctx, region, identifier)
@@ -533,7 +536,8 @@ func (h *Cluster) Delete(ctx context.Context, region string, identifier string) 
 
 // List returns every DAX cluster in the region, without Tags for a cluster that isn't available. UCP's list has no
 // record to take them from.
-func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *Cluster) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var next *string
 	for {
@@ -557,7 +561,8 @@ func (h *Cluster) List(ctx context.Context, region string) ([]native.Resource, e
 
 // Progress reads the cluster's status. A create or update waits for available, and a delete for the cluster to be
 // gone.
-func (h *Cluster) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *Cluster) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

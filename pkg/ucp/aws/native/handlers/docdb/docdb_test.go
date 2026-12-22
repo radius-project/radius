@@ -176,7 +176,7 @@ func Test_Suite_Instance(t *testing.T) {
 func Test_DeleteToken(t *testing.T) {
 	h := NewCluster(newFakeAPI(awsfake.NewCloudControl()))
 	h.now = func() time.Time { return time.Date(2026, 11, 4, 21, 27, 51, 0, time.FixedZone("PST", -8*3600)) }
-	token, err := h.DeleteToken(t.Context(), "us-west-2", "app-docdb")
+	token, err := h.DeleteToken(t.Context(), native.RegionScope("us-west-2"), "app-docdb")
 	require.NoError(t, err)
 	require.Equal(t, "app-docdb-final-20261105-052751", token, "the snapshot is named in UTC")
 }

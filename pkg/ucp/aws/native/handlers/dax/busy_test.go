@@ -56,7 +56,7 @@ func describe(t *testing.T, h *Cluster, identifier string, withTags bool) error 
 		desired["Tags"] = map[string]any{"team": "b"}
 		patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]})
 	}
-	return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: cluster, Desired: desired, Patch: patch})
+	return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: cluster, Desired: desired, Patch: patch})
 }
 
 func newDeployed(t *testing.T) (*Cluster, *fakeAPI, string) {
@@ -83,7 +83,7 @@ func Test_Busy(t *testing.T) {
 			requireNotReady(t, describe(t, h, identifier, true), `the DAX cluster "app-dax" is `+status)
 			require.Equal(t, []string{"DescribeClusters"}, api.calls, "the update sends nothing")
 
-			requireNotReady(t, h.Delete(t.Context(), region, identifier), `the DAX cluster "app-dax" is `+status)
+			requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), identifier), `the DAX cluster "app-dax" is `+status)
 			require.NotNil(t, api.store.Resource(clusterType, identifier), "AWS rejected the delete")
 		})
 	}
@@ -91,10 +91,10 @@ func Test_Busy(t *testing.T) {
 	t.Run("the busy cluster is deleted once it is free", func(t *testing.T) {
 		h, api, identifier := newDeployed(t)
 		free := api.hold(identifier, "modifying")
-		requireNotReady(t, h.Delete(t.Context(), region, identifier), "is modifying")
+		requireNotReady(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "is modifying")
 		free()
-		require.NoError(t, h.Delete(t.Context(), region, identifier))
-		progress, err := h.Progress(t.Context(), region, identifier, native.OperationDelete)
+		require.NoError(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), identifier, native.OperationDelete)
 		require.NoError(t, err)
 		require.Equal(t, "deleting", progress.State)
 	})
@@ -134,14 +134,14 @@ func Test_Busy(t *testing.T) {
 		}
 		requireStateFault(t, describe(t, h, identifier, false))
 		delete(api.held, identifier)
-		requireStateFault(t, h.Delete(t.Context(), region, identifier))
+		requireStateFault(t, h.Delete(t.Context(), native.RegionScope(region), identifier))
 	})
 
 	t.Run("a tag change of a deleting cluster fails without waiting", func(t *testing.T) {
 		h, api, identifier := newDeployed(t)
 		api.held[identifier] = "deleting"
 		desired := with(cluster, map[string]any{"Tags": map[string]any{"team": "b"}})
-		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: cluster, Desired: desired, Patch: jsondiff.Patch{
+		err := h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: cluster, Desired: desired, Patch: jsondiff.Patch{
 			{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]},
 		}})
 		var failure *native.Failure
@@ -182,7 +182,7 @@ func Test_Busy_AvailabilityZones(t *testing.T) {
 			desired["Tags"] = map[string]any{"team": "b"}
 			patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]})
 		}
-		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: cluster, Desired: desired, Patch: patch})
+		return h.Update(t.Context(), native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: cluster, Desired: desired, Patch: patch})
 	}
 	notReadyOf := func(t *testing.T, err error) *native.NotReady {
 		t.Helper()
@@ -214,10 +214,10 @@ func Test_Delete_RetriedRereadFails(t *testing.T) {
 	api.errs["DeleteCluster"] = retriedFault("InvalidClusterStateFault")
 	api.errs["DescribeClusters"] = errors.New("throttled")
 	var failure *native.Failure
-	require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
+	require.ErrorAs(t, h.Delete(t.Context(), native.RegionScope(region), identifier), &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.Contains(t, failure.Message, "whether an earlier attempt started the delete")
 
 	api.errs["DeleteCluster"] = fault("InvalidClusterStateFault")
-	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "throttled", "a delete the SDK sent once changed nothing")
+	require.ErrorContains(t, h.Delete(t.Context(), native.RegionScope(region), identifier), "throttled", "a delete the SDK sent once changed nothing")
 }

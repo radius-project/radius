@@ -38,7 +38,7 @@ func recordedHandler(t *testing.T, s *awsreplay.Session) *WorkspaceServiceAccoun
 // waitProgress reads the progress of op on the service account until it is done, and returns its last error.
 func waitProgress(t *testing.T, s *awsreplay.Session, h *WorkspaceServiceAccount, identifier string, op native.Operation) error {
 	for range 60 {
-		p, err := h.Progress(t.Context(), awsreplay.Region, identifier, op)
+		p, err := h.Progress(t.Context(), native.RegionScope(awsreplay.Region), identifier, op)
 		if err != nil || p.Done {
 			return err
 		}
@@ -59,18 +59,18 @@ func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 		"Name":        "radius-rec-viewer",
 		"GrafanaRole": "VIEWER",
 	}
-	request := native.CreateRequest{Region: awsreplay.Region, Properties: properties}
+	request := native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties}
 	identifier, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if s.Recording() && t.Failed() {
-			_ = h.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, identifier)
+			_ = h.Delete(context.WithoutCancel(t.Context()), native.RegionScope(awsreplay.Region), identifier)
 		}
 	})
 	require.NoError(t, waitProgress(t, s, h, identifier, native.OperationCreate))
 
 	// AWS returns the role as Grafana keeps it, Viewer, which UCP compares in any case.
-	got, err := h.Read(t.Context(), awsreplay.Region, identifier)
+	got, err := h.Read(t.Context(), native.RegionScope(awsreplay.Region), identifier)
 	require.NoError(t, err)
 	role, _ := got["GrafanaRole"].(string)
 	require.True(t, strings.EqualFold(role, "VIEWER"), "GrafanaRole is %q", role)
@@ -89,9 +89,9 @@ func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, identifier, found)
 
-	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, identifier))
+	require.NoError(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), identifier))
 	require.ErrorIs(t, waitProgress(t, s, h, identifier, native.OperationDelete), native.ErrNotFound)
-	_, err = h.Read(t.Context(), awsreplay.Region, identifier)
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), identifier)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
@@ -103,7 +103,7 @@ func Test_Replay_WorkspaceServiceAccountErrors(t *testing.T) {
 	h := recordedHandler(t, s)
 	properties := map[string]any{"WorkspaceId": "g-0000000000", "Name": "radius-rec-viewer", "GrafanaRole": "VIEWER"}
 
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+	_, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: properties})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.Conflict)
@@ -112,7 +112,7 @@ func Test_Replay_WorkspaceServiceAccountErrors(t *testing.T) {
 	require.Contains(t, failure.Message, "doesn't exist")
 	require.NotErrorIs(t, err, native.ErrNotFound, "a create in a missing workspace is AWS's rejection, not a missing resource")
 
-	_, err = h.Read(t.Context(), awsreplay.Region, "g-0000000000|2")
+	_, err = h.Read(t.Context(), native.RegionScope(awsreplay.Region), "g-0000000000|2")
 	require.ErrorIs(t, err, native.ErrNotFound)
-	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, "g-0000000000|2"), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), native.RegionScope(awsreplay.Region), "g-0000000000|2"), native.ErrNotFound)
 }

@@ -168,51 +168,51 @@ func Test_CreateAndRead(t *testing.T) {
 	h := newTracked(awsfake.NewCloudControl())
 	ctx := t.Context()
 
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "ana", "bo", "ANA", "cy"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "ana", "bo", "ANA", "cy"), ClientToken: token})
 	require.NoError(t, err)
 	require.Equal(t, "admins|"+native.GenerateName(token), identifier)
 	require.Equal(t, []string{"AddUserToGroup", "AddUserToGroup", "AddUserToGroup"}, h.api.calls, "one user per call, once each")
 
-	again, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "ana", "bo", "cy"), ClientToken: token})
+	again, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "ana", "bo", "cy"), ClientToken: token})
 	require.NoError(t, err)
 	require.Equal(t, identifier, again, "a create sent again has the same identifier")
 
 	t.Run("read returns every user, across pages", func(t *testing.T) {
-		props, err := h.Read(ctx, region, identifier)
+		props, err := h.Read(ctx, native.RegionScope(region), identifier)
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"Id": identifier, "GroupName": "admins", "Users": []any{"ana", "bo", "cy"}}, props)
 	})
 
 	t.Run("read scoped returns the managed users, as the template spells them", func(t *testing.T) {
-		props, err := h.ReadScoped(ctx, region, identifier, []map[string]any{group("admins", "Bo"), group("admins", "CY", "zed")})
+		props, err := h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{group("admins", "Bo"), group("admins", "CY", "zed")})
 		require.NoError(t, err)
 		require.Equal(t, []any{"Bo", "CY"}, props["Users"])
 	})
 
 	t.Run("none of the managed users is in the group", func(t *testing.T) {
-		_, err := h.ReadScoped(ctx, region, identifier, []map[string]any{group("admins", "zed")})
+		_, err := h.ReadScoped(ctx, native.RegionScope(region), identifier, []map[string]any{group("admins", "zed")})
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("an empty group is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, "empty|"+native.GenerateName(token))
+		_, err := h.Read(ctx, native.RegionScope(region), "empty|"+native.GenerateName(token))
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("a missing group is not found", func(t *testing.T) {
-		_, err := h.Read(ctx, region, "missing-group|"+native.GenerateName(token))
+		_, err := h.Read(ctx, native.RegionScope(region), "missing-group|"+native.GenerateName(token))
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
 	t.Run("an identifier another handler assigned takes the group from the managed properties", func(t *testing.T) {
-		props, err := h.ReadScoped(ctx, region, "id-1", []map[string]any{{"Users": []any{"ana"}}, group("admins", "ana")})
+		props, err := h.ReadScoped(ctx, native.RegionScope(region), "id-1", []map[string]any{{"Users": []any{"ana"}}, group("admins", "ana")})
 		require.NoError(t, err)
 		require.Equal(t, "admins", props["GroupName"])
 		require.Equal(t, "id-1", props["Id"])
 	})
 
 	t.Run("an identifier with no group", func(t *testing.T) {
-		_, err := h.Read(ctx, region, "id-1")
+		_, err := h.Read(ctx, native.RegionScope(region), "id-1")
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.True(t, failure.ClientError)
@@ -222,7 +222,7 @@ func Test_CreateAndRead(t *testing.T) {
 	t.Run("GetGroup fails", func(t *testing.T) {
 		h.api.errs["GetGroup"] = fault("Throttling")
 		defer delete(h.api.errs, "GetGroup")
-		_, err := h.Read(ctx, region, identifier)
+		_, err := h.Read(ctx, native.RegionScope(region), identifier)
 		require.ErrorContains(t, err, "Throttling")
 		require.NotErrorIs(t, err, native.ErrNotFound)
 	})
@@ -232,11 +232,11 @@ func Test_Create_Fails(t *testing.T) {
 	h := newTracked(awsfake.NewCloudControl())
 	ctx := t.Context()
 
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "missing-user", "bo"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "missing-user", "bo"), ClientToken: token})
 	require.ErrorContains(t, err, "NoSuchEntity", "AWS rejected the first call")
 	require.Empty(t, identifier, "nothing was added, so there is no resource to keep")
 
-	identifier, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "ana", "missing-user"), ClientToken: token})
+	identifier, err = h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "ana", "missing-user"), ClientToken: token})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomePartial, failure.Outcome, "the first user was added")
@@ -250,7 +250,7 @@ func Test_Create_Fails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h.api.calls = nil
-			identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties, ClientToken: token})
+			identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: properties, ClientToken: token})
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure)
 			require.True(t, failure.ClientError)
@@ -264,11 +264,11 @@ func Test_Create_Fails(t *testing.T) {
 func Test_Update(t *testing.T) {
 	h := newTracked(awsfake.NewCloudControl())
 	ctx := t.Context()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "ana", "bo"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "ana", "bo"), ClientToken: token})
 	require.NoError(t, err)
 	update := func(current, desired map[string]any) error {
 		h.api.calls = nil
-		return h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: desired, Patch: replace("Users")})
+		return h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: identifier, Current: current, Desired: desired, Patch: replace("Users")})
 	}
 
 	t.Run("removals come first, one user per call", func(t *testing.T) {
@@ -309,7 +309,7 @@ func Test_Update(t *testing.T) {
 	})
 
 	t.Run("an identifier with no group", func(t *testing.T) {
-		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
+		err := h.Update(ctx, native.UpdateRequest{Scope: native.RegionScope(region), Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 	})
@@ -319,32 +319,32 @@ func Test_Delete(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	h := newTracked(store)
 	ctx := t.Context()
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: group("admins", "ana", "bo"), ClientToken: token})
+	identifier, err := h.Create(ctx, native.CreateRequest{Scope: native.RegionScope(region), Properties: group("admins", "ana", "bo"), ClientToken: token})
 	require.NoError(t, err)
 	store.Put(outsideType, "admins", group("admins", outsider))
 
-	require.ErrorContains(t, h.Delete(ctx, region, identifier), "DeleteScoped")
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, identifier, nil), native.ErrNotFound, "no managed users lists none")
+	require.ErrorContains(t, h.Delete(ctx, native.RegionScope(region), identifier), "DeleteScoped")
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, nil), native.ErrNotFound, "no managed users lists none")
 
 	h.api.errs["RemoveUserFromGroup"] = fault("Throttling")
-	require.ErrorContains(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{group("admins", "ana", "bo")}), "Throttling")
+	require.ErrorContains(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{group("admins", "ana", "bo")}), "Throttling")
 	delete(h.api.errs, "RemoveUserFromGroup")
 
-	require.NoError(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{group("admins", "ANA", "bo")}))
+	require.NoError(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{group("admins", "ANA", "bo")}))
 	require.Nil(t, store.Resource(userToGroupAdditionType, identifier))
 	require.Equal(t, []string{outsider}, h.api.users("admins"), "a user added outside Radius stays")
 
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, identifier, []map[string]any{group("admins", "ana")}), native.ErrNotFound)
-	require.ErrorIs(t, h.DeleteScoped(ctx, region, "missing-group|x", []map[string]any{group("missing-group", "ana")}), native.ErrNotFound)
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), identifier, []map[string]any{group("admins", "ana")}), native.ErrNotFound)
+	require.ErrorIs(t, h.DeleteScoped(ctx, native.RegionScope(region), "missing-group|x", []map[string]any{group("missing-group", "ana")}), native.ErrNotFound)
 }
 
 func Test_ListAndProgress(t *testing.T) {
 	h := newTracked(awsfake.NewCloudControl())
-	_, err := h.List(t.Context(), region)
+	_, err := h.List(t.Context(), native.RegionScope(region))
 	require.ErrorContains(t, err, "can't be listed")
 
 	for _, op := range []native.Operation{native.OperationCreate, native.OperationUpdate, native.OperationDelete} {
-		progress, err := h.Progress(t.Context(), region, "admins|x", op)
+		progress, err := h.Progress(t.Context(), native.RegionScope(region), "admins|x", op)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
 	}

@@ -33,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const tenantDatabaseType = "AWS::RDS::TenantDatabase"
@@ -212,7 +213,8 @@ func (h *TenantDatabase) describe(ctx context.Context, region string, identifier
 }
 
 // Read returns the tenant database's properties.
-func (h *TenantDatabase) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *TenantDatabase) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	tenant, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -269,8 +271,8 @@ func (h *TenantDatabase) Create(ctx context.Context, request native.CreateReques
 	if tags := awsapi.Tags(request.Properties); len(tags) > 0 {
 		input.Tags = awsapi.SDKTags[types.Tag](tags)
 	}
-	err := h.whenInstanceFree(ctx, request.Region, aws.ToString(input.DBInstanceIdentifier), func() error {
-		_, err := h.api.CreateTenantDatabase(ctx, input, inRegion(request.Region), retryThrottlesOnly)
+	err := h.whenInstanceFree(ctx, request.Region(), aws.ToString(input.DBInstanceIdentifier), func() error {
+		_, err := h.api.CreateTenantDatabase(ctx, input, inRegion(request.Region()), retryThrottlesOnly)
 		return err
 	})
 	if err != nil {
@@ -296,11 +298,11 @@ func only(properties map[string]any, names []string) map[string]any {
 // the calls changed nothing. ModifyTenantDatabase waits while the instance is busy (see whenInstanceFree). Tags don't
 // wait for the instance, unless RDS rejects the first call for it (see busyAfter).
 func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateRequest) error {
-	tenant, err := h.describe(ctx, request.Region, request.Identifier)
+	tenant, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return unsent(err)
 	}
-	opt := inRegion(request.Region)
+	opt := inRegion(request.Region())
 	changed := awsapi.Changed(request)
 	calls := []func() error{}
 	input, err := modifyInput(request, changed, tenant.MasterUserSecret)
@@ -313,12 +315,12 @@ func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateReques
 		// sends one doesn't wait.
 		writeOnly := input.MasterUserPassword != nil || input.MasterUserSecretKmsKeyId != nil
 		calls = append(calls, func() error {
-			err := h.whenInstanceFree(ctx, request.Region, aws.ToString(tenant.DBInstanceIdentifier), func() error {
+			err := h.whenInstanceFree(ctx, request.Region(), aws.ToString(tenant.DBInstanceIdentifier), func() error {
 				_, err := h.api.ModifyTenantDatabase(ctx, input, opt, retryThrottlesOnly)
 				return err
 			})
 			if writeOnly {
-				return native.MarkWriteOnly(err)
+				return cloudresource.MarkWriteOnly(err)
 			}
 			return err
 		})
@@ -345,7 +347,7 @@ func (h *TenantDatabase) Update(ctx context.Context, request native.UpdateReques
 		// something.
 		first := calls[0]
 		calls[0] = func() error {
-			return h.busyAfter(ctx, request.Region, aws.ToString(tenant.DBInstanceIdentifier), first())
+			return h.busyAfter(ctx, request.Region(), aws.ToString(tenant.DBInstanceIdentifier), first())
 		}
 	}
 	return awsapi.Rejected(awsapi.Calls(calls...))
@@ -407,12 +409,12 @@ func sameSecretKey(key string, current string) error {
 
 // Delete deletes the tenant database with a final snapshot named by DeleteToken. UCP calls DeleteWithToken instead,
 // with the name it saved on the record.
-func (h *TenantDatabase) Delete(ctx context.Context, region string, identifier string) error {
-	token, err := h.DeleteToken(ctx, region, identifier)
+func (h *TenantDatabase) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	token, err := h.DeleteToken(ctx, scope, identifier)
 	if err != nil {
 		return err
 	}
-	return h.DeleteWithToken(ctx, region, identifier, token)
+	return h.DeleteWithToken(ctx, scope, identifier, token)
 }
 
 // nonSnapshotCharacters are the characters a DB snapshot identifier can't have.
@@ -424,7 +426,7 @@ var nonSnapshotCharacters = regexp.MustCompile(`[^a-z0-9]+`)
 // names of two tenant databases deleted in the same second apart, such as pdb_1 and pdb-1. The name starts with the
 // instance's identifier, which starts with a letter, and fits a snapshot identifier's 255 characters, because an
 // instance identifier has at most 63 and a tenant database name at most 8.
-func (h *TenantDatabase) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+func (h *TenantDatabase) DeleteToken(ctx context.Context, scope cloudresource.Scope, identifier string) (string, error) {
 	instance, name, err := splitTenant(identifier)
 	if err != nil {
 		return "", err
@@ -442,7 +444,8 @@ func (h *TenantDatabase) DeleteToken(ctx context.Context, region string, identif
 // DeleteWithToken deletes the tenant database with a final snapshot named token. A tenant database AWS is already
 // deleting had a delete reach AWS before, so the delete succeeds. If AWS can't take the snapshot, it rejects the
 // delete, and the tenant database stays.
-func (h *TenantDatabase) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+func (h *TenantDatabase) DeleteWithToken(ctx context.Context, scope cloudresource.Scope, identifier string, token string) error {
+	region := native.Region(scope)
 	tenant, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
@@ -479,7 +482,8 @@ func deleting(t *types.TenantDatabase) bool {
 }
 
 // List returns every tenant database in the region.
-func (h *TenantDatabase) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *TenantDatabase) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	var marker *string
 	for {
@@ -502,7 +506,8 @@ func (h *TenantDatabase) List(ctx context.Context, region string) ([]native.Reso
 // changes, such as a new master user password, and has no secret RDS is still making, and a delete until it is gone.
 // RDS changes one tenant database of an instance at a time, and backs the instance up after a change, so each then
 // also waits until the instance is free for the next change (see instanceBusyStates).
-func (h *TenantDatabase) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *TenantDatabase) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	tenant, err := h.describe(ctx, region, identifier)
 	if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 		return h.instanceProgress(ctx, region, identifier, err)

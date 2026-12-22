@@ -23,11 +23,11 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	awsclient "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/resources"
-	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 )
 
 // getPrimaryIdentifiersFromSchema returns the primaryIdentifier field from the
@@ -68,7 +68,7 @@ func getPrimaryIdentifierFromMultiIdentifiers(properties map[string]any, schema 
 	var resourceID string
 	for _, primaryIdentifier := range primaryIdentifiers {
 		// Primary identifier is of the form /properties/<property-name>
-		propertyName, err := awsoperations.ParsePropertyName(primaryIdentifier)
+		propertyName, err := propertypatch.ParsePropertyName(primaryIdentifier)
 		if err != nil {
 			return "", err
 		}
@@ -98,6 +98,13 @@ func computeResourceID(id resources.ID, resourceID string) string {
 
 // Extract Region from  a URI like /apis/api.ucp.dev/v1alpha3/planes/aws/aws/accounts/817312594854/regions/us-west-2/providers/...
 func readRegionFromRequest(path string, pathBase string) (string, armrpc_rest.Response) {
+	scope, errResponse := readScopeFromRequest(path, pathBase)
+	return native.Region(scope), errResponse
+}
+
+// readScopeFromRequest returns the scope of the resource ID a URI like readRegionFromRequest's names, which native
+// handlers take. It fails as readRegionFromRequest does when the URI names no region.
+func readScopeFromRequest(path string, pathBase string) (cloudresource.Scope, armrpc_rest.Response) {
 	path = strings.TrimPrefix(path, pathBase)
 	resourceID, err := resources.Parse(path)
 	if err != nil {
@@ -109,10 +116,10 @@ func readRegionFromRequest(path string, pathBase string) (string, armrpc_rest.Re
 		}
 
 		response := armrpc_rest.NewBadRequestARMResponse(errResponse)
-		return "", response
+		return cloudresource.Scope{}, response
 	}
-	region := resourceID.FindScope(resources_aws.ScopeRegions)
-	if region == "" {
+	scope := native.ScopeOf(resourceID)
+	if native.Region(scope) == "" {
 		errResponse := v1.ErrorResponse{
 			Error: &v1.ErrorDetails{
 				Code:    v1.CodeInvalid,
@@ -120,8 +127,8 @@ func readRegionFromRequest(path string, pathBase string) (string, armrpc_rest.Re
 			},
 		}
 		response := armrpc_rest.NewBadRequestARMResponse(errResponse)
-		return "", response
+		return cloudresource.Scope{}, response
 
 	}
-	return region, nil
+	return scope, nil
 }

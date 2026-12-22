@@ -21,6 +21,7 @@ import (
 	"maps"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // WithName returns properties with the name UCP generates from clientToken, when the type declares a name property
@@ -54,18 +55,18 @@ func (t *Type) WithName(properties map[string]any, clientToken string) (map[stri
 //   - DeleteWithToken with token, for a handler that sends the same value on every attempt (DeletePreparer), once UCP
 //     has saved one.
 //   - Delete otherwise.
-func (t *Type) StartDelete(ctx context.Context, region string, identifier string, managed []map[string]any, token string) error {
+func (t *Type) StartDelete(ctx context.Context, scope cloudresource.Scope, identifier string, managed []map[string]any, token string) error {
 	resetter, resets := t.Handler.(Resetter)
 	scoped, isScoped := t.Handler.(ScopedDeleter)
 	preparer, prepares := t.Handler.(DeletePreparer)
 	switch {
 	case resets && t.Metadata.OnDelete == schemas.OnDeleteReset:
-		return resetter.Reset(ctx, region, identifier)
+		return resetter.Reset(ctx, scope, identifier)
 	case isScoped:
-		return scoped.DeleteScoped(ctx, region, identifier, managed)
+		return scoped.DeleteScoped(ctx, scope, identifier, managed)
 	case prepares && token != "":
-		return preparer.DeleteWithToken(ctx, region, identifier, token)
+		return preparer.DeleteWithToken(ctx, scope, identifier, token)
 	default:
-		return t.Handler.Delete(ctx, region, identifier)
+		return t.Handler.Delete(ctx, scope, identifier)
 	}
 }

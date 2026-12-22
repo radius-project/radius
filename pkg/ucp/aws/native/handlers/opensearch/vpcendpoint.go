@@ -31,6 +31,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 const vpcEndpointType = "AWS::OpenSearchService::VpcEndpoint"
@@ -152,7 +153,8 @@ func endpointProperties(e *types.VpcEndpoint) (map[string]any, error) {
 }
 
 // Read returns the endpoint's properties.
-func (h *VpcEndpoint) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+func (h *VpcEndpoint) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return nil, err
@@ -225,7 +227,7 @@ func (h *VpcEndpoint) Create(ctx context.Context, request native.CreateRequest) 
 		DomainArn:   aws.String(domain),
 		VpcOptions:  &types.VPCOptions{SubnetIds: subnets, SecurityGroupIds: groups},
 		ClientToken: aws.String(request.ClientToken),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region()))
 	if err != nil {
 		return "", startError(err, "the domain or another of its VPC endpoints")
 	}
@@ -259,7 +261,7 @@ func (h *VpcEndpoint) Update(ctx context.Context, request native.UpdateRequest) 
 	if err != nil {
 		return err
 	}
-	e, err := h.describe(ctx, request.Region, request.Identifier)
+	e, err := h.describe(ctx, request.Region(), request.Identifier)
 	if err != nil {
 		return beforeChange(err)
 	}
@@ -278,7 +280,7 @@ func (h *VpcEndpoint) Update(ctx context.Context, request native.UpdateRequest) 
 	}
 	if groups == nil {
 		if touches(request, "/VpcOptions/SecurityGroupIds") {
-			if groups, err = h.defaultSecurityGroup(ctx, request.Region, aws.ToString(current.VPCId)); err != nil {
+			if groups, err = h.defaultSecurityGroup(ctx, request.Region(), aws.ToString(current.VPCId)); err != nil {
 				return beforeChange(err)
 			}
 		} else {
@@ -288,7 +290,7 @@ func (h *VpcEndpoint) Update(ctx context.Context, request native.UpdateRequest) 
 	_, err = h.api.UpdateVpcEndpoint(ctx, &opensearch.UpdateVpcEndpointInput{
 		VpcEndpointId: aws.String(request.Identifier),
 		VpcOptions:    &types.VPCOptions{SubnetIds: subnets, SecurityGroupIds: groups},
-	}, inRegion(request.Region), sendWithoutRetry)
+	}, inRegion(request.Region()), sendWithoutRetry)
 	if err != nil {
 		return startError(err, fmt.Sprintf("the VPC endpoint %q or its domain", request.Identifier))
 	}
@@ -315,7 +317,8 @@ func (h *VpcEndpoint) defaultSecurityGroup(ctx context.Context, region string, v
 
 // Delete starts deleting the endpoint. An endpoint AWS is already deleting had a delete reach AWS before, so the
 // delete succeeds. An endpoint AWS is still creating or updating gets a conflict, and nothing is sent.
-func (h *VpcEndpoint) Delete(ctx context.Context, region string, identifier string) error {
+func (h *VpcEndpoint) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) error {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return beforeChange(err)
@@ -331,7 +334,8 @@ func (h *VpcEndpoint) Delete(ctx context.Context, region string, identifier stri
 }
 
 // List returns every endpoint in the region except those AWS is deleting.
-func (h *VpcEndpoint) List(ctx context.Context, region string) ([]native.Resource, error) {
+func (h *VpcEndpoint) List(ctx context.Context, scope cloudresource.Scope) ([]native.Resource, error) {
+	region := native.Region(scope)
 	out := []native.Resource{}
 	input := &opensearch.ListVpcEndpointsInput{}
 	for {
@@ -378,7 +382,8 @@ func (h *VpcEndpoint) List(ctx context.Context, region string) ([]native.Resourc
 // endpoint yet, and UCP looks again within endpointVisibility. A create or update waits for ACTIVE and fails at
 // CREATE_FAILED or UPDATE_FAILED, which leave the endpoint in AWS, so the record stays and a later delete removes it. A
 // delete waits for the endpoint to be gone, and fails at DELETE_FAILED.
-func (h *VpcEndpoint) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+func (h *VpcEndpoint) Progress(ctx context.Context, scope cloudresource.Scope, identifier string, op native.Operation) (native.Progress, error) {
+	region := native.Region(scope)
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

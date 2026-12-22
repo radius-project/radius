@@ -73,20 +73,20 @@ func Test_Replay_NamespaceRegistrationBusy(t *testing.T) {
 	s := awsreplay.New(t, "testdata/namespaceregistrationbusy.json")
 	h := newRecordedRegistration(t, s)
 	namespace, workgroup := s.Input("RADIUS_REC_NAMESPACE"), s.Input("RADIUS_REC_WORKGROUP")
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: serverlessRegistration(namespace, workgroup, registrationRecordedConsumer)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: serverlessRegistration(namespace, workgroup, registrationRecordedConsumer)})
 	require.NoError(t, err)
 	// The test's context has ended by the time cleanup runs.
 	ctx := context.WithoutCancel(t.Context())
 	t.Cleanup(func() {
 		// The namespace may still be busy with the registration.
 		for range 30 {
-			if err := h.Delete(ctx, awsreplay.Region, id); err == nil {
+			if err := h.Delete(ctx, native.RegionScope(awsreplay.Region), id); err == nil {
 				break
 			}
 			s.Wait(5 * time.Second)
 		}
 		for range 30 {
-			if _, err := h.Progress(ctx, awsreplay.Region, id, native.OperationDelete); err != nil {
+			if _, err := h.Progress(ctx, native.RegionScope(awsreplay.Region), id, native.OperationDelete); err != nil {
 				require.ErrorIs(t, err, native.ErrNotFound)
 				return
 			}
@@ -95,7 +95,7 @@ func Test_Replay_NamespaceRegistrationBusy(t *testing.T) {
 		t.Errorf("deregister %s of %s by hand", registrationRecordedConsumer, namespace)
 	})
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: serverlessRegistration(namespace, workgroup, "222233334444")})
+	_, err = h.Create(t.Context(), native.CreateRequest{Scope: native.RegionScope(awsreplay.Region), Properties: serverlessRegistration(namespace, workgroup, "222233334444")})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
@@ -110,7 +110,7 @@ func Test_Replay_NamespaceRegistrationBusy(t *testing.T) {
 func Test_Replay_NamespaceRegistrationRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/namespaceregistrationrejected.json")
 	_, err := newRecordedRegistration(t, s).Create(t.Context(), native.CreateRequest{
-		Region:     awsreplay.Region,
+		Scope:      native.RegionScope(awsreplay.Region),
 		Properties: provisionedRegistration("radius-rec-"+s.Input("RADIUS_REC_RUN"), registrationRecordedConsumer),
 	})
 	var failure *native.Failure
