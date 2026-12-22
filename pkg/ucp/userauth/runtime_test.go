@@ -493,3 +493,20 @@ func TestInstallationBootstrap(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutionLeaseAPIBypassesPrototypeRecords(t *testing.T) {
+	t.Parallel()
+	_, h, writes := testRuntime(t)
+	setMode(t, h, "Enforce")
+	execute := func(path string) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		req = req.WithContext(authzcheck.WithCaller(req.Context(), authzcheck.Caller{Kind: authzcheck.CallerComponent, Name: authzcheck.ComponentDeploymentEngine}))
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		return response.Code
+	}
+	require.Equal(t, http.StatusOK, execute("/internal/execution/leases/claim"))
+	require.Equal(t, 1, *writes)
+	require.Equal(t, http.StatusForbidden, execute("/internal/executionx/leases/claim"))
+	require.Equal(t, 1, *writes)
+}

@@ -6,6 +6,7 @@ package userauth
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"net/http"
 	"slices"
 	"strings"
@@ -382,8 +383,9 @@ func (r *Runtime) writeChecks(target string, raw []byte) ([]authorization.Check,
 }
 
 func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.Handler, path string) {
-	// The internal data endpoint performs its own operation/component checks.
-	if strings.HasPrefix(strings.ToLower(path), "/authz/data/") {
+	// The internal data endpoint and main's execution lease API perform their own
+	// operation/component checks.
+	if strings.HasPrefix(strings.ToLower(path), "/authz/data/") || strings.HasPrefix(path, execution.BasePath+"/") {
 		next.ServeHTTP(w, req)
 		return
 	}

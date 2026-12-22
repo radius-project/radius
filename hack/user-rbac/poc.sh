@@ -31,7 +31,7 @@ Environment:
   RBAC_POC_SKIP_BUILD=true Reuse previously built POC images and load them.
   RBAC_POC_IMAGE_TAG Local component tag (default: user-rbac-poc).
   RBAC_POC_ENGINE_IMAGE Deployment engine image (accepts a digest reference).
-  RBAC_POC_ENGINE_TAG Deployment engine tag (default: latest).
+  RBAC_POC_ENGINE_TAG Deployment engine tag (default: edge, as main CI uses).
   RBAC_POC_BICEP_IMAGE Bicep sidecar image (accepts a digest reference).
   RBAC_POC_INTERNAL_MODE Internal component authorization: enforce (default),
                    dryRun, or off. off also turns user RBAC off. test needs
@@ -156,7 +156,7 @@ up() {
         --set global.terraform.enabled=false \
         --set "bicep.image=${RBAC_POC_BICEP_IMAGE:-ghcr.io/radius-project/bicep}" --set bicep.tag=latest \
         --set "de.image=${RBAC_POC_ENGINE_IMAGE:-ghcr.io/radius-project/deployment-engine}" \
-        --set "de.tag=${RBAC_POC_ENGINE_TAG:-latest}" \
+        --set "de.tag=${RBAC_POC_ENGINE_TAG:-edge}" \
         --set dashboard.enabled=false \
         --set "rbac.enabled=${user_rbac}" --set "rbac.kubernetesIssuer=${issuer}" \
         --set "rbac.mode=${user_mode}" --set rbac.acceptIncompleteHistory=true
