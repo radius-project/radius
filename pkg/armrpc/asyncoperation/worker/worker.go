@@ -31,7 +31,6 @@ import (
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/records"
-	"github.com/radius-project/radius/pkg/authz/rpcheck"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/metrics"
 	"github.com/radius-project/radius/pkg/components/queue"
@@ -182,6 +181,7 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				return
 			}
 			reqCtx = v1.WithARMRequestContext(reqCtx, armReqCtx)
+			// PROTOTYPE: forward UCP's record and operation IDs on this operation's calls back to UCP.
 			reqCtx = records.WithIDs(reqCtx, records.IDs{RecordID: op.AuthzRecordID, OperationID: op.AuthzOperationID})
 			if op.Execution != nil {
 				var completed bool
@@ -282,23 +282,6 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 			if w.recentlyUpdating(status) {
 				opLogger.Info("duplicated message detected")
 				return
-			}
-
-			// B6: claim the authorization operation before doing any work.
-			if mode := authz.ProcessMode(); mode != authz.ModeOff {
-				code, err := rpcheck.Claim(reqCtx, asyncCtrl.DatabaseClient(), op.AuthzOperationID)
-				if err != nil {
-					opLogger.Error(err, "failed to claim authorization operation")
-					code = v1.CodeAuthorizationUnavailable
-				}
-				if code != "" {
-					decision := authz.Decision{Code: code, Action: armReqCtx.OperationType.String(), Target: op.ResourceID}
-					if err := authz.Apply(reqCtx, mode, decision); err != nil {
-						failed := ctrl.NewFailedResult(v1.ErrorDetails{Code: code, Message: err.Error(), Target: op.ResourceID})
-						w.completeOperation(reqCtx, msgreq, failed, asyncCtrl)
-						return
-					}
-				}
 			}
 
 			if err = w.updateResourceAndOperationStatus(reqCtx, asyncCtrl, op, v1.ProvisioningStateUpdating, nil, nil); err != nil {
@@ -518,10 +501,6 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 		if err := w.requestQueue.FinishMessage(ctx, message); err != nil {
 			logger.Error(err, "failed to finish the message")
 		}
-	}
-
-	if !result.Requeue && asyncCtrl != nil {
-		rpcheck.Finish(ctx, asyncCtrl.DatabaseClient(), req.AuthzOperationID, result.Error == nil)
 	}
 
 	metrics.DefaultAsyncOperationMetrics.RecordAsyncOperation(ctx, req, &result)

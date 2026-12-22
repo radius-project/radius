@@ -28,7 +28,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
-	"github.com/radius-project/radius/pkg/authz/rpcheck"
+	"github.com/radius-project/radius/pkg/authz/records"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/crypto/encryption"
 	"github.com/radius-project/radius/pkg/dynamicrp"
@@ -115,7 +115,7 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 	}
 
 	// Autodetect pathbase
-	app = rpcheck.Middleware(databaseClient)(app)
+	app = records.PropagateIDs(app)
 	app = servicecontext.ARMRequestCtx("", s.options.Config.Environment.RoleLocation)(app)
 	app = middleware.WithLogger(app)
 

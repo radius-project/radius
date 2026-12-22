@@ -27,7 +27,7 @@ import (
 	apictrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
-	"github.com/radius-project/radius/pkg/authz/rpcheck"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
@@ -93,7 +93,7 @@ func (s *APIService) Run(ctx context.Context) error {
 		ReceiverName: "applications-rp",
 		// Only UCP routes requests to applications-rp.
 		AllowedCallers: []string{"ucp"},
-		Middlewares:    []func(http.Handler) http.Handler{rpcheck.Middleware(databaseClient)},
+		Middlewares:    []func(http.Handler) http.Handler{records.PropagateIDs},
 		Ingress:        ingress,
 		Configure: func(r chi.Router) error {
 			for _, b := range s.handlerBuilder {

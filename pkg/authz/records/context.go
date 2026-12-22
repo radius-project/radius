@@ -110,3 +110,16 @@ func (t *HeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return inner.RoundTrip(req)
 }
+
+// PropagateIDs stores the record and operation IDs UCP sent on an incoming request in its
+// context, so the provider forwards them on follow-up calls to UCP. It trusts the headers
+// because only UCP may call a resource provider; UCP checks them on the follow-up call.
+func PropagateIDs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids := IDs{RecordID: r.Header.Get(HeaderRecord), OperationID: r.Header.Get(HeaderOperation)}
+		if ids.RecordID != "" || ids.OperationID != "" {
+			r = r.WithContext(WithIDs(r.Context(), ids))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
