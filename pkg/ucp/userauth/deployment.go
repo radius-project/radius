@@ -462,19 +462,24 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 		deny(err)
 		return
 	}
-	inputHash, err := engineInputHash(path, body)
+	inputs, err := engineInputs(path, body)
 	if err != nil {
 		deny(err)
 		return
 	}
-	approved := false
+	var approvedBody []byte
 	for _, resource := range record.UserApproval.Resources {
-		if strings.EqualFold(resource.ResourceID, path) && len(mapping.Checks) == 1 &&
-			strings.EqualFold(resource.Action, mapping.Checks[0].Permission) && resource.InputHash == inputHash {
-			approved = true
+		if !strings.EqualFold(resource.ResourceID, path) || len(mapping.Checks) != 1 ||
+			!strings.EqualFold(resource.Action, mapping.Checks[0].Permission) {
+			continue
+		}
+		for _, input := range inputs {
+			if input.hash == resource.InputHash {
+				approvedBody = input.body
+			}
 		}
 	}
-	if !approved {
+	if approvedBody == nil {
 		deny(fmt.Errorf("AuthorizationFailed: input or target differs from deployment preflight"))
 		return
 	}
@@ -485,7 +490,7 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 	}
 	checks := mapping.Checks
 	if req.Method == http.MethodPut || req.Method == http.MethodPatch {
-		references, _, err := r.writeChecks(path, body)
+		references, _, err := r.writeChecks(path, approvedBody)
 		if err != nil {
 			deny(err)
 			return
@@ -500,27 +505,84 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 	next.ServeHTTP(w, req)
 }
 
-// engineInputHash hashes an engine resource write the way preflight hashed the
-// template resource. The deployment engine adds the resource name to the body;
-// it must name the target and is not part of the approved input.
-func engineInputHash(target string, body []byte) (string, error) {
+// engineInput is one normalized form of an engine resource write.
+type engineInput struct {
+	hash string
+	body []byte
+}
+
+// engineInputs normalizes an engine resource write the way preflight hashed
+// the template resource. The deployment engine adds the resource name to the
+// body; it must name the target and is not part of the approved input. The
+// engine also injects properties.providerConfig derived from the deployment's
+// resource group; when it is exactly that default, the input without it is
+// also accepted.
+func engineInputs(target string, body []byte) ([]engineInput, error) {
 	var object map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if decoder.Decode(&object) != nil {
-		return records.InputHash(body), nil
+		return []engineInput{{hash: records.InputHash(body), body: body}}, nil
 	}
-	name, exists := object["name"]
-	if !exists {
-		return records.InputHash(body), nil
+	if name, exists := object["name"]; exists {
+		if value, ok := name.(string); !ok || !strings.EqualFold(value, target[strings.LastIndex(target, "/")+1:]) {
+			return nil, fmt.Errorf("AuthorizationFailed: input or target differs from deployment preflight")
+		}
+		delete(object, "name")
 	}
-	if value, ok := name.(string); !ok || !strings.EqualFold(value, target[strings.LastIndex(target, "/")+1:]) {
-		return "", fmt.Errorf("AuthorizationFailed: input or target differs from deployment preflight")
+	normalize := func() (engineInput, error) {
+		normalized, err := json.Marshal(object)
+		if err != nil {
+			return engineInput{}, err
+		}
+		return engineInput{hash: records.InputHash(normalized), body: normalized}, nil
 	}
-	delete(object, "name")
-	normalized, err := json.Marshal(object)
+	full, err := normalize()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return records.InputHash(normalized), nil
+	inputs := []engineInput{full}
+	properties, _ := object["properties"].(map[string]any)
+	if properties == nil || !engineProviderConfig(target, properties["providerConfig"]) {
+		return inputs, nil
+	}
+	delete(properties, "providerConfig")
+	if len(properties) == 0 {
+		delete(object, "properties")
+	}
+	stripped, err := normalize()
+	if err != nil {
+		return nil, err
+	}
+	return append(inputs, stripped), nil
+}
+
+// engineProviderConfig reports whether value is the provider configuration the
+// deployment engine derives from the target's resource group.
+func engineProviderConfig(target string, value any) bool {
+	config, ok := value.(map[string]any)
+	if !ok || len(config) == 0 {
+		return false
+	}
+	index := strings.Index(strings.ToLower(target), "/providers/")
+	if index < 0 || !strings.Contains(strings.ToLower(target[:index]), "/resourcegroups/") {
+		return false
+	}
+	scope := target[:index]
+	expected := map[string]string{"deployments": "Microsoft.Resources", "radius": "radius"}
+	for key, entry := range config {
+		typ, known := expected[key]
+		provider, ok := entry.(map[string]any)
+		if !known || !ok || len(provider) != 2 || provider["type"] != typ {
+			return false
+		}
+		settings, ok := provider["value"].(map[string]any)
+		if !ok || len(settings) != 1 {
+			return false
+		}
+		if value, ok := settings["scope"].(string); !ok || !strings.EqualFold(value, scope) {
+			return false
+		}
+	}
+	return true
 }

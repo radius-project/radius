@@ -6,6 +6,7 @@ package userauth
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/authz/records"
@@ -110,4 +111,39 @@ func TestResolvedWorkloadDependenciesAndLiteralEscaping(t *testing.T) {
 	items := parsed["properties"].(map[string]any)["template"].(map[string]any)["resources"].(map[string]any)
 	require.Equal(t, []any{"r0"}, items["r1"].(map[string]any)["dependsOn"])
 	require.Equal(t, "[[literal]", items["r0"].(map[string]any)["properties"].(map[string]any)["properties"].(map[string]any)["description"])
+}
+
+func TestEngineInputsAcceptInjectedProviderConfig(t *testing.T) {
+	target := "/planes/radius/local/resourcegroups/team/providers/Applications.Core/applications/demo"
+	approved := records.InputHash([]byte(`{"location":"global","properties":{"environment":"env"}}`))
+	engineConfig := `"providerConfig":{"deployments":{"type":"Microsoft.Resources","value":{"scope":"/planes/radius/local/resourceGroups/team"}},"radius":{"type":"radius","value":{"scope":"/planes/radius/local/resourcegroups/team"}}}`
+
+	tests := []struct {
+		name     string
+		body     string
+		accepted bool
+		err      bool
+	}{
+		{name: "engine default", body: `{"name":"demo","location":"global","properties":{"environment":"env",` + engineConfig + `}}`, accepted: true},
+		{name: "no provider config", body: `{"name":"demo","location":"global","properties":{"environment":"env"}}`, accepted: true},
+		{name: "other scope", body: `{"location":"global","properties":{"environment":"env","providerConfig":{"radius":{"type":"radius","value":{"scope":"/planes/radius/local/resourcegroups/other"}}}}}`},
+		{name: "extra provider", body: `{"location":"global","properties":{"environment":"env","providerConfig":{"aws":{"type":"aws","value":{"scope":"/planes/radius/local/resourcegroups/team"}}}}}`},
+		{name: "changed input", body: `{"location":"global","properties":{"environment":"other",` + engineConfig + `}}`},
+		{name: "wrong name", body: `{"name":"other","location":"global","properties":{"environment":"env"}}`, err: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inputs, err := engineInputs(target, []byte(tt.body))
+			if tt.err {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			index := slices.IndexFunc(inputs, func(input engineInput) bool { return input.hash == approved })
+			require.Equal(t, tt.accepted, index >= 0)
+			if tt.accepted {
+				require.NotContains(t, string(inputs[index].body), "providerConfig")
+			}
+		})
+	}
 }
