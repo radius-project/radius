@@ -27,6 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -149,8 +150,12 @@ func (r *FluxController) setupFluxController(mgr ctrl.Manager) error {
 		return err
 	}
 
+	// Each reconcile runs Bicep CLI processes one after another, and one process peaks at about
+	// 300Mi. One worker keeps them from overlapping, which the chart's controller memory limit
+	// depends on.
 	err := ctrl.NewControllerManagedBy(mgr).
 		For(&sourcev1.GitRepository{}, builder.WithPredicates(&GitRepositoryRevisionChangePredicate{})).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 
 	if err != nil {
