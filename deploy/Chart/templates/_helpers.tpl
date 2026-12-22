@@ -576,13 +576,34 @@ radius-system, where Terraform state (tfstate-* Secrets and lock Leases) always 
 {{- end -}}
 
 {{/*
+Kubernetes system namespaces, as a JSON list.
+*/}}
+{{- define "radius.authz.systemNamespaces" -}}
+{{- list "kube-system" "kube-public" "kube-node-lease" | toJson -}}
+{{- end -}}
+
+{{/*
+Workload resources radius-control-plane-isolation checks, as a JSON object from API group to
+resource names. radius-control-plane-objects leaves creates and updates of these to that policy.
+*/}}
+{{- define "radius.authz.isolatedWorkloadResources" -}}
+{{- dict "" (list "pods" "replicationcontrollers") "apps" (list "deployments" "statefulsets" "replicasets" "daemonsets") "batch" (list "jobs" "cronjobs") | toJson -}}
+{{- end -}}
+
+{{/*
 Namespaces the providers may not write at all, as a JSON list: the template namespace, the
 Kubernetes system namespaces and global.rbac.admission.protectedNamespaces. The control-plane
 namespaces are excluded; radius-control-plane-objects limits provider writes there instead.
+A release upgraded with --reuse-values from a chart without protectedNamespaces keeps the
+cert-manager default; an explicit value, including an empty list, replaces it.
 */}}
 {{- define "radius.authz.providerProtectedNamespaces" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
-{{- $namespaces := concat (list (include "radius.authz.templateNamespace" .) "kube-system" "kube-public" "kube-node-lease") ($admission.protectedNamespaces | default list) -}}
+{{- $configured := list "cert-manager" -}}
+{{- if hasKey $admission "protectedNamespaces" -}}
+{{- $configured = $admission.protectedNamespaces | default list -}}
+{{- end -}}
+{{- $namespaces := concat (list (include "radius.authz.templateNamespace" .)) (include "radius.authz.systemNamespaces" . | fromJsonArray) $configured -}}
 {{- $namespaces = without (uniq $namespaces) .Release.Namespace "radius-system" -}}
 {{- $namespaces | toJson -}}
 {{- end -}}

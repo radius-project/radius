@@ -36,8 +36,15 @@ tests:
           value: '["radius-deployers","kube-system","kube-public","kube-node-lease","cert-manager"]'
         documentIndex: 0
       - {matchRegex: {path: "spec.variables[7].expression", pattern: "name == 'radius-sha256-migration' && request.operation in \\['CREATE', 'UPDATE'\\]"}, documentIndex: 0}
-      - {equal: {path: "spec.variables[8].name", value: isolatedWorkload}, documentIndex: 0}
-      - {matchRegex: {path: "spec.variables[8].expression", pattern: 'in \["radius-system","kube-system","kube-public","kube-node-lease"\]'}, documentIndex: 0}
+      - {matchRegex: {path: "spec.variables[7].expression", pattern: "resource == 'leases' &&\\s+variables.name.startsWith\\('lock-tfstate-'\\)"}, documentIndex: 0}
+      - equal:
+          path: "spec.variables[8]"
+          value:
+            name: isolatedWorkloadResources
+            expression: '{"":["pods","replicationcontrollers"],"apps":["deployments","statefulsets","replicasets","daemonsets"],"batch":["jobs","cronjobs"]}'
+        documentIndex: 0
+      - {equal: {path: "spec.variables[9].name", value: isolatedWorkload}, documentIndex: 0}
+      - {matchRegex: {path: "spec.variables[9].expression", pattern: 'in \["radius-system","kube-system","kube-public","kube-node-lease"\]'}, documentIndex: 0}
       - {matchRegex: {path: "spec.validations[0].expression", pattern: "^variables.isolatedWorkload \\|\\| "}, documentIndex: 0}
       - {matchRegex: {path: "spec.validations[1].expression", pattern: "^variables.isolatedWorkload \\|\\| "}, documentIndex: 0}
       - {matchRegex: {path: "spec.validations[0].messageExpression", pattern: "protected-namespace-write"}, documentIndex: 0}
@@ -61,7 +68,7 @@ tests:
       global.rbac.admission.protectedNamespaces: [flux-system, radius-other, radius-system, kube-system]
     asserts:
       - {equal: {path: "spec.variables[0].expression", value: '["radius-other","radius-system"]'}, documentIndex: 0}
-      - {matchRegex: {path: "spec.variables[8].expression", pattern: 'in \["radius-other","kube-system","kube-public","kube-node-lease"\]'}, documentIndex: 0}
+      - {matchRegex: {path: "spec.variables[9].expression", pattern: 'in \["radius-other","kube-system","kube-public","kube-node-lease"\]'}, documentIndex: 0}
       - equal:
           path: "spec.variables[1].expression"
           value: '["team-deployers","kube-system","kube-public","kube-node-lease","flux-system"]'
@@ -69,4 +76,27 @@ tests:
       - matchRegex:
           path: "spec.matchConditions[0].expression"
           pattern: 'system:serviceaccount:radius-other:applications-rp.*system:serviceaccount:radius-other:dynamic-rp'
+        documentIndex: 0
+
+  - it: keeps the cert-manager default when upgraded values omit protectedNamespaces
+    capabilities: *vap
+    set:
+      global.rbac.enabled: true
+      # Helm deletes a key set to null, as --reuse-values from a chart without the key leaves it.
+      global.rbac.admission.protectedNamespaces: null
+    asserts:
+      - equal:
+          path: "spec.variables[1].expression"
+          value: '["radius-deployers","kube-system","kube-public","kube-node-lease","cert-manager"]'
+        documentIndex: 0
+
+  - it: honors an explicitly empty protectedNamespaces
+    capabilities: *vap
+    set:
+      global.rbac.enabled: true
+      global.rbac.admission.protectedNamespaces: []
+    asserts:
+      - equal:
+          path: "spec.variables[1].expression"
+          value: '["radius-deployers","kube-system","kube-public","kube-node-lease"]'
         documentIndex: 0

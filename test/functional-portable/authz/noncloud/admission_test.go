@@ -171,6 +171,17 @@ func Test_AdmissionPolicy_ControlPlaneObjects(t *testing.T) {
 			// Kubernetes refuses to delete kube-system and kube-public before admission policies run.
 			return client.CoreV1().Namespaces().Delete(ctx, "kube-node-lease", dryRunDelete)
 		}},
+		{name: "delete control-plane workload", user: dynamicRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			// radius-control-plane-isolation does not match deletes, so this policy must reject them.
+			return client.AppsV1().Deployments(radiusNamespace).Delete(ctx, "ucp", dryRunDelete)
+		}},
+		{name: "non-terraform lease in control-plane namespace", user: applicationsRPUser, rule: "control-plane-namespace-write", run: func(client k8s.Interface) error {
+			_, err := client.CoordinationV1().Leases(radiusNamespace).Create(ctx, &coordinationv1.Lease{
+				// Not lock-tfstate-*, like the radius-identity-operation lock rad takes.
+				ObjectMeta: metav1.ObjectMeta{Name: "authz-admission-objects", Namespace: radiusNamespace},
+			}, dryRunCreate)
+			return err
+		}},
 		{name: "service account token secret", user: dynamicRPUser, rule: "control-plane-service-account-token", run: func(client k8s.Interface) error {
 			_, err := client.CoreV1().Secrets(radiusNamespace).Create(ctx, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{

@@ -44,8 +44,8 @@ Rendered only in authorization mode enforce; off and dryRun use no brokered iden
 {{- $identities := (.Values.global.rbac | default dict).identities | default dict }}
 {{- $recipeRole := $identities.recipeClusterRole | default "cluster-admin" }}
 {{- $templateNamespace := include "radius.authz.templateNamespace" . }}
-{{- if or (eq $templateNamespace .Release.Namespace) (hasPrefix "kube-" $templateNamespace) (eq $templateNamespace "default") }}
-{{- fail "global.rbac.identities.templateNamespace must be a dedicated namespace, not the release namespace, default or a kube-* namespace" }}
+{{- if or (has $templateNamespace (include "radius.authz.controlPlaneNamespaces" . | fromJsonArray)) (hasPrefix "kube-" $templateNamespace) (eq $templateNamespace "default") }}
+{{- fail "global.rbac.identities.templateNamespace must be a dedicated namespace, not the release namespace, radius-system, default or a kube-* namespace" }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount

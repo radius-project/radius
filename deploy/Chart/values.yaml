@@ -159,7 +159,7 @@ global:
   # rejected with AdmissionPolicyDenied (enforce). Not rendered when the mode is off.
   # radius-control-plane-secrets and radius-control-plane-objects likewise keep applications-rp
   # and dynamic-rp from writing control-plane Secrets, service-account-token Secrets, or anything
-  # other than Secrets, Leases and ucp.dev objects in the control-plane namespaces, and from
+  # other than Secrets, Terraform lock Leases and ucp.dev objects in the control-plane namespaces, and from
   # writing to global.rbac.admission.protectedNamespaces and the system namespaces.
   # Applications RP also rejects environments and applications in that namespace, and output
   # resources there that reference a control-plane Secret (dryRun: logged; enforce: rejected).
@@ -196,6 +196,7 @@ global:
       # kube-node-lease. List the namespace of every privileged controller a provider could otherwise
       # run a pod as, such as flux-system. rad install puts cert-manager in cert-manager. Setting
       # this list replaces the default, so keep cert-manager: [cert-manager, flux-system].
+      # An upgrade with --reuse-values from a release without this key keeps cert-manager.
       protectedNamespaces:
         - cert-manager
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
@@ -239,7 +240,8 @@ global:
     # environment's ServiceAccount. A deleted environment's ServiceAccount and bindings are removed
     # by a periodic sweep, not at deletion. radius-recipe deploys approved recipes.
     identities:
-      # Namespace of the per-environment template ServiceAccounts, created by the chart.
+      # Namespace of the per-environment template ServiceAccounts, created by the chart. Must not be
+      # the release namespace, radius-system, default or a kube-* namespace.
       templateNamespace: radius-deployers
       # ClusterRole bound cluster-wide to the radius-recipe identity. A narrower role must still
       # grant "get" on namespaces, which the Kubernetes provider reads before a namespaced save.

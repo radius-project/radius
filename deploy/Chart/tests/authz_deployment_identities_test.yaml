@@ -107,6 +107,16 @@ tests:
       - failedTemplate:
           errorPattern: templateNamespace must be a dedicated namespace
 
+  - it: rejects radius-system as the template namespace with a custom release namespace
+    release:
+      namespace: radius-other
+    set:
+      global.rbac.enabled: true
+      global.rbac.identities.templateNamespace: radius-system
+    asserts:
+      - failedTemplate:
+          errorPattern: templateNamespace must be a dedicated namespace
+
   - it: places template identities in the configured namespace
     set:
       global.rbac.enabled: true
