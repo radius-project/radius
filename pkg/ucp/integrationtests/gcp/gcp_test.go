@@ -250,6 +250,8 @@ func Test_GCP_TopicAndSubscription(t *testing.T) {
 		{"name": "jobs"},
 		{"properties": map[string]any{"name": "jobs"}},
 		{"alias": "jobs"},
+		// A Bicep existing block always sends an alias, which has no record here.
+		{"alias": "jobs-ref", "properties": map[string]any{"name": "jobs"}},
 	} {
 		resp := send(t, host, http.MethodPost, providers+"GCP.PubSub/Topic/:get", "", body)
 		require.Equal(t, http.StatusOK, resp.status, resp.raw)
@@ -388,4 +390,64 @@ func Test_GCP_NestedReadOnlyAndWriteOnly(t *testing.T) {
 	fake.Put(key, stored)
 	status, _ = deploy(t, host, subscriptionPath, owner, subscription)
 	require.Equal(t, http.StatusOK, status)
+}
+
+// GCP returns values in other forms than the template sets them, and fills in values the template never set. A
+// redeploy of the same templates must still change nothing.
+func Test_GCP_ServerFormsAndDefaults(t *testing.T) {
+	host, fake := start(t, gcpfake.Options{})
+	bucket := map[string]any{"properties": map[string]any{
+		"name":                  "dual-region",
+		"location":              "us",
+		"customPlacementConfig": map[string]any{"dataLocations": []any{"us-east1", "us-west1"}},
+	}}
+	topic := map[string]any{"properties": map[string]any{"name": "events", "messageRetentionDuration": "600.5s"}}
+	subscription := map[string]any{"properties": map[string]any{
+		"name":                     "events-push",
+		"topic":                    "projects/contoso-dev/topics/events",
+		"messageRetentionDuration": "3600.25s",
+		"expirationPolicy":         map[string]any{"ttl": "86400.1s"},
+		"retryPolicy":              map[string]any{"minimumBackoff": "3.5s", "maximumBackoff": "60s"},
+		"pushConfig":               map[string]any{"pushEndpoint": "https://example.com/push", "attributes": map[string]any{"team": "a"}},
+	}}
+	deployments := []struct {
+		path string
+		body map[string]any
+	}{
+		{providers + "GCP.Storage/Bucket/dual", bucket},
+		{providers + "GCP.PubSub/Topic/events", topic},
+		{providers + "GCP.PubSub/Subscription/events-push", subscription},
+	}
+	for _, d := range deployments {
+		_, state := deploy(t, host, d.path, owner, d.body)
+		require.Equal(t, "Succeeded", state, d.path)
+	}
+
+	// GCP's forms and defaults.
+	stored := fake.Get("storage/b/dual-region")
+	require.Equal(t, []any{"US-WEST1", "US-EAST1"}, stored["customPlacementConfig"].(map[string]any)["dataLocations"])
+	require.Equal(t, "inherited", stored["iamConfiguration"].(map[string]any)["publicAccessPrevention"])
+	require.Equal(t, "DEFAULT", stored["rpo"])
+	require.NotNil(t, fake.Get("pubsub/projects/contoso-dev/topics/events")["messageStoragePolicy"])
+	sub := fake.Get("pubsub/projects/contoso-dev/subscriptions/events-push")
+	require.Equal(t, "3.500s", sub["retryPolicy"].(map[string]any)["minimumBackoff"])
+	require.Equal(t, "86400.100s", sub["expirationPolicy"].(map[string]any)["ttl"])
+	require.Equal(t, "v1", sub["pushConfig"].(map[string]any)["attributes"].(map[string]any)["x-goog-version"])
+	require.Equal(t, float64(10), sub["ackDeadlineSeconds"])
+
+	calls := len(fake.Requests())
+	for _, d := range deployments {
+		status, raw := deploy(t, host, d.path, owner, d.body)
+		require.Equal(t, http.StatusOK, status, "%s: %s", d.path, raw)
+	}
+	for _, r := range fake.Requests()[calls:] {
+		require.Equal(t, http.MethodGet, r.Method, "an unchanged redeploy only reads GCP")
+	}
+
+	// A real change to a duration is still an update.
+	subscription["properties"].(map[string]any)["retryPolicy"] = map[string]any{"minimumBackoff": "4s", "maximumBackoff": "60s"}
+	status, state := deploy(t, host, providers+"GCP.PubSub/Subscription/events-push", owner, subscription)
+	require.Equal(t, http.StatusCreated, status)
+	require.Equal(t, "Succeeded", state)
+	require.Equal(t, "4s", fake.Get("pubsub/projects/contoso-dev/subscriptions/events-push")["retryPolicy"].(map[string]any)["minimumBackoff"])
 }

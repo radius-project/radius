@@ -483,3 +483,27 @@ func Test_GeneratePatch_EmptyObjects(t *testing.T) {
 		}
 	})
 }
+
+func Test_SchemaRules_GoogleDurationsAndItemTransforms(t *testing.T) {
+	schema := []byte(`{
+		"properties": {
+			"retention": {"type": "string", "format": "google-duration"},
+			"retry": {"$ref": "#/definitions/Retry"},
+			"placement": {"type": "object", "properties": {
+				"dataLocations": {"type": "array", "insertionOrder": false, "items": {"type": "string"}}
+			}}
+		},
+		"definitions": {"Retry": {"type": "object", "properties": {"minimumBackoff": {"type": "string", "format": "google-duration"}}}},
+		"propertyTransform": {"/properties/placement/dataLocations/*": "$uppercase(dataLocations)"}
+	}`)
+	rules := parseSchemaRules(schema)
+	root := map[string]any{}
+
+	require.True(t, rules.equivalentAt("retention", "3.5s", "3.500s", root))
+	require.True(t, rules.equivalentAt("retry/minimumBackoff", "10s", "10.000000000s", root))
+	require.False(t, rules.equivalentAt("retention", "3.5s", "4s", root))
+	require.False(t, rules.equivalentAt("retention", "3.5", "3.5s", root))
+
+	require.True(t, rules.equivalentAt("placement/dataLocations", []any{"us-east1", "us-west1"}, []any{"US-WEST1", "US-EAST1"}, root))
+	require.False(t, rules.equivalentAt("placement/dataLocations", []any{"us-east1", "us-west1"}, []any{"US-WEST1", "US-CENTRAL1"}, root))
+}

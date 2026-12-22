@@ -224,8 +224,9 @@ func (f *Fake) storage(w http.ResponseWriter, r *http.Request, rest []string, bo
 			now := f.options.Now().UTC().Format(time.RFC3339Nano)
 			bucket := clone(body)
 			setDefault(bucket, "location", "US")
-			bucket["location"] = strings.ToUpper(fmt.Sprint(bucket["location"]))
 			setDefault(bucket, "storageClass", "STANDARD")
+			setDefault(bucket, "rpo", "DEFAULT")
+			normalizeBucket(bucket)
 			bucket["kind"] = "storage#bucket"
 			bucket["id"] = name
 			bucket["selfLink"] = "https://www.googleapis.com/storage/v1/b/" + name
@@ -278,6 +279,7 @@ func (f *Fake) storage(w http.ResponseWriter, r *http.Request, rest []string, bo
 			}
 		}
 		mergePatch(bucket, body)
+		normalizeBucket(bucket)
 		bucket["metageneration"] = fmt.Sprint(atoi(bucket["metageneration"]) + 1)
 		bucket["updated"] = f.options.Now().UTC().Format(time.RFC3339Nano)
 		writeJSON(w, http.StatusOK, withoutInternal(bucket))
@@ -346,6 +348,10 @@ func (f *Fake) pubsub(w http.ResponseWriter, r *http.Request, segments []string,
 			setDefault(resource, "expirationPolicy", map[string]any{"ttl": "2678400s"})
 		}
 		resource["state"] = "ACTIVE"
+		if collection == "topics" {
+			setDefault(resource, "messageStoragePolicy", map[string]any{"allowedPersistenceRegions": []any{"us-central1", "us-east1", "europe-west1"}})
+		}
+		normalizePubSub(resource)
 		f.resources[key] = resource
 		f.createdAt[key] = f.options.Now()
 		writeJSON(w, http.StatusOK, resource)
@@ -389,6 +395,7 @@ func (f *Fake) pubsub(w http.ResponseWriter, r *http.Request, segments []string,
 				delete(existing, field)
 			}
 		}
+		normalizePubSub(existing)
 		writeJSON(w, http.StatusOK, existing)
 	case http.MethodDelete:
 		if existing == nil {
@@ -533,6 +540,83 @@ func (f *Fake) sortedKeys(prefix string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// normalizeBucket stores a bucket the way Cloud Storage returns it: locations in upper case, custom placement data
+// locations sorted, public access prevention inherited, and the legacy bucketPolicyOnly mirror of uniform
+// bucket-level access.
+func normalizeBucket(bucket map[string]any) {
+	bucket["location"] = strings.ToUpper(fmt.Sprint(bucket["location"]))
+	if placement, ok := bucket["customPlacementConfig"].(map[string]any); ok {
+		if locations, ok := placement["dataLocations"].([]any); ok {
+			upper := []string{}
+			for _, l := range locations {
+				upper = append(upper, strings.ToUpper(fmt.Sprint(l)))
+			}
+			sort.Sort(sort.Reverse(sort.StringSlice(upper)))
+			out := []any{}
+			for _, l := range upper {
+				out = append(out, l)
+			}
+			placement["dataLocations"] = out
+		}
+	}
+	iam, ok := bucket["iamConfiguration"].(map[string]any)
+	if !ok {
+		iam = map[string]any{}
+		bucket["iamConfiguration"] = iam
+	}
+	setDefault(iam, "publicAccessPrevention", "inherited")
+	uniform, _ := iam["uniformBucketLevelAccess"].(map[string]any)
+	if uniform == nil {
+		uniform = map[string]any{"enabled": false}
+		iam["uniformBucketLevelAccess"] = uniform
+	}
+	iam["bucketPolicyOnly"] = clone(uniform)
+}
+
+// normalizePubSub stores a topic or subscription the way Pub/Sub returns it: durations in protobuf JSON form, with
+// 0, 3, 6, or 9 fractional digits, and push attributes with the x-goog-version Pub/Sub adds.
+func normalizePubSub(resource map[string]any) {
+	normalizeDuration(resource, "messageRetentionDuration")
+	if policy, ok := resource["expirationPolicy"].(map[string]any); ok {
+		normalizeDuration(policy, "ttl")
+	}
+	if policy, ok := resource["retryPolicy"].(map[string]any); ok {
+		normalizeDuration(policy, "minimumBackoff")
+		normalizeDuration(policy, "maximumBackoff")
+	}
+	if push, ok := resource["pushConfig"].(map[string]any); ok && push["pushEndpoint"] != nil {
+		attributes, _ := push["attributes"].(map[string]any)
+		if attributes == nil {
+			attributes = map[string]any{}
+			push["attributes"] = attributes
+		}
+		setDefault(attributes, "x-goog-version", "v1")
+	}
+}
+
+// normalizeDuration rewrites a duration such as 3.5s as 3.500s, as protobuf's JSON encoding does.
+func normalizeDuration(m map[string]any, field string) {
+	text, ok := m[field].(string)
+	if !ok {
+		return
+	}
+	d, err := time.ParseDuration(text)
+	if err != nil {
+		return
+	}
+	seconds, nanos := int64(d/time.Second), int64(d%time.Second)
+	switch {
+	case nanos == 0:
+		m[field] = fmt.Sprintf("%ds", seconds)
+	case nanos%1_000_000 == 0:
+		m[field] = fmt.Sprintf("%d.%03ds", seconds, nanos/1_000_000)
+	case nanos%1_000 == 0:
+		m[field] = fmt.Sprintf("%d.%06ds", seconds, nanos/1_000)
+	default:
+		m[field] = fmt.Sprintf("%d.%09ds", seconds, nanos)
+	}
 }
 
 // mergePatch applies a JSON merge patch (RFC 7386): null removes a field.

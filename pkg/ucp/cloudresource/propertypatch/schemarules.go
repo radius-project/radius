@@ -21,19 +21,28 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 // schemaRules are the rules of a CloudFormation resource type schema for values AWS reports in a different form than
 // the template set them:
 //
 //   - Arrays the schema marks "insertionOrder": false are compared ignoring order, as multisets.
+//
 //   - A property with a "propertyTransform" matches when AWS's value matches the transformed template value. See
 //     transform for the supported expressions.
+//
+//   - A string property with "format": "google-duration" matches a value of the same length of time in another form,
+//     such as 3.5s and 3.500s, as Google APIs return durations with 0, 3, 6, or 9 fractional digits.
+//
+//   - A transform at an array's items, such as "/properties/dataLocations/*", reads the item by the array's name, such
+//     as "$uppercase(dataLocations)".
 //
 // Paths are relative to the properties object, like the keys of FlattenProperties, with "*" for the items of an array.
 type schemaRules struct {
 	unordered  map[string]bool
 	transforms map[string]*transform
+	durations  map[string]bool
 }
 
 type schemaNode struct {
@@ -44,6 +53,7 @@ type schemaNode struct {
 	OneOf          []schemaNode          `json:"oneOf"`
 	AnyOf          []schemaNode          `json:"anyOf"`
 	AllOf          []schemaNode          `json:"allOf"`
+	Format         string                `json:"format"`
 }
 
 type rulesSchema struct {
@@ -61,7 +71,7 @@ const maxSchemaDepth = 12
 // parseSchemaRules reads the unordered arrays and the property transforms of a CloudFormation resource type schema.
 // A part of the schema in a shape it does not expect is skipped, so those properties are compared as they are.
 func parseSchemaRules(schema []byte) *schemaRules {
-	r := &schemaRules{unordered: map[string]bool{}, transforms: map[string]*transform{}}
+	r := &schemaRules{unordered: map[string]bool{}, transforms: map[string]*transform{}, durations: map[string]bool{}}
 
 	parsed := rulesSchema{}
 	if err := json.Unmarshal(schema, &parsed); err == nil {
@@ -104,6 +114,9 @@ func (r *schemaRules) walk(definitions map[string]schemaNode, node schemaNode, p
 	if node.InsertionOrder != nil && !*node.InsertionOrder {
 		r.unordered[path] = true
 	}
+	if node.Format == "google-duration" {
+		r.durations[path] = true
+	}
 	if node.Items != nil {
 		r.walk(definitions, *node.Items, path+"/*", depth+1)
 	}
@@ -124,7 +137,7 @@ func (r *schemaRules) equivalentAt(path string, desired any, current any, desire
 	if reflect.DeepEqual(desired, current) {
 		return true
 	}
-	if r == nil || (len(r.unordered) == 0 && len(r.transforms) == 0) {
+	if r == nil || (len(r.unordered) == 0 && len(r.transforms) == 0 && len(r.durations) == 0) {
 		return false
 	}
 	segments := PathSegments(path)
@@ -145,9 +158,16 @@ func (r *schemaRules) equivalent(segments []string, desired any, current any, pa
 			return false
 		}
 		items := append(append([]string{}, segments...), "*")
+		// A transform at the items reads each item by the array's name.
+		item := func(v any) map[string]any {
+			if len(segments) == 0 {
+				return nil
+			}
+			return map[string]any{segments[len(segments)-1]: v}
+		}
 		if !r.unordered[path] {
 			for i := range d {
-				if !r.equivalent(items, d[i], c[i], nil, root) {
+				if !r.equivalent(items, d[i], c[i], item(d[i]), root) {
 					return false
 				}
 			}
@@ -157,7 +177,7 @@ func (r *schemaRules) equivalent(segments []string, desired any, current any, pa
 		for i := range d {
 			matches[i] = make([]bool, len(c))
 			for j := range c {
-				matches[i][j] = r.equivalent(items, d[i], c[j], nil, root)
+				matches[i][j] = r.equivalent(items, d[i], c[j], item(d[i]), root)
 			}
 		}
 		return perfectMatching(matches)
@@ -178,9 +198,24 @@ func (r *schemaRules) equivalent(segments []string, desired any, current any, pa
 		}
 		return true
 	default:
+		if r.durations[path] && sameDuration(desired, current) {
+			return true
+		}
 		t := r.transforms[path]
 		return t != nil && t.matches(parent, root, current)
 	}
+}
+
+// sameDuration reports whether two google-duration values, such as 3.5s and 3.500s, are the same length of time.
+func sameDuration(a any, b any) bool {
+	as, ok1 := a.(string)
+	bs, ok2 := b.(string)
+	if !ok1 || !ok2 || !strings.HasSuffix(as, "s") || !strings.HasSuffix(bs, "s") {
+		return false
+	}
+	ad, err1 := time.ParseDuration(as)
+	bd, err2 := time.ParseDuration(bs)
+	return err1 == nil && err2 == nil && ad == bd
 }
 
 // listFields says which fields inside list items fillAt can take from AWS. Paths are segments, with "*" for the items
