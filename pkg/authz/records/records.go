@@ -34,11 +34,12 @@ import (
 )
 
 const (
-	// HeaderRecord carries the execution record ID on internal calls.
-	HeaderRecord = "X-Radius-Execution-Record"
+	// HeaderRecord carries the prototype execution record ID on internal calls. PROTOTYPE: it
+	// is distinct from main's X-Radius-Execution-Record so both record systems can run.
+	HeaderRecord = "X-Radius-Prototype-Record"
 
-	// HeaderOperation carries the operation ID on internal calls.
-	HeaderOperation = "X-Radius-Operation-Id"
+	// HeaderOperation carries the prototype operation ID on internal calls.
+	HeaderOperation = "X-Radius-Prototype-Operation"
 
 	// HeaderSourceNamespace carries the Kubernetes namespace the controller acts for.
 	HeaderSourceNamespace = "X-Radius-Source-Namespace"

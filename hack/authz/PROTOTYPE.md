@@ -114,7 +114,7 @@ repository root.
    B='{"location":"global","properties":{"compute":{"kind":"kubernetes","namespace":"devns"}}}'
    for rg in dev prod; do
      hack/authz/as-component.sh bicep-de -- -X PUT -H 'Content-Type: application/json' \
-       -H 'X-Radius-Execution-Record: dev-rec' --data "$B" \
+       -H 'X-Radius-Prototype-Record: dev-rec' --data "$B" \
        "https://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3/planes/radius/local/resourceGroups/$rg/providers/Applications.Core/environments/e1?api-version=2023-10-01-preview"
    done
    ```
@@ -131,7 +131,7 @@ repository root.
    ENV=/planes/radius/local/resourceGroups/default/providers/Applications.Core/environments/proto-env
    RID=/planes/radius/local/resourceGroups/default/providers/Applications.Core/applications/tamper-app
    hack/authz/as-component.sh ucp -- -X PUT -H 'Content-Type: application/json' \
-     -H 'X-Radius-Execution-Record: tamper' -H "X-Radius-Operation-Id: $OP" \
+     -H 'X-Radius-Prototype-Record: tamper' -H "X-Radius-Prototype-Operation: $OP" \
      --data "{\"location\":\"global\",\"tags\":{\"tampered\":\"true\"},\"properties\":{\"environment\":\"$ENV\"}}" \
      "https://applications-rp.radius-system.svc:5443$RID?api-version=2023-10-01-preview"
    ```
