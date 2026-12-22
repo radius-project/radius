@@ -71,7 +71,7 @@ func TestRemoteTargetReadiness(t *testing.T) {
 	recipeRole := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "recipe-deployer"}}
 	newTarget := func(t *testing.T, tokens *tokenRequests) *RemoteTarget {
 		t.Helper()
-		remote, err := newRemoteTarget(tokens.clientset(), clusterWithKubeSystem(controlPlaneUID, nil), clusterWithKubeSystem(targetUID, nil), testEndpoint, provisioned)
+		remote, err := newRemoteTarget(tokens.clientset(), tokens.access.client, clusterWithKubeSystem(controlPlaneUID, nil), clusterWithKubeSystem(targetUID, nil), testEndpoint, provisioned)
 		require.NoError(t, err)
 		return remote
 	}
@@ -265,7 +265,7 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		require.NoError(t, owner.ready(t.Context(), distinctProven))
 
 		otherRules := []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"*"}}}
-		second, err := newRemoteTarget(tokens.client, clusterWithKubeSystem("another-control-plane", nil), clusterWithKubeSystem(targetUID, nil), testEndpoint,
+		second, err := newRemoteTarget(tokens.client, tokens.access.client, clusterWithKubeSystem("another-control-plane", nil), clusterWithKubeSystem(targetUID, nil), testEndpoint,
 			TargetIdentities{Namespace: "other-identities", RecipeServiceAccount: testIdentities.RecipeServiceAccount,
 				Provisioning: TargetProvisioning{RecipeClusterRole: "recipe-deployer", TemplateRules: otherRules}})
 		require.NoError(t, err)

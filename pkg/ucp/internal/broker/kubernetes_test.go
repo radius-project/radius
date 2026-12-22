@@ -10,6 +10,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
@@ -94,6 +97,58 @@ type tokenRequests struct {
 	client  *k8sfake.Clientset
 	// denied, when set, denies the SelfSubjectAccessReviews it returns true for. Others are allowed.
 	denied func(*authorizationv1.ResourceAttributes) bool
+	// access is the target API server as an issued template token reaches it.
+	access tokenAccess
+}
+
+// testRESTConfig configures an issuer whose clients the test replaces.
+var testRESTConfig = &rest.Config{Host: "https://cluster.test"}
+
+// tokenReview is a SelfSubjectAccessReview an issued token made.
+type tokenReview struct {
+	token      string
+	attributes authorizationv1.ResourceAttributes
+}
+
+// tokenAccess fakes the API server an issued template token reaches. It records each
+// SelfSubjectAccessReview with the token that made it.
+type tokenAccess struct {
+	mu      sync.Mutex
+	reviews []tokenReview
+	// allowed, when set, answers a review of attributes; n counts the reviews of those
+	// attributes so far, from 1. Otherwise every review is allowed.
+	allowed func(attributes authorizationv1.ResourceAttributes, n int) (bool, error)
+}
+
+func (a *tokenAccess) client(token string) (kubernetes.Interface, error) {
+	client := k8sfake.NewClientset()
+	client.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		attributes := *review.Spec.ResourceAttributes
+		a.reviews = append(a.reviews, tokenReview{token: token, attributes: attributes})
+		if a.allowed == nil {
+			review.Status.Allowed = true
+			return true, review, nil
+		}
+		n := 0
+		for _, earlier := range a.reviews {
+			if earlier.attributes == attributes {
+				n++
+			}
+		}
+		allowed, err := a.allowed(attributes, n)
+		review.Status.Allowed = allowed
+		return true, review, err
+	})
+	return client, nil
+}
+
+func (a *tokenAccess) recorded() []tokenReview {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.reviews)
 }
 
 func (r *tokenRequests) clientset() *k8sfake.Clientset {
@@ -160,7 +215,7 @@ func newRemoteFixture(t *testing.T, config remoteConfig) *remoteFixture {
 	if config.target == nil {
 		config.target = clusterWithKubeSystem(targetUID, nil)
 	}
-	remote, err := newRemoteTarget(config.tokens.clientset(), config.controlPlane, config.target, testEndpoint, testIdentities)
+	remote, err := newRemoteTarget(config.tokens.clientset(), config.tokens.access.client, config.controlPlane, config.target, testEndpoint, testIdentities)
 	require.NoError(t, err)
 	config.fixture.options = kubernetesOnly(func(o *Options) { o.RemoteTarget = remote })
 	return &remoteFixture{brokerFixture: newFixture(t, config.fixture), tokens: config.tokens}

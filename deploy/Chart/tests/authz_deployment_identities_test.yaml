@@ -89,7 +89,7 @@ tests:
             - apiGroups: ["rbac.authorization.k8s.io"]
               resources: ["clusterroles"]
               resourceNames: ["radius-template"]
-              verbs: ["bind"]
+              verbs: ["bind", "get"]
             - apiGroups: [""]
               resources: ["namespaces"]
               verbs: ["get", "create", "update"]
