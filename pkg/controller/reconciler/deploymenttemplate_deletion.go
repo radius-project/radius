@@ -135,11 +135,18 @@ func (r *DeploymentTemplateReconciler) refuseDeletion(ctx context.Context, owner
 	if reason == recipes.RecipeCleanupInventoryUnavailable {
 		// The user must act, as when Off mode's delete of the output fails:
 		// report UCP's message, which names the output and how to delete it.
+		// It is not an authorization denial, so it is not logged as one; the
+		// error still retries with backoff.
 		refusal, _ := errors.AsType[*SourceIssueError](err)
 		message = sanitizeFailureMessage(errors.New(refusal.Message))
 		if r.EventRecorder != nil {
 			r.EventRecorder.Event(owner, corev1.EventTypeWarning, reason, message)
 		}
+		if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason, message); updateErr != nil {
+			return ctrl.Result{}, updateErr
+		}
+		ucplog.FromContextOrDiscard(ctx).Info("Source deletion is waiting for an output to be deleted.", authz.LogFieldCode, reason)
+		return ctrl.Result{}, err
 	}
 	if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason, message); updateErr != nil {
 		return ctrl.Result{}, updateErr

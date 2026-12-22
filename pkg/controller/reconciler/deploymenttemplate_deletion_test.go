@@ -333,8 +333,14 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 			for range 2 {
 				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(template)})
 				var denied *authz.DeniedError
-				require.ErrorAs(t, err, &denied)
-				require.Equal(t, tc.reason, denied.Code)
+				if tc.message != "" {
+					// A blocked recipe cleanup waits for the user; it is not an authorization denial.
+					require.ErrorIs(t, err, tc.err)
+					require.False(t, errors.As(err, &denied))
+				} else {
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, tc.reason, denied.Code)
+				}
 				current := c6Current(t, r, template)
 				require.Equal(t, []string{DeploymentTemplateFinalizer}, current.Finalizers)
 				require.Equal(t, []string{c8Output}, current.Status.OutputResources)
