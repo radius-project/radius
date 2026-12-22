@@ -754,7 +754,13 @@ func Test_Delete_UCP_AWSOwnerHeader(t *testing.T) {
 			ctx:  func(ctx context.Context) context.Context { return WithAWSOwner(ctx, "") },
 		},
 		{
-			name: "non-AWS UCP resource with an owner",
+			name:       "GCP resource with an owner",
+			id:         "/planes/gcp/gcp/projects/p/locations/us-central1/providers/GCP.Storage/Bucket/uploads",
+			ctx:        func(ctx context.Context) context.Context { return WithAWSOwner(ctx, owner) },
+			wantHeader: owner,
+		},
+		{
+			name: "Radius resource with an owner",
 			id:   radiusResourceID,
 			ctx:  func(ctx context.Context) context.Context { return WithAWSOwner(ctx, owner) },
 		},

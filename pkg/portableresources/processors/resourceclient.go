@@ -392,8 +392,8 @@ func orderedAPIVersions(rt *armresources.ProviderResourceType) ([]string, error)
 
 type awsOwnerKey struct{}
 
-// WithAWSOwner returns a context whose AWS DELETEs through the resource client send owner in the
-// sdkclients.AWSResourceOwnerHeader header.
+// WithAWSOwner returns a context whose DELETEs of cloud resources, such as AWS and GCP resources, through the resource
+// client send owner in the sdkclients.AWSResourceOwnerHeader header.
 func WithAWSOwner(ctx context.Context, owner string) context.Context {
 	return context.WithValue(ctx, awsOwnerKey{}, owner)
 }
@@ -422,7 +422,9 @@ func RecipeOutputDeleteFromContext(ctx context.Context) bool {
 
 func (c *resourceClient) deleteUCPResource(ctx context.Context, id resources.ID) error {
 	options := sdk.NewClientOptions(c.connection)
-	if owner := AWSOwnerFromContext(ctx); owner != "" && resources_aws.IsAWSResource(id) {
+	// Every cloud plane UCP serves by alias, such as aws and gcp, checks the owner of a DELETE. Azure and Kubernetes
+	// resources are deleted elsewhere, so here that is every plane but radius.
+	if owner := AWSOwnerFromContext(ctx); owner != "" && !strings.HasPrefix(strings.ToLower(id.PlaneNamespace()), "radius/") {
 		ctx = policy.WithHTTPHeader(ctx, http.Header{sdkclients.AWSResourceOwnerHeader: []string{owner}})
 	}
 
