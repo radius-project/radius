@@ -134,6 +134,15 @@ data:
     executionModeFence:
       confirmNonEnforceStopped: {{ . | quote }}
     {{- end }}
+    {{- with dig "gcp" "endpoint" "" .Values.ucp }}
+
+    {{- /* Points the GCP plane at the GCP fake (cmd/gcp-fake) instead of Google, for tests and demos. */}}
+    gcp:
+      endpoint: {{ . | quote }}
+      {{- with dig "gcp" "staticToken" "" $.Values.ucp }}
+      staticToken: {{ . | quote }}
+      {{- end }}
+    {{- end }}
 
     ucp:
       kind: kubernetes

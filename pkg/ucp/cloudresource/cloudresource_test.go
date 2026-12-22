@@ -1,0 +1,282 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cloudresource
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
+	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+)
+
+const testID = "/planes/gcp/gcp/projects/p/locations/l/providers/GCP.Test/Widget/w1"
+
+// testHandler is a handler whose operations finish when done is set.
+type testHandler struct {
+	done    atomic.Bool
+	polls   atomic.Int32
+	mu      sync.Mutex
+	exists  map[string]map[string]any
+	creates int
+}
+
+func (h *testHandler) TypeName() string { return "GCP.Test/Widget" }
+func (h *testHandler) Options() Options { return Options{} }
+func (h *testHandler) Read(_ context.Context, _ Scope, identifier string) (map[string]any, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, ok := h.exists[identifier]; ok {
+		return p, nil
+	}
+	return nil, ErrNotFound
+}
+func (h *testHandler) Create(_ context.Context, request CreateRequest) (Started, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.creates++
+	stored := map[string]any{}
+	for k, v := range request.Properties {
+		if k != "password" {
+			stored[k] = v
+		}
+	}
+	h.exists[request.Identifier] = stored
+	return Started{Token: "op-1"}, nil
+}
+func (h *testHandler) Update(context.Context, UpdateRequest) (Started, error) { return Started{}, nil }
+func (h *testHandler) Delete(context.Context, Scope, string) (Started, error) { return Started{}, nil }
+func (h *testHandler) List(context.Context, Scope) ([]Resource, error)        { return nil, nil }
+func (h *testHandler) Progress(_ context.Context, request ProgressRequest) (Progress, error) {
+	h.polls.Add(1)
+	if request.Token != "op-1" {
+		return Progress{}, &Failure{Message: "unknown operation"}
+	}
+	return Progress{Done: h.done.Load()}, nil
+}
+
+var testSchema = &Schema{
+	TypeName:             "GCP.Test/Widget",
+	Properties:           map[string]any{"name": map[string]any{"type": "string"}},
+	PrimaryIdentifier:    []string{"/properties/name"},
+	CreateOnlyProperties: []string{"/properties/name"},
+	ReadOnlyProperties:   []string{"/properties/config/state"},
+	WriteOnlyProperties:  []string{"/properties/password"},
+}
+
+func testPlane(t *testing.T, h *testHandler) *Plane {
+	registry, err := NewRegistry(&Type{Schema: testSchema, Handler: h})
+	require.NoError(t, err)
+	key, err := NewFingerprintKey(bytes.Repeat([]byte{7}, MinFingerprintKeyLength))
+	require.NoError(t, err)
+	return &Plane{Type: "gcp", DisplayName: "GCP", ScopeSegments: []string{"projects", "locations"}, Registry: registry,
+		FingerprintKey: func() (*FingerprintKey, error) { return key, nil }}
+}
+
+// queued records the operations the engine queues.
+type queued struct {
+	statusmanager.StatusManager
+	mu  sync.Mutex
+	ops []*v1.ARMRequestContext
+}
+
+func (q *queued) QueueAsyncOperation(_ context.Context, sCtx *v1.ARMRequestContext, _ statusmanager.QueueOperationOptions) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.ops = append(q.ops, sCtx)
+	return nil
+}
+
+func put(t *testing.T, e *Engine, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, testID, bytes.NewBufferString(body))
+	req.Header.Set(sdkclients.AWSResourceOwnerHeader, "owner")
+	req = req.WithContext(rpctest.NewARMRequestContext(req))
+	resp, err := e.Put(req.Context(), req)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	require.NoError(t, resp.Apply(t.Context(), w, req))
+	return w
+}
+
+// A worker that UCP stops while it polls leaves the record as it is, and a new worker that gets the same operation
+// again polls the same cloud operation and finishes it.
+func TestWorker_SurvivesRestart(t *testing.T) {
+	previous := PollInterval
+	PollInterval = time.Millisecond
+	t.Cleanup(func() { PollInterval = previous })
+
+	h := &testHandler{exists: map[string]map[string]any{}}
+	plane := testPlane(t, h)
+	db := inmemory.NewClient()
+	sm := &queued{}
+	e := NewEngine(plane, db, sm, "")
+
+	w := put(t, e, `{"properties": {"name": "w1", "password": "secret"}}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Len(t, sm.ops, 1)
+	request := &ctrl.Request{ResourceID: testID, OperationID: sm.ops[0].OperationID}
+
+	// The first worker polls until UCP stops it.
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error)
+	go func() {
+		_, err := NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(ctx, request)
+		result <- err
+	}()
+	require.Eventually(t, func() bool { return h.polls.Load() > 3 }, 5*time.Second, time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-result, context.Canceled)
+
+	id, _ := resources.ParseResource(testID)
+	rec, _, err := NewStore(db).Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateProvisioning, rec.ProvisioningState())
+	require.Equal(t, "op-1", rec.Properties.OperationToken)
+	require.NotContains(t, rec.Properties.PendingLastApplied, "password", "write-only values are never stored")
+	require.NotEmpty(t, rec.Properties.PendingFingerprints.Digests["password"])
+
+	// After the restart, the operation is delivered again, and the cloud operation finished meanwhile.
+	h.done.Store(true)
+	res, err := NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(t.Context(), request)
+	require.NoError(t, err)
+	require.Nil(t, res.Error)
+	rec, _, err = NewStore(db).Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateSucceeded, rec.ProvisioningState())
+	require.Equal(t, map[string]any{"name": "w1"}, rec.Properties.LastApplied)
+	require.Empty(t, rec.Properties.ClientToken)
+	require.Equal(t, request.OperationID.String(), rec.Properties.LastOperationID)
+
+	// A redelivery of the finished operation reports its result without polling.
+	polls := h.polls.Load()
+	res, err = NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(t.Context(), request)
+	require.NoError(t, err)
+	require.Nil(t, res.Error)
+	require.Equal(t, polls, h.polls.Load())
+
+	// The same template again changes nothing: the write-only value's fingerprint matches.
+	w = put(t, e, `{"properties": {"name": "w1", "password": "secret"}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// A template that sets a read-only value doesn't change it.
+	w = put(t, e, `{"properties": {"name": "w1", "password": "secret", "config": {"state": "ACTIVE"}}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 1, h.creates)
+}
+
+// A record whose operation the cloud accepted, but that nothing polls, such as when UCP stopped before the queue
+// kept the operation, is queued again by the next request once it goes stale.
+func TestEngine_ResumesStaleOperation(t *testing.T) {
+	h := &testHandler{exists: map[string]map[string]any{}}
+	plane := testPlane(t, h)
+	db := inmemory.NewClient()
+	sm := &queued{}
+	e := NewEngine(plane, db, sm, "")
+
+	w := put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Equal(t, http.StatusCreated, w.Code)
+	operationID := sm.ops[0].OperationID
+
+	// Another request while the operation runs gets 409.
+	w = put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Equal(t, http.StatusConflict, w.Code)
+
+	// Once the record goes stale, the next request queues the same operation again.
+	previous := Now
+	Now = func() time.Time { return time.Now().Add(StaleAfter + time.Minute) }
+	t.Cleanup(func() { Now = previous })
+	w = put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Len(t, sm.ops, 2)
+	require.Equal(t, operationID, sm.ops[1].OperationID)
+	require.Equal(t, 1, h.creates)
+}
+
+func TestEngine_OwnerAndAlias(t *testing.T) {
+	h := &testHandler{exists: map[string]map[string]any{}}
+	e := NewEngine(testPlane(t, h), inmemory.NewClient(), &queued{}, "")
+
+	req := httptest.NewRequest(http.MethodPut, testID, bytes.NewBufferString(`{"properties": {"name": "w1"}}`))
+	req = req.WithContext(rpctest.NewARMRequestContext(req))
+	resp, err := e.Put(req.Context(), req)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	require.NoError(t, resp.Apply(t.Context(), w, req))
+	require.Equal(t, http.StatusBadRequest, w.Code, "the owner header is required")
+
+	w = put(t, e, `{"properties": {}}`)
+	require.Equal(t, http.StatusBadRequest, w.Code, "the identifier is required")
+
+	req = httptest.NewRequest(http.MethodPut, "/planes/gcp/gcp/projects/p/locations/l/providers/GCP.Test/Widget/a%2Fb", bytes.NewBufferString(`{"properties": {"name": "w1"}}`))
+	req.Header.Set(sdkclients.AWSResourceOwnerHeader, "owner")
+	req = req.WithContext(rpctest.NewARMRequestContext(req))
+	resp, err = e.Put(req.Context(), req)
+	require.NoError(t, err)
+	w = httptest.NewRecorder()
+	require.NoError(t, resp.Apply(t.Context(), w, req))
+	require.Equal(t, http.StatusBadRequest, w.Code, "an alias can't hold /")
+}
+
+func TestScopeOf(t *testing.T) {
+	id, err := resources.ParseResource(testID)
+	require.NoError(t, err)
+	scope, err := ScopeOf(id, "gcp", []string{"projects", "locations"})
+	require.NoError(t, err)
+	require.Equal(t, "p", scope.Value("projects"))
+	require.Equal(t, "/planes/gcp/gcp/projects/p/locations/l", scope.String())
+	require.Equal(t, "/planes/gcp/gcp/projects/p", scope.Through("projects"))
+
+	_, err = ScopeOf(id, "aws", []string{"accounts", "regions"})
+	require.Error(t, err)
+	_, err = ScopeOf(id, "gcp", []string{"projects"})
+	require.Error(t, err)
+}
+
+func TestFingerprints(t *testing.T) {
+	key, err := NewFingerprintKey(bytes.Repeat([]byte{1}, MinFingerprintKeyLength))
+	require.NoError(t, err)
+	a, err := fingerprintsOf(key, testID, testSchema, map[string]any{"password": "x"})
+	require.NoError(t, err)
+	b, err := fingerprintsOf(key, testID, testSchema, map[string]any{"password": "x"})
+	require.NoError(t, err)
+	c, err := fingerprintsOf(key, testID, testSchema, map[string]any{"password": "y"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"password"}, unchangedWriteOnly(a, b))
+	require.Empty(t, unchangedWriteOnly(a, c))
+
+	none, err := fingerprintsOf(nil, testID, testSchema, map[string]any{"name": "w1"})
+	require.NoError(t, err)
+	require.Nil(t, none)
+	_, err = fingerprintsOf(nil, testID, testSchema, map[string]any{"password": "x"})
+	require.Error(t, err, "a write-only value needs the key")
+
+	_, err = NewFingerprintKey([]byte("short"))
+	require.Error(t, err)
+}

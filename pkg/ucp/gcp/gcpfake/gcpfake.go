@@ -329,6 +329,8 @@ func (f *Fake) pubsub(w http.ResponseWriter, r *http.Request, segments []string,
 		}
 		resource := clone(body)
 		resource["name"] = full
+		// tags are input only: they bind resource manager tags at create, and a read never returns them.
+		delete(resource, "tags")
 		if collection == "subscriptions" {
 			topic, _ := resource["topic"].(string)
 			if !strings.HasPrefix(topic, "projects/") || !strings.Contains(topic, "/topics/") {
@@ -374,7 +376,7 @@ func (f *Fake) pubsub(w http.ResponseWriter, r *http.Request, segments []string,
 		}
 		for _, field := range strings.Split(mask, ",") {
 			field = strings.TrimSpace(field)
-			if field == "name" || field == "topic" || field == "state" {
+			if field == "name" || field == "topic" || field == "state" || field == "tags" {
 				writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid update_mask provided: the field "+field+" can't be updated")
 				return
 			}

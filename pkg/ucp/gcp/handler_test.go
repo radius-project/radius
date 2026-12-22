@@ -80,7 +80,7 @@ func setup(t *testing.T, options gcpfake.Options) (map[string]*Handler, *gcpfake
 
 // update computes the patch from current to desired as UCP's core does, and sends it.
 func update(t *testing.T, h *Handler, identifier string, desired map[string]any) error {
-	current, err := h.Read(context.Background(), testScope, identifier)
+	current, err := h.Read(t.Context(), testScope, identifier)
 	require.NoError(t, err)
 	currentJSON, _ := json.Marshal(current)
 	targetJSON := map[string]any{}
@@ -97,14 +97,14 @@ func update(t *testing.T, h *Handler, identifier string, desired map[string]any)
 	target, _ := json.Marshal(targetJSON)
 	patch, err := jsondiff.CompareJSON(currentJSON, target)
 	require.NoError(t, err)
-	_, err = h.Update(context.Background(), cloudresource.UpdateRequest{Scope: testScope, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
+	_, err = h.Update(t.Context(), cloudresource.UpdateRequest{Scope: testScope, Identifier: identifier, Current: current, Desired: desired, Patch: patch})
 	return err
 }
 
 func TestBucket(t *testing.T) {
 	handlers, fake := setup(t, gcpfake.Options{})
 	h := handlers["gcp.storage/bucket"]
-	ctx := context.Background()
+	ctx := t.Context()
 
 	started, err := h.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "uploads-7f3a", Properties: map[string]any{
 		"name":             "uploads-7f3a",
@@ -155,7 +155,7 @@ func TestBucket(t *testing.T) {
 func TestTopicAndSubscription(t *testing.T) {
 	handlers, fake := setup(t, gcpfake.Options{ConsistencyDelay: 200 * time.Millisecond})
 	topics, subscriptions := handlers["gcp.pubsub/topic"], handlers["gcp.pubsub/subscription"]
-	ctx := context.Background()
+	ctx := t.Context()
 	require.Equal(t, time.Minute, topics.Options().CreateVisibility)
 
 	_, err := topics.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "jobs", Properties: map[string]any{"name": "jobs", "labels": map[string]any{"team": "a"}}})
@@ -204,7 +204,7 @@ func TestTopicAndSubscription(t *testing.T) {
 
 func TestFakeRejectsWrongShapes(t *testing.T) {
 	handlers, _ := setup(t, gcpfake.Options{})
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// A Pub/Sub handler that sends the mask in the query, as AIP-134 says, is rejected.
 	topicSchema := *handlers["gcp.pubsub/topic"].schema
@@ -238,7 +238,7 @@ func TestFakeRejectsWrongShapes(t *testing.T) {
 func TestLongRunningOperations(t *testing.T) {
 	handlers, fake := setup(t, gcpfake.Options{OperationPolls: 2})
 	h := handlers["gcp.artifactregistry/repository"]
-	ctx := context.Background()
+	ctx := t.Context()
 
 	started, err := h.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "images", Properties: map[string]any{"name": "images", "format": "DOCKER"}})
 	require.NoError(t, err)
@@ -276,7 +276,7 @@ func TestLongRunningOperations(t *testing.T) {
 func TestStartFailures(t *testing.T) {
 	handlers, fake := setup(t, gcpfake.Options{})
 	h := handlers["gcp.storage/bucket"]
-	ctx := context.Background()
+	ctx := t.Context()
 	cases := map[int]func(f *cloudresource.Failure){
 		http.StatusServiceUnavailable: func(f *cloudresource.Failure) { require.Equal(t, cloudresource.OutcomeUnknown, f.Outcome) },
 		http.StatusTooManyRequests: func(f *cloudresource.Failure) {
@@ -307,7 +307,7 @@ func TestStartFailures(t *testing.T) {
 
 func TestList(t *testing.T) {
 	handlers, _ := setup(t, gcpfake.Options{})
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, name := range []string{"a", "b"} {
 		_, err := handlers["gcp.pubsub/topic"].Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: name, Properties: map[string]any{"name": name}})
 		require.NoError(t, err)

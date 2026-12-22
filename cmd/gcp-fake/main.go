@@ -44,5 +44,5 @@ func main() {
 	})
 	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("GCP fake listening on %s", *addr)
-	log.Fatal(server.ListenAndServe())
+	log.Fatal(server.ListenAndServe()) //nolint:forbidigo // main exits when the server stops.
 }

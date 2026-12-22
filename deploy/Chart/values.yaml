@@ -344,6 +344,12 @@ ucp:
     # credential revocation, not by this token. Enforce UCP refuses execution requests that
     # reach activation until it matches the current latch. See the chart README.
     confirmNonEnforceStopped: ""
+  gcp:
+    # The GCP fake's URL, such as http://gcp-fake.radius-system:8080, to deploy GCP resources without a GCP project.
+    # Empty calls Google.
+    endpoint: ""
+    # The bearer token UCP sends to the GCP fake instead of a registered GCP credential's. Never set it with Google.
+    staticToken: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

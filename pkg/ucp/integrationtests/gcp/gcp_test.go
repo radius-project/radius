@@ -19,9 +19,12 @@ limitations under the License.
 package gcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,9 +65,17 @@ func start(t *testing.T, options gcpfake.Options) (*testhost.TestHost, *gcpfake.
 	host := testhost.Start(t, testhost.TestHostOptionFunc(func(o *ucp.Options) {
 		o.Config.GCP.Endpoint = server.URL
 		o.Config.GCP.StaticToken = "fake-token"
+		o.Config.AWS.FingerprintKeyFile = writeFingerprintKey(t)
 		o.Modules = []modules.Initializer{ucp_gcp_frontend.NewModule(o)}
 	}))
 	return host, fake
+}
+
+// writeFingerprintKey writes a fingerprint key, like the one the Helm chart mounts, and returns its path.
+func writeFingerprintKey(t *testing.T) string {
+	path := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{1}, cloudresource.MinFingerprintKeyLength), 0o600))
+	return path
 }
 
 func send(t *testing.T, host *testhost.TestHost, method string, path string, owner string, body any) response {
@@ -328,4 +339,53 @@ func Test_GCP_UnsupportedType(t *testing.T) {
 	resp := send(t, host, http.MethodPut, providers+"GCP.Compute/Instance/vm", owner, map[string]any{"properties": map[string]any{"name": "vm"}})
 	require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
 	require.Contains(t, resp.raw, "doesn't support")
+}
+
+// Read-only and write-only paths can be nested, and the generated Pub/Sub schemas reach them through $ref
+// definitions, such as bigqueryConfig/state and the input-only tags.
+func Test_GCP_NestedReadOnlyAndWriteOnly(t *testing.T) {
+	host, fake := start(t, gcpfake.Options{})
+	_, state := deploy(t, host, providers+"GCP.PubSub/Topic/jobs", owner, map[string]any{"properties": map[string]any{
+		"name": "jobs",
+		"tags": map[string]any{"tagKeys/123": "tagValues/456"},
+	}})
+	require.Equal(t, "Succeeded", state)
+	create := fake.Requests()[1]
+	require.Equal(t, http.MethodPut, create.Method)
+	require.NotContains(t, create.Body, "name", "the path names the topic")
+	require.Equal(t, map[string]any{"tagKeys/123": "tagValues/456"}, create.Body["tags"])
+
+	// GCP never returns tags, and the fingerprint shows they didn't change.
+	status, state := deploy(t, host, providers+"GCP.PubSub/Topic/jobs", owner, map[string]any{"properties": map[string]any{
+		"name": "jobs",
+		"tags": map[string]any{"tagKeys/123": "tagValues/456"},
+	}})
+	require.Equal(t, http.StatusOK, status, state)
+
+	// Tags can't change after create.
+	status, raw := deploy(t, host, providers+"GCP.PubSub/Topic/jobs", owner, map[string]any{"properties": map[string]any{
+		"name": "jobs",
+		"tags": map[string]any{"tagKeys/123": "tagValues/789"},
+	}})
+	require.Equal(t, http.StatusBadRequest, status, raw)
+	require.Contains(t, raw, "tags")
+
+	// A nested read-only value the template sets is never sent, and doesn't count as a change.
+	subscriptionPath := providers + "GCP.PubSub/Subscription/export"
+	subscription := map[string]any{"properties": map[string]any{
+		"name":           "export",
+		"topic":          "projects/contoso-dev/topics/jobs",
+		"bigqueryConfig": map[string]any{"table": "contoso-dev.events.jobs", "state": "ACTIVE"},
+	}}
+	_, state = deploy(t, host, subscriptionPath, owner, subscription)
+	require.Equal(t, "Succeeded", state)
+	key := "pubsub/projects/contoso-dev/subscriptions/export"
+	require.Equal(t, map[string]any{"table": "contoso-dev.events.jobs"}, fake.Get(key)["bigqueryConfig"])
+
+	// GCP reports the state, and a redeploy leaves it alone.
+	stored := fake.Get(key)
+	stored["bigqueryConfig"] = map[string]any{"table": "contoso-dev.events.jobs", "state": "PERMISSION_DENIED"}
+	fake.Put(key, stored)
+	status, _ = deploy(t, host, subscriptionPath, owner, subscription)
+	require.Equal(t, http.StatusOK, status)
 }

@@ -1,0 +1,54 @@
+# Runs the GCP fake in radius-system, so UCP can deploy GCP resources without a GCP project. Point UCP at it with:
+#   rad install kubernetes --set ucp.gcp.endpoint=http://gcp-fake.radius-system:8080,ucp.gcp.staticToken=fake-token
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gcp-fake
+  namespace: radius-system
+  labels:
+    app.kubernetes.io/name: gcp-fake
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gcp-fake
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gcp-fake
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: gcp-fake
+          image: gcp-fake:dev
+          imagePullPolicy: IfNotPresent
+          args: ["--addr=:8080", "--consistency-delay=2s", "--operation-polls=2"]
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 16Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gcp-fake
+  namespace: radius-system
+spec:
+  selector:
+    app.kubernetes.io/name: gcp-fake
+  ports:
+    - port: 8080
+      targetPort: 8080
