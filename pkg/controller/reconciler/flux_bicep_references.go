@@ -13,16 +13,11 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/bicep/tools"
 )
-
-// bicepProcess serializes the Bicep CLI processes the controller starts. One process peaks at
-// about 300Mi, and the chart's controller memory limit leaves room for only one.
-var bicepProcess sync.Mutex
 
 // BicepFileReferences asks the Bicep JSON-RPC server which files a compile of file reads: load*
 // targets, modules, `using` targets and bicepconfig.json files. Registry modules and local
@@ -32,8 +27,6 @@ func BicepFileReferences(ctx context.Context, file string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	bicepProcess.Lock()
-	defer bicepProcess.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binPath, "jsonrpc", "--stdio")

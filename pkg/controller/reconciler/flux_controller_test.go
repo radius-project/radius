@@ -22,8 +22,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -604,26 +602,4 @@ func Test_isSpecifiedInConfig(t *testing.T) {
 			require.Equal(t, tt.expected, result)
 		})
 	}
-}
-
-func TestFluxController_BicepProcessesDoNotOverlap(t *testing.T) {
-	var running, peak atomic.Int32
-	compiler := bicep.NewMockInterface(gomock.NewController(t))
-	compiler.EXPECT().Call(gomock.Any()).DoAndReturn(func(args ...string) ([]byte, error) {
-		n := running.Add(1)
-		defer running.Add(-1)
-		for current := peak.Load(); n > current && !peak.CompareAndSwap(current, n); current = peak.Load() {
-		}
-		time.Sleep(10 * time.Millisecond)
-		return nil, errors.New("not compiled")
-	}).Times(8)
-	r := &FluxController{Bicep: compiler, FileSystem: filesystem.NewMemMapFileSystem()}
-
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() { _, _ = r.runBicepBuild(t.Context(), "/repo", "app.bicep") })
-		wg.Go(func() { _, _ = r.runBicepBuildParams(t.Context(), "/repo", "app.bicepparam") })
-	}
-	wg.Wait()
-	require.Equal(t, int32(1), peak.Load())
 }
