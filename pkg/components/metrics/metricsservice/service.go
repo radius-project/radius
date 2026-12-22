@@ -53,7 +53,7 @@ func (s *Service) Run(ctx context.Context) error {
 		return err
 	}
 
-	err = runtime.Start(runtime.WithMinimumReadMemStatsInterval(time.Second))
+	err = runtime.Start(runtime.WithMinimumRefreshInterval(time.Second))
 	if err != nil {
 		logger.Error(err, "failed to start runtime metrics")
 	}
