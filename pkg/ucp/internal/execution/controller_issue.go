@@ -323,8 +323,9 @@ func (a *ControllerAuthority) VerifySourceDeployment(ctx context.Context, req *h
 // PreviewSource runs IssueSource's checks against policy without writing: the
 // caller, source and namespace checks, request binding, then the same
 // read-only planning as issuance (deployment preflight, cloud scope and user
-// policy) and admission of the expanded targets. It does not create the
-// source's group, check the published mapping or mint a record. It is DryRun's
+// policy), admission of the expanded targets and, for a missing source group,
+// the user-policy check issuance makes before creating it. It does not create
+// the group, check the published mapping or mint a record. It is DryRun's
 // would-deny signal and grants nothing; a successful preview is recorded in
 // the host's PreviewCoverage, which dryRun alone consults.
 func (a *ControllerAuthority) PreviewSource(ctx context.Context, req *http.Request, source model.ObjectKey, policy *authz.NamespacePolicy) error {
@@ -366,6 +367,15 @@ func (a *ControllerAuthority) PreviewSource(ctx context.Context, req *http.Reque
 	}
 	if err := checkApprovalTargets(policy, approval); err != nil {
 		return err
+	}
+	if a.groups != nil {
+		// Issuance creates a missing group only if user policy allows it.
+		if err := a.groups.Preview(ctx, inputs.Scope, a.authorizeGroupCreate); err != nil {
+			if _, ok := errors.AsType[*authz.DeniedError](err); ok {
+				return err
+			}
+			return denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("check source resource group: %w", err))
+		}
 	}
 	a.coverage.add(previewEntry{approval: approval, expires: expires, deployment: req.URL.Path, group: inputs.Scope, source: prov.Source.UID})
 	return nil

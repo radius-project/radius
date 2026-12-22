@@ -108,25 +108,22 @@ func (c *PreviewCoverage) covers(match func(previewEntry) bool) bool {
 	return slices.ContainsFunc(c.live(), match)
 }
 
-// coversPut reports whether a PUT of path is the previewed deployment PUT
-// with the input it approved, or a PUT of a previewed source's resource
-// group. inputHash is computed, outside the lock, only for a previewed
-// deployment path; enforce binds the same hash to the record's RootInputHash.
-func (c *PreviewCoverage) coversPut(path string, inputHash func() (string, bool)) bool {
-	var hashes []string
+// coversPut reports whether a PUT of path is a PUT of a previewed source's
+// resource group, or the previewed deployment PUT that admits accepts. admits
+// runs outside the lock, once per previewed approval for path; enforce binds
+// the request's input hash to the record's RootInputHash and rechecks the
+// live source (checkSourceRecord).
+func (c *PreviewCoverage) coversPut(path string, admits func(model.Approval) bool) bool {
+	var approvals []model.Approval
 	if c.covers(func(e previewEntry) bool {
 		if e.deployment != "" && model.SameID(e.deployment, path) && e.approval.RootInputHash != "" {
-			hashes = append(hashes, e.approval.RootInputHash)
+			approvals = append(approvals, e.approval)
 		}
 		return e.group != "" && model.SameID(e.group, path)
 	}) {
 		return true
 	}
-	if len(hashes) == 0 {
-		return false
-	}
-	hash, ok := inputHash()
-	return ok && slices.Contains(hashes, hash)
+	return slices.ContainsFunc(approvals, admits)
 }
 
 // deleteSubjects returns the subjects of the source previews that approved

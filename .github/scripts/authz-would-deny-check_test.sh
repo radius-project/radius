@@ -732,6 +732,9 @@ echo "Test: allowlist entries that list only enforce do not apply to would-deny 
 printf 'radius-project/radius#1 modes=enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-only-allowlist.txt"
 run_check --logs-dir "${FIXTURES}/would-deny" --allowlist "${TEST_ROOT}/enforce-only-allowlist.txt"
 assert_status 1
+assert_output_contains "would-deny: applications-rp-5c6d7e8f9-fghij:"
+assert_output_not_contains "allowed (radius-project/radius#1)"
+assert_output_contains "Found 2 authorization would-deny log line(s)"
 
 echo "Test: allowlist modes must name dryRun or enforce"
 printf 'radius-project/radius#1 modes=off "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/bad-modes-allowlist.txt"

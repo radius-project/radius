@@ -52,7 +52,9 @@ func TestPreviewCoverage(t *testing.T) {
 		}},
 		expires: now.Add(time.Minute), deployment: deployment, group: group, source: "uid",
 	})
-	hash := func(h string) func() (string, bool) { return func() (string, bool) { return h, h != "" } }
+	hash := func(h string) func(model.Approval) bool {
+		return func(a model.Approval) bool { return h != "" && a.RootInputHash == h }
+	}
 
 	puts := []struct {
 		path, hash string
@@ -147,6 +149,30 @@ func TestPreviewCoverageModes(t *testing.T) {
 	req := deploymentRequest(t.Context(), deploymentTarget, deploymentBody)
 	require.False(t, NewRuntime(RuntimeOptions{ComponentMode: authz.ModeDryRun}).CoversPreview("controller", req, deploymentTarget),
 		"no controller source is configured")
+}
+
+// A covered deployment PUT rechecks the live source, as enforce's record
+// check does: a source that started terminating after its preview is no
+// longer covered.
+func TestPreviewCoverageTerminatingSource(t *testing.T) {
+	for name, terminating := range map[string]bool{"live": false, "terminating": true} {
+		t.Run(name, func(t *testing.T) {
+			f, r, v := sourceRuntime(t)
+			r.options.ComponentMode = authz.ModeDryRun
+			target := middleware.NormalizeRoutingPath(deploymentTarget)
+			input, err := model.InputFromRequest(deploymentRequest(t.Context(), target, deploymentBody), "", model.MaxRoutedBodyBytes)
+			require.NoError(t, err)
+			approval := subjectApproval(t, f, sourceProvenance())
+			approval.RootInputHash, err = input.Hash()
+			require.NoError(t, err)
+			r.options.Coverage.add(previewEntry{approval: approval, deployment: target})
+			if terminating {
+				v.terminate()
+			}
+
+			require.Equal(t, !terminating, r.CoversPreview("controller", deploymentRequest(t.Context(), deploymentTarget, deploymentBody), deploymentTarget))
+		})
+	}
 }
 
 // A DELETE is covered only while the previewed subject may still delete the

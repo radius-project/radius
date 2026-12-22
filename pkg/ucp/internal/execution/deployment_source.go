@@ -120,7 +120,16 @@ func (r *Runtime) bindControllerRequest(req *http.Request, escapedPath string) (
 func (r *Runtime) coversController(req *http.Request, path, escapedPath string) bool {
 	switch req.Method {
 	case http.MethodPut:
-		return r.options.Coverage.coversPut(path, func() (string, bool) { return r.previewInputHash(req, path, escapedPath) })
+		var hash string
+		hashed, ok := false, false
+		return r.options.Coverage.coversPut(path, func(approval model.Approval) bool {
+			if !hashed {
+				hash, ok = r.previewInputHash(req, path, escapedPath)
+				hashed = true
+			}
+			return ok && hash == approval.RootInputHash &&
+				checkSource(req.Context(), r.options.Controller, approval, req.Method, path) == nil
+		})
 	case http.MethodDelete:
 		return r.coversDelete(req, path, escapedPath)
 	}
