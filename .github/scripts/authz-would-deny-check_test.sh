@@ -346,6 +346,13 @@ for case in \
     assert_output_contains "Found 1 authorization would-deny log line(s)"
 done
 
+echo "Test: only the Flux fixture's dropped output may be pruned from a live template in dry-run"
+printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"DELETE","authzTarget":"%s","authzRule":"controllerSourceRecord"}\n' \
+    "${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container" >"${TEST_ROOT}/controller-rollout/pod.log"
+run_check --logs-dir "${TEST_ROOT}/controller-rollout" --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+assert_status 0
+assert_output_contains "allowed (radius-project/radius#14047)"
+
 echo "Test: allowlist entries must reference an issue"
 run_check --logs-dir "${FIXTURES}/clean" --allowlist "${FIXTURES}/allowlist-missing-issue.txt"
 assert_status 2

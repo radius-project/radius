@@ -36,3 +36,8 @@ radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"cont
 # its status write fails with a conflict; Enforce stops that reconcile and the next
 # event takes the deletion path.
 radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentTemplate".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)".*"authzRule":[[:space:]]*""
+
+# Step 2 of the Flux complex fixture stops declaring flux-complex-container. In
+# DryRun the controller still prunes that output from the live template, as Off
+# does; Enforce retains it and reports it, so the delete is a correct would-deny.
+radius-project/radius#14047 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"DELETE".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/flux-complex/providers/Applications[.]Core/containers/flux-complex-container".*"authzRule":[[:space:]]*"(componentStandingPermission/controller|controllerSourceRecord)"
