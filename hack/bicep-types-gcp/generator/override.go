@@ -38,8 +38,12 @@ type Override struct {
 	WriteOnly  []string `yaml:"writeOnly"`
 	Required   []string `yaml:"required"`
 
+	// Unordered lists arrays whose order GCP doesn't keep. Each gets "insertionOrder": false.
+	Unordered []string `yaml:"unordered"`
+
 	// PropertyTransform maps a JSON Pointer to an expression that turns the template's value into the form GCP
-	// returns, such as $uppercase(location).
+	// returns, such as $uppercase(location). A transform on an array's items, such as /properties/dataLocations/*, reads
+	// the item by the array's name, such as $uppercase(dataLocations).
 	PropertyTransform map[string]string `yaml:"propertyTransform"`
 
 	// Metadata sets the type's metadata.

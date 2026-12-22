@@ -78,7 +78,14 @@ func TestSchemasMatchUCPShape(t *testing.T) {
 	require.Contains(t, bucket.CreateOnlyProperties, "/properties/location")
 	require.NotContains(t, bucket.CreateOnlyProperties, "/properties/storageClass")
 	require.Equal(t, schema.IdentityScopeProject, bucket.Metadata.IdentityScope)
-	require.Equal(t, map[string]string{"/properties/location": "$uppercase(location)"}, bucket.PropertyTransform)
+	require.Equal(t, map[string]string{
+		"/properties/location":                              "$uppercase(location)",
+		"/properties/customPlacementConfig/dataLocations/*": "$uppercase(dataLocations)",
+	}, bucket.PropertyTransform)
+	dataLocations, err := resolvePointer(bucket, "/properties/customPlacementConfig/dataLocations")
+	require.NoError(t, err)
+	require.NotNil(t, dataLocations.InsertionOrder)
+	require.False(t, *dataLocations.InsertionOrder)
 
 	topic := all["GCP.PubSub/Topic"]
 	require.NotNil(t, topic)
@@ -183,7 +190,9 @@ func TestOverrideErrors(t *testing.T) {
 		"transform function": {"propertyTransform: {/properties/kmsKeyName: '$trim(kmsKeyName)'}", "UCP evaluates only"},
 		"transform no call":  {"propertyTransform: {/properties/kmsKeyName: kmsKeyName}", "calls no function"},
 		"transform object":   {"propertyTransform: {/properties/labels: '$lowercase(labels)'}", "applies to a string"},
-		"transform item":     {"propertyTransform: {/properties/labels/*: '$lowercase(labels)'}", "array item or map value"},
+		"transform map":      {"propertyTransform: {/properties/labels/*: '$lowercase(labels)'}", "not a map's values"},
+		"unordered object":   {"unordered: [/properties/labels]", "isn't an array"},
+		"unordered item":     {"unordered: [/properties/messageTransforms/*]", "not a property"},
 		"transform readOnly": {"propertyTransform: {/properties/state: '$lowercase(state)'}", "is read-only"},
 	}
 	for name, c := range cases {

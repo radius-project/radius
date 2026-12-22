@@ -81,6 +81,9 @@ type Property struct {
 	Items                *Property            `json:"items,omitempty"`
 	Required             []string             `json:"required,omitempty"`
 	Deprecated           bool                 `json:"deprecated,omitempty"`
+
+	// InsertionOrder false marks an array whose order GCP doesn't keep, so UCP compares it ignoring order.
+	InsertionOrder *bool `json:"insertionOrder,omitempty"`
 }
 
 // IdentityScope is how far a resource name reaches in GCP.

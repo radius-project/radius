@@ -87,7 +87,8 @@
           "description": "The list of regional locations in which data is placed.",
           "items": {
             "type": "string"
-          }
+          },
+          "insertionOrder": false
         }
       }
     },
@@ -773,6 +774,7 @@
     "/properties/name"
   ],
   "propertyTransform": {
+    "/properties/customPlacementConfig/dataLocations/*": "$uppercase(dataLocations)",
     "/properties/location": "$uppercase(location)"
   },
   "metadata": {

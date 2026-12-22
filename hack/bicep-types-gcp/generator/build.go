@@ -333,6 +333,17 @@ func (b *builder) applyOverride() error {
 			entry.target.add(pointer)
 		}
 	}
+	for _, pointer := range o.Unordered {
+		property, err := propertyNode(b.s, pointer)
+		if err != nil {
+			return fmt.Errorf("the override's unordered entry %s: %w", pointer, err)
+		}
+		if array, _ := resolvePointer(b.s, pointer); array == nil || array.Type != "array" {
+			return fmt.Errorf("the override's unordered entry %s isn't an array", pointer)
+		}
+		unordered := false
+		property.InsertionOrder = &unordered
+	}
 	for _, pointer := range sortedKeys(o.PropertyTransform) {
 		if b.readOnly[pointer] {
 			return fmt.Errorf("the override's propertyTransform entry %s is read-only, so a template never sets it", pointer)
@@ -399,8 +410,8 @@ var transformFunction = regexp.MustCompile(`\$([A-Za-z]+)\s*\(`)
 // uses anything else as it is, so the generator rejects other functions rather than emit a rule UCP ignores.
 var transformFunctions = []string{"lowercase", "uppercase", "join", "string"}
 
-// checkTransform checks that a property transform names a string property that a template can set, and uses only
-// the functions UCP evaluates.
+// checkTransform checks that a property transform names a string property that a template can set, or the string
+// items of such an array, and uses only the functions UCP evaluates.
 func checkTransform(s *schema.Schema, pointer, expression string) error {
 	property, err := resolvePointer(s, pointer)
 	if err != nil {
@@ -409,8 +420,15 @@ func checkTransform(s *schema.Schema, pointer, expression string) error {
 	if property.Type != "string" {
 		return fmt.Errorf("the property is a %q, but a transform applies to a string", property.Type)
 	}
-	if strings.HasSuffix(pointer, "/*") {
-		return fmt.Errorf("a transform can't name an array item or map value directly")
+	if parent, ok := strings.CutSuffix(pointer, "/*"); ok {
+		// UCP reads an array's item by the array's name. A map value has no such name.
+		holder, err := resolvePointer(s, parent)
+		if err != nil {
+			return err
+		}
+		if holder.Type != "array" {
+			return fmt.Errorf("a transform can name an array's items, but not a map's values")
+		}
 	}
 	matches := transformFunction.FindAllStringSubmatch(expression, -1)
 	if len(matches) == 0 {
@@ -422,6 +440,30 @@ func checkTransform(s *schema.Schema, pointer, expression string) error {
 		}
 	}
 	return nil
+}
+
+// propertyNode returns the property a JSON Pointer names as it appears in its parent, without following a $ref on
+// it, so a keyword set on it, such as insertionOrder, sits next to the $ref.
+func propertyNode(s *schema.Schema, pointer string) (*schema.Property, error) {
+	index := strings.LastIndex(pointer, "/")
+	parentPointer, name := pointer[:index], pointer[index+1:]
+	if name == "*" {
+		return nil, fmt.Errorf("the pointer names an item or value, not a property")
+	}
+	if parentPointer == propertiesPointer {
+		if p := s.Properties[name]; p != nil {
+			return p, nil
+		}
+		return nil, fmt.Errorf("the schema has no property %s", name)
+	}
+	parent, err := resolvePointer(s, parentPointer)
+	if err != nil {
+		return nil, err
+	}
+	if p := parent.Properties[name]; p != nil {
+		return p, nil
+	}
+	return nil, fmt.Errorf("the schema has no property %s", name)
 }
 
 // resolvePointer returns the property a JSON Pointer such as /properties/pushConfig/attributes/* names, following
