@@ -253,12 +253,17 @@ func TestDelegatedWriteRechecksPolicyAndInput(t *testing.T) {
 	first := execute(raw)
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	require.Equal(t, 1, *writes)
+	named := execute([]byte(`{"name":"demo","properties":{"environment":"` + stagingPath + `"}}`))
+	require.Equal(t, http.StatusOK, named.Code, "the engine adds the target's name: %s", named.Body.String())
+	require.Equal(t, 2, *writes)
+	renamed := execute([]byte(`{"name":"other","properties":{"environment":"` + stagingPath + `"}}`))
+	require.Equal(t, http.StatusForbidden, renamed.Code)
 	tampered := execute([]byte(`{"properties":{"environment":"` + productionPath + `"}}`))
 	require.Equal(t, http.StatusForbidden, tampered.Code)
 	require.Contains(t, tampered.Body.String(), "preflight")
 	require.Equal(t, http.StatusNoContent, call(t, h, "admin", []string{"admins"}, http.MethodDelete, developerAssignment, nil).Code)
 	require.Equal(t, http.StatusForbidden, execute(raw).Code)
-	require.Equal(t, 1, *writes, "an old record must not bypass revocation")
+	require.Equal(t, 2, *writes, "an old record must not bypass revocation")
 }
 
 func TestScopeWriteWithNoReferences(t *testing.T) {

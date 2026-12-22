@@ -4,6 +4,7 @@
 package userauth
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
@@ -383,9 +384,8 @@ func (r *Runtime) writeChecks(target string, raw []byte) ([]authorization.Check,
 }
 
 func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.Handler, path string) {
-	// The internal data endpoint and main's execution lease API perform their own
-	// operation/component checks.
-	if strings.HasPrefix(strings.ToLower(path), "/authz/data/") || strings.HasPrefix(path, execution.BasePath+"/") {
+	// Main's execution lease API performs its own operation and component checks.
+	if strings.HasPrefix(path, execution.BasePath+"/") {
 		next.ServeHTTP(w, req)
 		return
 	}
@@ -462,10 +462,15 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 		deny(err)
 		return
 	}
+	inputHash, err := engineInputHash(path, body)
+	if err != nil {
+		deny(err)
+		return
+	}
 	approved := false
 	for _, resource := range record.UserApproval.Resources {
 		if strings.EqualFold(resource.ResourceID, path) && len(mapping.Checks) == 1 &&
-			strings.EqualFold(resource.Action, mapping.Checks[0].Permission) && resource.InputHash == records.InputHash(body) {
+			strings.EqualFold(resource.Action, mapping.Checks[0].Permission) && resource.InputHash == inputHash {
 			approved = true
 		}
 	}
@@ -493,4 +498,29 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 	}
 	req.Header.Set(records.HeaderRecord, record.ID)
 	next.ServeHTTP(w, req)
+}
+
+// engineInputHash hashes an engine resource write the way preflight hashed the
+// template resource. The deployment engine adds the resource name to the body;
+// it must name the target and is not part of the approved input.
+func engineInputHash(target string, body []byte) (string, error) {
+	var object map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&object) != nil {
+		return records.InputHash(body), nil
+	}
+	name, exists := object["name"]
+	if !exists {
+		return records.InputHash(body), nil
+	}
+	if value, ok := name.(string); !ok || !strings.EqualFold(value, target[strings.LastIndex(target, "/")+1:]) {
+		return "", fmt.Errorf("AuthorizationFailed: input or target differs from deployment preflight")
+	}
+	delete(object, "name")
+	normalized, err := json.Marshal(object)
+	if err != nil {
+		return "", err
+	}
+	return records.InputHash(normalized), nil
 }
