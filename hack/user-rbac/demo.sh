@@ -204,8 +204,16 @@ prepare_cli() {
 
 prepare_cluster() {
     cluster apply -f "${ROOT}/hack/user-rbac/demo/registry.yaml"
-    for namespace in rbac-demo-staging rbac-demo-production; do
+    local namespace environment account
+    for environment in "${STAGING}" "${PRODUCTION}"; do
+        namespace="rbac-demo-${environment##*/}"
         cluster create namespace "${namespace}" --dry-run=client -o yaml | cluster apply -f -
+        # Radius deploys into a namespace it did not create only when the namespace
+        # binds ClusterRole radius-template to the environment's template identity.
+        account="radius-template-$(printf '%s' "${environment}" | tr '[:upper:]' '[:lower:]' |
+            shasum -a 256 | cut -c1-20)"
+        cluster -n "${namespace}" create rolebinding radius-template --clusterrole=radius-template \
+            --serviceaccount="radius-deployers:${account}" --dry-run=client -o yaml | cluster apply -f -
     done
     cluster -n rbac-demo-registry rollout status deployment/registry --timeout=180s
 }
