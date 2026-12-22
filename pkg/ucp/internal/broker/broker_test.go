@@ -518,6 +518,41 @@ func TestAzureToken(t *testing.T) {
 	}
 }
 
+// TestAzureTokenUnsavedEnvironment checks that the registered Azure identity is
+// issued for an environment the record's own deployment writes with an Azure
+// provider when the engine asks before that write is saved, and that any other
+// unsaved environment is denied.
+func TestAzureTokenUnsavedEnvironment(t *testing.T) {
+	planned := func(environments ...string) fixtureConfig {
+		return fixtureConfig{target: azureTarget, approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.PlannedAzureEnvironments = environments
+		}}
+	}
+	t.Run("issues for a planned Azure environment", func(t *testing.T) {
+		f := newFixture(t, planned(environmentID))
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		token, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		require.NoError(t, err)
+		require.Equal(t, "arm-token", token.Token)
+		require.Len(t, f.azure.requests, 1)
+	})
+	t.Run("a saved environment's providers decide", func(t *testing.T) {
+		f := newFixture(t, fixtureConfig{target: azureTarget, environment: awsEnv(awsEnvScope), approval: planned(environmentID).approval})
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.ErrorContains(t, err, "no Azure provider")
+		require.Empty(t, f.azure.requests)
+	})
+	t.Run("denies an unsaved environment the deployment does not write with Azure", func(t *testing.T) {
+		f := newFixture(t, planned())
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.ErrorContains(t, err, "environment not found")
+		require.Empty(t, f.azure.requests)
+	})
+}
+
 // useDirect replaces f's grant with one for a direct record, which names no
 // environment or application, that routes method on radiusTarget with body.
 // stored, if non-nil, is saved as the target's resource.

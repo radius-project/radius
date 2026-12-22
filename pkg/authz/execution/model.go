@@ -84,10 +84,17 @@ type Approval struct {
 	// cloud providers match the deployment's providerConfig, chosen by UCP at
 	// issuance. The broker uses its cloud credential for a work item, such as
 	// a raw AWS or Azure resource, that names no environment of its own.
-	CloudEnvironment string         `json:"cloudEnvironment,omitempty"`
-	Actions          []string       `json:"actions"`
-	Targets          []string       `json:"targets"`
-	Bounds           []ActionTarget `json:"bounds,omitempty"`
+	CloudEnvironment string `json:"cloudEnvironment,omitempty"`
+	// PlannedAzureEnvironments are the environments, sorted, whose own write
+	// in the deployment's approved expansion declares an Azure provider. UCP
+	// sets them at issuance and a nested record keeps its parent's. The broker
+	// issues the Azure credential for one of them before that write is saved,
+	// as when the deployment creates its environment; a saved environment's
+	// stored providers always decide.
+	PlannedAzureEnvironments []string       `json:"plannedAzureEnvironments,omitempty"`
+	Actions                  []string       `json:"actions"`
+	Targets                  []string       `json:"targets"`
+	Bounds                   []ActionTarget `json:"bounds,omitempty"`
 	// Routes are the Bounds the approved plan's own resource requests map
 	// to. A callback or child request must map to one of them; other Bounds
 	// are semantic checks, such as using the environment, that authorize no

@@ -675,7 +675,8 @@ func inheritScope(parent *model.Record) model.Approval {
 	return model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
 		Applications: slices.Clone(p.Applications), Environments: slices.Clone(p.Environments), CloudEnvironment: p.CloudEnvironment,
-		KubernetesNamespaces: slices.Clone(p.KubernetesNamespaces), QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
+		PlannedAzureEnvironments: slices.Clone(p.PlannedAzureEnvironments),
+		KubernetesNamespaces:     slices.Clone(p.KubernetesNamespaces), QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 	}
 }
 

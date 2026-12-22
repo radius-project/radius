@@ -457,7 +457,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 		Environments: plan.Bounds.Environments, TemplateDigest: plan.Bounds.TemplateDigest,
 		ExpansionDigest: plan.Bounds.ExpansionDigest, PropertyReferences: plan.Bounds.PropertyReferences,
 		Bodies: plan.Bodies, Recipe: plan.Bounds.Recipe, CloudEnvironment: cloudEnvironment,
-		KubernetesNamespaces: kubernetesNamespaces,
+		KubernetesNamespaces: kubernetesNamespaces, PlannedAzureEnvironments: plannedAzureEnvironments(plan),
 	}
 	for _, check := range checks {
 		if err := validCheck(a.options.Catalog, check); err != nil {
@@ -615,7 +615,8 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	}
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
-		Applications: p.Applications, Environments: p.Environments, CloudEnvironment: p.CloudEnvironment, TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
+		Applications: p.Applications, Environments: p.Environments, CloudEnvironment: p.CloudEnvironment,
+		PlannedAzureEnvironments: p.PlannedAzureEnvironments, TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
 		PropertyReferences: p.PropertyReferences, Bodies: p.Bodies, Recipe: p.Recipe,
 		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly, KubernetesNamespaces: p.KubernetesNamespaces,

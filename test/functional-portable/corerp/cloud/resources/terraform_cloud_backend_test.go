@@ -196,6 +196,11 @@ func testTerraformCloudBackend(t *testing.T, backend string, setup func(context.
 				}},
 			}, true)
 			fixture.providers["kubernetes"] = map[string]any{"namespace": name}
+			// The environment claims a namespace Radius did not create, so bind its template identity
+			// there first, as an administrator does; enforce rejects the environment otherwise.
+			nsClient, err := rp.DeploymentTargetK8sClient(ct.Options)
+			require.NoError(t, err)
+			require.NoError(t, rp.PrepareEnvironmentNamespace(ctx, nsClient, name, ct.Options.Workspace.Scope+"/providers/Radius.Core/environments/"+name))
 			env := put("Radius.Core/environments", name, map[string]any{
 				"terraformSettings": *config.ID, "recipePacks": []string{*pack.ID}, "providers": fixture.providers,
 			}, true)

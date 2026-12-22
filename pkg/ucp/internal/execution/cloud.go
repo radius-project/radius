@@ -356,6 +356,12 @@ func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan
 		return "", nil
 	}
 	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	if len(environments) == 0 && !slices.ContainsFunc(checks, isCloudPair) {
+		// The CLI sends the workspace environment's Azure scope with every
+		// deployment. A deployment that names no environment uses no cloud
+		// credential, so a scope with no cloud route needs no environment.
+		return "", nil
+	}
 	if len(environments) == 0 {
 		return "", denial(v1.CodeGrantScopeExceeded, req, errors.New("cloud routes require a deployment that names an environment"))
 	}
@@ -397,6 +403,25 @@ func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan
 	default:
 		return "", denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("cloud routes match the providers of several of the deployment's environments %v: set providerConfig to the cloud scope of one", matched))
 	}
+}
+
+// plannedAzureEnvironments returns, sorted, the plan's environments whose own
+// write in the expansion declares an Azure provider. The broker issues the
+// Azure credential for one of them before that write is saved.
+func plannedAzureEnvironments(plan DeploymentPlan) []string {
+	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	var planned []string
+	for _, environment := range environments {
+		scope, ok := plan.EnvironmentScopes[strings.ToLower(environment)]
+		if !ok && len(environments) == 1 && plan.EnvironmentScope != nil {
+			scope, ok = *plan.EnvironmentScope, true
+		}
+		if ok && scope.Azure != "" {
+			planned = append(planned, environment)
+		}
+	}
+	slices.Sort(planned)
+	return planned
 }
 
 // cloudScope returns the cloud scope environment declares: the one the

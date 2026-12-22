@@ -126,9 +126,14 @@ func parseAWSScope(scope string) (awsScope, error) {
 // checkAzureProvider requires the record's environment to have an Azure
 // provider, so the registered Azure credential belongs to it. It does not limit
 // the target's subscription or resource group: the token carries the registered
-// identity's permissions, and Azure decides what it can reach.
-func (b *Broker) checkAzureProvider(ctx context.Context, approval execution.Approval) error {
+// identity's permissions, and Azure decides what it can reach. An environment
+// that is not saved yet passes only when record's own deployment writes it
+// with an Azure provider, which UCP checked when it approved that write.
+func (b *Broker) checkAzureProvider(ctx context.Context, record execution.Approval, approval execution.Approval) error {
 	providers, err := b.environmentProviders(ctx, approval.Environment)
+	if errors.Is(err, &database.ErrNotFound{}) && execution.ContainsID(record.PlannedAzureEnvironments, approval.Environment) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

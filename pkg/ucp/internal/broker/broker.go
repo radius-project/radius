@@ -240,7 +240,7 @@ func (b *Broker) AzureToken(ctx context.Context, grant credentialbroker.Grant, s
 	if err != nil {
 		return nil, denyScope(work, err)
 	}
-	if err := b.checkAzureProvider(ctx, approval); err != nil {
+	if err := b.checkAzureProvider(ctx, read.Record.Approval, approval); err != nil {
 		return nil, denyScope(work, err)
 	}
 	token, err := b.azure.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{credentialbroker.AzureResourceManagerScope}})

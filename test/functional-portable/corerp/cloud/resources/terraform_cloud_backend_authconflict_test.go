@@ -135,6 +135,11 @@ func testCloudBackendRejectsStateAuthOverride(t *testing.T, tc cloudBackendAuthC
 					"kind": "terraform", "source": strings.TrimRight(moduleServer, "/") + "/backend-" + tc.backend + ".zip",
 				}},
 			})
+			// The environment claims a namespace Radius did not create, so bind its template identity
+			// there first, as an administrator does; enforce rejects the environment otherwise.
+			nsClient, err := rp.DeploymentTargetK8sClient(ct.Options)
+			require.NoError(t, err)
+			require.NoError(t, rp.PrepareEnvironmentNamespace(ctx, nsClient, name, ct.Options.Workspace.Scope+"/providers/Radius.Core/environments/"+name))
 			env := put("Radius.Core/environments", name, map[string]any{
 				"terraformSettings": *config.ID, "recipePacks": []string{*pack.ID},
 				"providers": map[string]any{"kubernetes": map[string]any{"namespace": name}},
@@ -172,7 +177,7 @@ func testCloudBackendRejectsStateAuthOverride(t *testing.T, tc cloudBackendAuthC
 			})
 			opCtx, cancel := context.WithTimeout(ctx, radiusOperationTimeout)
 			defer cancel()
-			_, err := ct.Options.ManagementClient.CreateOrUpdateResource(opCtx, cloudBackendResourceType, name, &generated.GenericResource{
+			_, err = ct.Options.ManagementClient.CreateOrUpdateResource(opCtx, cloudBackendResourceType, name, &generated.GenericResource{
 				Location: new("global"),
 				Properties: map[string]any{
 					"environment": *env.ID, "application": *app.ID,

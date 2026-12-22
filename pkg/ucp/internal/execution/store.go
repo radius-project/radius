@@ -748,6 +748,11 @@ func validateApproval(a model.Approval) error {
 	if err := validKubernetesNamespaces(a); err != nil {
 		return err
 	}
+	for i, environment := range a.PlannedAzureEnvironments {
+		if !slices.Contains(a.EnvironmentIDs(), environment) || (i > 0 && a.PlannedAzureEnvironments[i-1] >= environment) {
+			return invalid("execution planned Azure environments must be sorted, distinct approved environments")
+		}
+	}
 	for _, bound := range a.Bounds {
 		if !slices.Contains(a.Actions, bound.Action) || !slices.Contains(a.Targets, bound.Target) {
 			return invalid("execution bounds must match approved actions and targets")

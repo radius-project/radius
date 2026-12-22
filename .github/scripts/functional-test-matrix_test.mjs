@@ -14,7 +14,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { selectNonCloudTests } from "./functional-test-matrix.mjs";
+import {
+  selectCloudTests,
+  selectNonCloudTests
+} from "./functional-test-matrix.mjs";
 
 const full = selectNonCloudTests({ eventName: "schedule" }).matrix.include;
 const prAuthz = selectNonCloudTests({
@@ -497,3 +500,197 @@ for (const { name, context, authzChanged, expected } of [
     assert.deepEqual(outputs, [["matrix", { include: expected }]]);
   });
 }
+
+const cloudSuites = ["corerp-cloud", "ucp-cloud"];
+const cloudLegs = (...modes) =>
+  modes.flatMap((authzMode) =>
+    cloudSuites.map((name) => ({ os: "ubuntu-24.04", name, authzMode }))
+  );
+const cloudFull = cloudLegs("off", "dryRun", "enforce");
+const cloudPrAuthz = cloudLegs("off", "enforce");
+const cloudPrBase = cloudLegs("off");
+const cloudPr = (ref) => ({
+  eventName: "pull_request_target",
+  payload: { pull_request: { base: { ref } } }
+});
+
+for (const { name, context, profile } of [
+  { name: "main PR", context: cloudPr("main"), profile: "pr" },
+  { name: "feature PR", context: cloudPr("features/example"), profile: "pr" },
+  { name: "release PR", context: cloudPr("release/0.60"), profile: "full" },
+  {
+    name: "main merge queue",
+    context: {
+      eventName: "merge_group",
+      payload: { merge_group: { base_ref: "refs/heads/main" } }
+    },
+    profile: "pr"
+  },
+  {
+    name: "other merge queue",
+    context: {
+      eventName: "merge_group",
+      payload: { merge_group: { base_ref: "refs/heads/release/0.60" } }
+    },
+    profile: "full"
+  },
+  ...["schedule", "workflow_dispatch", "repository_dispatch"].map(
+    (eventName) => ({ name: eventName, context: { eventName }, profile: "full" })
+  )
+]) {
+  test(`cloud ${name} selects the ${profile} authorization legs`, () => {
+    for (const authzChanged of [true, false, undefined]) {
+      const result = selectCloudTests({ ...context, authzChanged });
+      assert.equal(result.profile, profile);
+      const expected =
+        profile === "full" ? cloudFull
+        : authzChanged === false ? cloudPrBase
+        : cloudPrAuthz;
+      assert.deepEqual(result.matrix.include, expected);
+      assert.equal(result.authzModes, expected !== cloudPrBase);
+    }
+  });
+}
+
+for (const { context, error } of [
+  { context: {}, error: /GitHub event name is required/ },
+  {
+    context: { eventName: "pull_request_target", payload: {} },
+    error: /Pull request base branch is required/
+  },
+  {
+    context: { eventName: "merge_group", payload: {} },
+    error: /Merge group base branch is required/
+  }
+]) {
+  test(`invalid cloud selection fails: ${JSON.stringify(context)}`, () => {
+    assert.throws(() => selectCloudTests(context), error);
+  });
+}
+
+test("cloud tests run the legs the trusted announce job selects", async (t) => {
+  const workflow = readFileSync(
+    new URL("../workflows/functional-test-cloud.yaml", import.meta.url),
+    "utf8"
+  );
+  const announce = workflow.match(
+    /^  announce:\n[\s\S]*?(?=^  [a-z][\w-]*:)/m
+  )?.[0];
+  assert.ok(announce, "announce job must exist");
+  assert.match(
+    announce,
+    /TEST_MATRIX: \$\{\{ steps\.select-tests\.outputs\.matrix \}\}/
+  );
+  const checkout = announce.match(
+    /      - name: Checkout workflow test selector\n[\s\S]*?(?=\n      - )/
+  )?.[0];
+  assert.ok(checkout, "announce must check out the trusted selector");
+  assert.match(checkout, /repository: \$\{\{ github\.repository \}\}/);
+  assert.match(checkout, /ref: \$\{\{ needs\.setup\.outputs\.TRUSTED_SHA \}\}/);
+  assert.match(
+    checkout,
+    /sparse-checkout: \.github\/scripts\/functional-test-matrix\.mjs/
+  );
+  assert.match(checkout, /persist-credentials: false/);
+  const checkoutPath = checkout.match(/path: (.+)/)?.[1];
+  assert.ok(checkoutPath, "selector needs a separate checkout path");
+  const selection = announce.match(
+    /      - name: Select functional test matrix\n[\s\S]*?(?=\n      - |$)/
+  )?.[0];
+  assert.ok(selection, "matrix selection step must exist");
+  assert.ok(
+    selection.includes(
+      "AUTHZ_CHANGED: ${{ needs.changes.outputs.authz_changed }}"
+    )
+  );
+
+  const tests = workflow.match(/^  tests:\n[\s\S]*?(?=^  [a-z][\w-]*:)/m)?.[0];
+  assert.ok(tests, "tests job must exist");
+  assert.match(tests, /needs: \[[^\]]*\bannounce\b[^\]]*\]/);
+  assert.match(tests, /needs\.announce\.result == 'success'/);
+  assert.match(
+    tests,
+    /matrix: \$\{\{ fromJSON\(needs\.announce\.outputs\.TEST_MATRIX\) \}\}/
+  );
+  // Each leg has its own resource group and artifacts.
+  const legName =
+    "${{ matrix.authzMode == 'off' && matrix.name || format('{0}-authz-{1}', matrix.name, matrix.authzMode == 'dryRun' && 'dryrun' || 'enforce') }}";
+  assert.ok(tests.includes(`      LEG_NAME: ${legName}\n`));
+  assert.ok(
+    tests.includes(
+      `AZURE_TEST_RESOURCE_GROUP: radtest-\${{ needs.setup.outputs.UNIQUE_ID }}-${legName}-`
+    ),
+    "each leg needs its own resource group"
+  );
+  for (const name of [
+    "artifact_name: functional_test_results_${{ env.LEG_NAME }}",
+    "name: ${{ env.LEG_NAME }}_container_logs",
+    "name: ${{ env.LEG_NAME }}_recipes-pod-logs",
+    "AUTHZ_EXPECTED_MODE: ${{ matrix.authzMode }}",
+    "${AUTHZ_INSTALL_ARGS:-}"
+  ]) {
+    assert.ok(tests.includes(name), `tests job must include ${name}`);
+  }
+  const mode = tests.match(
+    /      - name: Select the authorization mode\n[\s\S]*?(?=\n      - )/
+  )?.[0];
+  assert.ok(mode, "tests must select the authorization mode");
+  assert.match(mode, /if: matrix\.authzMode != 'off'/);
+  assert.match(mode, /dryRun\) args="--set global\.rbac\.dryRun=true" ;;/);
+  assert.match(
+    mode,
+    /enforce\) args="--set global\.rbac\.enabled=true --set global\.rbac\.dryRun=false" ;;/
+  );
+  assert.match(mode, /--set de\.internalAuth\.enabled=true/);
+  assert.match(
+    mode,
+    /dynamicrp\.ownedResourceTypes=\{Test\.CloudBackend\/stateResource\}/
+  );
+  const install = tests.match(
+    /      - name: Install Radius\n[\s\S]*?(?=\n      - )/
+  )?.[0];
+  assert.ok(install.indexOf("AUTHZ_INSTALL_ARGS") > 0);
+  assert.ok(tests.indexOf(mode) < tests.indexOf(install));
+
+  const root = mkdtempSync(join(tmpdir(), "cloud-matrix-checkout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scriptPath = join(
+    root,
+    checkoutPath,
+    ".github/scripts/functional-test-matrix.mjs"
+  );
+  mkdirSync(dirname(scriptPath), { recursive: true });
+  copyFileSync(
+    new URL("./functional-test-matrix.mjs", import.meta.url),
+    scriptPath
+  );
+  const script = selection
+    .split("          script: |\n")[1]
+    .replace(/^ {12}/gm, "");
+  const AsyncFunction = Object.getPrototypeOf(
+    async function () {}
+  ).constructor;
+  const runSelector = new AsyncFunction("context", "core", "process", script);
+  for (const [authzChanged, expected] of [
+    ["true", cloudPrAuthz],
+    ["false", cloudPrBase],
+    [undefined, cloudPrAuthz]
+  ]) {
+    const outputs = [];
+    const summary = {
+      addHeading() {
+        return this;
+      },
+      addRaw() {
+        return this;
+      },
+      async write() {}
+    };
+    await runSelector(
+      cloudPr("main"),
+      { setOutput: (n, v) => outputs.push([n, v]), info() {}, summary },
+      { env: { GITHUB_WORKSPACE: root, AUTHZ_CHANGED: authzChanged } }
+    );
+    assert.deepEqual(outputs, [["matrix", { include: expected }]]);
+  }
+});

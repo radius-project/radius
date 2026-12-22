@@ -101,6 +101,7 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 		return narrowing("a direct record has no nested records")
 	}
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.CloudEnvironment != p.CloudEnvironment ||
+		!slices.Equal(child.PlannedAzureEnvironments, p.PlannedAzureEnvironments) ||
 		(!sameScope(p, child) && !recipeOwnerScope(p, child)) {
 		return narrowing("nested record must keep its parent's subject, submitter, applications and environments")
 	}
