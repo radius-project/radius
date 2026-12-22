@@ -154,11 +154,15 @@ func (b *Broker) checkAzureProvider(ctx context.Context, read *execution.Operati
 	return nil
 }
 
-// plansCloudWork reports whether record approves any AWS or Azure target.
+// plansCloudWork reports whether record approves an action on an AWS or Azure
+// resource. Credential use on a cloud plane is a catalog permission, not cloud
+// work, as the planner classifies it. Targets carry no action and derive from
+// the bounds, so the bounds and routes decide.
 func plansCloudWork(record execution.Approval) bool {
-	return slices.ContainsFunc(record.Targets, isCloudTarget) ||
-		slices.ContainsFunc(record.Bounds, func(b execution.ActionTarget) bool { return isCloudTarget(b.Target) }) ||
-		slices.ContainsFunc(record.Routes, func(r execution.ActionTarget) bool { return isCloudTarget(r.Target) })
+	cloudWork := func(p execution.ActionTarget) bool {
+		return isCloudTarget(p.Target) && !execution.IsCredentialUse(p.Action)
+	}
+	return slices.ContainsFunc(record.Bounds, cloudWork) || slices.ContainsFunc(record.Routes, cloudWork)
 }
 
 func (b *Broker) environmentProviders(ctx context.Context, environmentID string) (environmentProviders, error) {

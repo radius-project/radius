@@ -122,6 +122,25 @@ func TestValidateNarrowingProviderRequest(t *testing.T) {
 	} {
 		require.ErrorIs(t, ValidateNarrowing(&wide, child, parent.ExpiresAt), &database.ErrInvalid{}, name)
 	}
+	// A recipe child keeps the parent's planned Azure environments that remain
+	// in its narrowed scope, and only those.
+	planned := func(parent []string, child ...string) error {
+		p := wide
+		p.Approval.PlannedAzureEnvironments = parent
+		c := owner(ProviderRequestRecipe, "/env", "/app")
+		c.PlannedAzureEnvironments = child
+		return ValidateNarrowing(&p, c, p.ExpiresAt)
+	}
+	require.NoError(t, planned([]string{"/env2"}), "an unrelated planned environment is dropped")
+	require.NoError(t, planned([]string{"/env", "/env2"}, "/env"), "the child's planned environment is kept")
+	for name, err := range map[string]error{
+		"keeps an unrelated planned environment": planned([]string{"/env2"}, "/env2"),
+		"drops its own planned environment":      planned([]string{"/env", "/env2"}),
+		"keeps every parent planned environment": planned([]string{"/env", "/env2"}, "/env", "/env2"),
+		"plans what the parent did not":          planned(nil, "/env"),
+	} {
+		require.ErrorIs(t, err, &database.ErrInvalid{}, name)
+	}
 
 	for name, change := range map[string]func(*Approval){
 		"subject":               func(a *Approval) { a.Subject = "principal:v1:bob" },

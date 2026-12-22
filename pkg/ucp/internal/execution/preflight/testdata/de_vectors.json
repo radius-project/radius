@@ -299,9 +299,7 @@
       "name": "user-defined-type-references",
       "body": "{\"properties\":{\"mode\":\"Incremental\",\"providerConfig\":{\"radius\":{\"type\":\"Radius\",\"value\":{\"scope\":\"/planes/radius/local/resourceGroups/rg\"}}},\"template\":{\"$schema\":\"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#\",\"languageVersion\":\"2.0\",\"contentVersion\":\"1.0.0.0\",\"definitions\":{\"secretType\":{\"type\":\"securestring\",\"minLength\":1},\"secretAlias\":{\"$ref\":\"#/definitions/secretType\"},\"settingsType\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"token\":{\"type\":\"securestring\"}}}},\"parameters\":{\"password\":{\"$ref\":\"#/definitions/secretAlias\",\"defaultValue\":\"dflt\"},\"Settings\":{\"$ref\":\"#/definitions/settingsType\"},\"plain\":{\"type\":\"string\"}},\"resources\":{},\"outputs\":{}},\"parameters\":{\"PASSWORD\":{\"value\":\"s1\"},\"settings\":{\"value\":{\"name\":\"n\",\"token\":\"t\"}},\"plain\":{\"value\":\"p\"}}}}",
       "inputDigest": "sha256:4db4316b770f9e7319914dab2f5d91718ae0f4420efccb38edc4faf6869d0d1b",
-      "secureParameterNames": [
-        "password"
-      ]
+      "secureParameterNames": ["password"]
     }
   ]
 }

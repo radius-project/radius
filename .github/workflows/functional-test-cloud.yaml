@@ -1030,6 +1030,21 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
           which rad || { echo "cannot find rad"; exit 1; }
 
+          if [ -n "${AUTHZ_INSTALL_ARGS:-}" ]; then
+            # DryRun and enforce refuse participant image overrides; DE and dashboard are not built here.
+            image_args=(
+              --set "global.imageRegistry=${CONTAINER_REGISTRY},global.imageTag=${REL_VERSION}"
+              --set "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge"
+            )
+          else
+            image_args=(
+              --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}"
+              --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}"
+              --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}"
+              --set "ucp.image=${CONTAINER_REGISTRY}/ucpd,ucp.tag=${REL_VERSION}"
+            )
+          fi
+
           echo "*** Installing Radius to Kubernetes ***"
           # AUTHZ_INSTALL_ARGS holds separate --set arguments and must split.
           # shellcheck disable=SC2086
@@ -1038,10 +1053,7 @@ jobs:
             --set "ucp.profilerEnabled=${PROFILING}" \
             --set "rp.profilerEnabled=${PROFILING}" \
             --set "dynamicrp.profilerEnabled=${PROFILING}" \
-            --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}" \
-            --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}" \
-            --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}" \
-            --set "ucp.image=${CONTAINER_REGISTRY}/ucpd,ucp.tag=${REL_VERSION}" \
+            "${image_args[@]}" \
             --set "de.image=${DE_IMAGE},de.tag=${DE_TAG}" \
             --set "bicep.image=${CONTAINER_REGISTRY}/bicep,bicep.tag=${REL_VERSION}" \
             --set global.azureWorkloadIdentity.enabled=true \

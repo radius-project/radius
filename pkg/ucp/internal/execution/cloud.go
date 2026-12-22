@@ -62,8 +62,7 @@ func isCloudPair(check authorization.Check) bool {
 // isCredentialUse reports whether permission is credential use on a cloud
 // plane.
 func isCredentialUse(permission string) bool {
-	return strings.EqualFold(permission, "System.AWS/credentials/use/action") ||
-		strings.EqualFold(permission, "System.Azure/credentials/use/action")
+	return model.IsCredentialUse(permission)
 }
 
 // armToUCP returns an Azure Resource Manager ID under the Azure plane and

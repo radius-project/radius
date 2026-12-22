@@ -267,6 +267,13 @@ var credentialPlanes = map[string]string{
 	"system.azure/credentials/use/action": "/planes/azure/azure",
 }
 
+// IsCredentialUse reports whether action is credential use on a cloud plane, a
+// catalog permission rather than work on a cloud resource.
+func IsCredentialUse(action string) bool {
+	_, ok := credentialPlanes[strings.ToLower(action)]
+	return ok
+}
+
 // ValidateDeleteOnly checks the stored shape of a delete-only record: source
 // bound, no recipe, and only delete actions on bounded targets. The one other
 // bound is the plane-wide credential use that a delete of a resource on that

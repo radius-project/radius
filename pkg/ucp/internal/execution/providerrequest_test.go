@@ -59,11 +59,21 @@ type providerHarness struct {
 // UCP issues its record.
 func newProviderHarness(t *testing.T, options ...func(*WorkBounds)) *providerHarness {
 	t.Helper()
+	return newProviderHarnessPlan(t, nil, options...)
+}
+
+// newProviderHarnessPlan is newProviderHarness whose parent's plan edit
+// changes after options apply.
+func newProviderHarnessPlan(t *testing.T, edit func(*DeploymentPlan), options ...func(*WorkBounds)) *providerHarness {
+	t.Helper()
 	h := newContractHarness(t)
 	for _, option := range options {
 		option(&h.f.bounds)
 	}
 	h.f.plan.Bounds = h.f.bounds
+	if edit != nil {
+		edit(&h.f.plan)
+	}
 	owners := h.r.options.Router.(*routerFake).owners
 	owners["microsoft.resources/deployments"] = h.f.component
 	owners["radius.security/secrets"] = secretComponent
@@ -269,6 +279,31 @@ func TestProviderRequestRecipeOwnerScope(t *testing.T) {
 		require.Nil(t, out)
 		require.Equal(t, v1.CodeGrantScopeExceeded, code)
 	})
+	// The recipe child keeps the parent's planned Azure environments in its
+	// own scope, so a parent planning another environment does not deny it.
+	second := authorityScope + "/providers/Applications.Core/environments/second"
+	azure := CloudScope{Azure: "/planes/azure/azure/subscriptions/00000000-0000-0000-0000-000000000000"}
+	for name, tc := range map[string]struct {
+		scopes map[string]CloudScope
+		want   []string
+	}{
+		"another environment planned": {map[string]CloudScope{strings.ToLower(second): azure}, nil},
+		"both environments planned": {
+			map[string]CloudScope{strings.ToLower(second): azure, strings.ToLower(providerEnvironment): azure},
+			[]string{providerEnvironment},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newProviderHarnessPlan(t, func(p *DeploymentPlan) { p.EnvironmentScopes = tc.scopes }, widen(ref(app)))
+			require.NotEmpty(t, h.record.Approval.PlannedAzureEnvironments)
+			h.next.status = http.StatusCreated
+			out, status, code := h.send(t, h.recipePut(t, declaration()))
+			require.NotNil(t, out, "%d %s", status, code)
+			nested := h.nestedRecord(t, routedOp(out)).Approval
+			require.Equal(t, []string{providerEnvironment}, nested.EnvironmentIDs())
+			require.Equal(t, tc.want, nested.PlannedAzureEnvironments)
+		})
+	}
 }
 
 func TestProviderRequestRecipeDenials(t *testing.T) {

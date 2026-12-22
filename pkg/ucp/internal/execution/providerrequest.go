@@ -357,6 +357,7 @@ func (r *Runtime) recipeRequest(req *http.Request, parent *model.Record, op *mod
 	}
 	approval := inheritScope(parent)
 	approval.Environment, approval.Environments = environment, nil
+	approval.PlannedAzureEnvironments = model.PlannedWithin(approval.PlannedAzureEnvironments, approval.EnvironmentIDs())
 	approval.Application, approval.Applications = application, nil
 	approval.KubernetesNamespaces = namespaces
 	approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest

@@ -601,6 +601,20 @@ func TestAzureTokenNoEnvironment(t *testing.T) {
 		require.NoError(t, f.db.Delete(t.Context(), environmentID))
 		issued(t, f)
 	})
+	// A deployment with an AWS environment approves credential use on the AWS
+	// plane; that is a catalog permission, not cloud work.
+	t.Run("issues for an environment without Azure and only credential use", func(t *testing.T) {
+		config := deploymentWork(radiusTarget, awsEnv(awsEnvScope), false)
+		plan := config.approval
+		config.approval = func(a *model.Approval, w *model.RoutedWork) {
+			plan(a, w)
+			use := model.ActionTarget{Action: "System.AWS/credentials/use/action", Target: "/planes/aws/aws"}
+			a.Actions = append(a.Actions, use.Action)
+			a.Targets = append(a.Targets, use.Target)
+			a.Bounds = append(a.Bounds, use)
+		}
+		issued(t, newFixture(t, config))
+	})
 	t.Run("denies an environment without Azure with cloud work", func(t *testing.T) {
 		denied(t, newFixture(t, deploymentWork(azureTarget, awsEnv(awsEnvScope), false)))
 	})

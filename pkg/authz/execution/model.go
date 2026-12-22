@@ -87,7 +87,8 @@ type Approval struct {
 	CloudEnvironment string `json:"cloudEnvironment,omitempty"`
 	// PlannedAzureEnvironments are the environments, sorted, whose own write
 	// in the deployment's approved expansion declares an Azure provider. UCP
-	// sets them at issuance and a nested record keeps its parent's. The broker
+	// sets them at issuance and a nested record keeps its parent's within its own
+	// environments, so a recipe narrowed to one keeps at most that one. The broker
 	// issues the Azure credential for one of them before that write is saved,
 	// as when the deployment creates its environment; a saved environment's
 	// stored providers always decide.
