@@ -16,7 +16,9 @@
 # ------------------------------------------------------------
 
 # Creates a kind cluster with a local registry, builds Radius and the GCP fake from this checkout, and installs
-# Radius with UCP's GCP plane pointed at the fake. Nothing calls Google. See README.md.
+# Radius. With GCP_MODE=fake (the default), UCP's GCP plane calls the GCP fake and nothing calls Google. With
+# GCP_MODE=real, UCP calls Google with workload identity federation, and the script runs the gcp-kubernetes Recipe
+# Pack's one-time setup from a resource-types-contrib checkout. See README.md.
 
 set -euo pipefail
 
@@ -31,6 +33,23 @@ readonly DE_IMAGE="${DE_IMAGE:-localhost/deployment-engine:gcp-dev}"
 readonly FAKE_TOKEN="fake-token"
 readonly IMAGES=(ucpd applications-rp dynamic-rp controller pre-upgrade bicep)
 readonly CONTEXT="kind-${CLUSTER}"
+readonly GCP_MODE="${GCP_MODE:-fake}"
+readonly GCP_PROJECT="${GCP_PROJECT:-}"
+readonly GCP_PROJECT_NUMBER="${GCP_PROJECT_NUMBER:-}"
+readonly BUCKET_PREFIX="${BUCKET_PREFIX:-}"
+readonly GCP_NAMESPACES="${GCP_NAMESPACES:-gcp-demo}"
+readonly CONTRIB_DIR="${CONTRIB_DIR:-}"
+readonly GCP_SETUP_DRY_RUN="${GCP_SETUP_DRY_RUN:-}"
+case "${GCP_MODE}" in
+  fake) ;;
+  real)
+    if [[ -z "${GCP_PROJECT}" || -z "${GCP_PROJECT_NUMBER}" || -z "${BUCKET_PREFIX}" || -z "${CONTRIB_DIR}" ]]; then
+      echo "GCP_MODE=real needs GCP_PROJECT, GCP_PROJECT_NUMBER, BUCKET_PREFIX, and CONTRIB_DIR (a resource-types-contrib checkout with the gcp-kubernetes pack)" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "GCP_MODE must be fake or real, not ${GCP_MODE}" >&2; exit 1 ;;
+esac
 ARCH="$(docker info --format '{{.Architecture}}')"
 case "${ARCH}" in
   aarch64 | arm64) ARCH=arm64 ;;
@@ -76,6 +95,7 @@ docker tag "${DE_IMAGE}" "${REGISTRY}/deployment-engine:${TAG}"
 docker push "${REGISTRY}/deployment-engine:${TAG}"
 
 echo "==> GCP fake"
+# The fake is built in both modes, so switching modes needs no rebuild.
 GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go build -o deploy/gcp-fake/gcp-fake ./cmd/gcp-fake
 docker build --platform "linux/${ARCH}" -t "${REGISTRY}/gcp-fake:${TAG}" deploy/gcp-fake
 docker push "${REGISTRY}/gcp-fake:${TAG}"
@@ -86,7 +106,14 @@ readonly RAD="${REPO_ROOT}/dist/gcp-demo/rad"
 
 echo "==> Install Radius"
 kubectl --context "${CONTEXT}" create namespace radius-system --dry-run=client -o yaml | kubectl --context "${CONTEXT}" apply -f -
-sed "s#image: gcp-fake:dev#image: ${REGISTRY}/gcp-fake:${TAG}#" deploy/gcp-fake/gcp-fake.yaml | kubectl --context "${CONTEXT}" apply -f -
+gcp_values=()
+if [[ "${GCP_MODE}" == "fake" ]]; then
+  sed "s#image: gcp-fake:dev#image: ${REGISTRY}/gcp-fake:${TAG}#" deploy/gcp-fake/gcp-fake.yaml | kubectl --context "${CONTEXT}" apply -f -
+  gcp_values=(--set ucp.gcp.endpoint="http://gcp-fake.radius-system:8080" --set ucp.gcp.staticToken="${FAKE_TOKEN}")
+else
+  kubectl --context "${CONTEXT}" delete --ignore-not-found -f deploy/gcp-fake/gcp-fake.yaml
+  gcp_values=(--set global.gcp.workloadIdentity.enabled=true --set-string global.gcp.workloadIdentity.projectNumber="${GCP_PROJECT_NUMBER}")
+fi
 reinstall=()
 if helm --kube-context "${CONTEXT}" status radius -n radius-system > /dev/null 2>&1; then
   reinstall=(--reinstall)
@@ -97,9 +124,20 @@ fi
   --set de.image="${REGISTRY}/deployment-engine" \
   --set de.tag="${TAG}" \
   --set dashboard.enabled=false \
-  --set ucp.gcp.endpoint="http://gcp-fake.radius-system:8080" \
-  --set ucp.gcp.staticToken="${FAKE_TOKEN}"
+  "${gcp_values[@]}"
 kubectl --context "${CONTEXT}" rollout status deployment -n radius-system --timeout 300s
 kubectl --context "${CONTEXT}" get pods -n radius-system
+
+if [[ "${GCP_MODE}" == "real" ]]; then
+  echo "==> One-time GCP setup: pool, provider with this cluster's keys, and grants (re-run after the cluster is recreated)"
+  setup_args=(--project "${GCP_PROJECT}" --project-number "${GCP_PROJECT_NUMBER}" --bucket-prefix "${BUCKET_PREFIX}" --context "${CONTEXT}")
+  for namespace in ${GCP_NAMESPACES}; do
+    setup_args+=(--namespace "${namespace}")
+  done
+  if [[ -n "${GCP_SETUP_DRY_RUN}" ]]; then
+    setup_args+=(--dry-run)
+  fi
+  "${CONTRIB_DIR}/recipe-packs/gcp-kubernetes/setup/gcp-setup.sh" "${setup_args[@]}"
+fi
 
 echo "==> Done. Use ${RAD} with kubectl context ${CONTEXT}, then run hack/gcp-demo/demo.sh."
