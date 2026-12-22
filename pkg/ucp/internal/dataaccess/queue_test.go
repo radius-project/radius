@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/components/queue"
 	wire "github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/stretchr/testify/require"
@@ -44,7 +45,8 @@ func TestHolderQueueAuthorityDerivesMessageAndFencesHandoff(t *testing.T) {
 	attachQueue(t, f, q)
 	require.NoError(t, f.service.CreateStatus(f.ctx, f.env, f.attempt, f.work))
 	request := wire.Enqueue{Operation: wire.Operation{Envelope: f.env, Attempt: f.attempt, Work: f.work}, Timeout: time.Minute}
-	require.NoError(t, f.service.Enqueue(f.ctx, request))
+	ctx := records.WithIDs(f.ctx, records.IDs{RecordID: "record-1", OperationID: "operation-1"})
+	require.NoError(t, f.service.Enqueue(ctx, request))
 	require.Equal(t, 1, q.calls)
 	var msg ctrl.Request
 	require.NoError(t, json.Unmarshal(q.message.Data, &msg))
@@ -56,6 +58,8 @@ func TestHolderQueueAuthorityDerivesMessageAndFencesHandoff(t *testing.T) {
 	require.Equal(t, f.work.ResourceID, msg.ResourceID)
 	require.NotNil(t, msg.Execution)
 	require.Equal(t, f.env, msg.Execution.Envelope)
+	require.Equal(t, "record-1", msg.AuthzRecordID)
+	require.Equal(t, "operation-1", msg.AuthzOperationID)
 	require.NoError(t, f.store.ReleaseLease(t.Context(), f.env, holder, f.attempt))
 	denialCode(t, f.service.Enqueue(f.ctx, request), v1.CodeOperationNotAssigned)
 	require.Equal(t, 1, q.calls)

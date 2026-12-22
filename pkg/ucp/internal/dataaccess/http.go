@@ -16,6 +16,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/components/database"
 	wire "github.com/radius-project/radius/pkg/ucp/dataaccess"
 	executionstore "github.com/radius-project/radius/pkg/ucp/internal/execution"
@@ -93,7 +94,12 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) (any, error) 
 			return nil, h.leases.Release(ctx, request.Envelope, request.Attempt)
 		})
 	case wire.Path + "/enqueue":
-		return call(w, r, func(request wire.Enqueue) (any, error) { return nil, h.service.Enqueue(ctx, request) })
+		// PROTOTYPE: the verified provider caller forwards UCP's user-RBAC record IDs; UCP checks
+		// them again when the worker presents them on a recipe deployment.
+		ids := records.IDs{RecordID: r.Header.Get(records.HeaderRecord), OperationID: r.Header.Get(records.HeaderOperation)}
+		return call(w, r, func(request wire.Enqueue) (any, error) {
+			return nil, h.service.Enqueue(records.WithIDs(ctx, ids), request)
+		})
 	case wire.Path + "/get":
 		return call(w, r, func(request wire.Read) (any, error) {
 			if request.Target == "" {

@@ -12,6 +12,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/queue"
 	wire "github.com/radius-project/radius/pkg/ucp/dataaccess"
@@ -67,6 +68,8 @@ func (s *Service) Enqueue(ctx context.Context, request wire.Enqueue) error {
 	message := &ctrl.Request{OperationID: asyncID, ResourceID: request.Work.ResourceID, APIVersion: request.Work.Input.APIVersion,
 		OperationType: operationType, OperationTimeout: &request.Timeout,
 		Execution: &wire.ClaimRequest{Envelope: request.Envelope, Work: request.Work}}
+	ids := records.IDsFromContext(ctx)
+	message.AuthzRecordID, message.AuthzOperationID = ids.RecordID, ids.OperationID
 	// Encode once before publication. A failure may have committed; no replay or status deletion.
 	if err := client.Enqueue(ctx, queue.NewMessage(message)); err != nil {
 		return fmt.Errorf("enqueue outcome may be unknown; status retained, no replay: %w", err)
