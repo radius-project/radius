@@ -457,15 +457,9 @@ Until both gates pass, execution mutation APIs return:
 
 ### Dynamic RP resource type ownership
 
-In Enforce, Dynamic RP persists only types it owns. It always owns `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage`. List each user-defined type by exact `Namespace.Name/type` in `dynamicrp.ownedResourceTypes`; wildcards, whole namespaces, duplicates, types in `System.*`, `Microsoft.*` or `AWS.*`, and types owned by another component are rejected:
+In Enforce, Dynamic RP persists only types it owns. It always owns `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage`. It also owns each type registered for it in UCP, such as one created with `rad resource-type create`, as soon as the type is registered; no Helm upgrade or UCP restart is needed. Deleting the registration, or giving its provider an explicit address, ends ownership within about 10 seconds. A registration never claims a type in `System.*`, `Microsoft.*`, `AWS.*`, `Radius.Core`, `Applications.Core` or a namespace another component owns, and UCP fails closed for unregistered types.
 
-```bash
-rad install kubernetes \
-  --set global.rbac.enabled=true \
-  --set 'dynamicrp.ownedResourceTypes={Contoso.Example/widgets}'
-```
-
-`rad resource-type create` does not add the type to this list; UCP fails closed until the list includes it. Changing the list rolls UCP. In Off and DryRun, Dynamic RP uses its direct store and ignores the list.
+`dynamicrp.ownedResourceTypes` is optional. It assigns exact `Namespace.Name/type` names to Dynamic RP whether or not they are registered; wildcards, whole namespaces, duplicates, types in `System.*`, `Microsoft.*` or `AWS.*`, and types owned by another component are rejected, and changing the list rolls UCP. In Off and DryRun, Dynamic RP uses its direct store and ownership does not apply.
 
 ### Store, queue and database isolation
 
@@ -473,7 +467,7 @@ In Enforce, Applications RP and Dynamic RP hold no direct store, database or clo
 
 - **Store and queue proxy:** Providers reach stores and queues only through UCP's internal data-access endpoint (`ucp.dataAccessEndpoint`). They keep only `queuemessages` `get`/`list`/`update`/`delete` and lose `ucp.dev` `resources` RBAC. Unbound writes without a UCP execution record are denied. See [provider data access and backend isolation](../../docs/architecture/ucp.md#provider-data-access-and-backend-isolation).
 - **PostgreSQL isolation (`database.enabled`):** Each component gets its own password Secret (`database-ucp`, `database-applications-rp`, `database-dynamic-rp`). The database pod sets `applications_rp` and `dynamic_rp` to `NOLOGIN`, terminating active sessions, and grants `ucp` row access to their databases. UCP verifies live revocation via `providerRevocation` before activating Enforce. Off and DryRun restore provider logins and the shared `database-secret` password; switch to Off before rolling back to an older chart. External PostgreSQL (`database.external.host`, password or Entra) works only in Off and DryRun; Enforce fails rendering because Radius cannot revoke provider logins on an unmanaged server.
-- **Cloud credentials and Kubernetes Secrets:** Only `ucp` receives Azure Workload Identity or AWS IRSA mounts; `applications-rp`, `dynamic-rp` and `bicep-de` get per-operation cloud tokens from UCP's credential broker. UCP's Kubernetes Secret RBAC narrows to Role `ucp-secrets` in the release namespace. Applications RP and Dynamic RP keep cluster-wide Secret reads for recipes. On Kubernetes 1.30+, `radius-control-plane-secrets` stops them from mutating control-plane Secrets in the release namespace (deny in Enforce, warn and audit in DryRun); key rotation runs as `radius-key-rotation` in Enforce.
+- **Cloud credentials and Kubernetes Secrets:** Only `ucp` receives Azure Workload Identity or AWS IRSA mounts; `applications-rp`, `dynamic-rp` and `bicep-de` get per-operation cloud tokens from UCP's credential broker. UCP's Kubernetes Secret RBAC narrows to Role `ucp-secrets` in the release namespace. Applications RP and Dynamic RP keep cluster-wide Secret reads for recipes. On Kubernetes 1.30+, two ValidatingAdmissionPolicies limit their writes (deny in Enforce, warn and audit in DryRun): `radius-control-plane-secrets` blocks changes to control-plane Secrets and creating or updating `kubernetes.io/service-account-token` Secrets in the release namespace and `radius-system`, and `radius-control-plane-objects` limits their other writes there to Secrets, Terraform lock Leases (`lock-tfstate-*`), `ucp.dev` objects and the `radius-sha256-migration` ConfigMap, and blocks all writes in the template namespace, `kube-system`, `kube-public`, `kube-node-lease` and `global.rbac.admission.protectedNamespaces` (default `[cert-manager]`). Add the namespace of every other privileged controller, such as `flux-system`, to that list; setting it replaces the default, so keep `cert-manager`. Key rotation runs as `radius-key-rotation` in Enforce.
 
 ### Custom Container Registry
 
