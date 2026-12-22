@@ -128,12 +128,17 @@ func parseAWSScope(scope string) (awsScope, error) {
 // the target's subscription or resource group: the token carries the registered
 // identity's permissions, and Azure decides what it can reach. An environment
 // that is not saved yet passes only when record's own deployment writes it
-// with an Azure provider, which UCP checked when it approved that write. A
-// deployment that names no environment and plans no cloud work passes: the
-// engine reads only its providerConfig scope's subscription and resource group,
-// the lookup UCP already made with this credential to preflight it.
-func (b *Broker) checkAzureProvider(ctx context.Context, record execution.Approval, approval execution.Approval) error {
-	if approval.Environment == "" && !record.Direct && len(record.EnvironmentIDs()) == 0 && !plansCloudWork(record) {
+// with an Azure provider, which UCP checked when it approved that write. The
+// deployment's own operation passes when the deployment names at most one
+// environment and plans no cloud work, whatever that environment declares:
+// under it the engine reads only its providerConfig scope's subscription and
+// resource group, the lookup UCP already made with this credential to
+// preflight it. A resource's work, such as a recipe's, deploys with the
+// credential, so its environment must declare Azure.
+func (b *Broker) checkAzureProvider(ctx context.Context, read *execution.OperationRead, approval execution.Approval) error {
+	record := read.Record.Approval
+	if !record.Direct && read.Operation != nil && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
+		len(record.EnvironmentIDs()) <= 1 && !plansCloudWork(record) {
 		return nil
 	}
 	providers, err := b.environmentProviders(ctx, approval.Environment)

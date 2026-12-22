@@ -553,28 +553,66 @@ func TestAzureTokenUnsavedEnvironment(t *testing.T) {
 	})
 }
 
-// TestAzureTokenNoEnvironment checks that a deployment naming no environment
-// and planning no cloud work gets the Azure credential the engine reads its
-// providerConfig scope's metadata with, and that one planning cloud work does
-// not.
+// TestAzureTokenNoEnvironment checks that a deployment planning no cloud work
+// gets the Azure credential the engine reads its providerConfig scope's
+// metadata with under the deployment's own operation, whatever its one
+// environment declares, and that cloud work or a resource's work, such as a
+// recipe's, still requires an environment with an Azure provider.
 func TestAzureTokenNoEnvironment(t *testing.T) {
-	noEnvironment := func(target string) fixtureConfig {
-		return fixtureConfig{target: target, approval: func(a *model.Approval, _ *model.RoutedWork) {
-			a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+	const deploymentTarget = "/planes/radius/local/resourceGroups/team/providers/Microsoft.Resources/deployments/d"
+	// deploymentWork plans target and makes the grant's work the deployment's
+	// own operation, which the engine holds while it plans.
+	deploymentWork := func(target string, environment map[string]any, noEnvironment bool) fixtureConfig {
+		return fixtureConfig{target: target, environment: environment, approval: func(a *model.Approval, w *model.RoutedWork) {
+			if noEnvironment {
+				a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+			}
+			bound := model.ActionTarget{Action: model.NestedDeploymentAction, Target: strings.ToLower(deploymentTarget)}
+			a.Actions = append(a.Actions, bound.Action)
+			a.Targets = append(a.Targets, bound.Target)
+			a.Bounds, a.Routes = append(a.Bounds, bound), append(a.Routes, bound)
+			w.ResourceID, w.Action, w.Input.Path = deploymentTarget, model.NestedDeploymentAction, deploymentTarget
 		}}
 	}
-	t.Run("issues for a deployment without cloud work", func(t *testing.T) {
-		f := newFixture(t, noEnvironment(radiusTarget))
+	issued := func(t *testing.T, f *brokerFixture) {
 		token, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
 		require.NoError(t, err)
 		require.Equal(t, "arm-token", token.Token)
 		require.Len(t, f.azure.requests, 1)
-	})
-	t.Run("denies a deployment with cloud work", func(t *testing.T) {
-		f := newFixture(t, noEnvironment(azureTarget))
+	}
+	denied := func(t *testing.T, f *brokerFixture) {
 		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
 		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
 		require.Empty(t, f.azure.requests)
+	}
+	t.Run("issues for a deployment without an environment or cloud work", func(t *testing.T) {
+		issued(t, newFixture(t, deploymentWork(radiusTarget, nil, true)))
+	})
+	t.Run("denies a deployment without an environment with cloud work", func(t *testing.T) {
+		denied(t, newFixture(t, deploymentWork(azureTarget, nil, true)))
+	})
+	// The CLI sends the workspace environment's Azure scope even when the
+	// deployment's own environment has no Azure provider or is not saved yet.
+	t.Run("issues for an environment without Azure and no cloud work", func(t *testing.T) {
+		issued(t, newFixture(t, deploymentWork(radiusTarget, awsEnv(awsEnvScope), false)))
+	})
+	t.Run("issues for an unsaved environment and no cloud work", func(t *testing.T) {
+		f := newFixture(t, deploymentWork(radiusTarget, nil, false))
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		issued(t, f)
+	})
+	t.Run("denies an environment without Azure with cloud work", func(t *testing.T) {
+		denied(t, newFixture(t, deploymentWork(azureTarget, awsEnv(awsEnvScope), false)))
+	})
+	// A resource's work item, such as a recipe a provider runs, uses the
+	// credential to deploy, so its environment must declare Azure.
+	t.Run("denies a resource's work in an environment without Azure", func(t *testing.T) {
+		denied(t, newFixture(t, fixtureConfig{target: radiusTarget, environment: awsEnv(awsEnvScope)}))
+	})
+	t.Run("denies a resource's work without an environment", func(t *testing.T) {
+		denied(t, newFixture(t, fixtureConfig{target: radiusTarget, approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+		}}))
 	})
 }
 

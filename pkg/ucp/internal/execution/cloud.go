@@ -356,10 +356,11 @@ func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan
 		return "", nil
 	}
 	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
-	if len(environments) == 0 && !slices.ContainsFunc(checks, isCloudPair) {
+	if len(environments) <= 1 && !slices.ContainsFunc(checks, isCloudPair) {
 		// The CLI sends the workspace environment's Azure scope with every
-		// deployment. A deployment that names no environment uses no cloud
-		// credential, so a scope with no cloud route needs no environment.
+		// deployment, even one into an environment without Azure. With no
+		// cloud route the engine only reads that scope's subscription and
+		// resource group, as preflight does, so no environment must declare it.
 		return "", nil
 	}
 	if len(environments) == 0 {

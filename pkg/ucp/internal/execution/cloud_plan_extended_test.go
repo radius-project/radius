@@ -65,16 +65,16 @@ func TestAuthorityCloudPlanExtended(t *testing.T) {
 		})
 	}
 
-	// The engine deploys into the resource group the provider configuration
-	// names even when no route targets Azure, so the environment must declare
-	// Azure too.
+	// The CLI sends the workspace environment's Azure scope with every
+	// deployment, including one into an environment without Azure. With no
+	// Azure route the engine only reads that scope's subscription and resource
+	// group, as preflight does, so the environment need not declare Azure.
 	for _, tc := range []struct {
 		name  string
 		scope CloudScope
-		code  string
 	}{
-		{"azure group in other subscription", CloudScope{Azure: "/planes/azure/azure/subscriptions/other"}, ""},
-		{"azure group without azure scope", CloudScope{AWS: inScope.AWS}, v1.CodeGrantScopeExceeded},
+		{"azure group in other subscription", CloudScope{Azure: "/planes/azure/azure/subscriptions/other"}},
+		{"azure group without azure scope", CloudScope{AWS: inScope.AWS}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := newAuthorityFixture(t)
@@ -82,14 +82,29 @@ func TestAuthorityCloudPlanExtended(t *testing.T) {
 			environments := &fakeEnvironments{scope: tc.scope}
 			a.options.Environments = environments
 			_, err := a.Issue(t.Context(), authorityRequest())
-			require.Equal(t, []string{f.bounds.Environment}, environments.reads)
-			if tc.code == "" {
-				require.NoError(t, err)
-				return
-			}
-			requireAuthorityCode(t, err, tc.code)
+			require.NoError(t, err)
+			require.Empty(t, environments.reads)
 		})
 	}
+
+	t.Run("azure provider config with an expansion environment without azure", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		f.plan.AzureScope = "/planes/azure/azure/subscriptions/sub/resourcegroups/rg"
+		f.plan.EnvironmentScope = &CloudScope{}
+		f.plan.EnvironmentScopes = map[string]CloudScope{strings.ToLower(f.bounds.Environment): {}}
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Empty(t, record.Approval.PlannedAzureEnvironments)
+	})
+
+	t.Run("azure route with azure provider config into environment without azure", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		f.plan.AzureScope = "/planes/azure/azure/subscriptions/sub/resourcegroups/rg"
+		f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: azureWrite})
+		a.options.Environments = &fakeEnvironments{scope: CloudScope{AWS: inScope.AWS}}
+		_, err := a.Issue(t.Context(), authorityRequest())
+		requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+	})
 
 	// The CLI sends the workspace environment's Azure scope with every
 	// deployment. A template that names no environment and plans no cloud
