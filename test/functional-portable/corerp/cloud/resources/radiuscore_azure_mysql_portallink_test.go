@@ -86,6 +86,8 @@ func Test_RadiusCore_AzureMySql_PortalLink(t *testing.T) {
 	if azureResourceGroupName == "" {
 		t.Skip("INTEGRATION_TEST_RESOURCE_GROUP_NAME is not set; skipping Azure MySQL portal link test")
 	}
+	// The mySqlDatabases recipe provisions the server with the azurerm provider.
+	testutil.SkipInEnforce(t, testutil.AzureRMUnavailableInEnforce)
 
 	options := rp.NewRPTestOptions(t)
 	cli := radcli.NewCLI(t, options.ConfigFilePath)

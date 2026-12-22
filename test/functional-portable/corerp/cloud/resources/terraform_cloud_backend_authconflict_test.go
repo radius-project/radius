@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/test"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/step"
+	"github.com/radius-project/radius/test/testutil"
 	"github.com/radius-project/radius/test/validation"
 	"github.com/stretchr/testify/require"
 )
@@ -59,6 +60,8 @@ type cloudBackendAuthConflictCase struct {
 // These are the native regressions for that guard: the stubbed executor used by the unit tests can
 // only show Radius builds the right environment, not that a real Terraform run is prevented.
 func Test_TerraformCloudBackend_AzureRM_RejectsConflictingStateAuth(t *testing.T) {
+	// Enforce fails closed for azurerm state before it checks the execution environment.
+	testutil.SkipInEnforce(t, testutil.AzureRMUnavailableInEnforce)
 	testCloudBackendRejectsStateAuthOverride(t, cloudBackendAuthConflictCase{
 		backend:    "azurerm",
 		credential: "azure",

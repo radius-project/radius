@@ -39,6 +39,8 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
 	"github.com/radius-project/radius/pkg/retry"
 	"github.com/radius-project/radius/test/functional-portable/corerp"
@@ -61,6 +63,14 @@ func Test_TerraformRecipe_AzureResourceGroup(t *testing.T) {
 			label = "custom"
 		}
 		t.Run(label, func(t *testing.T) {
+			mode, err := testutil.AuthzInstallMode()
+			require.NoError(t, err)
+			enforce := mode == authz.ModeEnforce
+			if enforce && custom {
+				// The custom provider reads workload identity settings that enforce removes from the
+				// resource providers, and its provider secret store is denied in radius-system.
+				t.Skip(testutil.AzureRMUnavailableInEnforce)
+			}
 			ctx := t.Context()
 			name := "corerp-resources-terraform-azrg-" + label
 			appName, envName := name+"-app", name+"-env"
@@ -141,6 +151,28 @@ func Test_TerraformRecipe_AzureResourceGroup(t *testing.T) {
 					}
 				})
 			}
+			ct.FastCleanup = false
+			ct.RunSerial = true
+			if enforce {
+				// The azurerm provider fails closed before apply. The recipe creates nothing, and deleting
+				// the failed extender must still succeed.
+				ct.Steps[0].Executor = step.NewDeployErrorExecutor(template, step.ValidateSingleDetail("DeploymentFailed", step.DeploymentErrorDetail{
+					Code: "ResourceDeploymentFailure",
+					Details: []step.DeploymentErrorDetail{{
+						Code:            "RecipeDeploymentFailed",
+						MessageContains: "azurerm provider credentials are not available in authorization mode enforce",
+					}},
+				}), parameters...)
+				ct.Steps[0].PostStepVerify = nil
+				ct.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
+					_, err := ct.Options.ManagementClient.GetResource(ctx, validation.ExtendersResource, name)
+					require.True(t, clients.Is404Error(err), "the failed extender must be deleted: %v", err)
+					_, err = groups.Get(ctx, groupName, nil)
+					require.True(t, isNotFoundResponse(err), "a recipe that failed closed must not create the Azure resource group: %v", err)
+				}
+				ct.Test(t)
+				return
+			}
 			ct.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
 				resourceID := "/planes/radius/local/resourcegroups/kind-radius/providers/Applications.Core/extenders/" + name
 				corerp.TestSecretDeletion(t, ctx, ct, appName, envName, resourceID, secretNamespace, secretPrefix)
@@ -150,8 +182,6 @@ func Test_TerraformRecipe_AzureResourceGroup(t *testing.T) {
 				})
 				require.NoError(t, err, "Terraform destroy must remove the Azure resource group within %s", azureResourceGroupWait)
 			}
-			ct.FastCleanup = false
-			ct.RunSerial = true
 			ct.Test(t)
 		})
 	}
