@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"testing"
 	"time"
 
@@ -280,6 +281,58 @@ func TestC8SourceDeletionFailedDeleteDoesNotProveCleanup(t *testing.T) {
 	}
 }
 
+// c8DirectDelete deletes resourceID under a direct record with no source, as
+// a user's own `rad resource delete --force` does. prepared reports whether
+// to stop after PrepareDelete, leaving the delete in progress.
+func c8DirectDelete(t *testing.T, s *Store, resourceID string, prepared bool) {
+	t.Helper()
+	a := approval()
+	a.Actions, a.Targets = []string{ownedDelete}, []string{resourceID}
+	a.Bounds = []model.ActionTarget{{Action: ownedDelete, Target: resourceID}}
+	a.Routes = a.Bounds
+	r, etag, err := s.CreateRecord(t.Context(), a, time.Time{})
+	require.NoError(t, err)
+	d := claimOn(t, s, r, etag, ownedDelete, resourceID)
+	token, err := s.PrepareDelete(t.Context(), d.envelope, worker, d.attempt, resourceID)
+	require.NoError(t, err)
+	if !prepared {
+		require.NoError(t, s.FinishDelete(t.Context(), d.envelope, worker, d.attempt, resourceID, token, nil))
+	}
+}
+
+// An output the user deleted directly, outside the source's cleanup, is no
+// longer the source's to delete: cleanup records it as done without issuing
+// another delete, and the finalizer is released. A direct delete still in
+// progress keeps cleanup pending.
+func TestC8SourceDeletionAcceptsOutputDeletedOutsideSource(t *testing.T) {
+	s, d, _ := c8Deletions(t)
+	c8Owned(t, s, sourceApproval(sourceA))
+	st := c8Cleanup(t, d, sourceA.Ref())
+	exec := &c8Executor{t: t, store: s, err: deny(v1.CodeGrantScopeExceeded, http.MethodDelete, ownedResource, errors.New("no inventory"))}
+	d.outputs = exec
+
+	c8DirectDelete(t, s, ownedResource, true)
+	requirePending(t, d.DeleteSourceOutput(t.Context(), st, st.Outputs[0], false))
+	require.Zero(t, exec.calls, "a delete in progress is never raced")
+
+	s2, d2, _ := c8Deletions(t)
+	c8Owned(t, s2, sourceApproval(sourceA))
+	st = c8Cleanup(t, d2, sourceA.Ref())
+	exec = &c8Executor{t: t, store: s2, err: exec.err}
+	d2.outputs = exec
+	c8DirectDelete(t, s2, ownedResource, false)
+	require.Nil(t, entryOf(t, s2, ownedResource))
+
+	require.NoError(t, d2.DeleteSourceOutput(t.Context(), st, st.Outputs[0], true), "even recovery-only accepts a vanished output")
+	require.Zero(t, exec.calls, "no delete is issued for an output that is gone")
+	st = c8Step(t, d2)
+	require.Equal(t, []string{st.Outputs[0].ID}, st.Completed)
+	require.NoError(t, d2.CompleteSourceCleanup(t.Context(), st))
+	st = c8Step(t, d2)
+	require.Equal(t, SourceDeletionFinalizerReady, st.Phase)
+	require.NoError(t, d2.ReleaseSourceFinalizer(t.Context(), st))
+}
+
 // A create still pending in the inventory is ambiguous: the resource may
 // exist, so it never freezes the inventory, even after its revoked holder's
 // lease has expired. A revoked holder without one blocks only until its lease
@@ -455,15 +508,18 @@ func TestC8SourceDeletionReceiptRequiresPostFreezeDelete(t *testing.T) {
 	*now = now.Add(time.Minute)
 	frozen := *now
 	m := &sourceDeletionMarker{Source: sourceA.Ref(), Phase: SourceDeletionCleanup, Outputs: []model.OwnedOutput{*out}, FrozenAt: &frozen}
+	// The output has left the inventory, so its receipt records only that;
+	// the pre-freeze delete is never bound as the receipt's operation.
+	unowned := &sourceDeletionReceipt{OutputID: out.ID}
 	receipt, open, err := d.receipt(t.Context(), m, *out)
 	require.NoError(t, err)
-	require.Nil(t, receipt, "a delete that finished before the freeze never proves the frozen incarnation's cleanup")
+	require.Equal(t, unowned, receipt, "a delete that finished before the freeze never proves the frozen incarnation's cleanup")
 	require.False(t, open)
 
 	dropStored(t, s, model.RecordType)
 	receipt, open, err = d.receipt(t.Context(), m, *out)
 	require.NoError(t, err)
-	require.Nil(t, receipt, "a delete whose record retention removed proves nothing")
+	require.Equal(t, unowned, receipt, "a delete whose record retention removed proves nothing")
 	require.False(t, open)
 }
 

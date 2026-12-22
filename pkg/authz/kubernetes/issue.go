@@ -176,14 +176,10 @@ type SourceDeleteRequest struct {
 // SourceDeleteResponse reports one UCP deletion step. Released is true only
 // when UCP's durable lifecycle reached FinalizerReady for the exact source
 // UID; the controller may then remove only that object's finalizer. DryRun
-// reports a preview that changed nothing. ForcedOutputs names the outputs
-// whose delete this step forced because their owning provider cannot recover
-// a failed recipe deployment's resources, which it leaves in place; it is a
-// report for the user and grants nothing.
+// reports a preview that changed nothing.
 type SourceDeleteResponse struct {
-	Released      bool     `json:"released,omitempty"`
-	DryRun        bool     `json:"dryRun,omitempty"`
-	ForcedOutputs []string `json:"forcedOutputs,omitempty"`
+	Released bool `json:"released,omitempty"`
+	DryRun   bool `json:"dryRun,omitempty"`
 }
 
 // SourcePruneRequest names a live DeploymentTemplate whose recorded outputs

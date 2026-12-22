@@ -87,12 +87,11 @@ func controllerDeleteHandler(runtime *Runtime, deleter controllerDeleter) http.H
 			}
 			return ControllerDeleteResponse{Released: true}, nil
 		}
-		forced := &forcedOutputs{}
-		released, err := deleter.DeleteSource(withForcedOutputs(ctx, forced), req, source, activate)
+		released, err := deleter.DeleteSource(ctx, req, source, activate)
 		if err != nil {
 			return ControllerDeleteResponse{}, err
 		}
-		return ControllerDeleteResponse{Released: released, ForcedOutputs: forced.ids}, nil
+		return ControllerDeleteResponse{Released: released}, nil
 	})
 }
 

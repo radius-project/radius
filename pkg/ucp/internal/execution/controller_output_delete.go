@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -43,19 +44,27 @@ type OutputDeleteBinder func(req *http.Request, escapedPath string) (*http.Reque
 
 // OutputDeleteDispatcher forwards a DELETE of id to the provider that owns it,
 // through UCP's routed proxy path. It must call bind exactly once, on the
-// outgoing request, before sending it, and send the request bind returns. When
-// force is set the DELETE carries force=true, which the bound operation's
-// input pins. It returns an error unless the provider accepted the delete;
-// acceptance is not evidence of deletion.
+// outgoing request, before sending it, and send the request bind returns. It
+// returns an error unless the provider accepted the delete; acceptance is not
+// evidence of deletion.
 type OutputDeleteDispatcher interface {
-	DispatchOutputDelete(ctx context.Context, id resources.ID, force bool, bind OutputDeleteBinder) error
+	DispatchOutputDelete(ctx context.Context, id resources.ID, bind OutputDeleteBinder) error
 }
 
-// recipeCleanupInventoryUnavailable is the error code (recipes.
-// RecipeCleanupInventoryUnavailable) a provider fails a delete with when it
-// cannot recover which resources a failed recipe deployment created. Only
-// force=true lets the provider skip that deployment and delete the rest.
-const recipeCleanupInventoryUnavailable = "RecipeCleanupInventoryUnavailable"
+// RecipeCleanupBlockedError reports that the owning provider failed a
+// source's delete of an output because it cannot recover which resources a
+// failed recipe deployment created. Resending the delete fails the same way,
+// so the source's deletion stops until the user deletes the output with
+// force, as in Off mode.
+type RecipeCleanupBlockedError struct {
+	// ResourceID is the output's resource ID.
+	ResourceID string
+}
+
+func (e *RecipeCleanupBlockedError) Error() string {
+	return fmt.Sprintf("Output %s cannot be deleted: the resources its failed recipe deployment created are unknown. %s Once that output is deleted, for example with rad resource delete --force, this deletion resumes.",
+		e.ResourceID, recipes.ForceDeleteHint)
+}
 
 // InstallOutputDeletes installs the production SourceOutputExecutor, which
 // forwards each frozen output's delete through dispatch. A nil host, runtime
@@ -120,20 +129,16 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 	if err := e.runtime.activate(ctx); err != nil {
 		return err
 	}
-	bound := &outputDeleteBinding{store: e.store, catalog: e.runtime.options.Catalog, recordID: record.ID,
-		path: id.String(), check: check, owner: owner}
-	force, err := e.inventoryUnrecoverable(ctx, record, output)
+	blocked, err := e.recipeCleanupBlocked(ctx, record, output)
 	if err != nil {
 		return err
 	}
-	if force {
-		if forced, ok := ctx.Value(forcedOutputsKey{}).(*forcedOutputs); ok {
-			forced.ids = append(forced.ids, output.ResourceID)
-		}
-		ucplog.FromContextOrDiscard(ctx).Info("Forcing a source's output delete: its owning provider cannot recover a failed recipe deployment's resources, which are left in place",
-			"resourceId", output.ResourceID, "sourceKind", source.Source.Kind, "sourceNamespace", source.Source.Namespace, "sourceName", source.Source.Name)
+	if blocked {
+		return &RecipeCleanupBlockedError{ResourceID: output.ResourceID}
 	}
-	dispatchErr := e.dispatch.DispatchOutputDelete(ctx, id, force, bound.bind)
+	bound := &outputDeleteBinding{store: e.store, catalog: e.runtime.options.Catalog, recordID: record.ID,
+		path: id.String(), check: check, owner: owner}
+	dispatchErr := e.dispatch.DispatchOutputDelete(ctx, id, bound.bind)
 	if dispatchErr == nil {
 		if bound.operation() == nil {
 			return deny(v1.CodeAuthorizationUnavailable, method, target, errors.New("the dispatcher sent no bound delete"))
@@ -157,32 +162,16 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 	return deny(v1.CodeAuthorizationUnavailable, method, target, dispatchErr)
 }
 
-// forcedOutputs collects the outputs whose delete one deletion step forced, so
-// the route can report them to the controller.
-type forcedOutputs struct{ ids []string }
-
-type forcedOutputsKey struct{}
-
-// withForcedOutputs returns ctx with forced collecting this step's forced
-// output deletes.
-func withForcedOutputs(ctx context.Context, forced *forcedOutputs) context.Context {
-	return context.WithValue(ctx, forcedOutputsKey{}, forced)
-}
-
-// inventoryUnrecoverable reports whether the owning provider already failed
+// recipeCleanupBlocked reports whether the owning provider already failed
 // this source's delete of output because a failed recipe deployment's
-// inventory cannot be recovered. Without force that delete fails on every
-// retry, and the user has no other way to delete a source-owned output, so the
-// retry is forced: the provider still deletes every resource it can identify
-// and reports the deployments it skipped. Only a failed delete operation on a
-// delete-only record of the same source counts; nothing the source or the user
-// can edit selects force.
-func (e *controllerOutputDeleter) inventoryUnrecoverable(ctx context.Context, record *model.Record, output model.OwnedOutput) (bool, error) {
+// inventory cannot be recovered. Only a failed delete operation on a
+// delete-only record of the same source counts.
+func (e *controllerOutputDeleter) recipeCleanupBlocked(ctx context.Context, record *model.Record, output model.OwnedOutput) (bool, error) {
 	source := record.Approval.Provenance.Ref()
 	found := false
 	err := eachOperation(ctx, e.store, func(op model.Operation) error {
 		if found || op.Status != model.OperationFailed || !model.IsDeleteAction(op.Approval.Action) ||
-			!model.SameID(op.Approval.ResourceID, output.ResourceID) || failureCode(op.Result) != recipeCleanupInventoryUnavailable {
+			!model.SameID(op.Approval.ResourceID, output.ResourceID) || failureCode(op.Result) != recipes.RecipeCleanupInventoryUnavailable {
 			return nil
 		}
 		r, _, err := e.store.GetRecord(ctx, op.RecordID)

@@ -18,6 +18,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,7 +43,6 @@ const (
 	reasonDeletionPreview    = "DryRunDeletable"
 	reasonOutputsRetained    = "OutputsRetained"
 	reasonOutputShared       = "OutputShared"
-	reasonDeploymentsSkipped = "RecipeDeploymentsSkipped"
 
 	// previewTimeout bounds DryRun's advisory UCP call so a stalled peer
 	// cannot hold the reconcile worker before the compatibility path runs.
@@ -64,14 +65,6 @@ func (r *DeploymentTemplateReconciler) reconcileSourceDeletion(ctx context.Conte
 	}
 	if err != nil {
 		return r.refuseDeletion(ctx, owner, err)
-	}
-	if len(out.ForcedOutputs) > 0 {
-		message := fmt.Sprintf("UCP forced the delete of %d output(s) because their owning provider cannot recover a failed recipe deployment's resources. Resources that deployment created are left in place and must be removed manually: %s",
-			len(out.ForcedOutputs), strings.Join(out.ForcedOutputs, ", "))
-		ucplog.FromContextOrDiscard(ctx).Info(message, authz.LogFieldMode, authz.ModeEnforce)
-		if r.EventRecorder != nil {
-			r.EventRecorder.Event(owner, corev1.EventTypeWarning, reasonDeploymentsSkipped, message)
-		}
 	}
 	if !out.Released {
 		if err := r.reportDeleting(ctx, owner, metav1.ConditionTrue, reasonDeletionInProgress,
@@ -138,8 +131,17 @@ func (r *DeploymentTemplateReconciler) retireOwnedTracker(ctx context.Context, c
 // backoff. A denial is reported, never turned into a deletion.
 func (r *DeploymentTemplateReconciler) refuseDeletion(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
 	reason := issueReason(err)
-	if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason,
-		"Enforce retains the finalizer and outputs: "+sanitizeFailureMessage(err)); updateErr != nil {
+	message := "Enforce retains the finalizer and outputs: " + sanitizeFailureMessage(err)
+	if reason == recipes.RecipeCleanupInventoryUnavailable {
+		// The user must act, as when Off mode's delete of the output fails:
+		// report UCP's message, which names the output and how to delete it.
+		refusal, _ := errors.AsType[*SourceIssueError](err)
+		message = sanitizeFailureMessage(errors.New(refusal.Message))
+		if r.EventRecorder != nil {
+			r.EventRecorder.Event(owner, corev1.EventTypeWarning, reason, message)
+		}
+	}
+	if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason, message); updateErr != nil {
 		return ctrl.Result{}, updateErr
 	}
 	ucplog.FromContextOrDiscard(ctx).Info("Source deletion refused.", authz.LogFieldMode, authz.ModeEnforce, authz.LogFieldCode, reason)

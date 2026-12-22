@@ -71,7 +71,7 @@ type outputDeleteDispatcher struct {
 	downstream string
 }
 
-func (d *outputDeleteDispatcher) DispatchOutputDelete(ctx context.Context, id resources.ID, force bool, bind execution.OutputDeleteBinder) error {
+func (d *outputDeleteDispatcher) DispatchOutputDelete(ctx context.Context, id resources.ID, bind execution.OutputDeleteBinder) error {
 	version, err := resolveAPIVersion(ctx, d.options.DatabaseClient, id)
 	if err != nil {
 		return err
@@ -85,11 +85,7 @@ func (d *outputDeleteDispatcher) DispatchOutputDelete(ctx context.Context, id re
 	if err != nil {
 		return err
 	}
-	query := url.Values{"api-version": []string{version}}
-	if force {
-		query.Set("force", "true")
-	}
-	original.RawQuery = query.Encode()
+	original.RawQuery = url.Values{"api-version": []string{version}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, original.String(), nil)
 	if err != nil {
 		return err

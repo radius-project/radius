@@ -534,7 +534,7 @@ jobs:
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" ]]; then
             # Each template namespace maps its resource group and the environment its template
             # creates, <group>-env. A resource-group grant never covers an environment reference.
-            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
+            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe dt-recipe-fail-ns:dt-recipe-fail flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
               group="${mapping#*:}"
               args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"

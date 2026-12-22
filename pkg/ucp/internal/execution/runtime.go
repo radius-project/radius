@@ -18,6 +18,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/middleware"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -851,6 +852,9 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	}
 	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
 		return invalid.response()
+	}
+	if blocked, ok := errors.AsType[*RecipeCleanupBlockedError](err); ok {
+		return errorResponse(http.StatusConflict, recipes.RecipeCleanupInventoryUnavailable, blocked.Error(), target)
 	}
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {

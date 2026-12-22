@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -134,22 +135,14 @@ func c8Tracker(t *testing.T, c client.Client, name string) *radappiov1alpha3.Dep
 }
 
 func TestC8EnforceReleasesOnlyOnUCPReport(t *testing.T) {
-	const forced = "/planes/radius/local/resourcegroups/dev/providers/radius.data/rediscaches/cache"
-	deleter := &c8Deleter{respond: c8Steps(kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{ForcedOutputs: []string{forced}}, kubeauthz.SourceDeleteResponse{Released: true})}
+	deleter := &c8Deleter{respond: c8Steps(kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{Released: true})}
 	r, template, events := c8Fixture(t, authz.ModeEnforce, deleter)
 	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(template)}
 
-	for i := range 2 {
+	for range 2 {
 		result, err := r.Reconcile(t.Context(), key)
 		require.NoError(t, err)
 		require.NotZero(t, result.RequeueAfter, "the controller polls UCP until it releases")
-		if i == 0 {
-			require.Empty(t, events.Events)
-		} else {
-			event := <-events.Events
-			require.Contains(t, event, "Warning "+reasonDeploymentsSkipped)
-			require.Contains(t, event, forced, "a forced delete names the output whose resources are left in place")
-		}
 		current := c6Current(t, r, template)
 		require.Contains(t, current.Finalizers, DeploymentTemplateFinalizer)
 		require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseDeleting, current.Status.Phrase)
@@ -307,6 +300,9 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 		err    error
 		dryRun bool
 		reason string
+		// message, when set, is the exact condition message and a Warning
+		// event; otherwise no event is recorded.
+		message string
 	}{
 		"not configured": {reason: v1.CodeAuthorizationUnavailable},
 		"transport":      {err: errors.New("connection reset"), reason: v1.CodeAuthorizationUnavailable},
@@ -319,6 +315,11 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 		"pending inventory": {err: &SourceIssueError{Status: http.StatusServiceUnavailable, Code: v1.CodeAuthorizationUnavailable, Message: "pending"},
 			reason: v1.CodeAuthorizationUnavailable},
 		"preview in enforce": {dryRun: true, reason: v1.CodeAuthorizationUnavailable},
+		// The user must delete the output with force, so UCP's message,
+		// with its hint, is the condition and a Warning event.
+		"unrecoverable recipe cleanup": {err: &SourceIssueError{Status: http.StatusConflict, Code: recipes.RecipeCleanupInventoryUnavailable,
+			Message: "Output " + c8Output + " cannot be deleted. " + recipes.ForceDeleteHint},
+			reason: recipes.RecipeCleanupInventoryUnavailable, message: "Output " + c8Output + " cannot be deleted. " + recipes.ForceDeleteHint},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var deleter SourceDeleter
@@ -328,7 +329,7 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 					return kubeauthz.SourceDeleteResponse{Released: true, DryRun: tc.dryRun}, tc.err
 				}}
 			}
-			r, template, _ := c8Fixture(t, authz.ModeEnforce, deleter)
+			r, template, events := c8Fixture(t, authz.ModeEnforce, deleter)
 			for range 2 {
 				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(template)})
 				var denied *authz.DeniedError
@@ -343,7 +344,12 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 					require.NotNil(t, condition)
 					require.Equal(t, metav1.ConditionFalse, condition.Status)
 					require.Equal(t, tc.reason, condition.Reason)
+					if tc.message != "" {
+						require.Equal(t, tc.message, condition.Message)
+						require.Equal(t, "Warning "+tc.reason+" "+tc.message, <-events.Events)
+					}
 				}
+				require.Empty(t, events.Events)
 			}
 		})
 	}
