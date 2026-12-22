@@ -1036,3 +1036,20 @@ func TestCreateChildOperationConcurrentDuplicates(t *testing.T) {
 	}
 	require.Len(t, p.operations(t), 2, "exactly one child is created")
 }
+
+// The WorkResolver must plan the request the input binds, so a forced child
+// delete presents force=true and reads back with the same input hash.
+func TestChildRequestPresentsBoundForce(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		input := model.Input{Method: http.MethodDelete, Path: cacheTarget, APIVersion: "2023-10-01-preview", Force: force}
+		req, err := childRequest(t.Context(), input)
+		require.NoError(t, err)
+		read, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
+		require.NoError(t, err)
+		want, err := input.Hash()
+		require.NoError(t, err)
+		got, err := read.Hash()
+		require.NoError(t, err)
+		require.Equal(t, want, got, "force=%t", force)
+	}
+}

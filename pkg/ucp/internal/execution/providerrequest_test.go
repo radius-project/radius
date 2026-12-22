@@ -577,9 +577,20 @@ func TestProviderRequestRecipeKubernetesNamespaces(t *testing.T) {
 // its operation as testOwner, the provider that also owns the managed secret.
 func directDeleteHeld(t *testing.T) (*authorityFixture, *Runtime, *model.Operation, CallbackAnchor) {
 	t.Helper()
+	return directDeleteHeldForce(t, false)
+}
+
+// directDeleteHeldForce is directDeleteHeld for a user's delete with or
+// without force.
+func directDeleteHeldForce(t *testing.T, force bool) (*authorityFixture, *Runtime, *model.Operation, CallbackAnchor) {
+	t.Helper()
 	f, r := directRuntime(t)
 	r.options.Router.(*routerFake).owners["radius.security/secrets"] = testOwner
-	out, response := bindProxy(r, directRequest(aliceContext(t), http.MethodDelete, authorityTarget, ""))
+	req := directRequest(aliceContext(t), http.MethodDelete, authorityTarget, "")
+	if force {
+		req.URL.RawQuery += "&force=true"
+	}
+	out, response := bindProxy(r, req)
 	require.Nil(t, response)
 	op, work := directWork(t, out)
 	return f, r, op, CallbackAnchor{Envelope: op.Envelope(), Attempt: claimWork(t, f, op, work)}
@@ -657,6 +668,55 @@ func TestProviderRequestDirectManagedSecretDeleteDenials(t *testing.T) {
 				require.Equal(t, http.StatusForbidden, status, code)
 			}
 		})
+	}
+}
+
+// A provider's delete of a managed secret or recipe output under a user's
+// direct delete may carry force only when UCP bound the user's delete with
+// force; the delete UCP issues then pins force, and otherwise does not.
+func TestProviderRequestCascadedDeleteForce(t *testing.T) {
+	rp := func(t *testing.T) context.Context { return componentContext(t.Context(), "applications-rp") }
+	for _, target := range []string{"managed secret", "recipe output"} {
+		for _, tc := range []struct {
+			name          string
+			parent, child bool
+		}{
+			{name: "unforced owner delete, unforced child"},
+			{name: "unforced owner delete, forced child", child: true},
+			{name: "forced owner delete, unforced child", parent: true},
+			{name: "forced owner delete, forced child", parent: true, child: true},
+		} {
+			t.Run(target+"/"+tc.name, func(t *testing.T) {
+				f, r, _, held := directDeleteHeldForce(t, tc.parent)
+				path := managedSecretPath(t)
+				if target == "recipe output" {
+					path = recipeResource
+					recordRecipeWrite(t, r, recipeResource, authorityTarget)
+				}
+				req := providerPut(t, rp(t), held, http.MethodDelete, path, "", nil)
+				if tc.child {
+					req.URL.RawQuery += "&force=true"
+				}
+				out, response := bindProxy(r, req)
+				if tc.child && !tc.parent {
+					require.Nil(t, out)
+					status, code := denialOf(t, rp(t), response)
+					require.Equal(t, http.StatusForbidden, status, code)
+					require.Equal(t, v1.CodeGrantScopeExceeded, code)
+					return
+				}
+				if response != nil {
+					status, code := denialOf(t, rp(t), response)
+					t.Fatalf("%d %s", status, code)
+				}
+				op := routedOp(out)
+				require.NotNil(t, op)
+				requireInputFields(t, f.store, op, out)
+				stored, err := f.store.GetOperation(t.Context(), op.RecordID, op.ID)
+				require.NoError(t, err)
+				require.Equal(t, tc.child, model.BoundForce(stored.Operation), "the issued delete pins the provider's force")
+			})
+		}
 	}
 }
 

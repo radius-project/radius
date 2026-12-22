@@ -530,9 +530,10 @@ type Operation struct {
 	BodyDigest string `json:"bodyDigest,omitempty"`
 	// InputFields are truncated digests of each field of the input UCP bound
 	// the operation to (see Input.FieldDigests); the body and recipe
-	// parameters record only their presence. They are diagnostic only: a
-	// mismatched claim or receipt names the fields that differ. Operations
-	// stored before they were recorded have none.
+	// parameters record only their presence. They are diagnostic: a
+	// mismatched claim or receipt names the fields that differ. The force
+	// field also gates the deletes a provider cascades (see BoundForce).
+	// Operations stored before they were recorded have none.
 	InputFields InputFieldDigests `json:"inputFields,omitempty"`
 	// Outputs are digests of the values a succeeded callback operation's
 	// resource returned at the outputs its record's body slots read, sorted

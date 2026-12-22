@@ -283,6 +283,41 @@ func TestBoundWorkerRejectsUnicodeFoldedResourceID(t *testing.T) {
 	require.ErrorContains(t, err, "does not match the persisted bound operation")
 }
 
+// TestBoundWorkerRejectsQueueForceMismatch checks that the worker runs a
+// delete with force only when UCP bound force into the claimed work, and
+// releases the claim otherwise: the delete controllers read Request.Force.
+func TestBoundWorkerRejectsQueueForceMismatch(t *testing.T) {
+	target := "/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/test"
+	tests := []struct {
+		name               string
+		queued, bound, run bool
+	}{
+		{name: "forced queue, unforced work", queued: true, bound: false},
+		{name: "unforced queue, forced work", queued: false, bound: true},
+		{name: "forced queue, forced work", queued: true, bound: true, run: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			operationID := uuid.New()
+			events := make(chan string, 4)
+			claim := &dataaccess.ClaimResult{Outcome: "acquired", AsyncOperationID: operationID.String(), Attempt: execution.Attempt{ID: "attempt", Generation: 2}}
+			w := &AsyncRequestProcessWorker{options: Options{DataAccess: recordingBoundClient{events: events, claim: claim}}}
+			work := execution.RoutedWork{ResourceID: target, Input: execution.Input{Method: "DELETE", APIVersion: "2023-10-01-preview", Force: tt.bound}}
+			request := &ctrl.Request{OperationID: operationID, ResourceID: target, OperationType: "APPLICATIONS.CORE/CONTAINERS|DELETE", APIVersion: work.Input.APIVersion,
+				Force: tt.queued, Execution: &dataaccess.ClaimRequest{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Work: work}}
+			_, completed, err := w.claimBound(t.Context(), request)
+			require.False(t, completed)
+			if tt.run {
+				require.NoError(t, err)
+				require.Equal(t, []string{"claim"}, drain(events))
+				return
+			}
+			require.ErrorContains(t, err, "does not match the persisted bound operation")
+			require.Equal(t, []string{"claim", "release"}, drain(events))
+		})
+	}
+}
+
 func TestBoundWorkerCompletionKeepsResultProperties(t *testing.T) {
 	properties := map[string]any{"skippedRecipeDeployments": []any{"deployment"}}
 	var statuses []dataaccess.Status

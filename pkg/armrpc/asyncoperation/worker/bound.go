@@ -112,7 +112,8 @@ func (w *AsyncRequestProcessWorker) claimBound(ctx context.Context, request *ctr
 	}
 	if parseErr != nil || claim.AsyncOperationID != request.OperationID.String() ||
 		!execution.SameID(request.ResourceID, held.Work.ResourceID) ||
-		request.APIVersion != held.Work.Input.APIVersion || request.OperationType != expectedType {
+		request.APIVersion != held.Work.Input.APIVersion || request.OperationType != expectedType ||
+		request.Force != held.Work.Input.Force {
 		mismatch := errors.New("queue metadata does not match the persisted bound operation")
 		if claim.Outcome == "acquired" {
 			mismatch = errors.Join(mismatch, w.options.DataAccess.Release(ctx, held))

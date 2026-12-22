@@ -525,6 +525,9 @@ func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAncho
 	if err := r.checkDirectDelete(req, held); err != nil {
 		return nil, nil, err
 	}
+	if err := checkCascadedForce(req, held, input); err != nil {
+		return nil, nil, err
+	}
 	check, err := r.managedSecretCheck(req, op.Approval.ResourceID)
 	if err == nil && !model.SameID(check.Permission, model.ManagedSecretDeleteAction) {
 		err = errors.New("a provider may delete only the managed secret its operation's resource owns")
@@ -551,6 +554,17 @@ func (r *Runtime) checkDirectDelete(req *http.Request, held *model.OperationRead
 		return deny(v1.CodeGrantScopeExceeded, method, target, errors.New("under a direct record a provider may only delete the managed secret or recipe outputs of the resource it deletes"))
 	}
 	return checkGeneration(req.Context(), r.options.Store, parent, method, target)
+}
+
+// checkCascadedForce denies a forced delete a provider makes under held
+// unless UCP bound held's operation to a forced delete: only a forced delete
+// of the owning resource may force the deletes it cascades to. The provider
+// chooses its request's force, so it cannot be the authority for it.
+func checkCascadedForce(req *http.Request, held *model.OperationRead, input model.Input) error {
+	if input.Force && !model.BoundForce(held.Operation) {
+		return deny(v1.CodeGrantScopeExceeded, req.Method, req.URL.Path, errors.New("a provider may force a delete only under a forced delete of the resource that owns it"))
+	}
+	return nil
 }
 
 // issueDirectDelete issues check's delete its own direct record for parent's
@@ -617,6 +631,9 @@ func (r *Runtime) bindRecipeOutputDelete(req *http.Request, anchor CallbackAncho
 	method, target := req.Method, req.URL.Path
 	parent, op := held.Record, held.Operation
 	if err := r.checkDirectDelete(req, held); err != nil {
+		return nil, nil, err
+	}
+	if err := checkCascadedForce(req, held, input); err != nil {
 		return nil, nil, err
 	}
 	checks, err := mapRoute(r.options.Catalog, Route{Method: method, Path: req.URL.EscapedPath()})
