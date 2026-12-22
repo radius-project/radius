@@ -134,14 +134,22 @@ func c8Tracker(t *testing.T, c client.Client, name string) *radappiov1alpha3.Dep
 }
 
 func TestC8EnforceReleasesOnlyOnUCPReport(t *testing.T) {
-	deleter := &c8Deleter{respond: c8Steps(kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{Released: true})}
+	const forced = "/planes/radius/local/resourcegroups/dev/providers/radius.data/rediscaches/cache"
+	deleter := &c8Deleter{respond: c8Steps(kubeauthz.SourceDeleteResponse{}, kubeauthz.SourceDeleteResponse{ForcedOutputs: []string{forced}}, kubeauthz.SourceDeleteResponse{Released: true})}
 	r, template, events := c8Fixture(t, authz.ModeEnforce, deleter)
 	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(template)}
 
-	for range 2 {
+	for i := range 2 {
 		result, err := r.Reconcile(t.Context(), key)
 		require.NoError(t, err)
 		require.NotZero(t, result.RequeueAfter, "the controller polls UCP until it releases")
+		if i == 0 {
+			require.Empty(t, events.Events)
+		} else {
+			event := <-events.Events
+			require.Contains(t, event, "Warning "+reasonDeploymentsSkipped)
+			require.Contains(t, event, forced, "a forced delete names the output whose resources are left in place")
+		}
 		current := c6Current(t, r, template)
 		require.Contains(t, current.Finalizers, DeploymentTemplateFinalizer)
 		require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseDeleting, current.Status.Phrase)

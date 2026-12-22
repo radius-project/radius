@@ -22,11 +22,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -194,29 +197,80 @@ func TestControllerOutputDeleteWaitsForReceipt(t *testing.T) {
 func TestControllerOutputDeleteForcesUnrecoverableRecipeCleanup(t *testing.T) {
 	require.Equal(t, recipes.RecipeCleanupInventoryUnavailable, recipeCleanupInventoryUnavailable)
 	for _, tc := range []struct {
-		name   string
-		codes  []string
-		forced []bool
+		name  string
+		codes []string
+		// failedUnder moves the failed delete to a record with this approval,
+		// derived from the source's delete-only approval.
+		failedUnder func(model.Approval) model.Approval
+		forced      []bool
 	}{
 		{name: "unrecoverable inventory", codes: []string{recipes.RecipeCleanupInventoryUnavailable}, forced: []bool{false, true}},
 		{name: "other failure", codes: []string{v1.CodeInternal}, forced: []bool{false, false}},
+		{name: "failed under another source", codes: []string{recipes.RecipeCleanupInventoryUnavailable}, forced: []bool{false, false},
+			failedUnder: func(a model.Approval) model.Approval {
+				other := withSource(*a.Provenance, "other", "77777777-7777-4777-8777-777777777777")
+				a.Provenance = &other
+				return a
+			}},
+		{name: "failed under a direct record", codes: []string{recipes.RecipeCleanupInventoryUnavailable}, forced: []bool{false, false},
+			failedUnder: func(a model.Approval) model.Approval {
+				a.DeleteOnly, a.Provenance = false, nil
+				return a
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := newOutputDeleteFixture(t)
 			x.provider.failCodes = tc.codes
 			c8ReachCleanup(t, x.authority, x.source, x.ctx)
-			released := false
+			released, reported := false, []string{}
 			for range 6 {
+				step := &forcedOutputs{}
 				var err error
-				if released, err = x.reconcile(); err != nil || released {
+				released, err = x.authority.ReconcileSourceDeletion(withForcedOutputs(x.ctx, step), c4DeleteRequest(), x.source.prov.Source, x.authority.deletions)
+				reported = append(reported, step.ids...)
+				if err != nil || released {
 					require.NoError(t, err)
 					break
+				}
+				if tc.failedUnder != nil && len(x.provider.ops) == 1 {
+					moveOperation(t, x.store, x.provider.ops[0], tc.failedUnder)
 				}
 			}
 			require.True(t, released)
 			require.Equal(t, tc.forced, x.provider.forced)
+			want := []string{}
+			if slices.Contains(tc.forced, true) {
+				want = []string{x.output.ResourceID}
+			}
+			require.Equal(t, want, reported, "the step that forces a delete reports its output")
 		})
 	}
+}
+
+// moveOperation reassigns op to a new record whose approval is approval
+// applied to op's record's approval.
+func moveOperation(t *testing.T, s *Store, op *model.Operation, approval func(model.Approval) model.Approval) {
+	t.Helper()
+	ctx := t.Context()
+	parent, _, err := s.GetRecord(ctx, op.RecordID)
+	require.NoError(t, err)
+	moved := *parent
+	moved.ID, moved.Approval = uuid.NewString(), approval(parent.Approval)
+	key, err := model.RecordKey(moved.ID)
+	require.NoError(t, err)
+	_, err = s.save(ctx, key, &moved, database.WithCreateOnly())
+	require.NoError(t, err)
+
+	opKey, err := model.OperationKey(op.ID)
+	require.NoError(t, err)
+	obj, err := s.db.Get(ctx, opKey)
+	require.NoError(t, err)
+	stored, err := model.DecodeStoredOperation(obj.Data)
+	require.NoError(t, err)
+	require.Equal(t, model.OperationFailed, stored.Status)
+	stored.RecordID = moved.ID
+	_, err = s.save(ctx, opKey, &stored, database.WithETag(obj.ETag))
+	require.NoError(t, err)
 }
 
 // Every failure to issue, bind or forward the delete keeps the finalizer and

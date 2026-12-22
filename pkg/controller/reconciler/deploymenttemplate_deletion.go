@@ -41,6 +41,7 @@ const (
 	reasonDeletionPreview    = "DryRunDeletable"
 	reasonOutputsRetained    = "OutputsRetained"
 	reasonOutputShared       = "OutputShared"
+	reasonDeploymentsSkipped = "RecipeDeploymentsSkipped"
 
 	// previewTimeout bounds DryRun's advisory UCP call so a stalled peer
 	// cannot hold the reconcile worker before the compatibility path runs.
@@ -63,6 +64,14 @@ func (r *DeploymentTemplateReconciler) reconcileSourceDeletion(ctx context.Conte
 	}
 	if err != nil {
 		return r.refuseDeletion(ctx, owner, err)
+	}
+	if len(out.ForcedOutputs) > 0 {
+		message := fmt.Sprintf("UCP forced the delete of %d output(s) because their owning provider cannot recover a failed recipe deployment's resources. Resources that deployment created are left in place and must be removed manually: %s",
+			len(out.ForcedOutputs), strings.Join(out.ForcedOutputs, ", "))
+		ucplog.FromContextOrDiscard(ctx).Info(message, authz.LogFieldMode, authz.ModeEnforce)
+		if r.EventRecorder != nil {
+			r.EventRecorder.Event(owner, corev1.EventTypeWarning, reasonDeploymentsSkipped, message)
+		}
 	}
 	if !out.Released {
 		if err := r.reportDeleting(ctx, owner, metav1.ConditionTrue, reasonDeletionInProgress,

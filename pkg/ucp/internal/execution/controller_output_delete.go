@@ -127,6 +127,9 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 		return err
 	}
 	if force {
+		if forced, ok := ctx.Value(forcedOutputsKey{}).(*forcedOutputs); ok {
+			forced.ids = append(forced.ids, output.ResourceID)
+		}
 		ucplog.FromContextOrDiscard(ctx).Info("Forcing a source's output delete: its owning provider cannot recover a failed recipe deployment's resources, which are left in place",
 			"resourceId", output.ResourceID, "sourceKind", source.Source.Kind, "sourceNamespace", source.Source.Namespace, "sourceName", source.Source.Name)
 	}
@@ -152,6 +155,18 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 		return dispatchErr
 	}
 	return deny(v1.CodeAuthorizationUnavailable, method, target, dispatchErr)
+}
+
+// forcedOutputs collects the outputs whose delete one deletion step forced, so
+// the route can report them to the controller.
+type forcedOutputs struct{ ids []string }
+
+type forcedOutputsKey struct{}
+
+// withForcedOutputs returns ctx with forced collecting this step's forced
+// output deletes.
+func withForcedOutputs(ctx context.Context, forced *forcedOutputs) context.Context {
+	return context.WithValue(ctx, forcedOutputsKey{}, forced)
 }
 
 // inventoryUnrecoverable reports whether the owning provider already failed

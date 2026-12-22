@@ -46,6 +46,8 @@ type fakeDeleter struct {
 	previews int
 	source   model.ObjectKey
 	activate bool
+	// forced is reported as this step's forced output deletes.
+	forced []string
 
 	vanished, vanishedPreviews int
 }
@@ -64,6 +66,9 @@ func (f *fakeDeleter) call(ctx context.Context, count *int, source model.ObjectK
 func (f *fakeDeleter) DeleteSource(ctx context.Context, _ *http.Request, source model.ObjectKey, activate func(context.Context) error) (bool, error) {
 	if err := f.call(ctx, &f.deletes, source, activate); err != nil {
 		return false, err
+	}
+	if collector, ok := ctx.Value(forcedOutputsKey{}).(*forcedOutputs); ok {
+		collector.ids = append(collector.ids, f.forced...)
 	}
 	return f.released, nil
 }
@@ -116,6 +121,12 @@ func TestControllerDeleteRoute(t *testing.T) {
 			require.Equal(t, ControllerDeleteResponse{Released: released}, out)
 			require.Equal(t, model.ObjectKey{Group: "radapp.io", Kind: "DeploymentTemplate", Namespace: "team-a", Name: "web", UID: sourceUID}, deleter.source)
 		}
+	})
+	t.Run("enforce reports the step's forced output deletes", func(t *testing.T) {
+		deleter := &fakeDeleter{forced: []string{ownedResource}}
+		recorder, out := serveDelete(t, enforce, deleter, controllerDeleteRequest(controllerCtx(t.Context()), deleteBody(t, ControllerDeleteRequest{Source: c8Source})))
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.Equal(t, ControllerDeleteResponse{ForcedOutputs: []string{ownedResource}}, out)
 	})
 	// A DryRun server, or a Preview request on any server, only previews.
 	for _, tc := range []struct {

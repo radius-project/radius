@@ -400,6 +400,26 @@ func TestProviderRequestDeleteUnderDeleteOnlySourceDenials(t *testing.T) {
 				r.options.Environments = &fakeEnvironments{}
 				return providerPut(t, rp(t), held, http.MethodPut, recipeDeploymentPath, recipeBody, new(declaration()))
 			}},
+		// A cascaded delete of an inventoried output must stay with the
+		// output's source; it never falls back to a direct record.
+		{name: "another source owns the cascaded output", status: http.StatusForbidden, code: v1.CodeGrantScopeExceeded,
+			change: func(t *testing.T, f *authorityFixture, _ *Runtime, held CallbackAnchor) *http.Request {
+				other := sourceApproval(withSource(sourceProvenance(), "api", "77777777-7777-4777-8777-777777777777"))
+				confirmWrite(t, f.store, other, secretWrite, managedSecretPath(t))
+				return providerPut(t, rp(t), held, http.MethodDelete, managedSecretPath(t), "", nil)
+			}},
+		{name: "the cascaded output's create is pending", code: v1.CodeAuthorizationUnavailable,
+			change: func(t *testing.T, f *authorityFixture, _ *Runtime, held CallbackAnchor) *http.Request {
+				id := strings.ToLower(managedSecretPath(t))
+				w := claimWrite(t, f.store, subjectApproval(t, f, sourceProvenance()), secretWrite, id)
+				w.prepare(t, f.store, id)
+				return providerPut(t, rp(t), held, http.MethodDelete, managedSecretPath(t), "", nil)
+			}},
+		{name: "no record of the source covers the cascaded output", code: v1.CodeAuthorizationUnavailable,
+			change: func(t *testing.T, f *authorityFixture, _ *Runtime, held CallbackAnchor) *http.Request {
+				confirmWrite(t, f.store, subjectApproval(t, f, sourceProvenance()), secretWrite, managedSecretPath(t))
+				return providerPut(t, rp(t), held, http.MethodDelete, managedSecretPath(t), "", nil)
+			}},
 		{name: "an unrecorded output", status: http.StatusNotFound, code: v1.CodeNotFound,
 			change: func(t *testing.T, _ *authorityFixture, _ *Runtime, held CallbackAnchor) *http.Request {
 				return providerPut(t, rp(t), held, http.MethodDelete, recipeResource, "", nil)
@@ -423,6 +443,79 @@ func TestProviderRequestDeleteUnderDeleteOnlySourceDenials(t *testing.T) {
 			require.Equal(t, model.RecordActive, recordStatus(t, f.store, parent.ID))
 		})
 	}
+}
+
+// secretWrite is the managed secret's create.
+const secretWrite = "Radius.Security/secrets/write"
+
+// confirmWrite records resourceID as an output of base's source, created by
+// action.
+func confirmWrite(t *testing.T, s *Store, base model.Approval, action, resourceID string) {
+	t.Helper()
+	id := strings.ToLower(resourceID)
+	w := claimWrite(t, s, base, action, id)
+	w.prepare(t, s, id)
+	_, err := w.confirm(s, id)
+	require.NoError(t, err)
+}
+
+// recheckFailureDB fails the first read of record after an operation is
+// saved, so the store's recheck of the record fails once the operation is
+// committed.
+type recheckFailureDB struct {
+	database.Client
+	record         string
+	armed, tripped bool
+}
+
+func (d *recheckFailureDB) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
+	if err := d.Client.Save(ctx, obj, opts...); err != nil {
+		return err
+	}
+	if _, ok := obj.Data.(*model.StoredOperation); ok && !d.tripped {
+		d.armed = true
+	}
+	return nil
+}
+
+func (d *recheckFailureDB) Get(ctx context.Context, id string, opts ...database.GetOptions) (*database.Object, error) {
+	if d.armed && id == d.record {
+		d.armed, d.tripped = false, true
+		return nil, errUnavailable
+	}
+	return d.Client.Get(ctx, id, opts...)
+}
+
+// A cascaded delete whose record fails its recheck after the operation was
+// saved cancels that operation, so no provider can claim it.
+func TestProviderRequestCascadeDeleteCancelsCommittedOperation(t *testing.T) {
+	path := managedSecretPath(t)
+	f, r, parent, held := deleteOnlyHeld(t, heldOutput{action: secretWrite, target: path})
+	require.Same(t, f.store, r.options.Store)
+	key, err := model.RecordKey(parent.ID)
+	require.NoError(t, err)
+	db := &recheckFailureDB{Client: f.store.db, record: key}
+	f.store.db, f.store.Reader = db, model.NewReader(db)
+
+	rp := componentContext(t.Context(), "applications-rp")
+	out, response := bindProxy(r, providerPut(t, rp, held, http.MethodDelete, path, "", nil))
+	require.Nil(t, out)
+	require.NotNil(t, response)
+	_, code := denialOf(t, rp, response)
+	require.Equal(t, v1.CodeExecutionRecordNotActive, code)
+	require.True(t, db.tripped, "the store rechecked the record after saving the operation")
+
+	var cascaded []model.Operation
+	require.NoError(t, f.store.each(t.Context(), model.OperationType, func(obj database.Object) error {
+		var op model.StoredOperation
+		require.NoError(t, obj.As(&op))
+		if op.RecordID == parent.ID && op.ID != held.Envelope.OperationID {
+			cascaded = append(cascaded, op.Operation)
+		}
+		return nil
+	}))
+	require.Len(t, cascaded, 1)
+	require.Equal(t, model.OperationCancelled, cascaded[0].Status)
 }
 
 // requireNoDirectRecord fails if s holds an active direct record.

@@ -565,14 +565,14 @@ func (r *Runtime) bindDirectSecretDelete(req *http.Request, anchor CallbackAncho
 // the source owns. That record is parent itself or, when the target was
 // attributed to another application or environment than parent's resource,
 // the source's record for that partition, which cleanup derived alongside
-// parent. Otherwise the delete gets its own direct record (see
-// issueDirectDelete).
+// parent. A target no inventory tracks gets its own direct record (see
+// issueDirectDelete); any other target is refused (see cascadeRecord).
 func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, verifier *model.AssignedCallerVerifier, parent *model.Record, check authorization.Check, input model.Input) (*model.Operation, callbackFinalizer, error) {
 	ctx := req.Context()
 	method, target := req.Method, req.URL.Path
-	record, err := r.cascadeRecord(ctx, parent, check)
+	record, err := r.cascadeRecord(ctx, parent, check, method, target)
 	if err != nil {
-		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+		return nil, nil, err
 	}
 	if record == nil {
 		op, err := r.issueDirectDelete(req, anchor, verifier, parent, check, input)
@@ -598,6 +598,17 @@ func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, v
 	}
 	op, _, err := r.options.Store.CreateBoundOperation(ctx, record.ID, etag, binding, fields)
 	if err != nil {
+		// A record that failed its recheck after the operation was saved
+		// leaves that operation committed; cancel it so it cannot be claimed.
+		var committed *OperationCommittedError
+		if errors.As(err, &committed) {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+			defer cancel()
+			if cerr := r.options.Store.cancelOperation(cleanup, record.ID, committed.OperationID); cerr != nil {
+				ucplog.FromContextOrDiscard(ctx).Error(cerr, "Failed to cancel a committed cascaded delete; it ends with its record instead",
+					"recordId", record.ID, "operationId", committed.OperationID)
+			}
+		}
 		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
 	}
 	if _, err := verifier.VerifyHeldOperation(ctx, anchor.Envelope, anchor.Attempt, method, target); err != nil {
@@ -615,26 +626,41 @@ func (r *Runtime) issueCascadeDelete(req *http.Request, anchor CallbackAnchor, v
 }
 
 // cascadeRecord returns the delete-only record of parent's source whose scope
-// covers check (see issueCascadeDelete), or nil when parent is not such a
-// record or the source has no active record covering check.
-func (r *Runtime) cascadeRecord(ctx context.Context, parent *model.Record, check authorization.Check) (*model.Record, error) {
+// covers check (see issueCascadeDelete), or nil when check's target gets its
+// own direct record: parent is not a source's delete-only record, or no
+// inventory tracks the target. Under a delete-only record it fails closed for
+// any other target: one another source owns, one whose entry is pending,
+// malformed or fenced, or one the source owns but no active record of the
+// source covers. A direct record would delete those without the source's
+// provenance.
+func (r *Runtime) cascadeRecord(ctx context.Context, parent *model.Record, check authorization.Check, method, target string) (*model.Record, error) {
 	p := parent.Approval
 	if !p.DeleteOnly || p.Provenance == nil {
 		return nil, nil
 	}
+	out, _, err := r.options.Store.GetOwnedOutput(ctx, strings.ToLower(check.Target))
+	switch {
+	case errors.Is(err, &database.ErrNotFound{}):
+		return nil, nil
+	case err != nil:
+		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, fmt.Errorf("read the cascaded delete's owned output: %w", err))
+	case out.Origin != p.Provenance.Ref():
+		return nil, deny(v1.CodeGrantScopeExceeded, method, target, errors.New("a source's cleanup may not delete another source's output"))
+	}
 	checks := []authorization.Check{check}
-	if checkDeleteOnly(ctx, r.options.Store, p, checks, "", "") == nil {
+	if checkDeleteOnly(ctx, r.options.Store, p, checks, method, target) == nil {
 		return parent, nil
 	}
 	sibling, _, err := r.options.Store.FindDeleteOnlyRecord(ctx, p.Provenance.Ref(), p.Subject,
 		model.ActionTarget{Action: check.Permission, Target: check.Target})
 	switch {
 	case errors.Is(err, &database.ErrNotFound{}):
-		return nil, nil
+		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, errors.New("no active delete-only record of the source covers the cascaded delete"))
 	case err != nil:
+		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if err := checkDeleteOnly(ctx, r.options.Store, sibling.Approval, checks, method, target); err != nil {
 		return nil, err
-	case checkDeleteOnly(ctx, r.options.Store, sibling.Approval, checks, "", "") != nil:
-		return nil, nil
 	}
 	return sibling, nil
 }
