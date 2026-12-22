@@ -6,7 +6,9 @@ package userrbac
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1 "k8s.io/client-go/applyconfigurations/core/v1"
+	rbacv1 "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -165,7 +168,18 @@ func testCLI(t *testing.T, cli *cliFixture, kube kubernetes.Interface, admin api
 	for _, fixture := range []struct{ name, namespace string }{
 		{"cli-staging", "rbac-poc-cli-staging"}, {"cli-production", "rbac-poc-cli-production"},
 	} {
-		_, err := kube.CoreV1().Namespaces().Apply(t.Context(), corev1.Namespace(fixture.namespace), metav1.ApplyOptions{FieldManager: "radius-user-rbac-poc"})
+		apply := metav1.ApplyOptions{FieldManager: "radius-user-rbac-poc"}
+		_, err := kube.CoreV1().Namespaces().Apply(t.Context(), corev1.Namespace(fixture.namespace), apply)
+		require.NoError(t, err)
+		// Radius deploys into a namespace it did not create only when the namespace
+		// binds ClusterRole radius-template to the environment's template identity.
+		environment := platform + "/providers/Radius.Core/environments/" + fixture.name
+		sum := sha256.Sum256([]byte(strings.ToLower(environment)))
+		binding := rbacv1.RoleBinding("radius-template", fixture.namespace).
+			WithRoleRef(rbacv1.RoleRef().WithAPIGroup("rbac.authorization.k8s.io").WithKind("ClusterRole").WithName("radius-template")).
+			WithSubjects(rbacv1.Subject().WithKind("ServiceAccount").WithNamespace("radius-deployers").
+				WithName("radius-template-" + hex.EncodeToString(sum[:])[:20]))
+		_, err = kube.RbacV1().RoleBindings(fixture.namespace).Apply(t.Context(), binding, apply)
 		require.NoError(t, err)
 		cli.success(t, "poc-admin", "env", "create", fixture.name, "--group", "rbac-poc-platform",
 			"--kubernetes-namespace", fixture.namespace)
