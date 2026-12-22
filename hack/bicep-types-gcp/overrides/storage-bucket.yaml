@@ -14,6 +14,19 @@ description: A Cloud Storage bucket.
 metadata:
   identityScope: project
 
+# GCP stores and returns a bucket's location in upper case, whatever case the create sent: the official location list
+# writes every location code in upper case (https://docs.cloud.google.com/storage/docs/locations, such as
+# `US-CENTRAL1`), while Google's own create samples send lower case (Go `"asia"`, C# `"us-west1"` in
+# https://docs.cloud.google.com/storage/docs/creating-buckets). Magic Modules upper-cases location for the same reason
+# (GoogleCloudPlatform/magic-modules f86a3009b8f0, the hand-written storage bucket resource under mmv1/third_party,
+# lines 177-184). Without this, a template that writes us-central1 looks changed on every deploy, and location is
+# create-only.
+#
+# customPlacementConfig.dataLocations items are upper-cased the same way (same file, lines 557-566), but UCP's
+# transform names the object that holds a property, and a string array item has none, so it isn't expressed here.
+propertyTransform:
+  /properties/location: $uppercase(location)
+
 # [buckets]: "writable for insert requests".
 createOnly:
   - /properties/customPlacementConfig
