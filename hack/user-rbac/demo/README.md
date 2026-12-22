@@ -79,6 +79,7 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 - `rad deploy` reads the target environment before deploying, so bob's production denial names `Radius.Core/environments/read` rather than `Radius.Core/environments/use/action`.
 - Bob's environment template sets `recipePacks` explicitly. Without it, `rad deploy` first creates the `default` resource group and recipe pack, and the denial names that write instead.
 - A recipe runs under the user's approved deployment record without being pinned to an approved recipe digest. UCP lets the operation's assigned resource provider create a `recipe*` deployment in the same resource group, and logs `authzPrototypeExemption`.
+- The deployment engine sends no record IDs. UCP binds its writes to the user's approved record by target and trusts the engine pod's address. For raw ARM resources, preflight ignores the `providerConfig` the engine adds only when it is the default for the deployment's resource group.
 - Template outputs that read recipe-produced properties fail preflight with `AuthorizationIndeterminate`, so `storefront.bicep` has no outputs.
 - The recipe registry is plain HTTP inside the cluster and has no credentials. Publishing a recipe goes straight to the registry, not through Radius, so Radius roles do not control it. A real registry's own credentials decide who can publish.
 

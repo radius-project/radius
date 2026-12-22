@@ -8,15 +8,15 @@ and [Known gaps](#known-gaps).
 
 ## What the prototype adds
 
-| Item  | What it does                                                                                                                                                                    |
-|-------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| A1–A5 | Internal calls carry a projected ServiceAccount token (10-minute lifetime, audience = receiver) over TLS. The receiver verifies it and takes the caller's name from it.         |
-| A6    | UCP trusts `X-Remote-User` only on requests that carry the API server's front-proxy certificate.                                                                                |
-| B1–B6 | UCP creates an execution record for each user deploy. Writes from the deployment engine must fall inside the record. Providers check the assigned operation and its input hash. |
-| C1–C3 | The controller uses its own token. It may only deploy from a Kubernetes namespace to the resource group mapped to it (`global.rbac.namespaceMappings`).                         |
-| D1–D3 | Applications RP and Dynamic RP save and delete resources through UCP (`/authz/data/save` and `/delete`). UCP checks that the write belongs to an open operation.                |
-| E1    | Environment namespaces get Pod Security `baseline` labels (`enforce` in enforce mode, `warn` and `audit` in dryRun).                                                            |
-| E2    | A ValidatingAdmissionPolicy stops Radius identities from running workloads in the control-plane namespace or with control-plane service accounts or Secrets.                    |
+| Item  | What it does                                                                                                                                                                     |
+|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| A1–A5 | Internal calls carry a projected ServiceAccount token (10-minute lifetime, audience = receiver) over TLS. The receiver verifies it and takes the caller's name from it.          |
+| A6    | UCP trusts `X-Remote-User` only on requests that carry the API server's front-proxy certificate.                                                                                 |
+| B1–B6 | UCP creates an execution record for each user deploy. Writes from the deployment engine must fall inside the record. Providers check the assigned operation and its input hash.  |
+| C1–C3 | The controller uses its own token. It may only deploy from a Kubernetes namespace to the resource group mapped to it (`global.rbac.namespaceMappings`).                          |
+| D1–D3 | Applications RP and Dynamic RP write through main's component-owned data access, inside main's execution envelope. Their follow-up calls forward UCP's record and operation IDs. |
+| E1    | Environment namespaces get Pod Security `baseline` labels (`enforce` in enforce mode, `warn` and `audit` in dryRun).                                                             |
+| E2    | A ValidatingAdmissionPolicy stops Radius identities from running workloads in the control-plane namespace or with control-plane service accounts or Secrets.                     |
 
 Every check uses the mode in `global.rbac`: `off` (the default) skips checks,
 `dryRun` logs `authorization check would deny request` and lets the request
@@ -138,20 +138,15 @@ repository root.
 
    Expected: `409 OperationInputMismatch`.
 
-6. **A direct write that no operation assigns is denied.** First at the
-   provider, then at UCP's data-access endpoint, which the providers now use
-   for every save.
+6. **A direct write that no operation assigns is denied** at the provider.
 
    ```bash
    hack/authz/as-component.sh ucp -- -X PUT -H 'Content-Type: application/json' \
      --data "{\"location\":\"global\",\"properties\":{\"environment\":\"$ENV\"}}" \
      "https://applications-rp.radius-system.svc:5443${RID%/*}/unassigned-app?api-version=2023-10-01-preview"
-   hack/authz/as-component.sh applications-rp -- -X POST -H 'Content-Type: application/json' \
-     --data '{"id":"/planes/radius/local/resourceGroups/default/providers/Applications.Core/applications/hijack-test","data":{"hijacked":true}}' \
-     https://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3/authz/data/save
    ```
 
-   Expected: `403 OperationNotAssigned` for both calls.
+   Expected: `403 OperationNotAssigned`.
 
 7. **The controller is rejected outside its mapping.** Only `default` maps to
    resource group `default`.
@@ -252,10 +247,8 @@ These are deliberate and marked `PROTOTYPE` in the code.
   their TTL.
 - POST actions, operation status reads, UCP-native resources and
   `createResourceGroupIfNotExists` are not checked against records.
-- Providers still claim and finish their own operations in the
-  `System.Authorization` store directly, and keep their own database
-  credentials. Data access through UCP relies on a shared store. Per-service
-  Postgres databases are not done.
+- The prototype's UCP data-access write endpoint is removed. Provider writes
+  rely on main's execution envelope and component-owned data access.
 - The admission policy matches Radius identities only. Pod Security labels are
   set when Radius creates or patches a namespace, not on existing namespaces.
 - Not built: A8–A11 (other identity modes, external

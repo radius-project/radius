@@ -10,6 +10,8 @@ Both user and internal RBAC are enforced. Internal component authentication uses
 
 Servers use csi-driver-spiffe certificates that rotate without restarts. UCP still trusts `X-Remote-*` user headers only after verifying the Kubernetes aggregation (front-proxy) client certificate, which must have explicit client-authentication usage. Its full user enforcement and broader admission rules remain prototype-specific; the smaller production stacks are not drop-in replacements.
 
+The kit uses main's execution envelope and deployment preflight, so it installs the `edge` deployment engine by default (`RBAC_POC_ENGINE_TAG`). The engine still sends no record IDs: UCP binds its writes to the user's approved record by target, and resource providers forward UCP's record and operation IDs on follow-up calls, including queued async work. For raw ARM template resources, the engine adds a `providerConfig` that names the deployment's resource group; preflight accepts a write that differs from the approved body only by that default value. Main also requires a RoleBinding to ClusterRole `radius-template` in any environment namespace Radius did not create; `poc.sh test` and the team demo create it.
+
 The prototype also checks Applications.Core container Secret-store and persistent-volume references, records compound bootstrap grants in settings audit deltas, and stores oversized history in bounded immutable chunks. Chunked history supports both imperative changes and atomic multi-resource Bicep policy deployments, including interrupted publication and receipt-based retries. Existing inline history remains readable.
 
 ## Prerequisites
@@ -384,12 +386,12 @@ The automated API and CLI tests are in [test/user-rbac/](../../../../test/user-r
 
 ## Troubleshooting
 
-| Error                                     | Action                                                                                                           |
-|-------------------------------------------|------------------------------------------------------------------------------------------------------------------|
-| Missing Go or another prerequisite        | Add the required tool to `PATH` before Step 1.                                                                   |
-| Cannot connect to Podman                  | Check `podman machine list`; start the existing VM with `podman machine start`.                                  |
-| Cluster stopped after a VM restart        | Run `podman start radius-user-rbac-poc-control-plane` for this kit's existing node. Do not recreate the cluster. |
-| Missing `~/.kube/config`                  | Check the `HOME="$RAD_HOME"` prefix and repeat Step 2.                                                           |
-| Missing `cli/rad.json`                    | Complete Step 1.                                                                                                 |
-| `permanent-admins` already exists         | The kit already ran `test`. Use the resume command in Step 1.                                                    |
-| `AuthorizationIndeterminate` or `503`     | Not an expected permission denial. Run `bash hack/user-rbac/poc.sh logs` and inspect the UCP log.                |
+| Error                                 | Action                                                                                                           |
+|---------------------------------------|------------------------------------------------------------------------------------------------------------------|
+| Missing Go or another prerequisite    | Add the required tool to `PATH` before Step 1.                                                                   |
+| Cannot connect to Podman              | Check `podman machine list`; start the existing VM with `podman machine start`.                                  |
+| Cluster stopped after a VM restart    | Run `podman start radius-user-rbac-poc-control-plane` for this kit's existing node. Do not recreate the cluster. |
+| Missing `~/.kube/config`              | Check the `HOME="$RAD_HOME"` prefix and repeat Step 2.                                                           |
+| Missing `cli/rad.json`                | Complete Step 1.                                                                                                 |
+| `permanent-admins` already exists     | The kit already ran `test`. Use the resume command in Step 1.                                                    |
+| `AuthorizationIndeterminate` or `503` | Not an expected permission denial. Run `bash hack/user-rbac/poc.sh logs` and inspect the UCP log.                |
