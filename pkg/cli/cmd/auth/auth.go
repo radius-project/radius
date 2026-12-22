@@ -1,97 +1,148 @@
 // Copyright 2026 The Radius Authors.
 // Licensed under the Apache License, Version 2.0.
 
-// Package auth provides read-only inspection of the verified Radius caller.
+// Package auth implements user-facing authorization management commands.
 package auth
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"unicode"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+	"github.com/mattn/go-isatty"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli"
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/pkg/cli/prompt"
 	"github.com/radius-project/radius/pkg/cli/workspaces"
 	"github.com/radius-project/radius/pkg/sdk"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
-	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/spf13/cobra"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// NewCommand creates the read-only auth command group.
+type connector func(context.Context, *workspaces.Workspace) (sdk.Connection, error)
+
+// NewCommand creates the authorization command group.
 func NewCommand(factory framework.Factory) *cobra.Command {
-	cmd := &cobra.Command{Use: "auth", Short: "Inspect Radius identity and access"}
-	cmd.PersistentFlags().StringP("workspace", "w", "", "The workspace name")
-	for _, operation := range []string{"whoami", "status"} {
-		child, _ := newCommand(factory, operation)
-		cmd.AddCommand(child)
-	}
-	access := &cobra.Command{Use: "access", Short: "Inspect Radius policy grants"}
-	check, _ := newCommand(factory, "check")
-	access.AddCommand(check)
-	cmd.AddCommand(access)
-	return cmd
+	return newCommand(factory, func(ctx context.Context, workspace *workspaces.Workspace) (sdk.Connection, error) {
+		return workspace.Connect(ctx)
+	})
 }
 
-func newCommand(factory framework.Factory, operation string) (*cobra.Command, *runner) {
-	r := &runner{config: factory.GetConfigHolder(), output: factory.GetOutput(), operation: operation, connect: connect}
-	cmd := &cobra.Command{
-		Use: operation, Args: cobra.NoArgs, RunE: framework.RunCommand(r),
+func newCommand(factory framework.Factory, connect connector) *cobra.Command {
+	root := &cobra.Command{Use: "auth", Short: "Inspect identity, access, roles, assignments, and user authorization enforcement"}
+	root.PersistentFlags().StringP("workspace", "w", "", "The workspace name")
+	add := func(parent *cobra.Command, kind, verb, use, short string, mutate bool) *cobra.Command {
+		runner := &runner{factory: factory, connect: connect, kind: kind, verb: verb, mutate: mutate}
+		cmd := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: framework.RunCommand(runner)}
+		runner.cmd = cmd
+		commonflags.AddOutputFlag(cmd)
+		if mutate {
+			cmd.Flags().BoolVarP(&runner.yes, "yes", "y", false, "Confirm the policy change without prompting (does not bypass authorization)")
+		}
+		if kind == "role" || kind == "assignment" || kind == "access" {
+			cmd.Flags().StringVar(&runner.scope, "scope", "", "Exact installation (/), plane, resource group, or assignable resource ID")
+		}
+		if kind == "assignment" && (verb == "create" || verb == "list") || kind == "access" {
+			cmd.Flags().StringVar(&runner.principal, "principal", "", "Principal as user:<subject>, group:<subject>, or workload:<subject>")
+			cmd.Flags().StringVar(&runner.issuer, "issuer", "", "Trusted issuer of the principal; required with --principal")
+		}
+		if strings.Contains(use, "<") {
+			cmd.Args = cobra.ExactArgs(1)
+		}
+		if kind == "role" && (verb == "create" || verb == "update") {
+			cmd.Flags().StringArrayVar(&runner.permissions, "permission", nil, "Exact catalog permission (repeat for multiple permissions)")
+			cmd.Flags().StringArrayVar(&runner.assignableScopes, "assignable-scope", nil, "Scope where the role can be assigned (repeat; defaults to --scope)")
+		}
+		if (kind == "role" || kind == "assignment") && (verb == "create" || verb == "update") {
+			cmd.Flags().StringVar(&runner.description, "description", "", "Description of the policy resource")
+			cmd.Flags().StringVar(&runner.displayName, "display-name", "", "Display label (never used to match a principal)")
+		}
+		if kind == "assignment" && verb == "create" {
+			cmd.Args = cobra.MaximumNArgs(1)
+			cmd.Flags().StringVar(&runner.role, "role", "", "Unambiguous role name at this scope or its ancestors, or a full role definition ID")
+		}
+		if kind == "assignment" && verb == "list" {
+			cmd.Flags().BoolVar(&runner.inherited, "include-inherited", false, "Include assignments at each ancestor scope (requires read access there)")
+		}
+		if kind == "access" && verb != "list" {
+			cmd.Flags().StringArrayVar(&runner.actions, "action", nil, "Exact permission to evaluate (repeat for multiple checks)")
+			cmd.Flags().StringArrayVar(&runner.targets, "target", nil, "Concrete target per action (defaults to --scope; repeat in action order)")
+		}
+		if kind == "enforcement" && verb == "set" {
+			cmd.Flags().StringVar(&runner.mode, "mode", "", "User authorization mode: Disabled, DryRun, or Enforce")
+		}
+		parent.AddCommand(cmd)
+		return cmd
 	}
-	switch operation {
-	case "whoami":
-		cmd.Short = "Show the verified identity, issuer, and groups Radius sees"
-		cmd.Example = "rad auth whoami --output json"
-	case "status":
-		cmd.Short = "Show current authorization mode, administrator status, and warnings"
-		cmd.Example = "rad auth status"
-	case "check":
-		cmd.Short = "Check policy grants independently of workload enforcement mode"
-		cmd.Long = "Check policy grants independently of workload enforcement mode. Self checks include verified groups. " +
-			"Another group requires checkAccess permission; another user's or workload's memberships cannot be resolved and return an explicit error."
-		cmd.Example = "rad auth access check --action Radius.Core/applications/read --scope /planes/radius/local/resourceGroups/team-a"
-		cmd.Flags().StringVar(&r.scope, "scope", "", "Inspection scope (defaults to the workspace resource group); use / for installation")
-		cmd.Flags().StringArrayVar(&r.actions, "action", nil, "Permission to check (repeat for a batch)")
-		cmd.Flags().StringArrayVar(&r.targets, "target", nil, "Concrete target per action (defaults to scope; repeat in action order)")
-		cmd.Flags().StringVar(&r.principal, "principal", "", "Principal as user:<subject>, group:<subject>, or workload:<subject>; defaults to the caller")
-		cmd.Flags().StringVar(&r.issuer, "issuer", "", "Principal issuer (defaults to the current caller's verified issuer)")
+	add(root, "whoami", "show", "whoami", "Show the authenticated principal, trusted groups, and authorization mode", false)
+	add(root, "whoami", "show", "status", "Show user authorization status for the current identity", false)
+	for _, group := range []struct{ name, short string }{
+		{"permission", "List and explain exact catalog permissions"},
+		{"role", "Manage role definitions; built-in roles are immutable"},
+		{"assignment", "Manage direct and inherited role assignments"},
+		{"access", "Check, explain, and list effective access"},
+		{"enforcement", "Inspect or change the user authorization mode"},
+		{"history", "Inspect access-change history"},
+	} {
+		cmd := &cobra.Command{Use: group.name, Short: group.short}
+		root.AddCommand(cmd)
+		switch group.name {
+		case "permission":
+			add(cmd, group.name, "list", "list", "List catalog permissions", false)
+			show := add(cmd, group.name, "show", "show <permission>", "Explain a catalog permission", false)
+			show.Aliases = []string{"explain"}
+		case "role":
+			add(cmd, group.name, "list", "list", "List roles at --scope (defaults to /)", false)
+			for _, verb := range []string{"show", "create", "update", "delete"} {
+				add(cmd, group.name, verb, verb+" <name-or-id>", strings.ToUpper(verb[:1])+verb[1:]+" a role definition", verb != "show")
+			}
+		case "assignment":
+			add(cmd, group.name, "list", "list", "List assignments at an explicit scope", false)
+			add(cmd, group.name, "create", "create [name]", "Assign a role to a principal at an explicit scope", true)
+			for _, verb := range []string{"show", "update", "delete"} {
+				add(cmd, group.name, verb, verb+" <name-or-id>", strings.ToUpper(verb[:1])+verb[1:]+" a role assignment", verb != "show")
+			}
+		case "access":
+			for _, verb := range []string{"list", "check", "explain"} {
+				add(cmd, group.name, verb, verb, strings.ToUpper(verb[:1])+verb[1:]+" access at --scope", false)
+			}
+		case "enforcement":
+			add(cmd, group.name, "show", "show", "Show user authorization settings", false).Aliases = []string{"inspect"}
+			add(cmd, group.name, "set", "set", "Change mode; the server enforces supported migration transitions", true)
+			add(cmd, group.name, "preview", "preview", "Use DryRun to preview user authorization enforcement", true).Aliases = []string{"rollback"}
+			add(cmd, group.name, "enable", "enable", "Enable user authorization enforcement", true)
+		case "history":
+			add(cmd, group.name, "list", "list", "List retained access changes (the POC retains only the last 100 generations)", false)
+			add(cmd, group.name, "show", "show <name>", "Show a retained access change", false)
+		}
 	}
-	commonflags.AddOutputFlag(cmd)
-	return cmd, r
-}
-
-type inspectionClient interface {
-	whoAmI(context.Context) (api.WhoAmIResult, error)
-	checkAccess(context.Context, string, api.BoundedAccessCheckRequest) (api.CheckAccessResponse, error)
+	return root
 }
 
 type runner struct {
-	config    *framework.ConfigHolder
-	output    output.Interface
-	operation string
-	workspace *workspaces.Workspace
-	format    string
-	scope     string
-	actions   []string
-	targets   []string
-	principal string
-	issuer    string
-	connect   func(context.Context, workspaces.Workspace) (inspectionClient, error)
+	factory                                                 framework.Factory
+	connect                                                 connector
+	cmd                                                     *cobra.Command
+	workspace                                               *workspaces.Workspace
+	kind, verb, name, scope, format                         string
+	principal, issuer, role, description, displayName, mode string
+	permissions, assignableScopes, actions, targets         []string
+	yes, mutate, inherited                                  bool
+	resolveRole                                             bool
+	subject                                                 *api.Principal
 }
 
-func (r *runner) Validate(cmd *cobra.Command, _ []string) error {
+func (r *runner) Validate(cmd *cobra.Command, args []string) error {
 	var err error
-	r.workspace, err = cli.RequireWorkspace(cmd, r.config.Config)
+	r.workspace, err = cli.RequireWorkspace(cmd, r.factory.GetConfigHolder().Config)
 	if err != nil {
 		return err
 	}
@@ -99,260 +150,341 @@ func (r *runner) Validate(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if r.operation != "check" {
-		return nil
+	if len(args) > 0 {
+		r.name = args[0]
 	}
-	if r.scope == "" {
-		r.scope = r.workspace.Scope
-	}
-	if err := authorization.ValidateInspectionScope(r.scope); err != nil {
-		return fmt.Errorf("invalid inspection scope: %w", err)
-	}
-	if len(r.actions) == 0 {
-		return fmt.Errorf("at least one --action is required")
-	}
-	for _, action := range r.actions {
-		if strings.TrimSpace(action) == "" {
-			return fmt.Errorf("action cannot be empty")
+	if r.principal != "" || r.issuer != "" {
+		kind, subject, found := strings.Cut(r.principal, ":")
+		if !found || subject == "" || strings.TrimSpace(r.issuer) == "" ||
+			(kind != "user" && kind != "group" && kind != "workload") {
+			return fmt.Errorf("--principal must be user:<subject>, group:<subject>, or workload:<subject>, with a nonempty --issuer")
 		}
+		r.subject = &api.Principal{Type: to.Ptr(api.PrincipalType(kind)), Issuer: &r.issuer, Subject: &subject}
+	}
+	if r.kind == "role" || r.kind == "assignment" {
+		kind := "roleDefinitions"
+		if r.kind == "assignment" {
+			kind = "roleAssignments"
+		}
+		if r.name != "" {
+			scope, name, err := resourceName(r.name, kind)
+			if err != nil {
+				return err
+			}
+			if scope != "" {
+				if r.scope != "" && !strings.EqualFold(r.scope, scope) {
+					return fmt.Errorf("--scope conflicts with the resource ID scope %q", scope)
+				}
+				r.scope = scope
+			}
+			r.name = name
+		}
+		if r.kind == "role" && !r.mutate && r.scope == "" {
+			r.scope = "/"
+		}
+	}
+	if r.kind == "role" || r.kind == "assignment" || r.kind == "access" {
+		if err := validateScope(r.scope); err != nil {
+			return fmt.Errorf("--scope: %w", err)
+		}
+	}
+	for _, scope := range r.assignableScopes {
+		if err := validateScope(scope); err != nil {
+			return fmt.Errorf("--assignable-scope: %w", err)
+		}
+	}
+	if r.kind == "role" && r.verb == "create" && len(r.permissions) == 0 {
+		return fmt.Errorf("at least one --permission is required")
+	}
+	if r.kind == "assignment" && r.verb == "create" {
+		if r.subject == nil || r.role == "" {
+			return fmt.Errorf("--principal, --issuer, --role and --scope are required")
+		}
+		roleScope, roleName, err := resourceName(r.role, "roleDefinitions")
+		if err != nil {
+			return err
+		}
+		if roleScope != "" {
+			r.role = resourceID(roleScope, "roleDefinitions", roleName)
+		} else {
+			r.role = roleName
+			r.resolveRole = true
+		}
+	}
+	if r.kind == "access" && r.verb != "list" && len(r.actions) == 0 {
+		return fmt.Errorf("at least one --action is required")
 	}
 	if len(r.targets) != 0 && len(r.targets) != len(r.actions) {
 		return fmt.Errorf("supply one --target per --action, or omit all targets to check at scope")
 	}
-	if r.principal == "" {
-		if cmd.Flags().Changed("principal") {
-			return fmt.Errorf("--principal cannot be empty; omit it to check the caller")
+	if r.kind == "enforcement" && r.mutate {
+		if r.verb == "preview" {
+			r.mode = "DryRun"
 		}
-		if r.issuer != "" {
-			return fmt.Errorf("--issuer requires --principal")
+		if r.verb == "enable" {
+			r.mode = "Enforce"
 		}
+		if r.mode != "Disabled" && r.mode != "DryRun" && r.mode != "Enforce" {
+			return fmt.Errorf("--mode must be Disabled, DryRun or Enforce")
+		}
+	}
+	if r.kind == "history" && r.verb == "show" {
+		return validateName(r.name)
+	}
+	if r.verb == "update" && !cmd.Flags().Changed("description") && !cmd.Flags().Changed("display-name") &&
+		!cmd.Flags().Changed("permission") && !cmd.Flags().Changed("assignable-scope") {
+		return fmt.Errorf("specify at least one field to update")
+	}
+	return nil
+}
+
+func validateScope(scope string) error {
+	if scope == "/" {
 		return nil
 	}
-	_, err = parsePrincipal(r.principal, r.issuer)
-	return err
-}
-
-func parsePrincipal(value, issuer string) (*api.AccessCheckPrincipal, error) {
-	kind, subject, found := strings.Cut(value, ":")
-	typ := api.PrincipalType(kind)
-	if !found || subject == "" || (typ != api.PrincipalTypeUser && typ != api.PrincipalTypeGroup && typ != api.PrincipalTypeWorkload) {
-		return nil, fmt.Errorf("principal must be user:<subject>, group:<subject>, or workload:<subject>")
+	if !strings.HasPrefix(scope, "/") || strings.HasSuffix(scope, "/") ||
+		strings.ContainsAny(scope, "%\\?#*{}") || strings.ContainsFunc(scope, unicode.IsSpace) {
+		return fmt.Errorf("an explicit, concrete Radius scope ID is required")
 	}
-	return &api.AccessCheckPrincipal{Type: &typ, Subject: &subject, Issuer: &issuer}, nil
-}
-
-func (r *runner) Run(ctx context.Context) error {
-	client, err := r.connect(ctx, *r.workspace)
+	for _, part := range strings.Split(scope[1:], "/") {
+		if part == "" || part == "." || part == ".." || strings.ContainsFunc(part, unicode.IsControl) {
+			return fmt.Errorf("invalid scope ID %q", scope)
+		}
+	}
+	id, err := resources.Parse(scope)
 	if err != nil {
 		return err
 	}
-	if r.operation != "check" {
-		result, err := client.whoAmI(ctx)
+	if !id.IsUCPQualified() || (!id.IsScope() && !id.IsResource()) {
+		return fmt.Errorf("invalid Radius scope ID %q", scope)
+	}
+	return nil
+}
+
+func (r *runner) confirm(message string) error {
+	if _, err := fmt.Fprintln(r.cmd.ErrOrStderr(), message); err != nil {
+		return err
+	}
+	if r.yes {
+		return nil
+	}
+	if !isatty.IsTerminal(os.Stdin.Fd()) {
+		return fmt.Errorf("policy change requires confirmation; rerun with --yes to proceed non-interactively")
+	}
+	yes, err := prompt.YesOrNoPrompt("Apply this policy change?", prompt.ConfirmNo, r.factory.GetPrompter())
+	if err != nil {
+		return err
+	}
+	if !yes {
+		return fmt.Errorf("policy change cancelled")
+	}
+	return nil
+}
+
+func (r *runner) Run(ctx context.Context) error {
+	if r.mutate && !r.yes && !isatty.IsTerminal(os.Stdin.Fd()) {
+		return fmt.Errorf("policy change requires confirmation; rerun with --yes to proceed non-interactively")
+	}
+	connection, err := r.connect(ctx, r.workspace)
+	if err != nil {
+		return err
+	}
+	factory, err := api.NewClientFactory(&aztoken.AnonymousCredential{}, sdk.NewClientOptions(connection))
+	if err != nil {
+		return err
+	}
+	client := policyClient{factory: factory}
+	switch r.kind {
+	case "whoami":
+		value, err := factory.NewInstallationAccessClient().WhoAmI(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if err := validateIdentityResponse(result); err != nil {
-			return err
-		}
-		options := output.FormatterOptions{Columns: []output.Column{
-			{Heading: "TYPE", JSONPath: "{ .Principal.Type }"},
-			{Heading: "SUBJECT", JSONPath: "{ .Principal.Subject }"},
-			{Heading: "ISSUER", JSONPath: "{ .Issuer }"},
-			{Heading: "GROUPS", JSONPath: "{ .Groups[*].Subject }"},
-		}}
-		if r.operation == "status" {
-			options.Columns = []output.Column{
-				{Heading: "MODE", JSONPath: "{ .Mode }"},
-				{Heading: "RADIUS ADMINISTRATOR", JSONPath: "{ .IsRadiusAdministrator }"},
-				{Heading: "WARNINGS", JSONPath: "{ .Warnings[*] }"},
+		if r.cmd.Name() == "status" {
+			if _, err := fmt.Fprintln(r.cmd.ErrOrStderr(), "POC limitation: production recovery and complete adoption history are not implemented."); err != nil {
+				return err
 			}
 		}
-		return r.output.WriteFormatted(r.format, result, options)
-	}
-	request := api.BoundedAccessCheckRequest{}
-	if r.principal != "" {
-		issuer := r.issuer
-		if issuer == "" {
-			current, err := client.whoAmI(ctx)
+		return r.write(value.WhoAmIResult, columns("MODE", ".mode", "TYPE", ".principal.type", "PRINCIPAL", ".principal.subject",
+			"ISSUER", ".issuer", "GROUPS", ".groups[*].subject", "ADMINISTRATOR", ".isRadiusAdministrator"))
+	case "permission":
+		values, err := collectPages(ctx, factory.NewPermissionsClient().NewListPager(nil),
+			func(p api.PermissionsClientListResponse) []*api.Permission { return p.Value })
+		if err != nil {
+			return err
+		}
+		if r.verb == "show" {
+			for _, value := range values {
+				if value.Name != nil && strings.EqualFold(*value.Name, r.name) {
+					return r.write(value, columns("PERMISSION", ".name", "DESCRIPTION", ".description"))
+				}
+			}
+			return fmt.Errorf("permission %q is not in this installation's catalog", r.name)
+		}
+		return r.write(values, columns("PERMISSION", ".name", "DESCRIPTION", ".description"))
+	case "role":
+		return r.runRole(ctx, client)
+	case "assignment":
+		return r.runAssignment(ctx, client)
+	case "access":
+		return r.runAccess(ctx, factory)
+	case "enforcement":
+		if !r.mutate {
+			value, err := factory.NewAuthorizationSettingsClient().Get(ctx, nil)
 			if err != nil {
 				return err
 			}
-			if current.Issuer == nil || *current.Issuer == "" {
-				return fmt.Errorf("Radius returned no verified issuer")
-			}
-			if err := validateIdentityResponse(current); err != nil {
-				return err
-			}
-			issuer = *current.Issuer
+			return r.write(value.AuthorizationSettingsResource, columns("MODE", ".properties.mode", "GENERATION", ".properties.generation"))
 		}
-		request.Principal, err = parsePrincipal(r.principal, issuer)
+		if err := r.confirm("Change installation user authorization mode to " + r.mode + ". This affects all callers."); err != nil {
+			return err
+		}
+		value, err := factory.NewAuthorizationSettingsClient().CreateOrUpdate(ctx, api.AuthorizationSettingsResource{
+			Properties: &api.AuthorizationSettingsProperties{Mode: to.Ptr(api.UserAuthorizationMode(r.mode))},
+		}, nil)
 		if err != nil {
 			return err
 		}
+		return r.write(value.AuthorizationSettingsResource, columns("MODE", ".properties.mode", "GENERATION", ".properties.generation"))
+	case "history":
+		if _, err := fmt.Fprintln(r.cmd.ErrOrStderr(), "POC limitation: history is incomplete and contains at most the last 100 policy generations."); err != nil {
+			return err
+		}
+		if r.verb == "show" {
+			value, err := factory.NewAccessChangesClient().Get(ctx, r.name, nil)
+			if err != nil {
+				return err
+			}
+			return r.write(value.AccessChangeResource, columns("ID", ".id", "GENERATION", ".properties.generation", "ACTOR", ".properties.principal.subject"))
+		}
+		values, err := collectPages(ctx, factory.NewAccessChangesClient().NewListPager(nil),
+			func(p api.AccessChangesClientListResponse) []*api.AccessChangeResource { return p.Value })
+		if err != nil {
+			return err
+		}
+		return r.write(values, columns("ID", ".id", "GENERATION", ".properties.generation", "ACTOR", ".properties.principal.subject"))
 	}
+	return fmt.Errorf("unsupported authorization command %s %s", r.kind, r.verb)
+}
+
+func columns(values ...string) output.FormatterOptions {
+	result := output.FormatterOptions{}
+	for i := 0; i < len(values); i += 2 {
+		result.Columns = append(result.Columns, output.Column{Heading: values[i], JSONPath: "{" + values[i+1] + "}"})
+	}
+	return result
+}
+
+func (r *runner) write(value any, options output.FormatterOptions) error {
+	if r.format != output.FormatJson {
+		// Generated API models implement JSON marshaling rather than struct tags.
+		// Normalize them so table JSONPaths use the same names as JSON output.
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if len(raw) > 0 && raw[0] == '[' {
+			var rows []map[string]any
+			if err := json.Unmarshal(raw, &rows); err != nil {
+				return err
+			}
+			value = rows
+		} else {
+			var row map[string]any
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return err
+			}
+			value = []map[string]any{row}
+		}
+	}
+	return r.factory.GetOutput().WriteFormatted(r.format, value, options)
+}
+
+func (r *runner) runAccess(ctx context.Context, factory *api.ClientFactory) error {
+	if r.subject != nil && r.subject.Type != nil && *r.subject.Type == api.PrincipalTypeUser {
+		if _, err := fmt.Fprintln(r.cmd.ErrOrStderr(), "POC limitation: inspecting another user evaluates direct grants only; that user's group membership is unavailable."); err != nil {
+			return err
+		}
+	}
+	if r.verb == "list" {
+		var principal *string
+		if r.subject != nil {
+			raw, err := json.Marshal(r.subject)
+			if err != nil {
+				return err
+			}
+			principal = to.Ptr(string(raw))
+		}
+		var value api.EffectiveAccessResponse
+		if r.scope == "/" {
+			result, err := factory.NewInstallationAccessClient().EffectiveAccess(ctx, &api.InstallationAccessClientEffectiveAccessOptions{Principal: principal})
+			if err != nil {
+				return err
+			}
+			value = result.EffectiveAccessResponse
+		} else {
+			result, err := factory.NewScopedAccessClient().EffectiveAccess(ctx, r.scope, &api.ScopedAccessClientEffectiveAccessOptions{Principal: principal})
+			if err != nil {
+				return err
+			}
+			value = result.EffectiveAccessResponse
+		}
+		if r.format == output.FormatJson {
+			return r.write(value, output.FormatterOptions{})
+		}
+		return r.write(value.Assignments, columns("ASSIGNMENT", ".assignment.id", "ROLE", ".assignment.properties.roleDefinitionId", "INHERITED", ".inherited"))
+	}
+	request := api.AccessCheckRequest{Principal: r.subject}
 	for i, action := range r.actions {
 		target := r.scope
 		if len(r.targets) != 0 {
 			target = r.targets[i]
 		}
-		request.Checks = append(request.Checks, &api.BoundedAccessCheck{Permission: to.Ptr(action), Target: to.Ptr(target)})
+		request.Checks = append(request.Checks, &api.AccessCheck{Permission: to.Ptr(action), Target: to.Ptr(target)})
 	}
-	result, err := client.checkAccess(ctx, r.scope, request)
-	if err != nil {
-		return err
-	}
-	if err := validateAccessResponse(result, request); err != nil {
-		return err
-	}
-	if r.format == "json" {
-		return r.output.WriteFormatted(r.format, result, output.FormatterOptions{})
-	}
-	type row struct {
-		Principal  *api.Principal
-		Generation *int64
-		Mode       *api.UserAuthorizationMode
-		*api.AccessCheckResult
-	}
-	rows := make([]row, 0, len(result.Checks))
-	for _, check := range result.Checks {
-		rows = append(rows, row{result.Principal, result.Generation, result.Mode, check})
-	}
-	return r.output.WriteFormatted(r.format, rows, output.FormatterOptions{Columns: []output.Column{
-		{Heading: "SUBJECT", JSONPath: "{ .Principal.Subject }"},
-		{Heading: "MODE", JSONPath: "{ .Mode }"},
-		{Heading: "GENERATION", JSONPath: "{ .Generation }"},
-		{Heading: "PERMISSION", JSONPath: "{ .Permission }"},
-		{Heading: "TARGET", JSONPath: "{ .Target }"},
-		{Heading: "ALLOWED", JSONPath: "{ .Allowed }"},
-	}})
-}
-
-func validPrincipal(principal *api.Principal) bool {
-	if principal == nil || principal.Type == nil || principal.Issuer == nil || *principal.Issuer == "" ||
-		principal.Subject == nil || *principal.Subject == "" ||
-		*principal.Subject == "system:anonymous" || *principal.Subject == "system:unauthenticated" {
-		return false
-	}
-	switch *principal.Type {
-	case api.PrincipalTypeUser, api.PrincipalTypeGroup, api.PrincipalTypeWorkload:
-		return true
-	default:
-		return false
-	}
-}
-
-func validCaller(principal *api.Principal) bool {
-	return validPrincipal(principal) && *principal.Type != api.PrincipalTypeGroup
-}
-
-func validMode(mode *api.UserAuthorizationMode) bool {
-	if mode == nil {
-		return false
-	}
-	switch *mode {
-	case api.UserAuthorizationModeDisabled, api.UserAuthorizationModeDryRun, api.UserAuthorizationModeEnforce:
-		return true
-	default:
-		return false
-	}
-}
-
-func validateIdentityResponse(result api.WhoAmIResult) error {
-	if !validCaller(result.Principal) ||
-		result.Issuer == nil || *result.Issuer != *result.Principal.Issuer ||
-		!validMode(result.Mode) || result.IsRadiusAdministrator == nil || result.Groups == nil {
-		return fmt.Errorf("Radius returned an invalid identity response")
-	}
-	for _, group := range result.Groups {
-		if !validPrincipal(group) || *group.Type != api.PrincipalTypeGroup || *group.Issuer != *result.Issuer {
-			return fmt.Errorf("Radius returned an invalid group identity")
+	if r.verb == "explain" {
+		var value api.ExplainAccessResponse
+		if r.scope == "/" {
+			result, err := factory.NewInstallationAccessClient().ExplainAccess(ctx, request, nil)
+			if err != nil {
+				return err
+			}
+			value = result.ExplainAccessResponse
+		} else {
+			result, err := factory.NewScopedAccessClient().ExplainAccess(ctx, r.scope, request, nil)
+			if err != nil {
+				return err
+			}
+			value = result.ExplainAccessResponse
 		}
-	}
-	return nil
-}
-
-func validateAccessResponse(result api.CheckAccessResponse, request api.BoundedAccessCheckRequest) error {
-	if !validPrincipal(result.Principal) || !validMode(result.Mode) || result.Generation == nil || *result.Generation < 0 ||
-		len(result.Checks) != len(request.Checks) {
-		return fmt.Errorf("Radius returned an invalid access-check response")
-	}
-	if request.Principal == nil && !validCaller(result.Principal) {
-		return fmt.Errorf("Radius returned an invalid access-check response: principal is not a caller")
-	}
-	if principal := request.Principal; principal != nil &&
-		(*result.Principal.Type != *principal.Type || *result.Principal.Issuer != *principal.Issuer || *result.Principal.Subject != *principal.Subject) {
-		return fmt.Errorf("Radius returned an invalid access-check response: principal does not match the request")
-	}
-	for i, check := range result.Checks {
-		if check == nil || check.Allowed == nil || check.Permission == nil || check.Target == nil ||
-			*check.Permission != *request.Checks[i].Permission || *check.Target != *request.Checks[i].Target {
-			return fmt.Errorf("Radius returned an invalid result for access check %d", i+1)
+		if r.format == output.FormatJson {
+			return r.write(value, output.FormatterOptions{})
 		}
+		return r.write(value.Checks, columns("PERMISSION", ".permission", "TARGET", ".target", "ALLOWED", ".allowed", "GRANTS", ".grants[*].assignmentId"))
 	}
-	return nil
-}
-
-type apiClient struct {
-	installation *api.InstallationAccessClient
-	scoped       *api.ScopedAccessClient
-}
-
-func connect(ctx context.Context, workspace workspaces.Workspace) (inspectionClient, error) {
-	connection, err := workspace.Connect(ctx)
-	if err != nil {
-		return nil, err
+	bounded := api.BoundedAccessCheckRequest{}
+	if p := request.Principal; p != nil {
+		bounded.Principal = &api.AccessCheckPrincipal{Issuer: p.Issuer, Subject: p.Subject, Type: p.Type, DisplayName: p.DisplayName}
 	}
-	options := sdk.NewClientOptions(connection)
-	installation, err := api.NewInstallationAccessClient(&aztoken.AnonymousCredential{}, options)
-	if err != nil {
-		return nil, err
+	for _, check := range request.Checks {
+		bounded.Checks = append(bounded.Checks, &api.BoundedAccessCheck{Permission: check.Permission, Target: check.Target})
 	}
-	scoped, err := api.NewScopedAccessClient(&aztoken.AnonymousCredential{}, options)
-	if err != nil {
-		return nil, err
-	}
-	return &apiClient{installation, scoped}, nil
-}
-
-func (c *apiClient) whoAmI(ctx context.Context) (api.WhoAmIResult, error) {
-	response, err := c.installation.WhoAmI(ctx, nil)
-	if err != nil {
-		return api.WhoAmIResult{}, inspectionError(err)
-	}
-	return response.WhoAmIResult, nil
-}
-
-func (c *apiClient) checkAccess(ctx context.Context, scope string, request api.BoundedAccessCheckRequest) (api.CheckAccessResponse, error) {
-	var result api.CheckAccessResponse
-	var err error
-	if scope == "/" {
-		response, callErr := c.installation.CheckAccess(ctx, request, nil)
-		result, err = response.CheckAccessResponse, callErr
+	var value api.CheckAccessResponse
+	if r.scope == "/" {
+		result, err := factory.NewInstallationAccessClient().CheckAccess(ctx, bounded, nil)
+		if err != nil {
+			return err
+		}
+		value = result.CheckAccessResponse
 	} else {
-		response, callErr := c.scoped.CheckAccess(ctx, strings.TrimPrefix(scope, "/"), request, nil)
-		result, err = response.CheckAccessResponse, callErr
+		result, err := factory.NewScopedAccessClient().CheckAccess(ctx, r.scope, bounded, nil)
+		if err != nil {
+			return err
+		}
+		value = result.CheckAccessResponse
 	}
-	if err != nil {
-		return api.CheckAccessResponse{}, inspectionError(err)
+	if r.format == output.FormatJson {
+		return r.write(value, output.FormatterOptions{})
 	}
-	return result, nil
-}
-
-func inspectionError(err error) error {
-	var responseError *azcore.ResponseError
-	if !errors.As(err, &responseError) || responseError.RawResponse == nil {
-		return err
-	}
-	body, readErr := runtime.Payload(responseError.RawResponse)
-	if readErr != nil {
-		return err
-	}
-	var status metav1.Status
-	if json.Unmarshal(body, &status) != nil || status.Kind != "Status" || status.Status != metav1.StatusFailure || status.Message == "" {
-		return err
-	}
-	// Kubernetes gateway errors are Status objects, not ARM error envelopes.
-	// Keep their diagnostic instead of letting the CLI render an empty ARM error.
-	status.Code = int32(responseError.StatusCode)
-	return &apierrors.StatusError{ErrStatus: status}
+	return r.write(value.Checks, columns("PERMISSION", ".permission", "TARGET", ".target", "ALLOWED", ".allowed"))
 }

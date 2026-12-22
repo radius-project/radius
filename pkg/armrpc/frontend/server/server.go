@@ -56,6 +56,9 @@ type Options struct {
 	// internal component authorization is on. Empty allows any Radius component.
 	AllowedCallers []string
 
+	// Middlewares run after the ARM request context middleware.
+	Middlewares []func(http.Handler) http.Handler
+
 	// Ingress, when set, admits routed writes before any controller runs. Nil keeps the server
 	// unchanged, which is the off-mode behavior.
 	Ingress Ingress
@@ -86,6 +89,7 @@ func New(ctx context.Context, options Options) (*http.Server, error) {
 		r.Use(authentication.ClientCertValidator(options.ArmCertMgr))
 	}
 	r.Use(servicecontext.ARMRequestCtx(options.PathBase, options.Location))
+	r.Use(options.Middlewares...)
 	if options.Ingress != nil {
 		r.Use(options.Ingress.Admit)
 	}

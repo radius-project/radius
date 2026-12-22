@@ -32,6 +32,7 @@ import (
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/ucp/userauth"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
 )
@@ -42,6 +43,10 @@ import (
 type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
+
+	// UserRBAC enables the opt-in user-facing RBAC prototype. It is separate from
+	// UserAuthorization, the policy runtime on main.
+	UserRBAC userauth.Options `yaml:"userRBAC"`
 
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`

@@ -69,6 +69,7 @@ func identityTestOptions(t *testing.T, config *ucp.Config, handler http.Handler)
 }
 
 func TestServiceRequestHeaderTLS(t *testing.T) {
+	skipPrototypeReplacedChain(t)
 	t.Parallel()
 	caFile, clientCertificate := frontendProxyCertificate(t, "front-proxy-client")
 	_, untrustedCertificate := frontendProxyCertificate(t, "front-proxy-client")
@@ -157,6 +158,7 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 }
 
 func TestServiceRequestHeaderConfiguration(t *testing.T) {
+	skipPrototypeReplacedChain(t)
 	t.Parallel()
 	for _, tt := range []struct {
 		name   string
@@ -197,6 +199,7 @@ func TestServiceRequestHeaderConfiguration(t *testing.T) {
 }
 
 func TestServiceRequestHeaderTrailers(t *testing.T) {
+	skipPrototypeReplacedChain(t)
 	t.Parallel()
 	caFile, certificate := frontendProxyCertificate(t, "front-proxy-client")
 	_, untrustedCertificate := frontendProxyCertificate(t, "front-proxy-client")

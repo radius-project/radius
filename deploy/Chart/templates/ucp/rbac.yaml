@@ -6,6 +6,11 @@ metadata:
     app.kubernetes.io/name: ucp
     app.kubernetes.io/part-of: radius
 rules:
+  {{- if .Values.rbac.enabled }}
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  {{- end }}
   {{- if ne (include "radius.authz.mode" .) "enforce" }}
   - apiGroups:
       - ""
@@ -190,6 +195,40 @@ subjects:
   - kind: ServiceAccount
     name: ucp
     namespace: {{ .Release.Namespace }}
+{{- if .Values.rbac.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-api-user
+rules:
+  - apiGroups: ["api.ucp.dev"]
+    resources:
+      - planes
+      - planes/local
+      - providers
+      - providers/whoami
+      - providers/whoAmI
+      - providers/roleDefinitions
+      - providers/roleAssignments
+      - providers/authorizationSettings
+      - providers/permissions
+      - providers/checkAccess
+      - providers/explainAccess
+      - providers/effectiveAccess
+      - providers/accessChanges
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-rbac-bootstrap
+rules:
+  - apiGroups: ["api.ucp.dev"]
+    resources: ["authorizationsettings"]
+    resourceNames: ["default"]
+    verbs: ["update"]
+{{- end }}
 {{- if eq (include "radius.authz.mode" .) "enforce" }}
 ---
 # In enforce, UCP reads and writes Secrets only in radius-system, so it cannot read Secrets in user or cert-manager

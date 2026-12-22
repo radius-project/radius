@@ -38,9 +38,11 @@ import (
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/authz/token"
 	"github.com/radius-project/radius/pkg/components/hosting"
+	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/authzcheck"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
@@ -53,11 +55,13 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/ucp/userauth"
 
 	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Service implements the hosting.Service interface for the UCP frontend API.
@@ -80,6 +84,8 @@ type Service struct {
 	loadedTrust         *loadedtrust.Store
 	aggregationRecorder *loadedtrust.AggregationRecorder
 	observerAddress     string
+	// userRBAC is the prototype user authorization runtime. It is nil unless userRBAC.enabled.
+	userRBAC *userauth.Runtime
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -167,9 +173,42 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
 	// Internal components may call only the routes in their standing permissions.
 	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase)(app)
+	endpoints := &authzcheck.Endpoints{PathBase: s.options.Config.Server.PathBase, DB: s.options.DatabaseProvider.GetClient}
+	app = endpoints.Middleware(app)
+	if s.options.Config.UserRBAC.Enabled {
+		config, err := kubeutil.NewClientConfig(&kubeutil.ConfigOptions{})
+		if err != nil {
+			return nil, err
+		}
+		client, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			return nil, err
+		}
+		db, err := s.options.DatabaseProvider.GetClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.userRBAC, err = userauth.New(db, client, s.options.Config.UserRBAC,
+			s.options.Config.Server.PathBase, s.options.Config.Authorization.EffectiveMode())
+		if err != nil {
+			return nil, err
+		}
+		// UCP serves no requests until the installation's bootstrap administrators and mode exist.
+		if err := s.userRBAC.Bootstrap(ctx); err != nil {
+			return nil, fmt.Errorf("bootstrap user authorization: %w", err)
+		}
+		app = s.userRBAC.Middleware(app)
+	}
+	// The prototype caller check reads the identities main's authenticators verified below.
+	app = (&authzcheck.Authenticator{Mode: s.options.Config.Authorization.EffectiveMode()}).Middleware(app)
 	app = middleware.WithLogger(app)
-	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
-	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+	if !s.options.Config.UserRBAC.Enabled {
+		// PROTOTYPE: the prototype's userauth runtime owns user policy when it is enabled. Main's
+		// inspection and request observation reject Radius.Core policy writes, so they apply
+		// only when the prototype's user RBAC is off.
+		app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+		app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+	}
 	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
 		s.loadedTrust = loadedtrust.NewStore(nil)
 		s.aggregationRecorder = loadedtrust.NewAggregationRecorder(nil)
@@ -352,6 +391,19 @@ func (s *Service) Run(ctx context.Context) error {
 	service, err := s.Initialize(ctx)
 	if err != nil {
 		return err
+	}
+	if s.userRBAC != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := s.userRBAC.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error(err, "user authorization cache stopped")
+			}
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
 	}
 	if err := s.initializeDataAccess(ctx); err != nil {
 		return fmt.Errorf("initialize internal data access: %w", err)

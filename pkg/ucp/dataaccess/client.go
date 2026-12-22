@@ -15,6 +15,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 )
@@ -76,6 +77,17 @@ func (c *Client) call(ctx context.Context, operation string, input, output any) 
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if operation == "enqueue" {
+		// PROTOTYPE: carry UCP's user-RBAC record and operation IDs so UCP puts them in the queue
+		// message and the worker can forward them on recipe deployments.
+		ids := records.IDsFromContext(ctx)
+		if ids.RecordID != "" {
+			request.Header.Set(records.HeaderRecord, ids.RecordID)
+		}
+		if ids.OperationID != "" {
+			request.Header.Set(records.HeaderOperation, ids.OperationID)
+		}
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		return fmt.Errorf("data access transport failed; outcome may be unknown: %w", err)

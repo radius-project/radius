@@ -30,6 +30,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/metrics"
 	"github.com/radius-project/radius/pkg/components/queue"
@@ -180,6 +181,8 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				return
 			}
 			reqCtx = v1.WithARMRequestContext(reqCtx, armReqCtx)
+			// PROTOTYPE: forward UCP's record and operation IDs on this operation's calls back to UCP.
+			reqCtx = records.WithIDs(reqCtx, records.IDs{RecordID: op.AuthzRecordID, OperationID: op.AuthzOperationID})
 			if op.Execution != nil {
 				var completed bool
 				reqCtx, completed, err = w.claimBound(reqCtx, op)

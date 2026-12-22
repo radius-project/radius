@@ -69,6 +69,7 @@ func aggregationServingCertificate(t *testing.T, address string) (tls.Certificat
 }
 
 func TestInspectionKubernetesAggregation(t *testing.T) {
+	skipPrototypeReplacedChain(t)
 	if testing.Short() {
 		t.Skip("starts isolated kube-apiserver and etcd; run without -short with KUBEBUILDER_ASSETS")
 	}

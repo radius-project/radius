@@ -7,292 +7,303 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/radius-project/radius/pkg/cli"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/cli/workspaces"
-	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
+	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/test/radcli"
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
-func newTestCommand(factory framework.Factory, operation string) (*cobra.Command, *runner) {
-	cmd, r := newCommand(factory, operation)
-	// Runner unit tests execute a leaf without Cobra's parent traversal.
-	cmd.Flags().AddFlagSet(NewCommand(factory).PersistentFlags())
-	return cmd, r
+const testScope = "/planes/radius/local/resourceGroups/team"
+const testApp = testScope + "/providers/Radius.Core/applications/demo"
+
+func execute(t *testing.T, handler http.HandlerFunc, args ...string) (string, string, error) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	var stdout, stderr bytes.Buffer
+	factory := &framework.Impl{
+		ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)},
+		Output:       &output.OutputWriter{Writer: &stdout},
+	}
+	cmd := newCommand(factory, func(context.Context, *workspaces.Workspace) (sdk.Connection, error) {
+		return sdk.NewDirectConnectionWithTransport(server.URL, server.Client().Transport)
+	})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.InitDefaultHelpFlag()
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs(args)
+	err := cmd.ExecuteContext(t.Context())
+	return stdout.String(), stderr.String(), err
 }
 
-type testClient struct {
-	err      error
-	identity *api.WhoAmIResult
-	scope    string
-	request  api.BoundedAccessCheckRequest
-	calls    int
+func respond(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	require.NoError(t, json.NewEncoder(w).Encode(value))
 }
 
-func (c *testClient) whoAmI(context.Context) (api.WhoAmIResult, error) {
-	c.calls++
-	if c.identity != nil {
-		return *c.identity, c.err
-	}
-	return api.WhoAmIResult{
-		Principal: &api.Principal{Type: to.Ptr(api.PrincipalTypeUser), Issuer: to.Ptr("kubernetes:test"), Subject: to.Ptr("alice")},
-		Issuer:    to.Ptr("kubernetes:test"), Mode: to.Ptr(api.UserAuthorizationModeDryRun),
-		Groups:                []*api.Principal{{Type: to.Ptr(api.PrincipalTypeGroup), Issuer: to.Ptr("kubernetes:test"), Subject: to.Ptr("developers")}},
-		IsRadiusAdministrator: to.Ptr(false), Warnings: []*string{to.Ptr("DryRun does not block requests.")},
-	}, c.err
-}
-
-func (c *testClient) checkAccess(_ context.Context, scope string, request api.BoundedAccessCheckRequest) (api.CheckAccessResponse, error) {
-	c.scope, c.request = scope, request
-	result := api.CheckAccessResponse{
-		Principal: (*api.Principal)(request.Principal), Generation: to.Ptr(int64(7)), Mode: to.Ptr(api.UserAuthorizationModeDryRun),
-	}
-	if result.Principal == nil {
-		result.Principal = &api.Principal{Type: to.Ptr(api.PrincipalTypeUser), Issuer: to.Ptr("kubernetes:test"), Subject: to.Ptr("alice")}
-	}
-	for i, check := range request.Checks {
-		result.Checks = append(result.Checks, &api.AccessCheckResult{Permission: check.Permission, Target: check.Target, Allowed: to.Ptr(i%2 == 0)})
-	}
-	return result, c.err
-}
-
-func TestInspectionCommands(t *testing.T) {
+func TestCommandGroupHelpWithWorkspace(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"whoami", "status", "check"} {
-		for _, format := range []string{"json", "table"} {
-			t.Run(operation+"/"+format, func(t *testing.T) {
-				var buffer bytes.Buffer
-				factory := &framework.Impl{
-					ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)},
-					Output:       &output.OutputWriter{Writer: &buffer},
-				}
-				cmd, runner := newTestCommand(factory, operation)
-				client := &testClient{}
-				runner.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) { return client, nil }
-				args := []string{"--output", format}
-				if operation == "check" {
-					args = append(args, "--action", "Radius.Core/applications/read", "--action", "Radius.Core/applications/write")
-				}
-				cmd.SetArgs(args)
-				require.NoError(t, cmd.ExecuteContext(t.Context()))
-				if format == "json" {
-					var wire map[string]any
-					require.NoError(t, json.Unmarshal(buffer.Bytes(), &wire))
-					require.Equal(t, "DryRun", wire["mode"])
-					if operation == "check" {
-						require.Equal(t, float64(7), wire["generation"])
-						checks := wire["checks"].([]any)
-						require.Len(t, checks, 2)
-						require.Equal(t, true, checks[0].(map[string]any)["allowed"])
-						require.Equal(t, false, checks[1].(map[string]any)["allowed"])
-					} else {
-						require.Equal(t, false, wire["isRadiusAdministrator"])
-						require.Contains(t, wire, "groups")
-						require.Contains(t, wire, "warnings")
-					}
-				} else {
-					require.Contains(t, buffer.String(), map[string]string{"whoami": "developers", "status": "DryRun does not block requests.", "check": "false"}[operation])
-				}
-				if operation == "check" {
-					require.Equal(t, runner.workspace.Scope, client.scope)
-					for _, check := range client.request.Checks {
-						require.Equal(t, client.scope, *check.Target)
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestCheckPrincipalAndBatchFlags(t *testing.T) {
-	t.Parallel()
-	for _, explicitIssuer := range []bool{false, true} {
-		t.Run(map[bool]string{true: "explicit issuer", false: "verified issuer"}[explicitIssuer], func(t *testing.T) {
-			factory := &framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)}, Output: &output.MockOutput{}}
-			cmd, runner := newTestCommand(factory, "check")
-			client := &testClient{}
-			runner.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) { return client, nil }
-			args := []string{"--scope", "/", "--principal", "group:system:authenticated",
-				"--action", "Radius.Core/applications/read", "--target", "/planes/radius/local",
-				"--action", "Radius.Core/applications/write", "--target", "/planes/radius/other"}
-			if explicitIssuer {
-				args = append(args, "--issuer", "kubernetes:test")
+	for _, group := range []string{"", "permission", "role", "assignment", "access", "enforcement", "history"} {
+		t.Run(group, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"--help", "--workspace", radcli.TestWorkspaceName}
+			if group != "" {
+				args = append([]string{group}, args...)
 			}
-			cmd.SetArgs(args)
-			require.NoError(t, cmd.ExecuteContext(t.Context()))
-			require.Equal(t, "/", client.scope)
-			require.Equal(t, "system:authenticated", *client.request.Principal.Subject)
-			require.Equal(t, "kubernetes:test", *client.request.Principal.Issuer)
-			require.Equal(t, !explicitIssuer, client.calls == 1)
-			require.Equal(t, "/planes/radius/other", *client.request.Checks[1].Target)
+			out, _, err := execute(t, func(http.ResponseWriter, *http.Request) {
+				t.Error("help must not connect to the control plane")
+			}, args...)
+			require.NoError(t, err)
+			require.Contains(t, out, "Usage:")
+			require.Contains(t, out, "--workspace")
 		})
 	}
 }
 
-func TestInspectionCommandErrors(t *testing.T) {
+func TestReadCommands(t *testing.T) {
+	t.Parallel()
+	for _, spec := range []struct {
+		name string
+		args []string
+		path string
+		body string
+		want string
+	}{
+		{"identity", []string{"whoami"}, "/providers/Radius.Core/whoami", `{"issuer":"kubernetes:test","principal":{"type":"user","issuer":"kubernetes:test","subject":"alice"},"groups":[],"mode":"Enforce","isRadiusAdministrator":false}`, "alice"},
+		{"status", []string{"status"}, "/providers/Radius.Core/whoami", `{"issuer":"kubernetes:test","principal":{"subject":"alice"},"mode":"Enforce","isRadiusAdministrator":false}`, "Enforce"},
+		{"permissions", []string{"permission", "list"}, "/providers/Radius.Core/permissions", `{"value":[{"name":"Radius.Core/applications/read","description":"Read applications","displayName":"Read"}]}`, "Read applications"},
+		{"permission explanation", []string{"permission", "explain", "Radius.Core/applications/read"}, "/providers/Radius.Core/permissions", `{"value":[{"name":"Radius.Core/applications/read","description":"Read applications","displayName":"Read"}]}`, "Read applications"},
+		{"root roles", []string{"role", "list"}, "/providers/Radius.Core/roleDefinitions", `{"value":[{"name":"reader","properties":{"roleType":"BuiltIn","permissions":["Radius.Core/applications/read"]}}]}`, "reader"},
+		{"scoped role", []string{"role", "show", "custom", "--scope", testScope}, testScope + "/providers/Radius.Core/roleDefinitions/custom", `{"name":"custom","properties":{"roleType":"Custom","permissions":["Radius.Core/applications/read"]}}`, "custom"},
+		{"assignment ID", []string{"assignment", "show", testApp + "/providers/Radius.Core/roleAssignments/reader"}, testApp + "/providers/Radius.Core/roleAssignments/reader", `{"name":"reader","properties":{"principal":{"subject":"alice","issuer":"kubernetes:test"},"roleDefinitionId":"/providers/Radius.Core/roleDefinitions/reader","scope":"` + testApp + `"}}`, testApp},
+		{"settings", []string{"enforcement", "show"}, "/providers/Radius.Core/authorizationSettings/default", `{"properties":{"mode":"DryRun","generation":7}}`, "DryRun"},
+		{"history", []string{"history", "list"}, "/providers/Radius.Core/accessChanges", `{"value":[{"id":"change-7","properties":{"generation":7,"principal":{"subject":"alice"}}}]}`, "alice"},
+		{"history detail", []string{"history", "show", "7"}, "/providers/Radius.Core/accessChanges/7", `{"id":"change-7","properties":{"generation":7,"principal":{"subject":"alice"}}}`, "alice"},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			t.Parallel()
+			for _, format := range []string{"table", "json"} {
+				t.Run(format, func(t *testing.T) {
+					out, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+						require.Equal(t, http.MethodGet, req.Method)
+						require.True(t, strings.EqualFold(spec.path, req.URL.Path), "expected path %s, got %s", spec.path, req.URL.Path)
+						require.Equal(t, "2025-08-01-preview", req.URL.Query().Get("api-version"))
+						w.Header().Set("Content-Type", "application/json")
+						_, err := w.Write([]byte(spec.body))
+						require.NoError(t, err)
+					}, append(spec.args, "-o", format, "--workspace", radcli.TestWorkspaceName)...)
+					require.NoError(t, err)
+					require.Contains(t, out, spec.want)
+					if format == "json" {
+						require.True(t, json.Valid([]byte(out)), out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPaginationAndInheritedAssignments(t *testing.T) {
+	t.Parallel()
+	calls := []string{}
+	out, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+		calls = append(calls, req.URL.Path)
+		role := map[string]any{"name": "page-one", "properties": map[string]any{"permissions": []string{"Radius.Core/applications/read"}}}
+		if req.URL.Query().Get("page") == "2" {
+			role["name"] = "page-two"
+			respond(t, w, map[string]any{"value": []any{role}})
+			return
+		}
+		respond(t, w, map[string]any{"value": []any{role}, "nextLink": "http://" + req.Host + req.URL.Path + "?api-version=2025-08-01-preview&page=2"})
+	}, "role", "list", "-o", "json")
+	require.NoError(t, err)
+	require.Len(t, calls, 2)
+	require.Contains(t, out, "page-one")
+	require.Contains(t, out, "page-two")
+
+	calls = nil
+	out, _, err = execute(t, func(w http.ResponseWriter, req *http.Request) {
+		calls = append(calls, req.URL.Path)
+		respond(t, w, map[string]any{"value": []any{}})
+	}, "assignment", "list", "--scope", testApp, "--include-inherited", "-o", "json")
+	require.NoError(t, err)
+	require.JSONEq(t, "[]", out)
+	require.Equal(t, []string{
+		testApp + "/providers/Radius.Core/roleAssignments",
+		testScope + "/providers/Radius.Core/roleAssignments",
+		"/planes/radius/local/providers/Radius.Core/roleAssignments",
+		"/providers/Radius.Core/roleAssignments",
+	}, calls)
+}
+
+func TestAccessRequests(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"check", "explain", "list"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"access", verb, "--scope", testApp, "--principal", "group:readers", "--issuer", "kubernetes:test", "-o", "json"}
+			if verb != "list" {
+				args = append(args, "--action", "Radius.Core/applications/read")
+			}
+			out, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+				if verb == "list" {
+					require.Equal(t, http.MethodGet, req.Method)
+					require.Equal(t, testApp+"/providers/Radius.Core/effectiveAccess", req.URL.Path)
+					require.JSONEq(t, `{"type":"group","subject":"readers","issuer":"kubernetes:test"}`, req.URL.Query().Get("principal"))
+					respond(t, w, map[string]any{"scope": testApp, "permissions": []string{"Radius.Core/applications/read"}, "assignments": []any{}})
+					return
+				}
+				require.Equal(t, http.MethodPost, req.Method)
+				action := "checkAccess"
+				if verb == "explain" {
+					action = "explainAccess"
+				}
+				require.Equal(t, testApp+"/providers/Radius.Core/"+action, req.URL.Path)
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				require.Equal(t, "group", body["principal"].(map[string]any)["type"])
+				require.Len(t, body["checks"], 1)
+				respond(t, w, map[string]any{"checks": []any{map[string]any{"permission": "Radius.Core/applications/read", "target": testApp, "allowed": true}}})
+			}, args...)
+			require.NoError(t, err)
+			require.Contains(t, out, "Radius.Core/applications/read")
+		})
+	}
+}
+
+func TestMutationsAndConfirmation(t *testing.T) {
+	t.Parallel()
+	t.Run("assignment summary and server-owned fields", func(t *testing.T) {
+		body := map[string]any{}
+		out, summary, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+			require.Equal(t, http.MethodPut, req.Method)
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+			respond(t, w, body)
+		}, "assignment", "create", "demo", "--principal", "user:alice", "--issuer", "kubernetes:test",
+			"--role", "/providers/Radius.Core/roleDefinitions/reader", "--scope", testApp, "--yes", "-o", "json")
+		require.NoError(t, err)
+		require.True(t, json.Valid([]byte(out)))
+		require.Contains(t, summary, "user:alice")
+		require.Contains(t, summary, "kubernetes:test")
+		require.Contains(t, summary, testApp)
+		require.Contains(t, summary, "inherits to descendants")
+		properties := body["properties"].(map[string]any)
+		require.NotContains(t, properties, "scope")
+		require.NotContains(t, properties, "managedBy")
+	})
+	t.Run("noninteractive requires yes", func(t *testing.T) {
+		calls := 0
+		_, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) { calls++ },
+			"assignment", "create", "demo", "--principal", "user:alice", "--issuer", "kubernetes:test",
+			"--role", "reader", "--scope", testApp)
+		require.ErrorContains(t, err, "--yes")
+		require.Zero(t, calls)
+	})
+	t.Run("enforcement aliases", func(t *testing.T) {
+		for _, verb := range []string{"preview", "enable"} {
+			_, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				want := "DryRun"
+				if verb == "enable" {
+					want = "Enforce"
+				}
+				require.Equal(t, want, body["properties"].(map[string]any)["mode"])
+				respond(t, w, body)
+			}, "enforcement", verb, "--yes", "-o", "json")
+			require.NoError(t, err)
+		}
+	})
+}
+
+func TestInvalidInputMakesNoRequests(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{}, {"--action", ""}, {"unexpected"},
-		{"--action", "x", "--scope", "relative"},
-		{"--action", "x", "--target", "/", "--target", "/"},
-		{"--action", "x", "--issuer", "kubernetes:test"},
-		{"--action", "x", "--principal", "invalid:subject"},
-		{"--action", "x", "--principal", "user:"},
-		{"--action", "Radius.Core/applications/read", "--principal="},
-		{"--action", "x", "--output", "invalid"},
+		{"access", "check", "--scope", testApp},
+		{"role", "create", "custom", "--scope", testScope, "--yes"},
+		{"role", "delete", "../admin", "--scope", testScope, "--yes"},
+		{"role", "create", "custom", "--permission", "p", "--yes"},
+		{"assignment", "create", "--principal", "group:readers", "--role", "reader", "--scope", testScope, "--yes"},
+		{"assignment", "create", "--principal", "alien:alice", "--issuer", "kubernetes:test", "--role", "reader", "--scope", testScope, "--yes"},
+		{"assignment", "list", "--scope", testScope + "?bad=true"},
+		{"assignment", "delete", testApp + "/providers/Radius.Core/roleAssignments/name", "--scope", testScope, "--yes"},
+		{"assignment", "update", "name", "--scope", testScope, "--principal", "user:other", "--issuer", "kubernetes:test", "--yes"},
+		{"enforcement", "set", "--mode", "unrecognized", "--yes"},
 	} {
-		factory := &framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)}, Output: &output.MockOutput{}}
-		cmd, runner := newTestCommand(factory, "check")
-		runner.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) {
-			t.Fatal("invalid command attempted connection")
-			return nil, nil
-		}
-		cmd.SetArgs(args)
-		require.Error(t, cmd.ExecuteContext(t.Context()), args)
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			_, _, err := execute(t, func(http.ResponseWriter, *http.Request) { t.Error("invalid input reached the server") }, args...)
+			require.Error(t, err)
+		})
 	}
-	for _, operation := range []string{"whoami", "status", "check"} {
-		for _, connectionFailure := range []bool{false, true} {
-			factory := &framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)}, Output: &output.MockOutput{}}
-			cmd, runner := newTestCommand(factory, operation)
-			failure := errors.New("AuthorizationUnavailable")
-			runner.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) {
-				if connectionFailure {
-					return nil, failure
+}
+
+func TestRoleNamesMustResolveUnambiguously(t *testing.T) {
+	t.Parallel()
+	for _, ambiguous := range []bool{false, true} {
+		t.Run(fmt.Sprint(ambiguous), func(t *testing.T) {
+			t.Parallel()
+			writes := 0
+			_, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet {
+					if req.URL.Path == "/providers/Radius.Core/roleDefinitions/reader" || ambiguous &&
+						req.URL.Path == testScope+"/providers/Radius.Core/roleDefinitions/reader" {
+						respond(t, w, map[string]any{"id": req.URL.Path, "properties": map[string]any{"permissions": []string{"Radius.Core/applications/read"}}})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+					respond(t, w, map[string]any{"error": map[string]string{"code": "NotFound"}})
+					return
 				}
-				return &testClient{err: failure}, nil
-			}
-			if operation == "check" {
-				cmd.SetArgs([]string{"--action", "Radius.Core/applications/read"})
+				writes++
+				var value map[string]any
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&value))
+				require.Equal(t, "/providers/Radius.Core/roleDefinitions/reader", value["properties"].(map[string]any)["roleDefinitionId"])
+				respond(t, w, value)
+			}, "assignment", "create", "--principal", "user:alice", "--issuer", "kubernetes:test",
+				"--role", "reader", "--scope", testApp, "--yes", "-o", "json")
+			if ambiguous {
+				require.ErrorContains(t, err, "ambiguous")
+				require.Zero(t, writes)
 			} else {
-				cmd.SetArgs([]string{})
+				require.NoError(t, err)
+				require.Equal(t, 1, writes)
 			}
-			require.ErrorIs(t, cmd.ExecuteContext(t.Context()), failure)
-			require.Empty(t, factory.Output.(*output.MockOutput).Writes)
-		}
+		})
 	}
 }
 
-func TestCheckResolvedScopeBeforeConnection(t *testing.T) {
+func TestInheritedListingDoesNotHideAncestorDenial(t *testing.T) {
 	t.Parallel()
-	const prefix = "/planes/radius/local/resourceGroups/"
-	boundaryScope := prefix + strings.Repeat("é", 2048-len(prefix))
-	for _, scope := range []string{
-		"/planes/radius/local/resourceGroups/team?query=value",
-		"/planes/radius/local/resourceGroups/team#fragment",
-		"/planes/radius/local/resourceGroups/.",
-		"/planes/radius/local/resourceGroups/..",
-		"/planes/radius/local/resourceGroups/%2e%2e",
-		"/planes/radius/local/resourceGroups/team/",
-		"/",
-		"/planes/radius/local/resourceGroups/team",
-		boundaryScope,
-		boundaryScope + "é",
-	} {
-		for _, explicit := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/explicit=%t", scope, explicit), func(t *testing.T) {
-				t.Parallel()
-				config := radcli.LoadConfigWithWorkspace(t)
-				section, err := cli.ReadWorkspaceSection(config)
-				require.NoError(t, err)
-				workspace := section.Items[radcli.TestWorkspaceName]
-				workspace.Scope = scope
-				section.Items[radcli.TestWorkspaceName] = workspace
-				cli.UpdateWorkspaceSection(config, section)
-				writer := &output.MockOutput{}
-				cmd, r := newTestCommand(&framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: config}, Output: writer}, "check")
-				connected := false
-				client := &testClient{}
-				r.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) {
-					connected = true
-					return client, nil
-				}
-				args := []string{"--action", "Radius.Core/applications/read"}
-				if explicit {
-					args = append(args, "--scope", scope)
-				}
-				cmd.SetArgs(args)
-				err = cmd.ExecuteContext(t.Context())
-				valid := scope == "/" || scope == "/planes/radius/local/resourceGroups/team" || scope == boundaryScope
-				require.Equal(t, valid, connected)
-				if valid {
-					require.NoError(t, err)
-					require.Equal(t, scope, client.scope)
-				} else {
-					require.ErrorContains(t, err, "invalid inspection scope")
-					require.Empty(t, writer.Writes)
-				}
-			})
+	out, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == testApp+"/providers/Radius.Core/roleAssignments" {
+			respond(t, w, map[string]any{"value": []any{map[string]any{"id": testApp + "/providers/Radius.Core/roleAssignments/read"}}})
+			return
 		}
-	}
+		w.WriteHeader(http.StatusForbidden)
+		respond(t, w, map[string]any{"error": map[string]string{"code": "AuthorizationFailed"}})
+	}, "assignment", "list", "--scope", testApp, "--include-inherited", "-o", "json")
+	require.ErrorContains(t, err, "AuthorizationFailed")
+	require.Empty(t, out)
 }
 
-type failedWriter struct{}
-
-func (failedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-
-func TestInspectionOutputFailure(t *testing.T) {
+func TestDenialsAreNotSuccessfulOutput(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"whoami", "status", "check"} {
-		for _, format := range []string{"json", "table"} {
-			t.Run(operation+"/"+format, func(t *testing.T) {
-				t.Parallel()
-				factory := &framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)}, Output: &output.OutputWriter{Writer: failedWriter{}}}
-				cmd, runner := newTestCommand(factory, operation)
-				runner.connect = func(context.Context, workspaces.Workspace) (inspectionClient, error) { return &testClient{}, nil }
-				args := []string{"--output", format}
-				if operation == "check" {
-					args = append(args, "--action", "Radius.Core/applications/read")
-				}
-				cmd.SetArgs(args)
-				require.ErrorIs(t, cmd.ExecuteContext(t.Context()), io.ErrClosedPipe)
-			})
-		}
-	}
-}
-
-func TestInspectionCommandTree(t *testing.T) {
-	factory := &framework.Impl{ConfigHolder: &framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)}, Output: &output.MockOutput{}}
-	cmd := NewCommand(factory)
-	for _, path := range [][]string{{"whoami"}, {"status"}, {"access", "check"}} {
-		child, remaining, err := cmd.Find(path)
-		require.NoError(t, err)
-		require.Empty(t, remaining)
-		require.NotNil(t, child.RunE)
-		require.NotNil(t, child.Flags().Lookup("output"))
-		require.Nil(t, child.LocalNonPersistentFlags().Lookup("workspace"))
-		require.Same(t, cmd.PersistentFlags().Lookup("workspace"), child.InheritedFlags().Lookup("workspace"))
-	}
-}
-
-func TestInspectionWorkspaceHelp(t *testing.T) {
-	t.Parallel()
-	for _, path := range [][]string{{}, {"access"}, {"whoami"}, {"status"}, {"access", "check"}} {
-		for _, flag := range []string{"--workspace", "-w"} {
-			t.Run(fmt.Sprint(path)+"/"+flag, func(t *testing.T) {
-				t.Parallel()
-				cmd := NewCommand(&framework.Impl{})
-				root := &cobra.Command{Use: "rad"}
-				root.AddCommand(cmd)
-				var buffer bytes.Buffer
-				root.SetOut(&buffer)
-				root.SetErr(&buffer)
-				root.SetArgs(append(append([]string{"auth"}, path...), "--help", flag, "demo"))
-				require.NoError(t, root.ExecuteContext(t.Context()))
-				require.Contains(t, buffer.String(), "--workspace")
-				workspace, err := cmd.PersistentFlags().GetString("workspace")
-				require.NoError(t, err)
-				require.Equal(t, "demo", workspace)
-			})
-		}
-	}
+	out, _, err := execute(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		respond(t, w, map[string]any{"error": map[string]string{"code": "AuthorizationFailed", "message": "denied"}})
+	}, "assignment", "list", "--scope", testScope, "-o", "json")
+	require.ErrorContains(t, err, "AuthorizationFailed")
+	require.Empty(t, out)
 }

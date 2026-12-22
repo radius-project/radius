@@ -60,6 +60,11 @@ type Request struct {
 	// OperationTimeout represents the timeout duration of async operation.
 	OperationTimeout *time.Duration `json:"asyncOperationTimeout"`
 
+	// AuthzRecordID and AuthzOperationID are the execution record and authorization
+	// operation UCP assigned to this request, when authorization is on.
+	AuthzRecordID    string `json:"authzRecordID,omitempty"`
+	AuthzOperationID string `json:"authzOperationID,omitempty"`
+
 	// Force reports that the caller asked to force the operation (the "force=true" query parameter on DELETE).
 	Force bool `json:"force,omitempty"`
 }

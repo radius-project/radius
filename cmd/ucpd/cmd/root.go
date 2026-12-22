@@ -62,6 +62,7 @@ var rootCmd = &cobra.Command{
 		defer flush()
 
 		authz.LogMode(logger, config.Authorization)
+		authz.SetProcessOptions(config.Authorization)
 
 		// Must set the logger before using controller-runtime.
 		runtimelog.SetLogger(logger)

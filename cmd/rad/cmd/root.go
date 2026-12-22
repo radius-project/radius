@@ -310,6 +310,7 @@ func initSubCommands() {
 
 	deployCmd, _ := cmd_deploy.NewCommand(framework)
 	RootCmd.AddCommand(deployCmd)
+	RootCmd.AddCommand(auth.NewCommand(framework))
 
 	runCmd, _ := run.NewCommand(framework)
 	RootCmd.AddCommand(runCmd)
@@ -457,7 +458,6 @@ func initSubCommands() {
 
 	versionCmd, _ := version.NewCommand(framework)
 	RootCmd.AddCommand(versionCmd)
-	RootCmd.AddCommand(auth.NewCommand(framework))
 }
 
 func configureOutput(cmd *cobra.Command, writer *output.OutputWriter) {

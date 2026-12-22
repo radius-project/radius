@@ -61,6 +61,57 @@ func Test_CommandValidation(t *testing.T) {
 	radcli.SharedCommandValidation(t, NewCommand)
 }
 
+func TestSkipRBACOverridesHelmValues(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	mock := helm.NewMockInterface(ctrl)
+	command, commandRunner := NewCommand(&framework.Impl{HelmInterface: mock, Output: &output.MockOutput{}})
+	require.NoError(t, command.ParseFlags([]string{"--skip-rbac", "--set", "global.rbac.enabled=true", "--context", "test-context"}))
+	runner := commandRunner.(*Runner)
+	require.True(t, runner.SkipRBAC)
+	mock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+	options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{
+		Radius: helm.ChartOptions{
+			SetArgs: []string{"global.rbac.enabled=true", "global.rbac.enabled=false", "global.rbac.dryRun=false"}, Timeout: helm.DefaultInstallTimeout,
+		},
+	})
+	mock.EXPECT().InstallRadius(gomock.Any(), options, "test-context").Return(nil)
+	require.NoError(t, runner.Run(t.Context()))
+	require.Equal(t, []string{"global.rbac.enabled=true"}, runner.Set)
+}
+
+func TestUserRBACBootstrapsInstallingUser(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		set  []string
+		want []string
+	}{
+		"adds installing user": {
+			set:  []string{"rbac.enabled=true"},
+			want: []string{"rbac.enabled=true", `rbac.bootstrapAdministrators={user:kubernetes-admin\,x}`},
+		},
+		"keeps explicit administrators": {
+			set:  []string{"rbac.enabled=true,rbac.bootstrapAdministrators={group:admins}"},
+			want: []string{"rbac.enabled=true,rbac.bootstrapAdministrators={group:admins}"},
+		},
+		"disabled": {
+			set:  []string{"rbac.enabled=true", "rbac.enabled=false"},
+			want: []string{"rbac.enabled=true", "rbac.enabled=false"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mock := helm.NewMockInterface(gomock.NewController(t))
+			runner := &Runner{Helm: mock, Output: &output.MockOutput{}, Set: tc.set, KubeContext: "test-context",
+				CurrentUser: func(context.Context, string) (string, error) { return "kubernetes-admin,x", nil }}
+			mock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+			options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{Radius: helm.ChartOptions{SetArgs: tc.want}})
+			mock.EXPECT().InstallRadius(gomock.Any(), options, "test-context").Return(nil)
+			require.NoError(t, runner.Run(t.Context()))
+		})
+	}
+}
+
 // Provider transitions change an installed release, so only rad upgrade kubernetes offers them.
 func TestNoProviderTransitionFlags(t *testing.T) {
 	cmd, _ := NewCommand(&framework.Impl{Output: &output.MockOutput{}})

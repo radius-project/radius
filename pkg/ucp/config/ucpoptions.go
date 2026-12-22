@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"k8s.io/client-go/rest"
@@ -131,7 +132,7 @@ func NewConnectionFromUCPConfig(option *UCPOptions, k8sConfig *rest.Config, auth
 		if err != nil {
 			return nil, err
 		}
-		return sdk.NewDirectConnectionWithTransport(option.Direct.Endpoint, transport)
+		return sdk.NewDirectConnectionWithTransport(option.Direct.Endpoint, &records.HeaderTransport{Inner: transport})
 	} else if option.Kind == UCPConnectionKindKubernetes {
 		return sdk.NewKubernetesConnectionFromConfig(k8sConfig)
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	"github.com/radius-project/radius/pkg/authz"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
+	"github.com/radius-project/radius/pkg/authz/records"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	inputparameters "github.com/radius-project/radius/pkg/controller/parameters"
@@ -89,6 +90,7 @@ type DeploymentTemplateReconciler struct {
 
 // Reconcile advances one durable lifecycle transition for the template.
 func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx = records.WithSourceNamespace(ctx, req.Namespace)
 	owner := &radappiov1alpha3.DeploymentTemplate{}
 	if err := r.reader().Get(ctx, req.NamespacedName, owner); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

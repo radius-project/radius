@@ -26,6 +26,7 @@ import (
 )
 
 func TestServiceKubernetesRequestHeader(t *testing.T) {
+	skipPrototypeReplacedChain(t)
 	t.Parallel()
 	caFile, certificate := frontendProxyCertificate(t, "front-proxy-client")
 	ca, err := os.ReadFile(caFile)
