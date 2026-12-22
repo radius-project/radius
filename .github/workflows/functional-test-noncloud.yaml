@@ -502,8 +502,9 @@ jobs:
         # authentication: dryRun accepts unanchored callbacks because it creates no execution
         # records; enforce requires UCP-approved executions. The install step selects the engine
         # image explicitly.
-        # Every enabled leg lists the user-defined resource types the ucp, dynamicrp and authz
-        # suites register, which Dynamic RP must own in enforce. The authz legs map the namespace
+        # The user-defined resource types the ucp, dynamicrp and authz suites register are not
+        # listed in dynamicrp.ownedResourceTypes: Dynamic RP owns them in enforce because they are
+        # registered in UCP, which these suites check. The authz legs map the namespace
         # Test_Boundary_ControllerNamespaceMapping uses. The kubernetes legs map the
         # DeploymentTemplate and Flux fixture namespaces to their resource groups and register the
         # Flux fixture GitRepositories, as an administrator would before moving to enforce.
@@ -520,13 +521,6 @@ jobs:
           if [[ "${TLS_PROVIDER}" == "external" ]]; then
             args+=" --set global.rbac.tls.provider=external"
           fi
-          types="MyCompany.Resources/testResources"
-          for type in externalResource postgres renamableConfigMaps sensitiveResource sharedAPITestTypeA \
-            sharedAPITestTypeB testResourceSchema testValidPlatformOptionsSchema userTypeAlpha; do
-            types+=",Test.Resources/${type}"
-          done
-          # Bracketed keys are quoted because the install step runs the command through eval.
-          args+=" --set 'dynamicrp.ownedResourceTypes={${types}}'"
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"

@@ -233,9 +233,17 @@ type RoutingConfig struct {
 	DefaultDownstreamEndpoint string `yaml:"defaultDownstreamEndpoint"`
 
 	// ComponentOwners maps resource types to the component that owns them for internal component
-	// authorization. It is read once at startup and is the only source of ownership: route URLs and
-	// resource type registrations never assign an owner. A type no entry covers is unowned.
+	// authorization. It is read once at startup. Route URLs never assign an owner. A type no entry
+	// covers is unowned unless RegisteredTypeOwner claims it.
 	ComponentOwners []execution.ComponentOwnership `yaml:"componentOwners,omitempty"`
+
+	// RegisteredTypeOwner is the component that serves DefaultDownstreamEndpoint. It owns each
+	// resource type that ComponentOwners leaves unowned while UCP has that type registered for
+	// default routing: a resource type record exists, and the provider's global location lists the
+	// type without an address. Types registered at runtime, such as with `rad resource-type create`,
+	// work without changing ComponentOwners or restarting UCP. The registration chooses only which
+	// types the owner gets, never the owner. Empty disables registered type ownership.
+	RegisteredTypeOwner string `yaml:"registeredTypeOwner,omitempty"`
 }
 
 // InitializeConfig defines the configuration for initializing the UCP server.

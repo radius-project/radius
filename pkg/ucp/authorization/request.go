@@ -247,12 +247,16 @@ func validateRequestPath(path string) error {
 }
 
 func (c *Catalog) mapping(kind RequestKind, permission, target string) (RequestMapping, error) {
-	if err := c.ValidatePermissions([]string{permission}); err != nil {
+	known, ok, err := c.lookup(permission)
+	if err != nil {
 		return RequestMapping{}, err
+	}
+	if !ok {
+		return RequestMapping{}, fmt.Errorf("UnknownPermission: %q", permission)
 	}
 	canonical, err := canonicalTarget(target)
 	if err != nil {
 		return RequestMapping{}, err
 	}
-	return RequestMapping{Kind: kind, Checks: []Check{{c.permissions[strings.ToLower(permission)], canonical}}}, nil
+	return RequestMapping{Kind: kind, Checks: []Check{{known, canonical}}}, nil
 }

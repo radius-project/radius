@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	model "github.com/radius-project/radius/pkg/authz/execution"
@@ -16,7 +17,9 @@ import (
 // ComponentOwnership assigns resource types to one component in UCP's trusted
 // startup configuration. A namespace owns every type in it; a resource type
 // owns only that exact type. Ownership is never taken from a route URL, a
-// hostname, a resource type registration or a provider's own claim.
+// hostname or a provider's own claim. A resource type registration only
+// assigns the configured registered type owner (see WithRegisteredTypes) a
+// type no entry here owns.
 type ComponentOwnership struct {
 	// Component is the owner's canonical <service>.<namespace>.svc identity. The caller of
 	// NewConfiguredRouter must limit it to verified Radius component identities.
@@ -39,12 +42,32 @@ var (
 )
 
 // ConfiguredRouter is the ComponentRouter over UCP's startup ownership table.
-// It is immutable after construction, so concurrent reads need no locking; a
-// change takes a restart with new configuration.
+// The table is immutable after construction, so concurrent reads need no
+// locking; a change takes a restart with new configuration. Types registered at
+// runtime reach the registered type owner through WithRegisteredTypes.
 type ConfiguredRouter struct {
 	types      map[string]string
 	namespaces map[string]string
+
+	registeredOwner string
+	registered      RegisteredTypeLookup
 }
+
+// RegisteredTypeLookup reports resource types and namespaces registered in UCP
+// for default routing. *RegisteredTypes implements it.
+type RegisteredTypeLookup interface {
+	RegisteredType(ctx context.Context, resourceType string) (string, error)
+	RegisteredNamespace(ctx context.Context, namespace string) (bool, error)
+}
+
+// A resource type registration never assigns a namespace with one of these
+// prefixes, or one of the unregisterableNamespaces, even when the startup table
+// leaves it unowned: UCP's own types, cloud provider types and the built-in
+// Radius namespaces. authorization.NewCatalog rejects the same names.
+var (
+	unregisterableNamespacePrefixes = []string{reservedNamespacePrefix, "microsoft.", "aws."}
+	unregisterableNamespaces        = []string{"radius.core", "applications.core"}
+)
 
 // NewConfiguredRouter validates owners and builds the router. ucpComponent is
 // UCP's own canonical identity, which may not own anything. It checks only that
@@ -105,9 +128,48 @@ func (r *ConfiguredRouter) add(table map[string]string, pattern *regexp.Regexp, 
 	return nil
 }
 
+// WithRegisteredTypes returns a copy of r that assigns owner the resource types
+// registered in UCP (as lookup reports them) that the startup table leaves
+// unowned. Registration fills only gaps: it never overrides a static owner,
+// never assigns a type in a namespace the table gives a namespace owner or an
+// exact type to another component, and never assigns an unregisterable
+// namespace. The owner comes from UCP's startup configuration, never from the
+// registration. owner must be a canonical identity other than ucpComponent; the
+// caller limits it to verified Radius component identities.
+func (r *ConfiguredRouter) WithRegisteredTypes(ucpComponent, owner string, lookup RegisteredTypeLookup) (*ConfiguredRouter, error) {
+	if r == nil {
+		return nil, fmt.Errorf("component router is not configured")
+	}
+	if !model.ValidComponentName(owner) {
+		return nil, fmt.Errorf("registered type owner %q is not a canonical <service>.<namespace>.svc name", owner)
+	}
+	if owner == ucpComponent {
+		return nil, fmt.Errorf("UCP cannot own registered resource types")
+	}
+	if lookup == nil {
+		return nil, fmt.Errorf("registered type owner %s requires a registration lookup", owner)
+	}
+	copied := *r
+	copied.registeredOwner = owner
+	copied.registered = lookup
+	return &copied, nil
+}
+
+// RegisteredTypeOwner returns the component that owns registered resource
+// types, or "" when registration assigns no ownership.
+func (r *ConfiguredRouter) RegisteredTypeOwner() string {
+	if r == nil {
+		return ""
+	}
+	return r.registeredOwner
+}
+
 // ComponentFor returns the component that owns resourceType, or "" when the
-// type is unowned or not a well-formed ASCII resource type.
-func (r *ConfiguredRouter) ComponentFor(_ context.Context, resourceType string) (string, error) {
+// type is unowned or not a well-formed ASCII resource type. The startup table
+// decides first; a type it leaves unowned belongs to the registered type owner
+// only while UCP has it registered for default routing. A failed registration
+// lookup returns an error, never an owner.
+func (r *ConfiguredRouter) ComponentFor(ctx context.Context, resourceType string) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("component router is not configured")
 	}
@@ -118,8 +180,82 @@ func (r *ConfiguredRouter) ComponentFor(_ context.Context, resourceType string) 
 	if owner, ok := r.types[key]; ok {
 		return owner, nil
 	}
-	namespace, _, _ := strings.Cut(key, "/")
-	return r.namespaces[namespace], nil
+	namespace, rest, _ := strings.Cut(key, "/")
+	if owner := r.namespaces[namespace]; owner != "" {
+		return owner, nil
+	}
+	if strings.Contains(rest, "/") || !r.registrable(namespace) {
+		return "", nil
+	}
+	registered, err := r.registered.RegisteredType(ctx, resourceType)
+	if err != nil {
+		return "", fmt.Errorf("look up registration of %q: %w", resourceType, err)
+	}
+	if registered == "" {
+		return "", nil
+	}
+	return r.registeredOwner, nil
+}
+
+// RegisteredType returns resourceType's registered name when it is a registered
+// top-level type the registered type owner owns, through registration or through
+// a namespace the startup table gives it, and no exact entry names it. It
+// returns "" otherwise.
+func (r *ConfiguredRouter) RegisteredType(ctx context.Context, resourceType string) (string, error) {
+	if r == nil || !ownedType.MatchString(resourceType) {
+		return "", nil
+	}
+	key := asciiLower(resourceType)
+	namespace, rest, _ := strings.Cut(key, "/")
+	if owner := r.namespaces[namespace]; owner != "" && owner != r.registeredOwner {
+		return "", nil
+	}
+	if _, static := r.types[key]; static || strings.Contains(rest, "/") || !r.registrable(namespace) {
+		return "", nil
+	}
+	return r.registered.RegisteredType(ctx, resourceType)
+}
+
+// RegisteredNamespaceOwner returns the registered type owner when namespace has
+// a type registered for default routing and registration may assign it, or ""
+// otherwise. Operation statuses and results of such a namespace belong to that
+// owner.
+func (r *ConfiguredRouter) RegisteredNamespaceOwner(ctx context.Context, namespace string) (string, error) {
+	if r == nil || !ownedNamespace.MatchString(namespace) {
+		return "", nil
+	}
+	key := asciiLower(namespace)
+	if r.namespaces[key] != "" || !r.registrable(key) {
+		return "", nil
+	}
+	ok, err := r.registered.RegisteredNamespace(ctx, namespace)
+	if err != nil || !ok {
+		return "", err
+	}
+	return r.registeredOwner, nil
+}
+
+// registrable reports whether registration may assign a type in namespace, a
+// lower-case namespace the startup table gives no namespace owner.
+func (r *ConfiguredRouter) registrable(namespace string) bool {
+	if r.registered == nil {
+		return false
+	}
+	if slices.Contains(unregisterableNamespaces, namespace) {
+		return false
+	}
+	for _, prefix := range unregisterableNamespacePrefixes {
+		if strings.HasPrefix(namespace, prefix) {
+			return false
+		}
+	}
+	prefix := namespace + "/"
+	for typ, owner := range r.types {
+		if owner != r.registeredOwner && strings.HasPrefix(typ, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // asciiLower folds only ASCII letters. Names are validated as ASCII first, so

@@ -176,6 +176,9 @@ data:
             - {{ . | quote }}
             {{- end }}
           {{- end }}
+      {{- /* Dynamic RP serves defaultDownstreamEndpoint, so it owns each type registered in UCP
+           for default routing that componentOwners leaves unowned, without a UCP restart. */}}
+      registeredTypeOwner: "dynamic-rp.{{ .Release.Namespace }}.svc"
       {{- end }}
       {{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
       authenticateDeploymentEngine: true

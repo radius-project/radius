@@ -28,7 +28,8 @@ type DataAccessBackend struct {
 }
 
 // ValidateDataAccessBackends checks that each backend belongs to a distinct verified component,
-// other than UCP, that owns resource types in routing.componentOwners.
+// other than UCP, that owns resource types in routing.componentOwners or is
+// routing.registeredTypeOwner.
 func ValidateDataAccessBackends(config *Config) error {
 	if config == nil {
 		return fmt.Errorf("data access backends require configuration")
@@ -44,6 +45,9 @@ func ValidateDataAccessBackends(config *Config) error {
 	}
 	ucpIdentity, verifiable := verifiableComponents(config.Authorization.Namespace)
 	owning := map[string]bool{}
+	if owner := config.Routing.RegisteredTypeOwner; owner != "" {
+		owning[owner] = true
+	}
 	for _, owner := range config.Routing.ComponentOwners {
 		if len(owner.Namespaces) > 0 || len(owner.ResourceTypes) > 0 {
 			owning[owner.Component] = true

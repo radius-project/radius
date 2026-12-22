@@ -7,12 +7,14 @@
 package authorization
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/radius-project/radius/pkg/ucp/authorization/internal/cataloggen"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -49,13 +51,29 @@ type Registration struct {
 }
 
 // Catalog is an immutable release catalog plus a snapshot of registered types.
+// WithRegisteredTypes adds types registered later at runtime.
 type Catalog struct {
 	permissions        map[string]string
 	application        map[string]bool
 	registered         map[string]bool
 	builtInConnections map[string]bool
 	roles              map[string][]string
+
+	runtime RegisteredTypes
 }
+
+// RegisteredTypes reports resource types registered at runtime. RegisteredType
+// returns resourceType's registered name, or "" when it is not registered.
+type RegisteredTypes interface {
+	RegisteredType(ctx context.Context, resourceType string) (string, error)
+}
+
+// registeredTypeLookupTimeout bounds one runtime registration lookup.
+const registeredTypeLookupTimeout = 5 * time.Second
+
+// runtimeOperations are the permissions every registered type has. Runtime
+// registrations add no custom actions or permission sets.
+var runtimeOperations = []string{"read", "write", "delete", "connect/action"}
 
 // NewCatalog validates registrations and creates a catalog snapshot.
 func NewCatalog(registrations []Registration) (*Catalog, error) {
@@ -78,10 +96,7 @@ func NewCatalog(registrations []Registration) (*Catalog, error) {
 	}
 	for _, registration := range registrations {
 		typ := strings.ToLower(registration.Type)
-		if !resourceTypePattern.MatchString(registration.Type) ||
-			strings.HasPrefix(typ, "system.") || strings.HasPrefix(typ, "microsoft.") ||
-			strings.HasPrefix(typ, "aws.") || strings.HasPrefix(typ, "radius.core/") ||
-			strings.HasPrefix(typ, "applications.core/") {
+		if !registrableType(registration.Type) {
 			return nil, fmt.Errorf("invalid registered resource type %q", registration.Type)
 		}
 		if catalog.registered[typ] {
@@ -94,7 +109,7 @@ func NewCatalog(registrations []Registration) (*Catalog, error) {
 			}
 			catalog.application[typ] = true
 		}
-		for _, op := range []string{"read", "write", "delete", "connect/action"} {
+		for _, op := range runtimeOperations {
 			permission := registration.Type + "/" + op
 			catalog.permissions[strings.ToLower(permission)] = permission
 		}
@@ -109,6 +124,99 @@ func NewCatalog(registrations []Registration) (*Catalog, error) {
 	return catalog, nil
 }
 
+// registrableType reports whether typ may be registered: a well-formed type
+// outside UCP's own, the cloud provider and the built-in Radius namespaces.
+func registrableType(typ string) bool {
+	lower := strings.ToLower(typ)
+	return resourceTypePattern.MatchString(typ) &&
+		!strings.HasPrefix(lower, "system.") && !strings.HasPrefix(lower, "microsoft.") &&
+		!strings.HasPrefix(lower, "aws.") && !strings.HasPrefix(lower, "radius.core/") &&
+		!strings.HasPrefix(lower, "applications.core/")
+}
+
+// WithRegisteredTypes returns a copy of c that also knows the read, write,
+// delete and connect permissions of each top-level type runtime reports as
+// registered. A runtime type never replaces or extends a type c already knows,
+// and a failed lookup leaves the permission unknown. Permissions lists only c's
+// own permissions.
+func (c *Catalog) WithRegisteredTypes(runtime RegisteredTypes) *Catalog {
+	copied := *c
+	copied.runtime = runtime
+	return &copied
+}
+
+// lookup returns permission's canonical name, or false when it is unknown. A
+// failed runtime registration lookup returns an error wrapping
+// ErrAuthorizationUnavailable rather than reporting the permission unknown.
+func (c *Catalog) lookup(permission string) (string, bool, error) {
+	if strings.ContainsAny(permission, "*?") {
+		return "", false, nil
+	}
+	lower := strings.ToLower(permission)
+	if canonical, ok := c.permissions[lower]; ok {
+		return canonical, true, nil
+	}
+	typ, operation, ok := c.runtimeType(lower)
+	if !ok {
+		return "", false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), registeredTypeLookupTimeout)
+	defer cancel()
+	registered, err := c.runtime.RegisteredType(ctx, typ)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: look up registration of %q: %w", ErrAuthorizationUnavailable, typ, err)
+	}
+	if registered == "" || !strings.EqualFold(registered, typ) {
+		return "", false, nil
+	}
+	return registered + "/" + operation, true, nil
+}
+
+// runtimeType splits permission into a top-level type c does not know and one
+// of the runtimeOperations, or returns false.
+func (c *Catalog) runtimeType(permission string) (string, string, bool) {
+	if c.runtime == nil {
+		return "", "", false
+	}
+	for _, operation := range runtimeOperations {
+		typ, ok := strings.CutSuffix(permission, "/"+operation)
+		if !ok {
+			continue
+		}
+		namespace, name, _ := strings.Cut(typ, "/")
+		if namespace == "" || name == "" || strings.Contains(name, "/") || !registrableType(typ) || c.knowsType(typ) {
+			return "", "", false
+		}
+		return typ, operation, true
+	}
+	return "", "", false
+}
+
+// knowsType reports whether c has any permission for typ, so a runtime
+// registration cannot add to or shadow it.
+func (c *Catalog) knowsType(typ string) bool {
+	lower := strings.ToLower(typ)
+	if c.registered[lower] || c.builtInConnections[lower] {
+		return true
+	}
+	for _, operation := range runtimeOperations {
+		if _, ok := c.permissions[lower+"/"+operation]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegistered reports whether typ, a lower-case type, is registered in c's
+// snapshot or at runtime.
+func (c *Catalog) isRegistered(typ string) (bool, error) {
+	if c.registered[typ] {
+		return true, nil
+	}
+	_, ok, err := c.lookup(typ + "/read")
+	return ok && !c.knowsType(typ), err
+}
+
 // Permissions returns a sorted copy, suitable for catalog inspection.
 func (c *Catalog) Permissions() []string {
 	result := make([]string, 0, len(c.permissions))
@@ -119,13 +227,16 @@ func (c *Catalog) Permissions() []string {
 	return result
 }
 
-// ValidatePermissions rejects unknown permissions and wildcards.
+// ValidatePermissions rejects unknown permissions and wildcards. An error
+// wrapping ErrAuthorizationUnavailable means a permission could not be checked.
 func (c *Catalog) ValidatePermissions(permissions []string) error {
 	if len(permissions) == 0 {
 		return fmt.Errorf("permissions must not be empty")
 	}
 	for _, permission := range permissions {
-		if _, ok := c.permissions[strings.ToLower(permission)]; !ok || strings.ContainsAny(permission, "*?") {
+		if _, ok, err := c.lookup(permission); err != nil {
+			return err
+		} else if !ok {
 			return fmt.Errorf("UnknownPermission: %q", permission)
 		}
 	}

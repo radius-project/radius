@@ -35,15 +35,11 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	router, err := ucp.NewComponentRouter(s.options.Config)
-	if err != nil {
-		return err
-	}
 	db, err := s.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return err
 	}
-	catalog, err := ucp.NewComponentCatalog(s.options.Config)
+	router, catalog, err := ucp.NewComponentRouting(s.options.Config, db)
 	if err != nil {
 		return err
 	}
@@ -109,7 +105,11 @@ func (s *Service) componentBackends(ctx context.Context) (*dataaccess.Backends, 
 	if err := ucp.ValidateDataAccessBackends(config); err != nil {
 		return nil, err
 	}
-	router, err := ucp.NewComponentRouter(config)
+	db, err := s.options.DatabaseProvider.GetClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	router, _, err := ucp.NewComponentRouting(config, db)
 	if err != nil {
 		return nil, err
 	}

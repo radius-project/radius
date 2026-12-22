@@ -277,8 +277,8 @@ make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_AuthzMode_LoggedByE
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
 
-# The authz install args: every dryRun and enforce leg lists Dynamic RP's owned types and enables
-# engine internal auth; the authz legs add the boundary mapping; the kubernetes legs map the
+# The authz install args: every dryRun and enforce leg enables engine internal auth and lists no
+# Dynamic RP owned types, which it owns through registration; the authz legs add the boundary mapping; the kubernetes legs map the
 # DeploymentTemplate and Flux namespaces and register the Flux GitRepositories.
 yq -e -r '.jobs[].steps[] | select(.name == "Select the authorization mode") | .run' \
     "${FRESH_WORKFLOW}" >"${WORK_DIR}/authz-args.sh"
@@ -291,11 +291,7 @@ authz_install_args() {
 }
 dry_run_args=("--set global.rbac.dryRun=true")
 enforce_args=("--set global.rbac.enabled=true --set global.rbac.dryRun=false")
-common_args=(
-    "--set de.internalAuth.enabled=true"
-    "'dynamicrp.ownedResourceTypes={MyCompany.Resources/testResources,Test.Resources/externalResource,"
-    "Test.Resources/userTypeAlpha}'"
-)
+common_args=("--set de.internalAuth.enabled=true")
 authz_only_args=("global.rbac.namespaceMappings.authz-boundary-mapped.revision=1")
 template_args=(
     "--set global.rbac.namespaceMappings.dt-env-ns.revision=1"
@@ -323,6 +319,7 @@ for leg in authz-noncloud:dryRun:radius kubernetes-noncloud:enforce:radius corer
         done
     }
     expect_args true "${common_args[@]}"
+    expect_args false "dynamicrp.ownedResourceTypes"
     expect_args "$([[ "${mode}" == dryRun ]] && echo true || echo false)" "${dry_run_args[@]}"
     expect_args "$([[ "${mode}" == enforce ]] && echo true || echo false)" "${enforce_args[@]}"
     expect_args "$([[ "${matrix}" == authz-noncloud ]] && echo true || echo false)" "${authz_only_args[@]}"
