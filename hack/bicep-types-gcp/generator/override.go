@@ -38,6 +38,10 @@ type Override struct {
 	WriteOnly  []string `yaml:"writeOnly"`
 	Required   []string `yaml:"required"`
 
+	// PropertyTransform maps a JSON Pointer to an expression that turns the template's value into the form GCP
+	// returns, such as $uppercase(location).
+	PropertyTransform map[string]string `yaml:"propertyTransform"`
+
 	// Metadata sets the type's metadata.
 	Metadata struct {
 		IdentityScope schema.IdentityScope `yaml:"identityScope"`

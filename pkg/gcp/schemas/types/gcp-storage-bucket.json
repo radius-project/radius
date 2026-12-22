@@ -772,6 +772,9 @@
     "/properties/location",
     "/properties/name"
   ],
+  "propertyTransform": {
+    "/properties/location": "$uppercase(location)"
+  },
   "metadata": {
     "identityScope": "project"
   },

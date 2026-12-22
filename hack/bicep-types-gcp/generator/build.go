@@ -18,6 +18,7 @@ package generator
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -332,6 +333,17 @@ func (b *builder) applyOverride() error {
 			entry.target.add(pointer)
 		}
 	}
+	for _, pointer := range sortedKeys(o.PropertyTransform) {
+		if b.readOnly[pointer] {
+			return fmt.Errorf("the override's propertyTransform entry %s is read-only, so a template never sets it", pointer)
+		}
+		if err := checkTransform(b.s, pointer, o.PropertyTransform[pointer]); err != nil {
+			return fmt.Errorf("the override's propertyTransform entry %s: %w", pointer, err)
+		}
+	}
+	if len(o.PropertyTransform) > 0 {
+		b.s.PropertyTransform = o.PropertyTransform
+	}
 	b.s.Metadata.IdentityScope = o.Metadata.IdentityScope
 	b.s.Metadata.OnDelete = o.Metadata.OnDelete
 	b.s.API.WaitAfterCreate = o.WaitAfterCreate
@@ -377,6 +389,38 @@ func (b *builder) finish() error {
 		slices.Sort(object.Required)
 	}
 	slices.Sort(b.s.Required)
+	return nil
+}
+
+// transformFunction matches a function call in a property transform.
+var transformFunction = regexp.MustCompile(`\$([A-Za-z]+)\s*\(`)
+
+// transformFunctions are the functions UCP evaluates in a property transform. UCP compares a property whose transform
+// uses anything else as it is, so the generator rejects other functions rather than emit a rule UCP ignores.
+var transformFunctions = []string{"lowercase", "uppercase", "join", "string"}
+
+// checkTransform checks that a property transform names a string property that a template can set, and uses only
+// the functions UCP evaluates.
+func checkTransform(s *schema.Schema, pointer, expression string) error {
+	property, err := resolvePointer(s, pointer)
+	if err != nil {
+		return err
+	}
+	if property.Type != "string" {
+		return fmt.Errorf("the property is a %q, but a transform applies to a string", property.Type)
+	}
+	if strings.HasSuffix(pointer, "/*") {
+		return fmt.Errorf("a transform can't name an array item or map value directly")
+	}
+	matches := transformFunction.FindAllStringSubmatch(expression, -1)
+	if len(matches) == 0 {
+		return fmt.Errorf("the expression %q calls no function", expression)
+	}
+	for _, match := range matches {
+		if !slices.Contains(transformFunctions, match[1]) {
+			return fmt.Errorf("the expression %q uses $%s. UCP evaluates only $%s", expression, match[1], strings.Join(transformFunctions, ", $"))
+		}
+	}
 	return nil
 }
 

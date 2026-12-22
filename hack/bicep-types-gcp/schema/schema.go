@@ -52,6 +52,10 @@ type Schema struct {
 	// WriteOnlyProperties are sent to GCP but not returned when the resource is read, such as input-only fields.
 	WriteOnlyProperties []string `json:"writeOnlyProperties,omitempty"`
 
+	// PropertyTransform maps a property's JSON Pointer to an expression that turns the template's value into the form
+	// GCP returns, as in CloudFormation schemas, such as "$uppercase(location)".
+	PropertyTransform map[string]string `json:"propertyTransform,omitempty"`
+
 	// ServerAssignedName is true when GCP picks the resource's name on create.
 	ServerAssignedName bool `json:"serverAssignedName,omitempty"`
 

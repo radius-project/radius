@@ -78,6 +78,7 @@ func TestSchemasMatchUCPShape(t *testing.T) {
 	require.Contains(t, bucket.CreateOnlyProperties, "/properties/location")
 	require.NotContains(t, bucket.CreateOnlyProperties, "/properties/storageClass")
 	require.Equal(t, schema.IdentityScopeProject, bucket.Metadata.IdentityScope)
+	require.Equal(t, map[string]string{"/properties/location": "$uppercase(location)"}, bucket.PropertyTransform)
 
 	topic := all["GCP.PubSub/Topic"]
 	require.NotNil(t, topic)
@@ -172,13 +173,18 @@ func TestOverrideErrors(t *testing.T) {
 		override string
 		message  string
 	}{
-		"unknown pointer":  {"readOnly: [/properties/doesNotExist]", "has no property doesNotExist"},
-		"already set":      {"readOnly: [/properties/state]", "already in the generated set"},
-		"unknown field":    {"readonly: [/properties/state]", "field readonly not found"},
-		"bad wait":         {"waitAfterCreate: soon", "isn't a duration"},
-		"bad scope":        {"metadata: {identityScope: region}", "unknown identityScope"},
-		"write and read":   {"writeOnly: [/properties/state]", "both read-only and write-only"},
-		"pointer not prop": {"createOnly: [/name]", "isn't under /properties/"},
+		"unknown pointer":    {"readOnly: [/properties/doesNotExist]", "has no property doesNotExist"},
+		"already set":        {"readOnly: [/properties/state]", "already in the generated set"},
+		"unknown field":      {"readonly: [/properties/state]", "field readonly not found"},
+		"bad wait":           {"waitAfterCreate: soon", "isn't a duration"},
+		"bad scope":          {"metadata: {identityScope: region}", "unknown identityScope"},
+		"write and read":     {"writeOnly: [/properties/state]", "both read-only and write-only"},
+		"pointer not prop":   {"createOnly: [/name]", "isn't under /properties/"},
+		"transform function": {"propertyTransform: {/properties/kmsKeyName: '$trim(kmsKeyName)'}", "UCP evaluates only"},
+		"transform no call":  {"propertyTransform: {/properties/kmsKeyName: kmsKeyName}", "calls no function"},
+		"transform object":   {"propertyTransform: {/properties/labels: '$lowercase(labels)'}", "applies to a string"},
+		"transform item":     {"propertyTransform: {/properties/labels/*: '$lowercase(labels)'}", "array item or map value"},
+		"transform readOnly": {"propertyTransform: {/properties/state: '$lowercase(state)'}", "is read-only"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
