@@ -22,10 +22,13 @@ metadata:
 # lines 177-184). Without this, a template that writes us-central1 looks changed on every deploy, and location is
 # create-only.
 #
-# customPlacementConfig.dataLocations items are upper-cased the same way (same file, lines 557-566), but UCP's
-# transform names the object that holds a property, and a string array item has none, so it isn't expressed here.
+# customPlacementConfig.dataLocations items are upper-cased the same way, and Magic Modules keeps them as a set, so
+# their order isn't kept either (same file, lines 557-566).
 propertyTransform:
   /properties/location: $uppercase(location)
+  /properties/customPlacementConfig/dataLocations/*: $uppercase(dataLocations)
+unordered:
+  - /properties/customPlacementConfig/dataLocations
 
 # [buckets]: "writable for insert requests".
 createOnly:
