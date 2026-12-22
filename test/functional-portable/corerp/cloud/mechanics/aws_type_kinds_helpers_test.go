@@ -299,7 +299,19 @@ func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, na
 
 	require.NoError(t, ec2.NewVpcAvailableWaiter(client).Wait(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}}, 2*time.Minute))
 	// MSK requires DNS hostnames.
-	_, err = client.ModifyVpcAttribute(ctx, &ec2.ModifyVpcAttributeInput{VpcId: aws.String(vpcID), EnableDnsHostnames: &ec2types.AttributeBooleanValue{Value: aws.Bool(true)}})
+	setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	err = poll(setupCtx, 5*time.Second, func() (bool, error) {
+		_, err = client.ModifyVpcAttribute(setupCtx, &ec2.ModifyVpcAttributeInput{VpcId: aws.String(vpcID), EnableDnsHostnames: &ec2types.AttributeBooleanValue{Value: aws.Bool(true)}})
+		switch {
+		case err == nil:
+			return true, nil
+		case errorCode(err) == "InvalidVpcID.NotFound":
+			return false, nil
+		default:
+			return false, err
+		}
+	})
 	require.NoError(t, err)
 
 	zones, err := client.DescribeAvailabilityZones(ctx, &ec2.DescribeAvailabilityZonesInput{Filters: []ec2types.Filter{

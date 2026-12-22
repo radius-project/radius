@@ -211,12 +211,15 @@ func Test_AWSNativeTypeRedeployAndDelete(t *testing.T) {
 				exists, err := docDBClusterExists(ctx, client, clusterIdentifier)
 				require.NoError(t, err)
 				require.False(t, exists, "the cluster %s is still in AWS", clusterIdentifier)
-
-				snapshots, err := docDBSnapshots(ctx, client, clusterIdentifier)
-				require.NoError(t, err)
-				require.Len(t, snapshots, 1, "deleting the cluster must keep exactly one final snapshot")
-				require.True(t, strings.HasPrefix(aws.ToString(snapshots[0].DBClusterSnapshotIdentifier), clusterIdentifier+"-final-"),
-					"the final snapshot %s isn't named after the cluster", aws.ToString(snapshots[0].DBClusterSnapshotIdentifier))
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					snapshots, err := docDBSnapshots(ctx, client, clusterIdentifier)
+					require.NoError(c, err)
+					require.Len(c, snapshots, 1, "deleting the cluster must keep exactly one final snapshot")
+					if len(snapshots) == 1 {
+						require.True(c, strings.HasPrefix(aws.ToString(snapshots[0].DBClusterSnapshotIdentifier), clusterIdentifier+"-final-"),
+							"the final snapshot %s isn't named after the cluster", aws.ToString(snapshots[0].DBClusterSnapshotIdentifier))
+					}
+				}, 2*time.Minute, 5*time.Second)
 			},
 		},
 	})
