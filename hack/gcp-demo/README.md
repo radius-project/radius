@@ -6,7 +6,8 @@ same steps against a project.
 
 ## Prerequisites
 
-- Docker, kind, kubectl, Helm, Go, and the `rad-bicep` binary in `~/.rad/bin` (any `rad` CLI downloads it).
+- Docker, kind, kubectl, Helm, and Go. `demo.sh` uses the Bicep CLI that `rad` uses, `$BICEP` or `~/.rad/bin/bicep`,
+  and downloads it with `rad bicep download` when it's missing.
 - A Deployment Engine image with scope-based routing for the `gcp` extension. By default the scripts use
   `localhost/deployment-engine:gcp-dev` from local Docker. Set `DE_IMAGE` to use another one.
 

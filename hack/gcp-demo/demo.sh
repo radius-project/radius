@@ -81,6 +81,18 @@ fake() {
   echo
 }
 
+# bicep_path prints the Bicep CLI rad uses: $BICEP, or the bicep in the directory $BICEP names, or ~/.rad/bin/bicep
+# (see pkg/cli/bicep/tools.GetLocalFilepath).
+bicep_path() {
+  if [[ -d "${BICEP:-}" ]]; then
+    echo "${BICEP}/bicep"
+  elif [[ -n "${BICEP:-}" ]]; then
+    echo "${BICEP}"
+  else
+    echo "${HOME}/.rad/bin/bicep"
+  fi
+}
+
 step() {
   echo
   echo "==> $*"
@@ -97,7 +109,11 @@ if [[ "${GCP_MODE}" == "fake" ]]; then
 fi
 
 step "Package the gcp Bicep extension"
-"${HOME}/.rad/bin/rad-bicep" publish-extension "${REPO_ROOT}/hack/bicep-types-gcp/generated/index.json" --target ./gcp.tgz --force
+bicep_bin="$(bicep_path)"
+if [[ ! -x "${bicep_bin}" ]]; then
+  rad bicep download
+fi
+"${bicep_bin}" publish-extension "${REPO_ROOT}/hack/bicep-types-gcp/generated/index.json" --target ./gcp.tgz --force
 
 step "1. Workspace, group, and an environment with GCP"
 rad workspace create kubernetes "${CLUSTER}" --context "${CONTEXT}" --force

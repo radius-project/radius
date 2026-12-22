@@ -26,6 +26,8 @@ app.bicep
 .rad/
 bicepconfig.json
 !deploy/argocd-plugin/prefetch/bicepconfig.json
+!hack/gcp-demo/templates/app.bicep
+!hack/gcp-demo/templates/bicepconfig.json
 
 # Build Output
 bin/
