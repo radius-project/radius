@@ -128,7 +128,7 @@ func (r runtimeRegistrations) RegisteredType(_ context.Context, resourceType str
 	if canonical, ok := r[strings.ToLower(resourceType)]; ok {
 		return canonical, nil
 	}
-	if resourceType == "Broken.Lookup/widgets" {
+	if strings.EqualFold(resourceType, "Broken.Lookup/widgets") {
 		return "", errors.New("database unavailable")
 	}
 	return "", nil
@@ -152,7 +152,9 @@ func TestCatalogWithRegisteredTypes(t *testing.T) {
 		mapping, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/contoso.example/widgets/w")
 		require.NoError(t, err)
 		require.Equal(t, []Check{{"Contoso.Example/widgets/write", "/planes/radius/local/resourcegroups/team/providers/contoso.example/widgets/w"}}, mapping.Checks)
-		require.True(t, catalog.isRegistered("contoso.example/widgets"))
+		registered, err := catalog.isRegistered("contoso.example/widgets")
+		require.NoError(t, err)
+		require.True(t, registered)
 	})
 
 	t.Run("a runtime type gets no other permissions", func(t *testing.T) {
@@ -161,12 +163,23 @@ func TestCatalogWithRegisteredTypes(t *testing.T) {
 		}
 	})
 
-	t.Run("unregistered, reserved and failed lookups stay unknown", func(t *testing.T) {
-		for _, permission := range []string{"Contoso.Example/gadgets/read", "Applications.Core/things/read", "System.Resources/things/read", "Broken.Lookup/widgets/read"} {
-			require.Error(t, catalog.ValidatePermissions([]string{permission}), permission)
+	t.Run("unregistered and reserved types stay unknown", func(t *testing.T) {
+		for _, permission := range []string{"Contoso.Example/gadgets/read", "Applications.Core/things/read", "System.Resources/things/read"} {
+			err := catalog.ValidatePermissions([]string{permission})
+			require.Error(t, err, permission)
+			require.NotErrorIs(t, err, ErrAuthorizationUnavailable, permission)
 		}
 		_, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/Contoso.Example/gadgets/w")
 		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrAuthorizationUnavailable)
+	})
+
+	t.Run("a failed lookup is unavailable, not unknown", func(t *testing.T) {
+		require.ErrorIs(t, catalog.ValidatePermissions([]string{"Broken.Lookup/widgets/read"}), ErrAuthorizationUnavailable)
+		_, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/Broken.Lookup/widgets/w")
+		require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+		_, err = catalog.ReferenceChecks("PUT", "/planes/radius/local/resourceGroups/team/providers/Broken.Lookup/widgets/w", map[string]any{"properties": map[string]any{}}, ReferenceOptions{})
+		require.ErrorIs(t, err, ErrAuthorizationUnavailable)
 	})
 
 	t.Run("a runtime registration does not shadow a known type", func(t *testing.T) {

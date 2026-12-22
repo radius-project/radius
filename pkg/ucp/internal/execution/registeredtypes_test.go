@@ -159,6 +159,34 @@ func TestRegisteredTypes_RegisteredType(t *testing.T) {
 		require.Empty(t, got)
 	})
 
+	t.Run("a registered namespace is cached for the TTL and a miss is never cached", func(t *testing.T) {
+		t.Parallel()
+		db := newRegistrationDB(t, "/planes/radius/local")
+		now := time.Unix(1000, 0)
+		lookup, err := NewRegisteredTypes(db, func() time.Time { return now })
+		require.NoError(t, err)
+
+		registered, err := lookup.RegisteredNamespace(t.Context(), "Contoso.Example")
+		require.NoError(t, err)
+		require.False(t, registered)
+
+		registerType(t, db, widgetsProvider, "widgets", nil)
+		registered, err = lookup.RegisteredNamespace(t.Context(), "contoso.example")
+		require.NoError(t, err)
+		require.True(t, registered)
+
+		// Served from the cache without reading the provider until the TTL passes.
+		require.NoError(t, db.Delete(t.Context(), widgetsProvider+"/locations/global"))
+		registered, err = lookup.RegisteredNamespace(t.Context(), "Contoso.Example")
+		require.NoError(t, err)
+		require.True(t, registered)
+
+		now = now.Add(RegisteredTypeTTL)
+		registered, err = lookup.RegisteredNamespace(t.Context(), "Contoso.Example")
+		require.NoError(t, err)
+		require.False(t, registered)
+	})
+
 	t.Run("a database error is returned", func(t *testing.T) {
 		t.Parallel()
 		lookup, err := NewRegisteredTypes(unavailableDB{inmemory.NewClient()}, time.Now)

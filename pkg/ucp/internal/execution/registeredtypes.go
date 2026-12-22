@@ -17,9 +17,9 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-// RegisteredTypeTTL is how long RegisteredTypes reuses a positive lookup. A type is usable as
-// soon as it is registered, because a miss is never cached; deleting a registration or giving its
-// provider an explicit address stops ownership within this interval.
+// RegisteredTypeTTL is how long RegisteredTypes reuses a positive type or namespace lookup. A type
+// is usable as soon as it is registered, because a miss is never cached; deleting a registration or
+// giving its provider an explicit address stops ownership within this interval.
 const RegisteredTypeTTL = 10 * time.Second
 
 // radiusPlaneType is the plane type a resource type registration lives under.
@@ -37,8 +37,9 @@ type RegisteredTypes struct {
 	db  database.Client
 	now func() time.Time
 
-	mu    sync.Mutex
-	types map[string]registeredEntry
+	mu         sync.Mutex
+	types      map[string]registeredEntry
+	namespaces map[string]time.Time
 }
 
 type registeredEntry struct {
@@ -51,7 +52,7 @@ func NewRegisteredTypes(db database.Client, now func() time.Time) (*RegisteredTy
 	if db == nil || now == nil {
 		return nil, errors.New("registered types require UCP's database and a clock")
 	}
-	return &RegisteredTypes{db: db, now: now, types: map[string]registeredEntry{}}, nil
+	return &RegisteredTypes{db: db, now: now, types: map[string]registeredEntry{}, namespaces: map[string]time.Time{}}, nil
 }
 
 // RegisteredType returns resourceType's registered name, such as "Contoso.Example/widgets", when
@@ -95,18 +96,33 @@ func (r *RegisteredTypes) RegisteredType(ctx context.Context, resourceType strin
 
 // RegisteredNamespace reports whether namespace has at least one resource type registered for
 // default routing. Operation statuses and results of such a namespace belong to the component that
-// serves the default downstream.
+// serves the default downstream. Like RegisteredType, it caches only a positive result.
 func (r *RegisteredTypes) RegisteredNamespace(ctx context.Context, namespace string) (bool, error) {
 	if r == nil || namespace == "" || strings.Contains(namespace, "/") {
 		return false, nil
 	}
+	key := asciiLower(namespace)
+	r.mu.Lock()
+	expires, cached := r.namespaces[key]
+	r.mu.Unlock()
+	if cached && r.now().Before(expires) {
+		return true, nil
+	}
+
 	canonical, err := r.lookup(ctx, namespace, func(location *datamodel.Location) (string, bool) {
 		for registered := range location.Properties.ResourceTypes {
 			return registered, true
 		}
 		return "", false
 	}, "")
-	return canonical != "", err
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil || canonical == "" {
+		delete(r.namespaces, key)
+		return false, err
+	}
+	r.namespaces[key] = r.now().Add(RegisteredTypeTTL)
+	return true, nil
 }
 
 // lookup returns the canonical "<namespace>/<type>" name the first default-routed match in a

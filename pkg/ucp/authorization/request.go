@@ -247,7 +247,10 @@ func validateRequestPath(path string) error {
 }
 
 func (c *Catalog) mapping(kind RequestKind, permission, target string) (RequestMapping, error) {
-	known, ok := c.lookup(permission)
+	known, ok, err := c.lookup(permission)
+	if err != nil {
+		return RequestMapping{}, err
+	}
 	if !ok {
 		return RequestMapping{}, fmt.Errorf("UnknownPermission: %q", permission)
 	}

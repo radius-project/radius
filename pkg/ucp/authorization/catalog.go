@@ -145,26 +145,31 @@ func (c *Catalog) WithRegisteredTypes(runtime RegisteredTypes) *Catalog {
 	return &copied
 }
 
-// lookup returns permission's canonical name, or false when it is unknown.
-func (c *Catalog) lookup(permission string) (string, bool) {
+// lookup returns permission's canonical name, or false when it is unknown. A
+// failed runtime registration lookup returns an error wrapping
+// ErrAuthorizationUnavailable rather than reporting the permission unknown.
+func (c *Catalog) lookup(permission string) (string, bool, error) {
 	if strings.ContainsAny(permission, "*?") {
-		return "", false
+		return "", false, nil
 	}
 	lower := strings.ToLower(permission)
 	if canonical, ok := c.permissions[lower]; ok {
-		return canonical, true
+		return canonical, true, nil
 	}
 	typ, operation, ok := c.runtimeType(lower)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), registeredTypeLookupTimeout)
 	defer cancel()
 	registered, err := c.runtime.RegisteredType(ctx, typ)
-	if err != nil || registered == "" || !strings.EqualFold(registered, typ) {
-		return "", false
+	if err != nil {
+		return "", false, fmt.Errorf("%w: look up registration of %q: %w", ErrAuthorizationUnavailable, typ, err)
 	}
-	return registered + "/" + operation, true
+	if registered == "" || !strings.EqualFold(registered, typ) {
+		return "", false, nil
+	}
+	return registered + "/" + operation, true, nil
 }
 
 // runtimeType splits permission into a top-level type c does not know and one
@@ -204,12 +209,12 @@ func (c *Catalog) knowsType(typ string) bool {
 
 // isRegistered reports whether typ, a lower-case type, is registered in c's
 // snapshot or at runtime.
-func (c *Catalog) isRegistered(typ string) bool {
+func (c *Catalog) isRegistered(typ string) (bool, error) {
 	if c.registered[typ] {
-		return true
+		return true, nil
 	}
-	_, ok := c.lookup(typ + "/read")
-	return ok && !c.knowsType(typ)
+	_, ok, err := c.lookup(typ + "/read")
+	return ok && !c.knowsType(typ), err
 }
 
 // Permissions returns a sorted copy, suitable for catalog inspection.
@@ -222,13 +227,16 @@ func (c *Catalog) Permissions() []string {
 	return result
 }
 
-// ValidatePermissions rejects unknown permissions and wildcards.
+// ValidatePermissions rejects unknown permissions and wildcards. An error
+// wrapping ErrAuthorizationUnavailable means a permission could not be checked.
 func (c *Catalog) ValidatePermissions(permissions []string) error {
 	if len(permissions) == 0 {
 		return fmt.Errorf("permissions must not be empty")
 	}
 	for _, permission := range permissions {
-		if _, ok := c.lookup(permission); !ok {
+		if _, ok, err := c.lookup(permission); err != nil {
+			return err
+		} else if !ok {
 			return fmt.Errorf("UnknownPermission: %q", permission)
 		}
 	}
