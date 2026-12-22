@@ -553,6 +553,31 @@ func TestAzureTokenUnsavedEnvironment(t *testing.T) {
 	})
 }
 
+// TestAzureTokenNoEnvironment checks that a deployment naming no environment
+// and planning no cloud work gets the Azure credential the engine reads its
+// providerConfig scope's metadata with, and that one planning cloud work does
+// not.
+func TestAzureTokenNoEnvironment(t *testing.T) {
+	noEnvironment := func(target string) fixtureConfig {
+		return fixtureConfig{target: target, approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+		}}
+	}
+	t.Run("issues for a deployment without cloud work", func(t *testing.T) {
+		f := newFixture(t, noEnvironment(radiusTarget))
+		token, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		require.NoError(t, err)
+		require.Equal(t, "arm-token", token.Token)
+		require.Len(t, f.azure.requests, 1)
+	})
+	t.Run("denies a deployment with cloud work", func(t *testing.T) {
+		f := newFixture(t, noEnvironment(azureTarget))
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.Empty(t, f.azure.requests)
+	})
+}
+
 // useDirect replaces f's grant with one for a direct record, which names no
 // environment or application, that routes method on radiusTarget with body.
 // stored, if non-nil, is saved as the target's resource.

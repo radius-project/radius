@@ -128,8 +128,14 @@ func parseAWSScope(scope string) (awsScope, error) {
 // the target's subscription or resource group: the token carries the registered
 // identity's permissions, and Azure decides what it can reach. An environment
 // that is not saved yet passes only when record's own deployment writes it
-// with an Azure provider, which UCP checked when it approved that write.
+// with an Azure provider, which UCP checked when it approved that write. A
+// deployment that names no environment and plans no cloud work passes: the
+// engine reads only its providerConfig scope's subscription and resource group,
+// the lookup UCP already made with this credential to preflight it.
 func (b *Broker) checkAzureProvider(ctx context.Context, record execution.Approval, approval execution.Approval) error {
+	if approval.Environment == "" && !record.Direct && len(record.EnvironmentIDs()) == 0 && !plansCloudWork(record) {
+		return nil
+	}
 	providers, err := b.environmentProviders(ctx, approval.Environment)
 	if errors.Is(err, &database.ErrNotFound{}) && execution.ContainsID(record.PlannedAzureEnvironments, approval.Environment) {
 		return nil
@@ -141,6 +147,13 @@ func (b *Broker) checkAzureProvider(ctx context.Context, record execution.Approv
 		return errors.New("environment has no Azure provider")
 	}
 	return nil
+}
+
+// plansCloudWork reports whether record approves any AWS or Azure target.
+func plansCloudWork(record execution.Approval) bool {
+	return slices.ContainsFunc(record.Targets, isCloudTarget) ||
+		slices.ContainsFunc(record.Bounds, func(b execution.ActionTarget) bool { return isCloudTarget(b.Target) }) ||
+		slices.ContainsFunc(record.Routes, func(r execution.ActionTarget) bool { return isCloudTarget(r.Target) })
 }
 
 func (b *Broker) environmentProviders(ctx context.Context, environmentID string) (environmentProviders, error) {
