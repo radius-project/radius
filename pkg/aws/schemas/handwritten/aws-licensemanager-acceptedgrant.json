@@ -1,6 +1,6 @@
 {
   "typeName": "AWS::LicenseManager::AcceptedGrant",
-  "description": "A grant of a license another account gave this one, accepted with AcceptGrant and activated with CreateGrantVersion. The resource is the acceptance: a deploy accepts the grant the template names, and takes over a grant this account accepted already. A grant AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. Delete rejects the grant with RejectGrant. Only Status can change.",
+  "description": "A grant of a license another account gave this one, accepted with AcceptGrant and activated with CreateGrantVersion. The resource is the acceptance: a deploy accepts the grant the template names, and takes over a grant this account accepted already. A grant AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. Delete rejects the grant with RejectGrant, which is permanent: a later deploy of the grant fails until the grantor makes a new grant. Only Status can change.",
   "properties": {
     "GrantArn": {
       "type": "string",

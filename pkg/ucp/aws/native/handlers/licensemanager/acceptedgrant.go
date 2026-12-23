@@ -305,7 +305,7 @@ func (h *AcceptedGrant) Update(ctx context.Context, request native.UpdateRequest
 	return awsapi.Rejected(err)
 }
 
-// Delete rejects the grant, which ends it for the account.
+// Delete rejects the grant, which ends it for the account for good: AWS never accepts a rejected grant again.
 func (h *AcceptedGrant) Delete(ctx context.Context, region string, identifier string) error {
 	if _, err := h.accepted(ctx, region, identifier); err != nil {
 		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
