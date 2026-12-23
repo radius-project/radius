@@ -85,6 +85,10 @@ const (
 	conflict     = "ConflictException"
 	invalidState = "InvalidResourceStateException"
 
+	// rateLimit is License Manager's code for limiting the rate of calls. AWS answers it with status 400, and the SDK
+	// doesn't know it as a throttle, so it neither retries it nor marks it as one (see rateLimited).
+	rateLimit = "RateLimitExceededException"
+
 	// readyTimeout is how long UCP waits for another change of the resource's license configurations to finish. Such
 	// a change took a second or two in runs against real AWS.
 	readyTimeout = 5 * time.Minute
@@ -204,9 +208,12 @@ func (h *LicenseConfigurationAssociation) Read(ctx context.Context, region strin
 			ResourceArn: aws.String(resource),
 			NextToken:   token,
 		}, inRegion(region))
-		if err != nil && token == nil {
+		switch {
+		case awsapi.HasCode(err, rateLimit):
+			return nil, rateLimited(err)
+		case err != nil && token == nil:
 			return nil, awsapi.NotFound(err, invalidValue)
-		} else if err != nil {
+		case err != nil:
 			return nil, err
 		}
 		for _, spec := range page.LicenseSpecifications {
@@ -285,6 +292,8 @@ func (h *LicenseConfigurationAssociation) change(ctx context.Context, region str
 	resource := aws.ToString(input.ResourceArn)
 	_, err := h.api.UpdateLicenseSpecificationsForResource(ctx, input, inRegion(region))
 	switch {
+	case awsapi.HasCode(err, rateLimit):
+		return rateLimited(err)
 	case err == nil || awsapi.Retried(err):
 	case awsapi.HasCode(err, conflict):
 		return &native.NotReady{Reason: fmt.Sprintf("License Manager is changing the license configurations of %q", resource)}
@@ -298,6 +307,16 @@ func (h *LicenseConfigurationAssociation) change(ctx context.Context, region str
 		}
 	}
 	return awsapi.Rejected(err)
+}
+
+// rateLimited returns err, License Manager limiting the rate of calls, as a throttle, which UCP answers with 429 and
+// the deployment engine retries. AWS changed nothing, unless an earlier attempt the SDK sent may have reached it.
+func rateLimited(err error) error {
+	outcome := native.OutcomeRejected
+	if awsapi.Retried(err) {
+		outcome = native.OutcomeUnknown
+	}
+	return &native.Failure{Message: "AWS limited the rate of calls. Deploy again later: " + err.Error(), Throttled: true, Outcome: outcome}
 }
 
 // Create associates the license configuration with the resource.

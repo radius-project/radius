@@ -324,8 +324,10 @@ func Test_ReadErrors(t *testing.T) {
 	_, err := h.Read(t.Context(), testRegion, testID)
 	require.ErrorContains(t, err, "RateLimitExceededException")
 	require.NotErrorIs(t, err, native.ErrNotFound)
+	requireThrottled(t, err, native.OutcomeRejected)
 	err = h.Delete(t.Context(), testRegion, testID)
 	require.ErrorContains(t, err, "RateLimitExceededException")
+	requireThrottled(t, err, native.OutcomeRejected)
 	require.Zero(t, api.calls["UpdateLicenseSpecificationsForResource"])
 
 	_, err = h.List(t.Context(), testRegion)
@@ -414,4 +416,31 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+// requireThrottled requires err to be a throttle with outcome, which UCP answers with 429.
+func requireThrottled(t *testing.T, err error, outcome native.Outcome) {
+	t.Helper()
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
+	require.False(t, failure.ClientError)
+	require.Equal(t, outcome, failure.Outcome)
+}
+
+// Test_RateLimitedChange checks that License Manager's RateLimitExceededException on a change, which AWS answers with
+// status 400, is a throttle that changed nothing, so UCP answers 429 rather than 400.
+func Test_RateLimitedChange(t *testing.T) {
+	api := newTestAPI()
+	h := NewLicenseConfigurationAssociation(api, api)
+	api.errs["UpdateLicenseSpecificationsForResource"] = fault("RateLimitExceededException", "Rate exceeded")
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: props(nil)})
+	require.Empty(t, id, "AWS changed nothing")
+	requireThrottled(t, err, native.OutcomeRejected)
+
+	// An earlier attempt the SDK sent, whose answer was lost, may have made the change.
+	api.errs["UpdateLicenseSpecificationsForResource"] = &awsretry.MaxAttemptsError{Attempt: 2, Err: fault("RateLimitExceededException", "Rate exceeded")}
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: props(nil)})
+	require.Equal(t, testID, id, "AWS may have made the association")
+	requireThrottled(t, err, native.OutcomeUnknown)
 }
