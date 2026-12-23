@@ -397,6 +397,23 @@ This restarts the service with a listener on all pod interfaces. The listener ha
 
 After diagnosis, upgrade with the same value set to `false` and wait for the rollout to finish. If you use a values file, reset the setting there too so a later upgrade does not re-enable it.
 
+### Resource provider seccomp profiles
+
+The Applications RP and Dynamic RP run recipe code, including Terraform modules and providers. To restrict the system calls that code can make, set a pod-level seccomp profile with `rp.seccompProfile` and `dynamicrp.seccompProfile`. Both are empty by default, which sets no profile. The value is a Kubernetes [`SeccompProfile`](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#security-context), for example a profile that a cluster operator installed on every node:
+
+```yaml
+rp:
+  seccompProfile:
+    type: Localhost
+    localhostProfile: profiles/example.json
+dynamicrp:
+  seccompProfile:
+    type: Localhost
+    localhostProfile: profiles/example.json
+```
+
+A `Localhost` profile must exist under the kubelet's seccomp directory on every node that can run these Pods; otherwise the containers fail to start. Changing the value restarts the Deployment. The profile applies to every container in the Pod except the BuildKit sidecar (`dynamicrp.buildkit.enabled`), which sets its own `Unconfined` profile because rootless BuildKit requires it.
+
 ### In-Cluster Container Image Builds
 
 The `Radius.Compute/containerImages` resource type requires the opt-in rootless BuildKit sidecar:
