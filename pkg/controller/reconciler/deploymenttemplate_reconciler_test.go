@@ -348,24 +348,26 @@ func Test_DeploymentTemplateReconciler_FailureRecovery(t *testing.T) {
 	require.True(t, isUpToDate(f.ready()))
 }
 
+// failPut fails the next PUT and returns its retry delay.
+func (f *templateReconcileFixture) failPut() time.Duration {
+	f.t.Helper()
+	f.deployments.CompleteOperation(f.runningPut().Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+		state.Err = errors.New("known terminal PUT failure")
+		response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
+		response.Properties.OutputResources = []*armdeployments.ResourceReference{}
+		state.Value = response
+	})
+	f.step()
+	delay := f.step().RequeueAfter
+	f.expireRetry()
+	return delay
+}
+
 func Test_DeploymentTemplateReconciler_RetryBackoff(t *testing.T) {
 	t.Parallel()
 	f := newTemplateReconcileFixture(t)
-	fail := func() time.Duration {
-		t.Helper()
-		f.deployments.CompleteOperation(f.runningPut().Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
-			state.Err = errors.New("known terminal PUT failure")
-			response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
-			response.Properties.OutputResources = []*armdeployments.ResourceReference{}
-			state.Value = response
-		})
-		f.step()
-		delay := f.step().RequeueAfter
-		f.expireRetry()
-		return delay
-	}
 	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 4 * time.Minute} {
-		require.Equal(t, want, fail())
+		require.Equal(t, want, f.failPut())
 	}
 	submitted := f.owner().Spec.Template
 	f.changeTemplate(`{"resources": `)
@@ -374,11 +376,38 @@ func Test_DeploymentTemplateReconciler_RetryBackoff(t *testing.T) {
 	require.Equal(t, time.Minute, f.step().RequeueAfter, "validation failures must count")
 	f.expireRetry()
 	f.changeTemplate(submitted)
-	require.Equal(t, 30*time.Second, fail(), "reverting to the submitted spec must reset the delay")
-	require.Equal(t, time.Minute, fail())
+	require.Equal(t, 30*time.Second, f.failPut(), "reverting to the submitted spec must reset the delay")
+	require.Equal(t, time.Minute, f.failPut())
 	f.runningPut()
 	f.completePut()
 	require.Zero(t, f.ready().Status.Coordinator.Attempts, "a success must reset the delay")
+}
+
+// Deleting a tracker deletes its output and then redeploys the unchanged spec, so only the delete's success can
+// reset the delay before that PUT.
+func Test_DeploymentTemplateReconciler_OutputDeleteSuccessResetsBackoff(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	id := "/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/output"
+	f.runningPut()
+	f.completePut(id)
+	f.ready()
+	require.NoError(t, f.client.Delete(t.Context(), f.tracker(id)))
+	runningDelete := func() string {
+		t.Helper()
+		return f.until(func(owner *radappiov1alpha3.DeploymentTemplate) bool {
+			return owner.Status.Coordinator.Phase == coordinatorDeleteRunning && owner.Status.Operation != nil
+		}).Status.Operation.ResumeToken
+	}
+	for _, want := range []time.Duration{30 * time.Second, time.Minute} {
+		f.deployments.CompleteOperation(runningDelete(), func(state *sdkclients.OperationState) {
+			state.Err = errors.New("known terminal DELETE failure")
+		})
+		require.Equal(t, want, f.step().RequeueAfter)
+		f.expireRetry()
+	}
+	f.deployments.CompleteOperation(runningDelete(), nil)
+	require.Equal(t, 30*time.Second, f.failPut(), "a successful delete must reset the delay")
 }
 
 // Argo CD and other GitOps tools compare observedGeneration with generation, so an invalid update must be observed
