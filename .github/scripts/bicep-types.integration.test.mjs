@@ -344,7 +344,7 @@ test(
     await once(server, "listening");
     t.after(() => server.close());
     const reference = `127.0.0.1:${server.address().port}/radius:edge`;
-    const copy = () =>
+    const copy = (source = digest) =>
       tool([
         "oras",
         "cp",
@@ -352,7 +352,7 @@ test(
         registryConfig,
         "--from-oci-layout",
         "--to-plain-http",
-        `${join(directory, "layout")}@${digest}`,
+        `${join(directory, "layout")}@${source}`,
         reference
       ]);
 
@@ -381,6 +381,12 @@ test(
     assert.equal(rejected.code, 1);
     assert.ok(!orasNotFound(rejected, digest), rejected.stderr);
     assert.equal(requests.at(-1), "PUT /v2/radius/manifests/edge 400");
+
+    const absent = `sha256:${"0".repeat(64)}`;
+    const missingSource = await copy(absent).catch((error) => error);
+    assert.equal(missingSource.code, 1);
+    assert.match(missingSource.stderr, /^Error from source oci-layout for /);
+    assert.ok(!orasNotFound(missingSource, absent), missingSource.stderr);
     t.diagnostic(`ORAS ${orasVersion}: ${lagged.stderr.trim()}`);
   }
 );

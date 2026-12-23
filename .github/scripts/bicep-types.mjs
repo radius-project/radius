@@ -392,23 +392,41 @@ export function validateReceipt(receipt) {
   );
 }
 
-async function verifyDigest(reference, digest, run, wait, registryConfig) {
+async function verifyDigest(wait, reference, digest, run, registryConfig) {
   const args = ["oras", "manifest", "fetch"];
   if (registryConfig) args.push("--registry-config", registryConfig);
   args.push(reference);
-  const raw = await waitForState(
-    async () => {
-      try {
-        return await run(args, { timeout: 60_000 });
-      } catch (error) {
-        // GHCR can briefly answer 404 for a manifest it just accepted.
-        if (fetchNotFound(error, reference)) return undefined;
-        throw error;
-      }
-    },
-    { ...wait, description: `GHCR manifest ${reference}` }
+  const description = `GHCR manifest ${reference} at ${digest}`;
+  const exhausted = new Error(
+    `${description} was not visible after the bounded re-reads`
   );
-  assert.equal(sha256(raw), digest, `Digest mismatch: ${reference}`);
+  let stale = false;
+  try {
+    await waitForState(
+      async () => {
+        stale = false;
+        let raw;
+        try {
+          raw = await run(args, { timeout: 60_000 });
+        } catch (error) {
+          // GHCR can briefly answer 404 for a manifest it just accepted.
+          if (fetchNotFound(error, reference)) return undefined;
+          throw error;
+        }
+        if (sha256(raw) === digest) return true;
+        // Bytes read by digest never change, but a tag can briefly serve its previous manifest.
+        if (reference.includes("@"))
+          throw new Error(`Digest mismatch: ${reference}`);
+        stale = true;
+        return undefined;
+      },
+      { ...wait, description, failureError: exhausted }
+    );
+  } catch (error) {
+    if (error === exhausted && stale)
+      throw new Error(`Digest mismatch: ${reference}`, { cause: error });
+    throw error;
+  }
 }
 
 async function anonymousConfig(directory) {
@@ -417,7 +435,13 @@ async function anonymousConfig(directory) {
   return path;
 }
 
-export async function publishGHCR(receipt, layout, mainSha, run = tool, wait) {
+export async function publishGHCR(
+  { core, sleep },
+  receipt,
+  layout,
+  mainSha,
+  run = tool
+) {
   if (mainSha !== receipt.source.commit) {
     assert.equal(
       receipt.publicationAttempt,
@@ -440,11 +464,16 @@ export async function publishGHCR(receipt, layout, mainSha, run = tool, wait) {
     // ORAS reads the manifest by digest only after its tag PUT succeeded.
     // GHCR can briefly 404 that read; the read-back below still proves the upload.
     if (!orasNotFound(error, receipt.manifestDigest)) throw error;
-    wait.core.info(
+    core.info(
       `ORAS could not read back ${receipt.manifestDigest} after writing the tag; verifying without another upload`
     );
   }
-  await verifyDigest(targets.ghcr, receipt.manifestDigest, run, wait);
+  await verifyDigest(
+    { core, sleep },
+    targets.ghcr,
+    receipt.manifestDigest,
+    run
+  );
   receipt.ghcr.digest = receipt.manifestDigest;
   receipt.status = "uploaded";
 }
@@ -472,11 +501,11 @@ export async function publish(
     assert.equal(main.protected, true);
     assert.match(main.commit.sha, /^[0-9a-f]{40}$/);
     await publishGHCR(
+      wait,
       receipt,
       join(directory, "layout"),
       main.commit.sha,
-      run,
-      wait
+      run
     );
     if (receipt.status === "uploaded") {
       await save(join(directory, "receipt.json"), receipt);
@@ -497,17 +526,17 @@ export async function publish(
         );
         const registryConfig = await anonymousConfig(directory);
         await verifyDigest(
+          wait,
           `${targets.ghcr.split(":")[0]}@${receipt.manifestDigest}`,
           receipt.manifestDigest,
           run,
-          wait,
           registryConfig
         );
         await verifyDigest(
+          wait,
           targets.ghcr,
           receipt.manifestDigest,
           run,
-          wait,
           registryConfig
         );
         receipt.status = "published";
