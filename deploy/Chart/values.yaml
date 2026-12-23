@@ -386,7 +386,7 @@ dynamicrp:
   ownedResourceTypes: []
   # Optional pod-level seccomp profile, for example {type: RuntimeDefault} or
   # {type: Localhost, localhostProfile: profiles/example.json}. Empty sets none.
-  # Does not apply to the BuildKit sidecar, which requires Unconfined. See the chart README.
+  # Does not apply to the BuildKit sidecar, which stays Unconfined. See the chart README.
   seccompProfile: {}
   resources:
     requests:

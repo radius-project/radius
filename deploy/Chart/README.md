@@ -399,7 +399,7 @@ After diagnosis, upgrade with the same value set to `false` and wait for the rol
 
 ### Resource provider seccomp profiles
 
-The Applications RP and Dynamic RP run recipe code, including Terraform modules and providers. To restrict the system calls that code can make, set a pod-level seccomp profile with `rp.seccompProfile` and `dynamicrp.seccompProfile`. Both are empty by default, which sets no profile. The value is a Kubernetes [`SeccompProfile`](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#security-context), for example a profile that a cluster operator installed on every node:
+The Applications RP and Dynamic RP run recipe code, including Terraform modules and providers. To restrict the system calls that code can make, set a pod-level seccomp profile with `rp.seccompProfile` and `dynamicrp.seccompProfile`. Both are empty by default, which sets no profile. The value is a Kubernetes [`SeccompProfile`](https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#SeccompProfile), for example a profile that a cluster operator installed on every node:
 
 ```yaml
 rp:
@@ -412,7 +412,9 @@ dynamicrp:
     localhostProfile: profiles/example.json
 ```
 
-A `Localhost` profile must exist under the kubelet's seccomp directory on every node that can run these Pods; otherwise the containers fail to start. Changing the value restarts the Deployment. The profile applies to every container in the Pod except the BuildKit sidecar (`dynamicrp.buildkit.enabled`), which sets its own `Unconfined` profile because rootless BuildKit requires it.
+A `Localhost` profile must exist under the kubelet's seccomp directory on every node that can run these Pods; otherwise the containers fail to start. Changing the value restarts the Deployment. The profile applies to every container in the Pod except the BuildKit sidecar (`dynamicrp.buildkit.enabled`), which sets its own `Unconfined` profile because rootless BuildKit cannot start under `RuntimeDefault`. Recipe code in the Dynamic RP can start builds in that sidecar, so when BuildKit is enabled, `dynamicrp.seccompProfile` does not contain recipe code.
+
+`rad upgrade kubernetes` keeps stored values. To remove a profile, set `rp.seccompProfile=null`. To change from `Localhost` to another type, also set `rp.seccompProfile.localhostProfile=null`. Do the same for `dynamicrp`. Remove the setting before you delete the profile from the nodes.
 
 ### In-Cluster Container Image Builds
 
