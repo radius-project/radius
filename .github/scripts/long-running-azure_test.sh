@@ -296,6 +296,7 @@ authz_only_args=("global.rbac.namespaceMappings.authz-boundary-mapped.revision=1
 template_args=(
     "--set global.rbac.namespaceMappings.dt-env-ns.revision=1"
     "'global.rbac.namespaceMappings.dt-recipe-ns.resourceGroups[0]=/planes/radius/local/resourceGroups/dt-recipe'"
+    "'global.rbac.namespaceMappings.dt-pack-ns.environments[0]=/planes/radius/local/resourceGroups/dt-pack/providers/Radius.Core/environments/dt-pack-env'"
     "'global.rbac.namespaceMappings.flux-complex.resourceGroups[0]=/planes/radius/local/resourceGroups/flux-complex'"
     "'global.rbac.namespaceMappings.dt-env-ns.environments[0]=/planes/radius/local/resourceGroups/dt-env/providers/Applications.Core/environments/dt-env-env'"
     "'global.rbac.namespaceMappings.flux-basic.environments[0]=/planes/radius/local/resourceGroups/flux-basic/providers/Applications.Core/environments/flux-basic-env'"

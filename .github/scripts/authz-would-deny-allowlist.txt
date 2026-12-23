@@ -22,7 +22,7 @@
 # when its owner may deploy but the tracker itself may not dispatch. A
 # recreated owner has a different UID and yields ExecutionRecordNotActive;
 # do not allowlist that case.
-radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns|dt-module-ns|dt-recipe-ns|flux-basic|flux-complex)/output-[0-9a-f]{56}"
+radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns|dt-module-ns|dt-recipe-ns|dt-pack-ns|flux-basic|flux-complex)/output-[0-9a-f]{56}"
 
 # C9 re-reads the fixture sources after the Bicep build, whether or not they are
 # registered. When Flux updates the GitRepository during that build, the live source
@@ -35,7 +35,7 @@ radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"cont
 # a deletion timestamp the cached one lacks. The controller reports the mismatch and
 # its status write fails with a conflict; Enforce stops that reconcile and the next
 # event takes the deletion path.
-radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentTemplate".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)".*"authzRule":[[:space:]]*""
+radius-project/radius#14047 modes=dryRun,enforce "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentTemplate".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|dt-pack-ns/dt-pack|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)".*"authzRule":[[:space:]]*""
 
 # Step 2 of the Flux complex fixture stops declaring flux-complex-container. In
 # DryRun the controller still prunes that output from the live template, as Off

@@ -317,7 +317,9 @@ func (a *ControllerAuthority) checkApprovalSource(approval model.Approval) error
 	}
 	// RecipeReference identifies an artifact, not its registered environment
 	// resource. Do not treat the artifact URL as a resolved namespace reference.
-	if approval.Recipe != nil {
+	// A provider request's recipe is the one its environment registers for the
+	// owner resource, which is checked instead (see checkApprovalTargets).
+	if approval.Recipe != nil && approval.ProviderRequest == nil {
 		return deny(v1.CodeGrantScopeExceeded, action, approval.Application, fmt.Errorf("controller recipe registration references are not resolved"))
 	}
 	return nil
@@ -330,12 +332,21 @@ func (a *ControllerAuthority) checkApprovalSource(approval model.Approval) error
 // application's resource group and every environment must be mapped. A
 // deployment of no application is checked against its targets' groups, which
 // the mapping must admit as references anyway.
+//
+// A provider request is the source's work for the resource it names, which
+// its parent's targets already included. Its own targets are what the
+// environment's recipe or the managed secret create, not references the
+// source wrote, so it is checked against that owner resource instead.
 func checkApprovalTargets(policy *authz.NamespacePolicy, approval model.Approval) error {
 	const action = "controller/reconcile"
 	applications := approval.ApplicationIDs()
+	targets := approval.Targets
+	if approval.ProviderRequest != nil {
+		targets = []string{approval.ProviderRequest.Resource}
+	}
 	scoped := applications
 	if len(scoped) == 0 {
-		scoped = approval.Targets
+		scoped = targets
 	}
 	groups := make([]string, 0, len(scoped))
 	for _, id := range scoped {
@@ -351,7 +362,7 @@ func checkApprovalTargets(policy *authz.NamespacePolicy, approval model.Approval
 	if len(environments) == 0 {
 		environments = []string{""}
 	}
-	references := append(slices.Clone(applications), approval.Targets...)
+	references := append(slices.Clone(applications), targets...)
 	for _, group := range groups {
 		for _, environment := range environments {
 			decision := policy.Check(approval.Provenance.Namespace.Name, action, authz.NamespaceTargets{

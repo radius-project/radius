@@ -203,6 +203,7 @@ for pair in \
     'controller/reconcile|dt-env-ns/dt-env' \
     'controller/reconcile|dt-module-ns/dt-module' \
     'controller/reconcile|dt-recipe-ns/dt-recipe' \
+    'controller/reconcile|dt-pack-ns/dt-pack' \
     'controller/reconcile|flux-basic/flux-basic.bicep' \
     'controller/reconcile|flux-complex/flux-complex.bicep' \
     'controller/gitops|flux-system/flux-basic-repo' \
@@ -225,6 +226,7 @@ for pair in \
     'AuthorizationUnavailable|dt-env-ns' \
     'AuthorizationUnavailable|dt-module-ns' \
     'AuthorizationUnavailable|dt-recipe-ns' \
+    'AuthorizationUnavailable|dt-pack-ns' \
     'AuthorizationUnavailable|flux-basic' \
     'AuthorizationUnavailable|flux-complex'; do
     IFS='|' read -r code namespace <<<"${pair}"
@@ -242,7 +244,7 @@ done
 
 echo "Test: tracker deletion exceptions reject nearby regressions"
 for change in namespace nonhex uppercase short long suffix kind missing-kind action code service \
-    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-flux-basic failed-flux-complex; do
+    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-dt-pack-ns failed-flux-basic failed-flux-complex; do
     component=controller
     kind='"controllerKind":"DeploymentResource",'
     code=AuthorizationUnavailable
@@ -299,7 +301,7 @@ for repo in flux-basic-repo flux-complex-repo; do
 done
 
 echo "Test: template source-change exceptions admit only the fixture templates"
-for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe \
+for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe dt-pack-ns/dt-pack \
     flux-basic/flux-basic.bicep flux-complex/flux-complex.bicep; do
     for change in none kind service code action target rule; do
         service=controller
@@ -336,6 +338,7 @@ for case in \
     "PUT|${G}/flux-complex/${D}|componentStandingPermission/controller" \
     "PUT|${G}/dt-env|componentStandingPermission/controller" \
     "DELETE|${G}/dt-recipe/providers/Applications.Datastores/redisCaches/dt-recipe-recipe|controllerSourceRecord" \
+    "DELETE|${G}/dt-pack/providers/Radius.Compute/containers/dt-pack-ctnr|controllerSourceRecord" \
     "DELETE|${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container-2|componentStandingPermission/controller"; do
     IFS='|' read -r action target rule <<<"${case}"
     printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \

@@ -25,19 +25,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/controller/reconciler"
+	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/testutil"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -212,9 +218,6 @@ func Test_DeploymentTemplate_Module(t *testing.T) {
 }
 
 func Test_DeploymentTemplate_Recipe(t *testing.T) {
-	if os.Getenv("AUTHZ_EXPECTED_MODE") == "enforce" {
-		t.Skip("enforce denies a controller source's recipe provider requests: https://github.com/radius-project/radius/issues/14306")
-	}
 	t.Parallel()
 	ctx := t.Context()
 	opts := rp.NewRPTestOptions(t)
@@ -241,6 +244,12 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 	// Create the namespace, if it already exists we can ignore the error.
 	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
 	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+
+	// The application deploys the recipe's objects into this pre-created namespace, so bind the
+	// environment's template identity there as an administrator would. The helper skips the
+	// binding when authorization is off.
+	environmentID := fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Applications.Core/environments/%s-env", name, name)
+	require.NoError(t, rp.BindEnvironmentTemplateIdentity(ctx, opts.K8sClient, namespace, environmentID))
 
 	deploymentTemplate := makeDeploymentTemplate(types.NamespacedName{Name: name, Namespace: namespace}, string(template), providerConfig, parametersMap)
 
@@ -277,17 +286,209 @@ func Test_DeploymentTemplate_Recipe(t *testing.T) {
 
 	t.Run("Delete DeploymentTemplate", func(t *testing.T) {
 		t.Log("Deleting DeploymentTemplate")
+		// Enforce deletes recipe outputs through UCP's source cleanup, which can take longer than a
+		// plain delete, so use the shared helper's longer deadline.
+		deleteDeploymentTemplateAndWait(ctx, t, types.NamespacedName{Name: name, Namespace: namespace}, opts)
+	})
+
+	t.Run("Delete namespace", func(t *testing.T) {
+		t.Log("Deleting namespace")
+		deleteNamespace(ctx, t, namespace, opts)
+		deleteNamespace(ctx, t, envNamespace, opts)
+	})
+}
+
+// Test_DeploymentTemplate_FailedRecipe deploys the recipe template into a namespace where the
+// environment's template identity is not bound, so enforce denies the recipe's Kubernetes writes
+// and its deployment fails without an output inventory. As in off mode, deleting the template
+// stops with RecipeCleanupInventoryUnavailable and a hint to force the output's delete; once the
+// user does, the template's deletion resumes and leaves no Radius resources behind.
+func Test_DeploymentTemplate_FailedRecipe(t *testing.T) {
+	if os.Getenv(testutil.AuthzExpectedModeEnv) != string(authz.ModeEnforce) {
+		t.Skip("skipping: the recipe fails only when enforce denies the unbound template identity")
+	}
+	t.Parallel()
+	ctx := t.Context()
+	opts := rp.NewRPTestOptions(t)
+
+	name := "dt-recipe-fail"
+	namespace := "dt-recipe-fail-ns"
+	envNamespace := fmt.Sprintf("%s-env", name)
+	nn := types.NamespacedName{Name: name, Namespace: namespace}
+	templateFilePath := path.Join("testdata", "recipe", "recipe.json")
+	parameters := []string{
+		testutil.GetBicepRecipeRegistry(),
+		testutil.GetBicepRecipeVersion(),
+		fmt.Sprintf("name=%s", name),
+		fmt.Sprintf("namespace=%s", namespace),
+	}
+
+	providerConfig, err := sdkclients.NewDefaultProviderConfig(name).String()
+	require.NoError(t, err)
+	scope, err := reconciler.ParseDeploymentScopeFromProviderConfig(providerConfig)
+	require.NoError(t, err)
+
+	template, err := os.ReadFile(templateFilePath)
+	require.NoError(t, err)
+
+	// The namespace exists without the template identity's binding, so the recipe's writes are denied.
+	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
+	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		deleteNamespace(ctx, t, namespace, opts)
+		deleteNamespace(ctx, t, envNamespace, opts)
+	})
+
+	deploymentTemplate := makeDeploymentTemplate(nn, string(template), providerConfig, createParametersMap(parameters))
+	require.NoError(t, opts.Client.Create(ctx, deploymentTemplate))
+
+	expectedResources := [][]string{
+		{"Applications.Core/environments", fmt.Sprintf("%s-env", name)},
+		{"Applications.Core/applications", fmt.Sprintf("%s-app", name)},
+		{"Applications.Datastores/redisCaches", fmt.Sprintf("%s-recipe", name)},
+	}
+
+	t.Log("Waiting for the DeploymentTemplate to fail")
+	require.Eventually(t, func() bool {
+		got := &radappiov1alpha3.DeploymentTemplate{}
+		if err := opts.Client.Get(ctx, nn, got); err != nil {
+			return false
+		}
+		t.Logf("DeploymentTemplate status: %+v", got.Status)
+		return got.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseFailed
+	}, deploymentTemplateReadyTimeout, 10*time.Second, "the recipe deployment should fail")
+	require.NoError(t, assertExpectedResourcesExist(ctx, scope, expectedResources, opts.Connection),
+		"the failed recipe's resource is recorded and must be cleaned up")
+
+	t.Log("Deleting the DeploymentTemplate")
+	require.NoError(t, opts.Client.Delete(ctx, &radappiov1alpha3.DeploymentTemplate{Name: name, Namespace: namespace}))
+
+	t.Log("Waiting for the deletion to stop on the failed recipe's cleanup")
+	require.Eventually(t, func() bool {
+		got := &radappiov1alpha3.DeploymentTemplate{}
+		if err := opts.Client.Get(ctx, nn, got); err != nil {
+			return false
+		}
+		condition := meta.FindStatusCondition(got.Status.Conditions, "DeletionAuthorized")
+		t.Logf("DeletionAuthorized: %+v", condition)
+		return condition != nil && condition.Status == metav1.ConditionFalse &&
+			condition.Reason == recipes.RecipeCleanupInventoryUnavailable &&
+			strings.Contains(condition.Message, recipes.ForceDeleteHint)
+	}, 5*time.Minute, 10*time.Second, "the deletion should stop and tell the user to force the output's delete")
+
+	t.Log("Force-deleting the failed recipe's resource as the user")
+	cli := radcli.NewCLI(t, opts.ConfigFilePath)
+	out, err := cli.RunCommand(ctx, []string{"resource", "delete", "Applications.Datastores/redisCaches", fmt.Sprintf("%s-recipe", name), "--group", name, "--force", "--yes"})
+	require.NoErrorf(t, err, "forced delete failed: %s", out)
+
+	t.Log("Waiting for the DeploymentTemplate deletion to finish")
+	deleteDeploymentTemplateAndWait(ctx, t, nn, opts)
+	require.NoError(t, assertExpectedResourcesToNotExist(ctx, scope, expectedResources, opts.Connection),
+		"deleting the template leaves no Radius resources behind")
+}
+
+// Test_DeploymentTemplate_RadiusRecipe deploys recipe-backed Radius.* types through a
+// DeploymentTemplate. Dynamic-rp deploys their recipes, and the managed Radius.Security/secrets
+// resource for the redis recipe's secrets, as provider requests under the template's operation,
+// which enforce admits only while the template still verifies. Deleting the template must delete
+// the resources, the managed secret, and the Kubernetes objects the recipes created.
+func Test_DeploymentTemplate_RadiusRecipe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	opts := rp.NewRPTestOptions(t)
+	cli := radcli.NewCLI(t, opts.ConfigFilePath)
+
+	name := "dt-pack"
+	namespace := "dt-pack-ns"
+	envName := fmt.Sprintf("%s-env", name)
+	envNamespace := envName
+	environmentID := fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Radius.Core/environments/%s", name, envName)
+	templateFilePath := path.Join("testdata", "radius-recipe", "radius-recipe.json")
+
+	providerConfig, err := sdkclients.NewDefaultProviderConfig(name).String()
+	require.NoError(t, err)
+
+	template, err := os.ReadFile(templateFilePath)
+	require.NoError(t, err)
+
+	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
+	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
+
+	// The environment is created outside the template, as `rad env create` registers the default
+	// recipe pack that backs Radius.Compute/containers.
+	envClient, err := rp.DeploymentTargetK8sClient(opts)
+	require.NoError(t, err)
+	require.NoError(t, cli.GroupCreate(ctx, name))
+	require.NoError(t, rp.PrepareEnvironmentNamespace(ctx, envClient, envNamespace, environmentID))
+	_, err = cli.EnvironmentCreatePreview(ctx, envName, name, envNamespace)
+	require.NoError(t, err)
+
+	deploymentTemplate := makeDeploymentTemplate(types.NamespacedName{Name: name, Namespace: namespace}, string(template), providerConfig, map[string]string{
+		"name":        name,
+		"environment": environmentID,
+		"image":       strings.TrimPrefix(testutil.GetMagpieImage(), "magpieimage="),
+	})
+
+	redisID, err := resources.Parse(fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Radius.Data/redisCaches/%s-redis", name, name))
+	require.NoError(t, err)
+	managedSecretName := secret.ManagedSecretName(redisID)
+	radiusResources := [][]string{
+		{"Radius.Core/applications", fmt.Sprintf("%s-app", name)},
+		{"Radius.Data/redisCaches", fmt.Sprintf("%s-redis", name)},
+		{"Radius.Security/secrets", managedSecretName},
+		{"Radius.Compute/containers", fmt.Sprintf("%s-ctnr", name)},
+	}
+
+	recipeDeployments := func(t *testing.T) int {
+		deployments, err := envClient.AppsV1().Deployments(envNamespace).List(ctx, metav1.ListOptions{})
+		require.NoError(t, err)
+		return len(deployments.Items)
+	}
+
+	t.Run("Create DeploymentTemplate", func(t *testing.T) {
+		err = opts.Client.Create(ctx, deploymentTemplate)
+		require.NoError(t, err)
+	})
+
+	t.Run("Check DeploymentTemplate status", func(t *testing.T) {
+		err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
+		require.NoError(t, err)
+
+		deploymentTemplate, err := waitForDeploymentTemplateReady(t, ctx, types.NamespacedName{Name: name, Namespace: namespace}, opts.Client, deploymentTemplate.ResourceVersion)
+		require.NoError(t, err)
+
+		scope, err := reconciler.ParseDeploymentScopeFromProviderConfig(deploymentTemplate.Spec.ProviderConfig)
+		require.NoError(t, err)
+
+		err = assertExpectedResourcesExistAt(ctx, scope, radiusAPIVersion, radiusResources, opts.Connection)
+		require.NoError(t, err)
+		require.Positive(t, recipeDeployments(t), "the container's recipe creates its Deployment")
+		_, err = envClient.CoreV1().Secrets(envNamespace).Get(ctx, managedSecretName, metav1.GetOptions{})
+		require.NoError(t, err, "the managed secret's recipe creates its Kubernetes Secret")
+	})
+
+	t.Run("Delete DeploymentTemplate", func(t *testing.T) {
 		err = opts.Client.Delete(ctx, deploymentTemplate)
 		require.NoError(t, err)
 
 		require.Eventually(t, func() bool {
 			err = opts.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploymentTemplate)
 			return apierrors.IsNotFound(err)
-		}, time.Minute*3, time.Second*10, "waiting for deploymentTemplate to be deleted")
+		}, time.Minute*7, time.Second*10, "waiting for deploymentTemplate to be deleted")
+		require.Zero(t, recipeDeployments(t), "deleting the template deletes the recipe's Deployment")
+
+		scope, err := reconciler.ParseDeploymentScopeFromProviderConfig(deploymentTemplate.Spec.ProviderConfig)
+		require.NoError(t, err)
+		require.NoError(t, assertExpectedResourcesToNotExistAt(ctx, scope, radiusAPIVersion, radiusResources, opts.Connection))
+		_, err = envClient.CoreV1().Secrets(envNamespace).Get(ctx, managedSecretName, metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "deleting the template deletes the managed secret's Kubernetes Secret: %v", err)
 	})
 
-	t.Run("Delete namespace", func(t *testing.T) {
-		t.Log("Deleting namespace")
+	t.Run("Delete environment and namespaces", func(t *testing.T) {
+		_, err = cli.EnvironmentDeletePreview(ctx, envName, name)
+		require.NoError(t, err)
+		require.NoError(t, cli.GroupDelete(ctx, name, radcli.DeleteOptions{Confirm: true}))
 		deleteNamespace(ctx, t, namespace, opts)
 		deleteNamespace(ctx, t, envNamespace, opts)
 	})
@@ -382,11 +583,22 @@ func createParametersMap(parameters []string) map[string]string {
 // assertExpectedResourcesExist asserts that the expected resources exist
 // in Radius for the given scope.
 func assertExpectedResourcesExist(ctx context.Context, scope string, expectedResources [][]string, connection sdk.Connection) error {
+	return assertExpectedResourcesExistAt(ctx, scope, "", expectedResources, connection)
+}
+
+// radiusAPIVersion is the api-version of the Radius.* resource types the tests deploy.
+const radiusAPIVersion = "2025-08-01-preview"
+
+// assertExpectedResourcesExistAt asserts that the expected resources exist, reading them at
+// apiVersion, or at the generic client's default when apiVersion is empty.
+func assertExpectedResourcesExistAt(ctx context.Context, scope, apiVersion string, expectedResources [][]string, connection sdk.Connection) error {
+	clientOptions := sdk.NewClientOptions(connection)
+	clientOptions.APIVersion = apiVersion
 	for _, resource := range expectedResources {
 		resourceType := resource[0]
 		resourceName := resource[1]
 
-		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, sdk.NewClientOptions(connection))
+		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, clientOptions)
 		if err != nil {
 			return err
 		}
@@ -403,11 +615,19 @@ func assertExpectedResourcesExist(ctx context.Context, scope string, expectedRes
 // assertExpectedResourcesToNotExist asserts that the expected resources do not exist
 // in Radius for the given scope. This is useful for testing cleanup after deletion.
 func assertExpectedResourcesToNotExist(ctx context.Context, scope string, expectedResources [][]string, connection sdk.Connection) error {
+	return assertExpectedResourcesToNotExistAt(ctx, scope, "", expectedResources, connection)
+}
+
+// assertExpectedResourcesToNotExistAt is assertExpectedResourcesToNotExist reading at apiVersion,
+// or at the generic client's default when apiVersion is empty.
+func assertExpectedResourcesToNotExistAt(ctx context.Context, scope, apiVersion string, expectedResources [][]string, connection sdk.Connection) error {
+	clientOptions := sdk.NewClientOptions(connection)
+	clientOptions.APIVersion = apiVersion
 	for _, resource := range expectedResources {
 		resourceType := resource[0]
 		resourceName := resource[1]
 
-		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, sdk.NewClientOptions(connection))
+		client, err := generated.NewGenericResourcesClient(resourceType, scope, &aztoken.AnonymousCredential{}, clientOptions)
 		if err != nil {
 			return err
 		}

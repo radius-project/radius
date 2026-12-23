@@ -18,6 +18,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,8 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -46,6 +49,21 @@ type OutputDeleteBinder func(req *http.Request, escapedPath string) (*http.Reque
 // evidence of deletion.
 type OutputDeleteDispatcher interface {
 	DispatchOutputDelete(ctx context.Context, id resources.ID, bind OutputDeleteBinder) error
+}
+
+// RecipeCleanupBlockedError reports that the owning provider failed a
+// source's delete of an output because it cannot recover which resources a
+// failed recipe deployment created. Resending the delete fails the same way,
+// so the source's deletion stops until the user deletes the output with
+// force, as in Off mode.
+type RecipeCleanupBlockedError struct {
+	// ResourceID is the output's resource ID.
+	ResourceID string
+}
+
+func (e *RecipeCleanupBlockedError) Error() string {
+	return fmt.Sprintf("Output %s cannot be deleted: the resources its failed recipe deployment created are unknown. %s Once that output is deleted, for example with rad resource delete --force, this deletion resumes.",
+		e.ResourceID, recipes.ForceDeleteHint)
 }
 
 // InstallOutputDeletes installs the production SourceOutputExecutor, which
@@ -111,6 +129,13 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 	if err := e.runtime.activate(ctx); err != nil {
 		return err
 	}
+	blocked, err := e.recipeCleanupBlocked(ctx, record, output)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return &RecipeCleanupBlockedError{ResourceID: output.ResourceID}
+	}
 	bound := &outputDeleteBinding{store: e.store, catalog: e.runtime.options.Catalog, recordID: record.ID,
 		path: id.String(), check: check, owner: owner}
 	dispatchErr := e.dispatch.DispatchOutputDelete(ctx, id, bound.bind)
@@ -135,6 +160,45 @@ func (e *controllerOutputDeleter) StartOutputDelete(ctx context.Context, source 
 		return dispatchErr
 	}
 	return deny(v1.CodeAuthorizationUnavailable, method, target, dispatchErr)
+}
+
+// recipeCleanupBlocked reports whether the owning provider already failed
+// this source's delete of output because a failed recipe deployment's
+// inventory cannot be recovered. Only a failed delete operation on a
+// delete-only record of the same source counts.
+func (e *controllerOutputDeleter) recipeCleanupBlocked(ctx context.Context, record *model.Record, output model.OwnedOutput) (bool, error) {
+	source := record.Approval.Provenance.Ref()
+	found := false
+	err := eachOperation(ctx, e.store, func(op model.Operation) error {
+		if found || op.Status != model.OperationFailed || !model.IsDeleteAction(op.Approval.Action) ||
+			!model.SameID(op.Approval.ResourceID, output.ResourceID) || failureCode(op.Result) != recipes.RecipeCleanupInventoryUnavailable {
+			return nil
+		}
+		r, _, err := e.store.GetRecord(ctx, op.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = r.Approval.DeleteOnly && r.Approval.Provenance != nil && r.Approval.Provenance.Ref() == source
+		return nil
+	})
+	return found, err
+}
+
+// failureCode returns the error code of a provider's completion result, or ""
+// when it has none.
+func failureCode(result json.RawMessage) string {
+	var body struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if len(result) == 0 || json.Unmarshal(result, &body) != nil || body.Error == nil {
+		return ""
+	}
+	return body.Error.Code
 }
 
 // route returns the single catalog check of the output's DELETE. Only a

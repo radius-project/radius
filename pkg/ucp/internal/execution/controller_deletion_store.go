@@ -102,7 +102,8 @@ type sourceDeletionMarker struct {
 
 // sourceDeletionReceipt binds a frozen output to the delete operation, under
 // a delete-only record for the exact source, on which B recorded the
-// holder's finished delete.
+// holder's finished delete. A receipt with only OutputID records an output
+// the source no longer owned, such as one the user deleted directly.
 type sourceDeletionReceipt struct {
 	OutputID    string `json:"outputId"`
 	RecordID    string `json:"recordId"`
@@ -610,9 +611,11 @@ func (d *ControllerSourceDeletions) inventorySettled(ctx context.Context, m *sou
 
 // receipt finds the delete B finished for output under a delete-only record
 // for the exact source issued after the inventory was frozen. Creation is
-// fenced from Begin, so such a delete removed the frozen incarnation. open
-// reports a matching delete that is not yet finished or whose inventory entry
-// still holds the frozen owner.
+// fenced from Begin, so such a delete removed the frozen incarnation. An
+// output the inventory no longer attributes to the source, with no pending
+// mutation, needs no delete and gets a receipt without one. open reports a
+// matching delete that is not yet finished or whose inventory entry still
+// holds the frozen owner, or any pending mutation of the entry.
 func (d *ControllerSourceDeletions) receipt(ctx context.Context, m *sourceDeletionMarker, output model.OwnedOutput) (*sourceDeletionReceipt, bool, error) {
 	entry, _, err := d.store.readEntry(ctx, output.ResourceID)
 	if err != nil {
@@ -651,6 +654,17 @@ func (d *ControllerSourceDeletions) receipt(ctx context.Context, m *sourceDeleti
 		case op.FinishedDelete != nil, !op.Final():
 			open = true
 		}
+	}
+	// A pending create or delete by anyone, such as the user's own delete,
+	// is not raced. Once the source no longer owns the output, because its
+	// entry is gone or names another owner, cleanup has nothing left to
+	// delete; CompleteSourceCleanup still requires the source to own no
+	// outputs.
+	if entry != nil && len(entryHolders(entry)) != 0 {
+		open = true
+	}
+	if !open && !held {
+		return &sourceDeletionReceipt{OutputID: output.ID}, false, nil
 	}
 	return nil, open, nil
 }

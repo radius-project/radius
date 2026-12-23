@@ -231,6 +231,55 @@ func (s *Store) FindActiveRecord(ctx context.Context, approval model.Approval) (
 	return best, bestETag, nil
 }
 
+// FindDeleteOnlyRecord returns an effectively active delete-only record of
+// subject under source whose routes include route, or database.ErrNotFound.
+// When several match it returns the one that expires last.
+func (s *Store) FindDeleteOnlyRecord(ctx context.Context, source model.SourceRef, subject string, route model.ActionTarget) (*model.Record, string, error) {
+	var candidates []string
+	if err := s.each(ctx, model.RecordType, func(obj database.Object) error {
+		var r model.Record
+		if err := obj.As(&r); err != nil {
+			return nil
+		}
+		a := r.Approval
+		if r.Status == model.RecordActive && a.DeleteOnly && a.Provenance != nil && a.Provenance.Ref() == source &&
+			a.Subject == subject && model.ContainsPair(a.Routes, route.Action, route.Target) {
+			candidates = append(candidates, r.ID)
+		}
+		return nil
+	}); err != nil {
+		return nil, "", err
+	}
+	var best *model.Record
+	var bestETag string
+	for _, id := range candidates {
+		r, etag, err := s.GetRecord(ctx, id)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := s.checkEffective(ctx, r); errors.Is(err, ErrNotActive) {
+			continue
+		} else if err != nil {
+			return nil, "", err
+		}
+		if err := s.checkPolicyGeneration(ctx, r); errors.Is(err, ErrNotActive) {
+			continue
+		} else if err != nil {
+			return nil, "", err
+		}
+		if best == nil || r.ExpiresAt.After(best.ExpiresAt) {
+			best, bestETag = r, etag
+		}
+	}
+	if best == nil {
+		return nil, "", &database.ErrNotFound{}
+	}
+	return best, bestETag, nil
+}
+
 // revokeMatching scans stored records once and revokes each source-bound
 // record that match accepts, completing the interrupted cascade of a matching
 // record that is already ended. A record that cannot be decoded is reported as

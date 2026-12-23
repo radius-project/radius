@@ -188,6 +188,9 @@ func (a *ControllerAuthority) advanceSourceDeletion(ctx context.Context, req *ht
 					if errors.As(err, &denied) {
 						return false, err
 					}
+					if _, ok := errors.AsType[*RecipeCleanupBlockedError](err); ok {
+						return false, err
+					}
 					return false, denial(sourceErrorCode(err), req, err)
 				}
 			} else if err := lifecycle.CompleteSourceCleanup(ctx, state); err != nil {
