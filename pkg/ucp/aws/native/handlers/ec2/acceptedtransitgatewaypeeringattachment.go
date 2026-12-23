@@ -75,12 +75,14 @@ const (
 
 // tgwAccepted are the states of an attachment the accepter has accepted and nobody has ended. The others are before
 // the accept (initiating, initiatingRequest, pendingAcceptance), or the end of the attachment (rejecting, rejected,
-// deleting, deleted, failing, failed). rollingBack is AWS undoing a change it failed to make, which the API reference
-// doesn't tie to an accept, so it reads as absent too.
+// deleting, deleted, failing, failed). rollingBack follows modifying when AWS undoes a change it failed to make, and
+// the attachment can then be available again, as AWS's transit gateway guide says, so it was accepted before, and a
+// delete still ends it in AWS.
 var tgwAccepted = []types.TransitGatewayAttachmentState{
 	types.TransitGatewayAttachmentStatePending,
 	types.TransitGatewayAttachmentStateAvailable,
 	types.TransitGatewayAttachmentStateModifying,
+	types.TransitGatewayAttachmentStateRollingBack,
 }
 
 // tgwFailed are the states of an attachment AWS failed to make.

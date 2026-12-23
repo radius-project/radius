@@ -171,8 +171,17 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 				Break: attachmentAgainst(deleteAttachment(attachmentTestRejected)),
 				Code:  firewallInvalid,
 			},
+			{
+				Rule:  "the transit gateway owner can't delete the attachment of a firewall of its own account",
+				Break: attachmentAgainst(deleteAttachment(attachmentTestOwn)),
+				Code:  firewallDenied,
+			},
 		},
-		Unclear: "The page doesn't say what AWS answers for an attachment that is deleted, pending acceptance, or rejected. " +
+		Unclear: "The page doesn't say what AWS answers for the attachment of a firewall of the transit gateway's own " +
+			"account, which AWS attaches without a request; a reviewer's run against real AWS answered a delete by the " +
+			"transit gateway owner with AccessDeniedException, and so does the fake. It doesn't say whether AWS deletes an " +
+			"attachment that is rollingBack; the fake answers InvalidRequestException, and the handler keeps the record. " +
+			"The page doesn't say what AWS answers for an attachment that is deleted, pending acceptance, or rejected. " +
 			"A delete of a deleted attachment returned DELETING and changed nothing in a run against real AWS, and so does " +
 			"the fake. For the others, the fake answers InvalidRequestException, and the handler reads the attachment " +
 			"first, and again when it gets it. Once the transit gateway owner deleted the attachment, the firewall reported " +

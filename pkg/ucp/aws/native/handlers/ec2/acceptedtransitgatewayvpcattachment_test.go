@@ -249,3 +249,29 @@ func (d *tgwDeletedOnVpcRead) DescribeTransitGatewayVpcAttachments(ctx context.C
 	}
 	return d.tgwFake.DescribeTransitGatewayVpcAttachments(ctx, in, opts...)
 }
+
+// Test_AcceptedTransitGateway_RollingBack checks that an attachment AWS is rolling back, which it accepted before,
+// reads as accepted, so a delete calls AWS instead of removing only the record and leaving the attachment there.
+func Test_AcceptedTransitGateway_RollingBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		handler func() (native.Handler, *tgwFake)
+		id      string
+		call    string
+	}{
+		"VPC attachment":     {func() (native.Handler, *tgwFake) { return newTgwVpcHandler() }, tgwVpcTestID, "DeleteTransitGatewayVpcAttachment"},
+		"peering attachment": {func() (native.Handler, *tgwFake) { return newTgwPeeringHandler() }, tgwPeeringTestID, "DeleteTransitGatewayPeeringAttachment"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, api := tc.handler()
+			_, err := h.Create(t.Context(), createRequest(map[string]any{"TransitGatewayAttachmentId": tc.id}))
+			require.NoError(t, err)
+			api.setStatus(tc.id, "rollingBack")
+
+			_, err = h.Read(t.Context(), testRegion, tc.id)
+			require.NoError(t, err)
+			err = h.Delete(t.Context(), testRegion, tc.id)
+			require.Equal(t, 1, api.calls[tc.call], "the delete reached AWS")
+			requireOutcome(t, err, native.OutcomeRejected, true)
+		})
+	}
+}

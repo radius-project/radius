@@ -59,6 +59,10 @@ const (
 	attachmentTestRejected = "tgw-attach-0123456789abcdef3"
 	attachmentTestMissing  = "tgw-attach-0fedcba9876543210"
 
+	// attachmentTestOwn is the attachment of a firewall of attachmentTestAccount to its own transit gateway, which AWS
+	// makes available without a request.
+	attachmentTestOwn = "tgw-attach-0123456789abcdef4"
+
 	// attachmentRequestType keeps the fake's attachments in the store, apart from the acceptances the handler serves.
 	attachmentRequestType = "AWS::NetworkFirewall::Firewall"
 
@@ -103,6 +107,7 @@ func addAttachmentRequests(store *awsfake.CloudControl) {
 	addAttachmentRequest(store, attachmentTestOther, attachmentTestGateway, attachmentTestAccount, attachmentTestRequester, pending)
 	addAttachmentRequest(store, attachmentTestOutbound, attachmentTestOtherGateway, attachmentTestRequester, attachmentTestAccount, pending)
 	addAttachmentRequest(store, attachmentTestRejected, attachmentTestGateway, attachmentTestAccount, attachmentTestRequester, string(ec2types.TransitGatewayAttachmentStateRejected))
+	addAttachmentRequest(store, attachmentTestOwn, attachmentTestGateway, attachmentTestAccount, attachmentTestAccount, string(ec2types.TransitGatewayAttachmentStateAvailable))
 }
 
 // addAttachmentRequest adds the attachment of a firewall that firewallOwner owns to the transit gateway that owner
@@ -187,6 +192,12 @@ func live(state string) bool {
 	return slices.Contains(attachmentAccepted, ec2types.TransitGatewayAttachmentState(state))
 }
 
+// deletable reports whether AWS deletes an attachment in state. AWS's docs don't say whether it deletes one that is
+// rollingBack, so the fake refuses it, as AWS refuses other states.
+func deletable(state string) bool {
+	return live(state) && state != string(ec2types.TransitGatewayAttachmentStateRollingBack)
+}
+
 // attachment returns the attachment with the ID as DescribeTransitGatewayAttachments does, moving its state on by one
 // read when read is true.
 func (f *attachmentFake) attachment(id string, read bool) ec2types.TransitGatewayAttachment {
@@ -256,7 +267,11 @@ func (f *attachmentFake) DeleteNetworkFirewallTransitGatewayAttachment(ctx conte
 	switch state := f.state(id, false); {
 	case state == string(ec2types.TransitGatewayAttachmentStateDeleting) || state == string(ec2types.TransitGatewayAttachmentStateDeleted):
 		// Deleting a deleted attachment changes nothing.
-	case live(state):
+	case request["FirewallOwner"] == attachmentTestAccount:
+		// AWS attaches a firewall of the transit gateway's own account without a request, and denies its delete by
+		// the transit gateway owner, as a run against real AWS showed.
+		return nil, firewallFault(firewallDenied, "Access denied: You are not authorized to perform this operation on the specified Transit Gateway Attachment.")
+	case deletable(state):
 		request["State"] = string(ec2types.TransitGatewayAttachmentStateDeleting)
 		request["Reads"] = 0
 		f.store.Put(attachmentRequestType, id, request)

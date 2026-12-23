@@ -318,3 +318,39 @@ func Test_DeleteReadRejected(t *testing.T) {
 	require.ErrorContains(t, err, "UnauthorizedOperation")
 	requireOutcome(t, err, native.OutcomeRejected, true)
 }
+
+// Test_AcceptedTransitGatewayAttachment_OwnFirewall checks that the attachment of a firewall of the account's own,
+// which AWS attaches without a request and the transit gateway owner can't delete, is never the alias's: it reads as
+// absent, List leaves it out, a deploy gets AWS's error and keeps nothing, and a delete calls nothing.
+func Test_AcceptedTransitGatewayAttachment_OwnFirewall(t *testing.T) {
+	h, api := newAttachmentHandler()
+	_, err := h.Read(t.Context(), testRegion, attachmentTestOwn)
+	require.ErrorIs(t, err, native.ErrNotFound)
+	resources, err := h.List(t.Context(), testRegion)
+	require.NoError(t, err)
+	for _, r := range resources {
+		require.NotEqual(t, attachmentTestOwn, r.Identifier)
+	}
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: map[string]any{"TransitGatewayAttachmentId": attachmentTestOwn}})
+	require.Empty(t, id, "UCP keeps nothing")
+	requireOutcome(t, err, native.OutcomeRejected, true)
+	require.ErrorIs(t, h.Delete(t.Context(), testRegion, attachmentTestOwn), native.ErrNotFound)
+	require.Zero(t, api.calls["DeleteNetworkFirewallTransitGatewayAttachment"])
+}
+
+// Test_AcceptedTransitGatewayAttachment_RollingBack checks that an attachment AWS is rolling back, which it accepted
+// before, reads as accepted, so a delete calls AWS instead of removing only the record and leaving it there.
+func Test_AcceptedTransitGatewayAttachment_RollingBack(t *testing.T) {
+	h, api := newAttachmentHandler()
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: map[string]any{"TransitGatewayAttachmentId": attachmentTestID}})
+	require.NoError(t, err)
+	request := api.store.Resource(attachmentRequestType, attachmentTestID)
+	request["State"] = string(ec2types.TransitGatewayAttachmentStateRollingBack)
+	api.store.Put(attachmentRequestType, attachmentTestID, request)
+
+	_, err = h.Read(t.Context(), testRegion, attachmentTestID)
+	require.NoError(t, err)
+	err = h.Delete(t.Context(), testRegion, attachmentTestID)
+	require.Equal(t, 1, api.calls["DeleteNetworkFirewallTransitGatewayAttachment"], "the delete reached AWS")
+	requireOutcome(t, err, native.OutcomeRejected, true)
+}

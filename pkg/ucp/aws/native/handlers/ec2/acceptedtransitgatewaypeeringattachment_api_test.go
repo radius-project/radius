@@ -274,7 +274,8 @@ var tgwPeeringCalls = map[string]nativetest.Call{
 		},
 		Unclear: "The page doesn't say what AWS answers for an attachment it already deleted; it returned it as deleting or " +
 			"deleted in runs against real AWS, and so does the fake. It answered a rejected one with IncorrectState, and so " +
-			"does the fake. A delete took about 3 minutes.",
+			"does the fake. A delete took about 3 minutes. It doesn't say whether AWS deletes an attachment that is " +
+			"rollingBack; the fake answers IncorrectState, and the handler keeps the record.",
 	},
 	"DescribeTransitGatewayPeeringAttachments": {
 		Doc: peeringReference + "API_DescribeTransitGatewayPeeringAttachments.html",

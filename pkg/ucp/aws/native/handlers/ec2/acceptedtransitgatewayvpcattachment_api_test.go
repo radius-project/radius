@@ -111,7 +111,8 @@ var acceptedTgwVpcAPI = func() map[string]nativetest.Call {
 			Unclear: "The guide says the owner of the transit gateway and the owner of the attachment can delete it. The page " +
 				"doesn't say what AWS answers for an attachment it already deleted; it returned it as deleting or deleted in " +
 				"runs against real AWS, and so does the fake. It answered a rejected one with IncorrectState, and so does the " +
-				"fake. A delete took about a minute.",
+				"fake. A delete took about a minute. It doesn't say whether AWS deletes an attachment that is rollingBack; " +
+				"the fake answers IncorrectState, and the handler keeps the record.",
 		},
 		"DescribeTransitGatewayVpcAttachments": {
 			Doc: peeringReference + "API_DescribeTransitGatewayVpcAttachments.html",

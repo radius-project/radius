@@ -84,10 +84,21 @@ const (
 // attachmentAccepted are the states of an attachment the transit gateway owner has accepted and nobody has ended. The
 // others are before the accept (pendingAcceptance, as EC2 described a new firewall's attachment at once in runs
 // against real AWS), or the end of the attachment (rejecting, rejected, deleting, deleted, failing, failed).
+// rollingBack follows modifying when AWS undoes a change it failed to make, and the attachment can then be available
+// again, as AWS's transit gateway guide says, so it was accepted before, and a delete still ends it in AWS.
 var attachmentAccepted = []ec2types.TransitGatewayAttachmentState{
 	ec2types.TransitGatewayAttachmentStatePending,
 	ec2types.TransitGatewayAttachmentStateAvailable,
 	ec2types.TransitGatewayAttachmentStateModifying,
+	ec2types.TransitGatewayAttachmentStateRollingBack,
+}
+
+// acceptsAttachment reports whether the account accepts a: the transit gateway is the account's and the firewall
+// another account's, and a is accepted. AWS attaches a firewall of the transit gateway's own account without a
+// request, and answers its delete by the transit gateway owner with access denied, as a run against real AWS showed,
+// so the alias never takes it over.
+func acceptsAttachment(a *ec2types.TransitGatewayAttachment, account string) bool {
+	return aws.ToString(a.TransitGatewayOwnerId) == account && aws.ToString(a.ResourceOwnerId) != account && slices.Contains(attachmentAccepted, a.State)
 }
 
 // AcceptedTransitGatewayAttachment serves AWS::NetworkFirewall::AcceptedTransitGatewayAttachment: the attachment of a
@@ -189,13 +200,14 @@ func (h *AcceptedTransitGatewayAttachment) accepted(ctx context.Context, region 
 	return h.acceptedBy(ctx, region, a)
 }
 
-// acceptedBy returns a when it is to a transit gateway of the account and accepted, and ErrNotFound otherwise.
+// acceptedBy returns a when it is a firewall of another account, to a transit gateway of the account, and accepted, and
+// ErrNotFound otherwise.
 func (h *AcceptedTransitGatewayAttachment) acceptedBy(ctx context.Context, region string, a *ec2types.TransitGatewayAttachment) (*ec2types.TransitGatewayAttachment, error) {
 	account, err := h.account(ctx, region)
 	if err != nil {
 		return nil, err
 	}
-	if aws.ToString(a.TransitGatewayOwnerId) != account || !slices.Contains(attachmentAccepted, a.State) {
+	if !acceptsAttachment(a, account) {
 		return nil, native.ErrNotFound
 	}
 	return a, nil
@@ -298,7 +310,7 @@ func (h *AcceptedTransitGatewayAttachment) List(ctx context.Context, region stri
 			return nil, err
 		}
 		for _, a := range page.TransitGatewayAttachments {
-			if a.ResourceType != ec2types.TransitGatewayAttachmentResourceTypeNetworkFunction || aws.ToString(a.TransitGatewayOwnerId) != account || !slices.Contains(attachmentAccepted, a.State) {
+			if a.ResourceType != ec2types.TransitGatewayAttachmentResourceTypeNetworkFunction || !acceptsAttachment(&a, account) {
 				continue
 			}
 			out = append(out, native.Resource{Identifier: aws.ToString(a.TransitGatewayAttachmentId), Properties: attachmentProperties(&a)})
