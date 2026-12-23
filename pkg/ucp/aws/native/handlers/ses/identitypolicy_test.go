@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 // Test_EmailIdentityPolicy_Equivalent checks that a Policy in SES's form counts as the template's, with SES's default
@@ -118,4 +119,18 @@ func Test_Handlers_CantList(t *testing.T) {
 		_, err := h.List(t.Context(), region)
 		require.ErrorContains(t, err, h.TypeName())
 	}
+}
+
+// Test_EmailIdentityPolicy_UnquotedCondition checks a policy whose Condition has an unquoted boolean and number, which
+// SES stores as strings: the create's read shows it, so the create succeeds, and the stored form is unchanged.
+func Test_EmailIdentityPolicy_UnquotedCondition(t *testing.T) {
+	h := NewEmailIdentityPolicy(newFakeAPI(awsfake.NewCloudControl()))
+	h.wait = noWait
+	policy := nativetest.WithUnquotedCondition(testPolicy(testIdentity))
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: identityPolicy("p1", policy)})
+	require.NoError(t, err)
+	got, err := h.Read(t.Context(), region, id)
+	require.NoError(t, err)
+	require.Contains(t, got["Policy"], `"aws:SecureTransport":"true"`)
+	require.True(t, h.Options().Equivalent("Policy", policy, got["Policy"]))
 }

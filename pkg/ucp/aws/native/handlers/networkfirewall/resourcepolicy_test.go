@@ -220,3 +220,17 @@ func Test_ResourcePolicy_CantList(t *testing.T) {
 	_, err := h.List(t.Context(), region)
 	require.ErrorContains(t, err, resourcePolicyType)
 }
+
+// Test_ResourcePolicy_UnquotedCondition checks a policy whose Condition has an unquoted boolean and number, which
+// Network Firewall stores as strings: the put's read shows it, so the create succeeds, and the stored form is
+// unchanged.
+func Test_ResourcePolicy_UnquotedCondition(t *testing.T) {
+	h, _ := newPolicyHandler(awsfake.NewCloudControl())
+	policy := nativetest.WithUnquotedCondition(sharingPolicy(testRuleGroup, "network-firewall:ListRuleGroups"))
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: policyProps(testRuleGroup, policy)})
+	require.NoError(t, err)
+	got, err := h.Read(t.Context(), region, id)
+	require.NoError(t, err)
+	require.Contains(t, got["Policy"], `"aws:SecureTransport":"true"`)
+	require.True(t, h.Options().Equivalent("Policy", policy, got["Policy"]))
+}

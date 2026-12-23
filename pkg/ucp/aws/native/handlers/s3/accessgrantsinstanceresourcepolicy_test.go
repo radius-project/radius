@@ -340,3 +340,17 @@ func Test_AccessGrantsInstanceResourcePolicy_CantList(t *testing.T) {
 	_, err := h.List(t.Context(), region)
 	require.ErrorContains(t, err, grantsPolicyType)
 }
+
+// Test_AccessGrantsInstanceResourcePolicy_UnquotedCondition checks a policy whose Condition has an unquoted boolean
+// and number, which S3 stores as strings: the put's read shows it, so the create succeeds, and the stored form is
+// unchanged.
+func Test_AccessGrantsInstanceResourcePolicy_UnquotedCondition(t *testing.T) {
+	h, _ := newGrantsHandler(awsfake.NewCloudControl())
+	policy := nativetest.WithUnquotedCondition(grantsSharingPolicy("s3:GetDataAccess"))
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: grantsProps(account, policy)})
+	require.NoError(t, err)
+	got, err := h.Read(t.Context(), region, id)
+	require.NoError(t, err)
+	require.Contains(t, got["Policy"], `"aws:SecureTransport":"true"`)
+	require.True(t, h.Options().Equivalent("Policy", policy, got["Policy"]))
+}

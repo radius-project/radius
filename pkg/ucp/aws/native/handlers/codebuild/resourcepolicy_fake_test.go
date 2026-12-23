@@ -281,7 +281,8 @@ func storedResourcePolicy(resourceArn string, kind string, policy string) (strin
 			statement[key] = single(statement[key])
 		}
 	}
-	b, _ := json.Marshal(doc)
+	// AWS stores a boolean or number, such as true in a Condition, as a string.
+	b, _ := json.Marshal(nativetest.QuotedScalars(doc))
 	return string(b), nil
 }
 

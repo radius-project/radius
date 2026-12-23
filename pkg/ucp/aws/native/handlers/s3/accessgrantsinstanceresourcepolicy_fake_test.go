@@ -345,7 +345,8 @@ func storedGrantsPolicy(instanceARN string, policy string) (string, error) {
 		}
 	}
 	doc["Statement"] = statements
-	b, _ := json.Marshal(doc)
+	// AWS stores a boolean or number, such as true in a Condition, as a string.
+	b, _ := json.Marshal(nativetest.QuotedScalars(doc))
 	return string(b), nil
 }
 
