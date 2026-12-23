@@ -107,7 +107,7 @@ func Test_ResourcePolicy_OtherRegion(t *testing.T) {
 	_ = requirePolicyFailure(t, err, native.OutcomeRejected, true)
 	_ = requirePolicyFailure(t, h.Delete(t.Context(), region, other), native.OutcomeRejected, true)
 	_, err = h.Read(t.Context(), region, "app")
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "is not an ARN")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::CodeBuild::ResourcePolicy must be an ARN")
 	require.Empty(t, api.calls)
 }
 
@@ -197,7 +197,7 @@ func Test_ResourcePolicy_EmptyAnswers(t *testing.T) {
 
 	h, api = newPolicyHandler(awsfake.NewCloudControl())
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Policy": projectPolicy}})
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "set ResourceArn")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::CodeBuild::ResourcePolicy must be the ARN")
 	require.Empty(t, api.calls)
 }
 

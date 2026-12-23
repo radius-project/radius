@@ -106,16 +106,6 @@ func (h *SecondarySubnet) Options() native.Options {
 	}
 }
 
-// invalidSecondarySubnet is the failure of a template value the handler can't send. It names the property and what
-// it must be, never the value.
-func invalidSecondarySubnet(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, secondarySubnetType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // checkSecondarySubnet rejects a template AWS wouldn't take, before any AWS call: a SecondaryNetworkId that isn't one,
 // an Ipv4CidrBlock that isn't a block from /12 to /28 in its canonical form, and a template that sets both or neither
 // of AvailabilityZone and AvailabilityZoneId.
@@ -131,7 +121,7 @@ func checkSecondarySubnet(properties map[string]any) error {
 		return awsapi.Empty("Ipv4CidrBlock", "set an IPv4 CIDR block, such as 10.0.0.0/24")
 	}
 	if prefix, err := netip.ParsePrefix(cidr); !ok || err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix || prefix.Bits() < 12 || prefix.Bits() > 28 {
-		return invalidSecondarySubnet("Ipv4CidrBlock", "an IPv4 CIDR block from /12 to /28, with no bits set after the prefix, such as 10.0.0.0/24")
+		return awsapi.Invalid(secondarySubnetType, "Ipv4CidrBlock", "an IPv4 CIDR block from /12 to /28, with no bits set after the prefix, such as 10.0.0.0/24")
 	}
 	zones := 0
 	for _, name := range []string{"AvailabilityZone", "AvailabilityZoneId"} {
@@ -143,7 +133,7 @@ func checkSecondarySubnet(properties map[string]any) error {
 		}
 	}
 	if zones != 1 {
-		return invalidSecondarySubnet("AvailabilityZone and AvailabilityZoneId", "set one, not both")
+		return awsapi.Invalid(secondarySubnetType, "AvailabilityZone and AvailabilityZoneId", "set one, not both")
 	}
 	return checkSubnetTags(properties)
 }
@@ -163,11 +153,11 @@ func checkSubnetTags(properties map[string]any) error {
 		value, valueOK := tag["Value"].(string)
 		switch {
 		case !keyOK || key == "" || utf8.RuneCountInString(key) > 128:
-			return invalidSecondarySubnet("Tags/*/Key", "from 1 to 128 characters")
+			return awsapi.Invalid(secondarySubnetType, "Tags/*/Key", "from 1 to 128 characters")
 		case strings.HasPrefix(strings.ToLower(key), "aws:"):
-			return invalidSecondarySubnet("Tags/*/Key", "a key that doesn't start with aws:, which AWS keeps for its own tags")
+			return awsapi.Invalid(secondarySubnetType, "Tags/*/Key", "a key that doesn't start with aws:, which AWS keeps for its own tags")
 		case !valueOK || utf8.RuneCountInString(value) > 256:
-			return invalidSecondarySubnet("Tags/*/Value", "at most 256 characters")
+			return awsapi.Invalid(secondarySubnetType, "Tags/*/Value", "at most 256 characters")
 		}
 	}
 	return nil

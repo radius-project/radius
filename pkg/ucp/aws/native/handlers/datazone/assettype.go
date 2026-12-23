@@ -62,12 +62,12 @@ var (
 
 	// assetTypeRules are the rules of an asset type's string properties. AWS took names of 2 to 231 characters in a
 	// run against real AWS, though the API reference allows 1 to 256.
-	assetTypeRules = []rule{
-		{"DomainIdentifier", "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", domainID.MatchString},
-		{"Name", "2 to 231 letters, digits, and underscores, starting with a letter, or with underscores and a letter or digit", func(s string) bool {
+	assetTypeRules = []awsapi.StringRule{
+		{Name: "DomainIdentifier", Want: "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", Valid: domainID.MatchString},
+		{Name: "Name", Want: "2 to 231 letters, digits, and underscores, starting with a letter, or with underscores and a letter or digit", Valid: func(s string) bool {
 			return lengthBetween(2, 231)(s) && typeName.MatchString(s)
 		}},
-		{"OwningProjectIdentifier", "the ID of a DataZone project", resourceID.MatchString},
+		{Name: "OwningProjectIdentifier", Want: "the ID of a DataZone project", Valid: resourceID.MatchString},
 	}
 )
 
@@ -100,12 +100,12 @@ func (h *AssetType) Options() native.Options {
 
 // Validate checks the template's values, so UCP rejects one AWS wouldn't take before it saves anything.
 func (h *AssetType) Validate(properties map[string]any) error {
-	if err := checkRules(assetTypeType, properties, assetTypeRules); err != nil {
+	if err := awsapi.CheckStrings(assetTypeType, properties, assetTypeRules...); err != nil {
 		return err
 	}
 	if value, ok := properties["Description"]; ok && value != nil {
 		if s, ok := value.(string); !ok || !lengthBetween(0, 2048)(s) {
-			return invalid(assetTypeType, "Description", "at most 2048 characters")
+			return awsapi.Invalid(assetTypeType, "Description", "at most 2048 characters")
 		}
 	}
 	_, err := formsInput(properties)
@@ -121,35 +121,35 @@ func formsInput(properties map[string]any) (map[string]types.FormEntryInput, err
 	}
 	forms, ok := value.(map[string]any)
 	if !ok || len(forms) > maxForms {
-		return nil, invalid(assetTypeType, "FormsInput", "an object of up to 10 forms by name")
+		return nil, awsapi.Invalid(assetTypeType, "FormsInput", "an object of up to 10 forms by name")
 	}
 	for name, value := range forms {
 		if !lengthBetween(2, 128)(name) || !typeName.MatchString(name) || name == commonForm {
-			return nil, invalid(assetTypeType, "FormsInput", "an object whose form names have 2 to 128 letters, digits, and underscores, "+
+			return nil, awsapi.Invalid(assetTypeType, "FormsInput", "an object whose form names have 2 to 128 letters, digits, and underscores, "+
 				"start with a letter, or with underscores and a letter or digit, and aren't "+commonForm)
 		}
 		entry, ok := value.(map[string]any)
 		path := "FormsInput/" + name
 		if !ok {
-			return nil, invalid(assetTypeType, path, "an object with TypeIdentifier, TypeRevision, and Required")
+			return nil, awsapi.Invalid(assetTypeType, path, "an object with TypeIdentifier, TypeRevision, and Required")
 		}
 		for key := range entry {
 			if !slices.Contains([]string{"TypeIdentifier", "TypeRevision", "Required"}, key) {
-				return nil, invalid(assetTypeType, path, "an object with TypeIdentifier, TypeRevision, and Required")
+				return nil, awsapi.Invalid(assetTypeType, path, "an object with TypeIdentifier, TypeRevision, and Required")
 			}
 		}
 		identifier, revision := stringOf(entry, "TypeIdentifier"), stringOf(entry, "TypeRevision")
 		switch {
 		case identifier == nil || !lengthBetween(1, 385)(*identifier) || !formTypeName.MatchString(*identifier):
-			return nil, invalid(assetTypeType, path+"/TypeIdentifier", "the name of a metadata form type, such as amazon.datazone.SuggestionFormType")
+			return nil, awsapi.Invalid(assetTypeType, path+"/TypeIdentifier", "the name of a metadata form type, such as amazon.datazone.SuggestionFormType")
 		case revision == nil || !lengthBetween(1, 64)(*revision):
-			return nil, invalid(assetTypeType, path+"/TypeRevision", "a revision of 1 to 64 characters")
+			return nil, awsapi.Invalid(assetTypeType, path+"/TypeRevision", "a revision of 1 to 64 characters")
 		}
 		form := types.FormEntryInput{TypeIdentifier: identifier, TypeRevision: revision}
 		if required, ok := entry["Required"]; ok && required != nil {
 			b, ok := required.(bool)
 			if !ok {
-				return nil, invalid(assetTypeType, path+"/Required", "true or false")
+				return nil, awsapi.Invalid(assetTypeType, path+"/Required", "true or false")
 			}
 			form.Required = aws.Bool(b)
 		}
@@ -219,7 +219,7 @@ func (h *AssetType) Read(ctx context.Context, region string, identifier string) 
 func createInput(properties map[string]any) (*datazone.CreateAssetTypeInput, error) {
 	domain, name, project := stringOf(properties, "DomainIdentifier"), stringOf(properties, "Name"), stringOf(properties, "OwningProjectIdentifier")
 	if domain == nil || name == nil || project == nil {
-		return nil, invalid(assetTypeType, "DomainIdentifier, Name, and OwningProjectIdentifier", "set")
+		return nil, awsapi.Invalid(assetTypeType, "DomainIdentifier, Name, and OwningProjectIdentifier", "set")
 	}
 	forms, err := formsInput(properties)
 	if err != nil {

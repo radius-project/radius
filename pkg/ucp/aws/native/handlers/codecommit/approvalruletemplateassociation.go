@@ -61,6 +61,15 @@ var (
 	// repositoryName is the form of a repository name, from the AWS API reference. AWS also rejects a name that ends
 	// in .git, in lowercase. Names are case sensitive.
 	repositoryName = regexp.MustCompile(`^[\w.-]{1,100}$`)
+
+	// repositoryNameRule is the rule of RepositoryName.
+	repositoryNameRule = awsapi.StringRule{
+		Name: "RepositoryName",
+		Want: "1 to 100 letters, digits, periods, underscores, and hyphens, not ending in .git",
+		Valid: func(s string) bool {
+			return repositoryName.MatchString(s) && !strings.HasSuffix(s, ".git")
+		},
+	}
 )
 
 // ApprovalRuleTemplateAssociation serves AWS::CodeCommit::ApprovalRuleTemplateAssociation: an approval rule template
@@ -95,20 +104,8 @@ func (h *ApprovalRuleTemplateAssociation) Options() native.Options {
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns
 // ApprovalRuleTemplateName and RepositoryName joined with "|", or "" when the template leaves either out.
 func (h *ApprovalRuleTemplateAssociation) Identifier(properties map[string]any) (string, error) {
-	if value, ok := properties["ApprovalRuleTemplateName"]; ok && value != nil {
-		if _, err := checkTemplateName(associationType, value); err != nil {
-			return "", err
-		}
-	}
-	if value, ok := properties["RepositoryName"]; ok && value != nil {
-		const want = "1 to 100 letters, digits, periods, underscores, and hyphens, not ending in .git"
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return "", awsapi.Empty("RepositoryName", want)
-		case !ok || !repositoryName.MatchString(s) || strings.HasSuffix(s, ".git"):
-			return "", invalid(associationType, "RepositoryName", want)
-		}
+	if err := awsapi.CheckStrings(associationType, properties, templateNameRule, repositoryNameRule); err != nil {
+		return "", err
 	}
 	template, repository := awsapi.String(properties, "ApprovalRuleTemplateName"), awsapi.String(properties, "RepositoryName")
 	if template == "" || repository == "" {
@@ -157,7 +154,7 @@ func (h *ApprovalRuleTemplateAssociation) Create(ctx context.Context, request na
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalid(associationType, "ApprovalRuleTemplateName and RepositoryName", "set")
+		return "", awsapi.Invalid(associationType, "ApprovalRuleTemplateName and RepositoryName", "set")
 	}
 	template, repository, _ := strings.Cut(identifier, "|")
 	_, err = h.api.AssociateApprovalRuleTemplateWithRepository(ctx, &codecommit.AssociateApprovalRuleTemplateWithRepositoryInput{

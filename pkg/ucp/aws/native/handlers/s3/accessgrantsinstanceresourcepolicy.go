@@ -58,11 +58,6 @@ const (
 	// bytes, so a longer one isn't S3's error, and is never read as one.
 	maxErrorCapture = 64 * 1024
 
-	// grantsPolicyConfirmReads is how many times a change reads before it stops waiting for a read to show it, and
-	// grantsPolicyConfirmPause how long it waits between reads.
-	grantsPolicyConfirmReads = 20
-	grantsPolicyConfirmPause = time.Second
-
 	// grantsPolicyTimeout is how long UCP waits for any operation. Each takes effect at once.
 	grantsPolicyTimeout = 5 * time.Minute
 
@@ -76,8 +71,10 @@ const (
 	grantsPolicyCreateVisibility = 15 * time.Second
 )
 
-// accountIDFormat is the form of AccountId.
+// accountIDFormat is the form of AccountId, and accountIDWant what it must be.
 var accountIDFormat = regexp.MustCompile(`^[0-9]{12}$`)
+
+const accountIDWant = "a 12-digit account ID"
 
 // GrantsPolicyAPI is the part of the S3 Control client the AccessGrantsInstanceResourcePolicy handler uses.
 type GrantsPolicyAPI interface {
@@ -145,7 +142,7 @@ func (h *AccessGrantsInstanceResourcePolicy) Identifier(properties map[string]an
 		return "", nil
 	}
 	if !accountIDFormat.MatchString(identifier) {
-		return "", rejected("AccountId %q of an %s must be a 12-digit account ID", identifier, grantsPolicyType)
+		return "", awsapi.Invalid(grantsPolicyType, "AccountId", accountIDWant)
 	}
 	return identifier, nil
 }
@@ -268,24 +265,18 @@ func (h *AccessGrantsInstanceResourcePolicy) Read(ctx context.Context, region st
 
 // put puts the template's policy and waits until a read shows it.
 func (h *AccessGrantsInstanceResourcePolicy) put(ctx context.Context, region string, identifier string, properties map[string]any) error {
-	if awsapi.SetsEmpty(properties, "Policy") {
-		return awsapi.Empty("Policy", "set the policy as JSON")
-	}
-	policy := awsapi.String(properties, "Policy")
-	if policy == "" {
-		return rejected("set Policy of an %s", grantsPolicyType)
+	policy, err := awsapi.TemplatePolicy(grantsPolicyType, properties)
+	if err != nil {
+		return err
 	}
 	input := &s3control.PutAccessGrantsInstanceResourcePolicyInput{AccountId: aws.String(identifier), Policy: aws.String(policy)}
-	if _, err := h.api.PutAccessGrantsInstanceResourcePolicy(ctx, input, controlInRegion(region), withErrorBody); err != nil {
+	if _, err = h.api.PutAccessGrantsInstanceResourcePolicy(ctx, input, controlInRegion(region), withErrorBody); err != nil {
 		return putFailed(identifier, region, err)
 	}
 	// Progress only checks that S3 has a policy, so the change checks that a read shows its value. Without that, a
 	// deploy right after could read the earlier policy and send the same one again.
-	return awsapi.Confirm(ctx, h.wait, grantsPolicyConfirmReads, grantsPolicyConfirmPause, fmt.Sprintf("the policy of the S3 Access Grants instance of %q", identifier),
-		func(ctx context.Context) (map[string]any, error) { return h.get(ctx, region, identifier) },
-		func(got map[string]any) bool {
-			return awsapi.SamePolicy(policy, awsapi.String(got, "Policy"), grantsPolicyVersion)
-		})
+	return awsapi.ConfirmPolicy(ctx, h.wait, fmt.Sprintf("the policy of the S3 Access Grants instance of %q", identifier), policy, grantsPolicyVersion,
+		func(ctx context.Context) (map[string]any, error) { return h.get(ctx, region, identifier) })
 }
 
 // putFailed returns the error of a put as UCP reports it. A put S3 rejected because another change to the policy is
@@ -311,7 +302,7 @@ func putFailed(identifier string, region string, err error) error {
 func (h *AccessGrantsInstanceResourcePolicy) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier := awsapi.String(request.Properties, "AccountId")
 	if identifier == "" {
-		return "", rejected("set AccountId of an %s", grantsPolicyType)
+		return "", awsapi.Invalid(grantsPolicyType, "AccountId", accountIDWant)
 	}
 	return identifier, h.put(ctx, request.Region, identifier, request.Properties)
 }
@@ -332,21 +323,7 @@ func (h *AccessGrantsInstanceResourcePolicy) List(ctx context.Context, region st
 	return nil, fmt.Errorf("the AWS type %s can't be listed", grantsPolicyType)
 }
 
-// Progress reports a create as done once a read finds the policy, reading once, so UCP reads again while S3 may not
-// show a new one yet (native.Options.CreateVisibility). An update is done, because it waited until a read showed it,
-// and a delete is done, with ErrNotFound, once a read no longer finds the policy.
+// Progress reports the progress of an operation, as awsapi.PolicyProgress does.
 func (h *AccessGrantsInstanceResourcePolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	switch op {
-	case native.OperationCreate:
-		if _, err := h.get(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{Done: true}, nil
-	case native.OperationDelete:
-		if _, err := h.get(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{State: "present", Waiting: "absent"}, nil
-	}
-	return native.Progress{Done: true}, nil
+	return awsapi.PolicyProgress(ctx, op, func(ctx context.Context) (map[string]any, error) { return h.get(ctx, region, identifier) })
 }

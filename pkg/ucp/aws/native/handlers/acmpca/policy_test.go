@@ -111,15 +111,15 @@ func Test_Policy_OtherRegion(t *testing.T) {
 	h, api := newPolicyHandler(awsfake.NewCloudControl())
 	other := "arn:aws:acm-pca:us-east-1:" + policyAccount + ":certificate-authority/11111111-2222-3333-4444-555555555555"
 	_, err := h.Read(t.Context(), region, other)
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "names a CA in us-east-1, but the deployment is in "+region)
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "names a resource in us-east-1, but the deployment is in "+region)
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: policyProps(other, caPolicy)})
 	_ = requirePolicyFailure(t, err, native.OutcomeRejected, true)
 	_ = requirePolicyFailure(t, h.Delete(t.Context(), region, other), native.OutcomeRejected, true)
 	_, err = h.Read(t.Context(), region, "app")
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "is not an ARN")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::ACMPCA::Policy must be an ARN")
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Policy": caPolicy}})
 	require.Empty(t, id)
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "set ResourceArn")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::ACMPCA::Policy must be the ARN")
 	require.Empty(t, api.calls)
 }
 

@@ -147,11 +147,7 @@ func (h *MainRouteTableAssociation) Identifier(properties map[string]any) (strin
 	}
 	vpc, marker := awsapi.String(properties, "VpcId"), awsapi.String(properties, "Marker")
 	if marker != "" && !mainMarker.MatchString(marker) {
-		return "", &native.Failure{
-			Message:     fmt.Sprintf("Marker of an %s must be a marker Radius made, such as radius-3f9a1c0b7d2e", mainRouteTableAssociationType),
-			ClientError: true,
-			Outcome:     native.OutcomeRejected,
-		}
+		return "", awsapi.Invalid(mainRouteTableAssociationType, "Marker", "a marker Radius made, such as radius-3f9a1c0b7d2e")
 	}
 	if vpc == "" || marker == "" {
 		return "", nil

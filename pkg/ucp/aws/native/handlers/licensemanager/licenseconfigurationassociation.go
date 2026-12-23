@@ -130,11 +130,6 @@ func (h *LicenseConfigurationAssociation) Options() native.Options {
 	}
 }
 
-// invalid is the failure of a template value the handler can't send.
-func invalid(name string, want string) error {
-	return awsapi.Invalid(associationType, name, want)
-}
-
 // rules are the rules of the identifier's values, so UCP rejects one AWS wouldn't take, such as "", before any AWS
 // call.
 var rules = []awsapi.StringRule{
@@ -165,11 +160,11 @@ func (h *LicenseConfigurationAssociation) validate(properties map[string]any) (s
 	}
 	// UCP compares an empty create-only value as the same as none, so the handler sends none for an empty scope.
 	if scope := properties["AmiAssociationScope"]; scope != nil && scope != "" && scope != crossAccount {
-		return "", invalid("AmiAssociationScope", crossAccount)
+		return "", awsapi.Invalid(associationType, "AmiAssociationScope", crossAccount)
 	}
 	resource := awsapi.String(properties, "ResourceArn")
 	if resource != "" && awsapi.String(properties, "AmiAssociationScope") != "" && !strings.Contains(resource, ":image/") {
-		return "", invalid("AmiAssociationScope", "left out for a resource that isn't an AMI")
+		return "", awsapi.Invalid(associationType, "AmiAssociationScope", "left out for a resource that isn't an AMI")
 	}
 	return identifier, nil
 }
@@ -326,7 +321,7 @@ func (h *LicenseConfigurationAssociation) Create(ctx context.Context, request na
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalid("ResourceArn and LicenseConfigurationArn", "set")
+		return "", awsapi.Invalid(associationType, "ResourceArn and LicenseConfigurationArn", "set")
 	}
 	resource, configuration, _ := strings.Cut(identifier, "|")
 	spec := types.LicenseSpecification{LicenseConfigurationArn: aws.String(configuration)}

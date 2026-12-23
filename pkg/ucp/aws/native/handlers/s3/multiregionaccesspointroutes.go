@@ -103,7 +103,7 @@ func controlRegion(region string) string {
 func accountOf(mrap string) (string, error) {
 	match := mrapPattern.FindStringSubmatch(mrap)
 	if match == nil || len(mrap) > maxMrapLength {
-		return "", rejected("Mrap must be the ARN of a Multi-Region Access Point, such as arn:aws:s3::123456789012:accesspoint/mfzwi23gnjvgw.mrap")
+		return "", awsapi.Invalid(routesType, "Mrap", "the ARN of a Multi-Region Access Point, such as arn:aws:s3::123456789012:accesspoint/mfzwi23gnjvgw.mrap")
 	}
 	return match[1], nil
 }

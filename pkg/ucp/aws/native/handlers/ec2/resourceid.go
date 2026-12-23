@@ -51,11 +51,7 @@ func checkIDs(typeName string, properties map[string]any, ids ...resourceID) err
 		case ok && s == "":
 			return awsapi.Empty(id.name, "set the ID of an existing resource, such as "+id.example)
 		case !ok || !id.form.MatchString(s):
-			return &native.Failure{
-				Message:     fmt.Sprintf("%s of an %s must be an ID such as %s", id.name, typeName, id.example),
-				ClientError: true,
-				Outcome:     native.OutcomeRejected,
-			}
+			return awsapi.Invalid(typeName, id.name, "an ID such as "+id.example)
 		}
 	}
 	return nil

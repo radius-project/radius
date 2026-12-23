@@ -139,57 +139,22 @@ func (h *TransitGatewayConnectPeerAssociation) Options() native.Options {
 	}
 }
 
-// invalidPeerAssoc is the failure of a template value the handler can't send. It names the property and what it must
-// be, never the value.
-func invalidPeerAssoc(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, peerAssocType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
-// peerAssocChecks are the rules of the template's values, so UCP rejects one AWS wouldn't take, such as "", before any
-// AWS call.
-var peerAssocChecks = []struct {
-	name  string
-	want  string
-	valid func(string) bool
-}{
-	{"GlobalNetworkId", "the ID of a global network, such as global-network-01231231231231231", globalNetworkID.MatchString},
-	{"TransitGatewayConnectPeerArn", "the ARN of a transit gateway Connect peer, in lowercase", func(s string) bool {
+// peerAssocRules are the rules of the template's values, so UCP rejects one AWS wouldn't take, such as "", before any
+// AWS call. The first two are the values that identify an association.
+var peerAssocRules = []awsapi.StringRule{
+	{Name: "GlobalNetworkId", Want: "the ID of a global network, such as global-network-01231231231231231", Valid: globalNetworkID.MatchString},
+	{Name: "TransitGatewayConnectPeerArn", Want: "the ARN of a transit gateway Connect peer, in lowercase", Valid: func(s string) bool {
 		return len(s) <= maxConnectPeerArn && connectPeerArn.MatchString(s)
 	}},
-	{"DeviceId", "the ID of a device, such as device-01231231231231231", deviceID.MatchString},
-	{"LinkId", "the ID of a link, such as link-01231231231231231", linkID.MatchString},
-}
-
-// check checks the template's values of the properties names, or of every property when names is empty.
-func check(properties map[string]any, names ...string) error {
-	for _, c := range peerAssocChecks {
-		if len(names) > 0 && !slices.Contains(names, c.name) {
-			continue
-		}
-		value, ok := properties[c.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return awsapi.Empty(c.name, c.want)
-		case !ok || !c.valid(s):
-			return invalidPeerAssoc(c.name, c.want)
-		}
-	}
-	return nil
+	{Name: "DeviceId", Want: "the ID of a device, such as device-01231231231231231", Valid: deviceID.MatchString},
+	{Name: "LinkId", Want: "the ID of a link, such as link-01231231231231231", Valid: linkID.MatchString},
 }
 
 // Identifier checks the values that identify the association, so UCP rejects one AWS wouldn't take before any AWS
 // call, and returns GlobalNetworkId and TransitGatewayConnectPeerArn joined with "|", or "" when the template leaves
 // either out. Validate and Create check the other values.
 func (h *TransitGatewayConnectPeerAssociation) Identifier(properties map[string]any) (string, error) {
-	if err := check(properties, "GlobalNetworkId", "TransitGatewayConnectPeerArn"); err != nil {
+	if err := awsapi.CheckStrings(peerAssocType, properties, peerAssocRules[:2]...); err != nil {
 		return "", err
 	}
 	network, arn := awsapi.String(properties, "GlobalNetworkId"), awsapi.String(properties, "TransitGatewayConnectPeerArn")
@@ -204,7 +169,7 @@ func (h *TransitGatewayConnectPeerAssociation) Identifier(properties map[string]
 func (h *TransitGatewayConnectPeerAssociation) Validate(properties map[string]any) error {
 	set := maps.Clone(properties)
 	maps.DeleteFunc(set, func(_ string, v any) bool { return v == "" })
-	return check(set)
+	return awsapi.CheckStrings(peerAssocType, set, peerAssocRules...)
 }
 
 // split returns the global network and the Connect peer ARN of an identifier.
@@ -315,13 +280,13 @@ func busyFailure(err error) error {
 // Create associates the Connect peer with the device and link. AWS answers an association with the same device and
 // link as one the Connect peer already has with the association, so a create sent again finds the first.
 func (h *TransitGatewayConnectPeerAssociation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	if err := check(request.Properties); err != nil {
+	if err := awsapi.CheckStrings(peerAssocType, request.Properties, peerAssocRules...); err != nil {
 		return "", err
 	}
 	identifier, _ := h.Identifier(request.Properties)
 	device := awsapi.String(request.Properties, "DeviceId")
 	if identifier == "" || device == "" {
-		return "", invalidPeerAssoc("GlobalNetworkId, TransitGatewayConnectPeerArn, and DeviceId", "set")
+		return "", awsapi.Invalid(peerAssocType, "GlobalNetworkId, TransitGatewayConnectPeerArn, and DeviceId", "set")
 	}
 	network, arn, _ := strings.Cut(identifier, "|")
 	input := &networkmanager.AssociateTransitGatewayConnectPeerInput{
@@ -461,7 +426,7 @@ func (h *TransitGatewayConnectPeerAssociation) Update(ctx context.Context, reque
 	}
 	for _, name := range []string{"DeviceId", "LinkId"} {
 		if awsapi.String(request.Desired, name) != awsapi.String(request.Current, name) {
-			return invalidPeerAssoc(name, "the value AWS has, because AWS has no call that changes an association. Delete the association and deploy it again")
+			return awsapi.Invalid(peerAssocType, name, "the value AWS has, because AWS has no call that changes an association. Delete the association and deploy it again")
 		}
 	}
 	return nil

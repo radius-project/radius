@@ -45,11 +45,6 @@ const (
 	// defaultPolicyVersion is the Version Network Firewall gives a policy that has none.
 	defaultPolicyVersion = "2008-10-17"
 
-	// policyConfirmReads is how many times a change reads before it stops waiting for a read to show it, and
-	// policyConfirmPause how long it waits between reads.
-	policyConfirmReads = 20
-	policyConfirmPause = time.Second
-
 	// policyTimeout is how long UCP waits for any operation. Each takes effect at once.
 	policyTimeout = 5 * time.Minute
 
@@ -120,11 +115,6 @@ func (h *ResourcePolicy) Options() native.Options {
 	}
 }
 
-// policyRejected returns a client failure AWS applied none of, with message.
-func policyRejected(format string, args ...any) error {
-	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
-}
-
 // inRegion returns the option that sends a call to region.
 func inRegion(region string) func(*networkfirewall.Options) {
 	return awsapi.InRegion[networkfirewall.Options](region)
@@ -143,7 +133,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 	parsed, err := arn.Parse(identifier)
 	kind, name, _ := strings.Cut(parsed.Resource, "/")
 	if err != nil || parsed.Service != "network-firewall" || !slices.Contains(sharedKinds, kind) || !resourceName.MatchString(name) {
-		return "", policyRejected("ResourceArn %q of an %s must be the ARN of a Network Firewall rule group, firewall policy, firewall, or container association", identifier, resourcePolicyType)
+		return "", awsapi.Invalid(resourcePolicyType, "ResourceArn", "the ARN of a Network Firewall rule group, firewall policy, firewall, or container association")
 	}
 	return identifier, nil
 }
@@ -152,14 +142,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 // put in one region about a resource in another with InternalServerError, which would look like a call AWS may have
 // applied.
 func resourceIn(identifier string, region string) error {
-	parsed, err := arn.Parse(identifier)
-	if err != nil {
-		return policyRejected("ResourceArn %q of an %s is not an ARN", identifier, resourcePolicyType)
-	}
-	if parsed.Region != region {
-		return policyRejected("ResourceArn %q of an %s names a resource in %s, but the deployment is in %s", identifier, resourcePolicyType, parsed.Region, region)
-	}
-	return nil
+	return awsapi.ARNInRegion(resourcePolicyType, "ResourceArn", identifier, region)
 }
 
 // Validate checks ResourceArn, and rejects a policy with a principal that isn't AWS, before UCP saves anything for
@@ -169,7 +152,11 @@ func (h *ResourcePolicy) Validate(properties map[string]any) error {
 		return err
 	}
 	if kind := otherPrincipal(awsapi.String(properties, "Policy")); kind != "" {
-		return policyRejected("Policy of an %s has a %s principal, but Network Firewall shares only with AWS accounts", resourcePolicyType, kind)
+		return &native.Failure{
+			Message:     fmt.Sprintf("Policy of an %s has a %s principal, but Network Firewall shares only with AWS accounts", resourcePolicyType, kind),
+			ClientError: true,
+			Outcome:     native.OutcomeRejected,
+		}
 	}
 	return nil
 }
@@ -226,24 +213,18 @@ func (h *ResourcePolicy) put(ctx context.Context, region string, identifier stri
 	if err := resourceIn(identifier, region); err != nil {
 		return err
 	}
-	if awsapi.SetsEmpty(properties, "Policy") {
-		return awsapi.Empty("Policy", "set the policy as JSON")
+	policy, err := awsapi.TemplatePolicy(resourcePolicyType, properties)
+	if err != nil {
+		return err
 	}
-	policy := awsapi.String(properties, "Policy")
-	if policy == "" {
-		return policyRejected("set Policy of an %s", resourcePolicyType)
-	}
-	_, err := h.api.PutResourcePolicy(ctx, &networkfirewall.PutResourcePolicyInput{ResourceArn: aws.String(identifier), Policy: aws.String(compact(policy))}, inRegion(region))
+	_, err = h.api.PutResourcePolicy(ctx, &networkfirewall.PutResourcePolicyInput{ResourceArn: aws.String(identifier), Policy: aws.String(compact(policy))}, inRegion(region))
 	if err != nil {
 		return awsapi.Rejected(err)
 	}
 	// Progress only checks that Network Firewall has a policy, so the change checks that a read shows its value.
 	// Without that, a deploy right after could read the earlier policy and send the same one again.
-	return awsapi.Confirm(ctx, h.wait, policyConfirmReads, policyConfirmPause, fmt.Sprintf("the policy of %q", identifier),
-		func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) },
-		func(got map[string]any) bool {
-			return awsapi.SamePolicy(policy, awsapi.String(got, "Policy"), defaultPolicyVersion)
-		})
+	return awsapi.ConfirmPolicy(ctx, h.wait, fmt.Sprintf("the policy of %q", identifier), policy, defaultPolicyVersion,
+		func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })
 }
 
 // Create puts the policy, waits until a read shows it, and returns ResourceArn. The identifier is known before the
@@ -274,21 +255,7 @@ func (h *ResourcePolicy) List(ctx context.Context, region string) ([]native.Reso
 	return nil, fmt.Errorf("the AWS type %s can't be listed", resourcePolicyType)
 }
 
-// Progress reports a create as done once a read finds the policy, reading once, so UCP reads again while Network
-// Firewall may not show a new one yet (native.Options.CreateVisibility). An update is done, because it waited until a
-// read showed it, and a delete is done, with ErrNotFound, once a read no longer finds the policy.
+// Progress reports the progress of an operation, as awsapi.PolicyProgress does.
 func (h *ResourcePolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	switch op {
-	case native.OperationCreate:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{Done: true}, nil
-	case native.OperationDelete:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{State: "present", Waiting: "absent"}, nil
-	}
-	return native.Progress{Done: true}, nil
+	return awsapi.PolicyProgress(ctx, op, func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })
 }

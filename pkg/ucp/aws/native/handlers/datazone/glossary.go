@@ -49,12 +49,12 @@ var (
 
 	// glossaryRules are the rules of a glossary's string properties, from the AWS API reference. AWS takes no empty
 	// description, as a run against real AWS showed.
-	glossaryRules = []rule{
-		{"DomainIdentifier", "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", domainID.MatchString},
-		{"OwningProjectIdentifier", "the ID of a DataZone project", resourceID.MatchString},
-		{"Name", "1 to 256 characters", lengthBetween(1, 256)},
-		{"Description", "1 to 4096 characters", lengthBetween(1, 4096)},
-		{"Status", "ENABLED or DISABLED", oneOf(statusEnabled, statusDisabled)},
+	glossaryRules = []awsapi.StringRule{
+		{Name: "DomainIdentifier", Want: "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", Valid: domainID.MatchString},
+		{Name: "OwningProjectIdentifier", Want: "the ID of a DataZone project", Valid: resourceID.MatchString},
+		{Name: "Name", Want: "1 to 256 characters", Valid: lengthBetween(1, 256)},
+		{Name: "Description", Want: "1 to 4096 characters", Valid: lengthBetween(1, 4096)},
+		{Name: "Status", Want: "ENABLED or DISABLED", Valid: oneOf(statusEnabled, statusDisabled)},
 	}
 )
 
@@ -89,7 +89,7 @@ func (h *Glossary) Options() native.Options {
 
 // Validate checks the template's values, so UCP rejects one AWS wouldn't take before it saves anything.
 func (h *Glossary) Validate(properties map[string]any) error {
-	if err := checkRules(glossaryType, properties, glossaryRules); err != nil {
+	if err := awsapi.CheckStrings(glossaryType, properties, glossaryRules...); err != nil {
 		return err
 	}
 	_, err := usageRestrictions(properties)
@@ -108,7 +108,7 @@ func usageRestrictions(properties map[string]any) ([]types.GlossaryUsageRestrict
 		return nil, nil
 	}
 	if !ok || len(list) != 1 || list[0] != string(types.GlossaryUsageRestrictionAssetGovernedTerms) {
-		return nil, invalid(glossaryType, "UsageRestrictions", `["ASSET_GOVERNED_TERMS"]`)
+		return nil, awsapi.Invalid(glossaryType, "UsageRestrictions", `["ASSET_GOVERNED_TERMS"]`)
 	}
 	return []types.GlossaryUsageRestriction{types.GlossaryUsageRestrictionAssetGovernedTerms}, nil
 }
@@ -173,7 +173,7 @@ func (h *Glossary) Create(ctx context.Context, request native.CreateRequest) (st
 	}
 	domain, project, name := stringOf(properties, "DomainIdentifier"), stringOf(properties, "OwningProjectIdentifier"), stringOf(properties, "Name")
 	if domain == nil || project == nil || name == nil {
-		return "", invalid(glossaryType, "DomainIdentifier, OwningProjectIdentifier, and Name", "set")
+		return "", awsapi.Invalid(glossaryType, "DomainIdentifier, OwningProjectIdentifier, and Name", "set")
 	}
 	restrictions, err := usageRestrictions(properties)
 	if err != nil {
@@ -236,7 +236,7 @@ func (h *Glossary) Update(ctx context.Context, request native.UpdateRequest) err
 func (h *Glossary) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	domain, project, name := awsapi.String(request.Properties, "DomainIdentifier"), awsapi.String(request.Properties, "OwningProjectIdentifier"), awsapi.String(request.Properties, "Name")
 	if domain == "" || project == "" || name == "" {
-		return "", invalid(glossaryType, "DomainIdentifier, OwningProjectIdentifier, and Name", "set")
+		return "", awsapi.Invalid(glossaryType, "DomainIdentifier, OwningProjectIdentifier, and Name", "set")
 	}
 	input := &datazone.SearchInput{
 		DomainIdentifier:        aws.String(domain),

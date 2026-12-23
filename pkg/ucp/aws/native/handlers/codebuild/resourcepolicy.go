@@ -33,13 +33,11 @@ import (
 const (
 	resourcePolicyType = "AWS::CodeBuild::ResourcePolicy"
 
+	// arnWant is what ResourceArn must be.
+	arnWant = "the ARN of a CodeBuild project or report group"
+
 	// defaultPolicyVersion is the Version CodeBuild gives a policy that has none.
 	defaultPolicyVersion = "2008-10-17"
-
-	// policyConfirmReads is how many times a change reads before it stops waiting for a read to show it, and
-	// policyConfirmPause how long it waits between reads.
-	policyConfirmReads = 20
-	policyConfirmPause = time.Second
 
 	// policyTimeout is how long UCP waits for any operation. Each takes effect at once.
 	policyTimeout = 5 * time.Minute
@@ -94,11 +92,6 @@ func (h *ResourcePolicy) Options() native.Options {
 	}
 }
 
-// policyRejected returns a client failure AWS applied none of, with message.
-func policyRejected(format string, args ...any) error {
-	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
-}
-
 // Identifier returns ResourceArn. A template that sets it to "", or to anything but the ARN of a project or report
 // group, is rejected before any call.
 func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
@@ -112,7 +105,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 	parsed, err := arn.Parse(identifier)
 	kind, name, _ := strings.Cut(parsed.Resource, "/")
 	if err != nil || parsed.Service != "codebuild" || (kind != "project" && kind != "report-group") || name == "" || strings.ContainsAny(name, "/|") {
-		return "", policyRejected("ResourceArn %q of an %s must be the ARN of a CodeBuild project or report group", identifier, resourcePolicyType)
+		return "", awsapi.Invalid(resourcePolicyType, "ResourceArn", arnWant)
 	}
 	return identifier, nil
 }
@@ -120,14 +113,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 // resourceIn returns a client failure unless identifier is the ARN of a resource in region. CodeBuild answers a call
 // in one region about a resource in another only with "Resource ARN is invalid".
 func resourceIn(identifier string, region string) error {
-	parsed, err := arn.Parse(identifier)
-	if err != nil {
-		return policyRejected("ResourceArn %q of an %s is not an ARN", identifier, resourcePolicyType)
-	}
-	if parsed.Region != region {
-		return policyRejected("ResourceArn %q of an %s names a resource in %s, but the deployment is in %s", identifier, resourcePolicyType, parsed.Region, region)
-	}
-	return nil
+	return awsapi.ARNInRegion(resourcePolicyType, "ResourceArn", identifier, region)
 }
 
 // Read returns the policy, or ErrNotFound when the project or report group has no policy, or CodeBuild has no such
@@ -151,24 +137,18 @@ func (h *ResourcePolicy) put(ctx context.Context, region string, identifier stri
 	if err := resourceIn(identifier, region); err != nil {
 		return err
 	}
-	if awsapi.SetsEmpty(properties, "Policy") {
-		return awsapi.Empty("Policy", "set the policy as JSON")
+	policy, err := awsapi.TemplatePolicy(resourcePolicyType, properties)
+	if err != nil {
+		return err
 	}
-	policy := awsapi.String(properties, "Policy")
-	if policy == "" {
-		return policyRejected("set Policy of an %s", resourcePolicyType)
-	}
-	_, err := h.api.PutResourcePolicy(ctx, &codebuild.PutResourcePolicyInput{ResourceArn: aws.String(identifier), Policy: aws.String(policy)}, inRegion(region))
+	_, err = h.api.PutResourcePolicy(ctx, &codebuild.PutResourcePolicyInput{ResourceArn: aws.String(identifier), Policy: aws.String(policy)}, inRegion(region))
 	if err != nil {
 		return awsapi.Rejected(err)
 	}
 	// Progress only checks that CodeBuild has a policy, so the change checks that a read shows its value. Without
 	// that, a deploy right after could read the earlier policy and send the same one again.
-	return awsapi.Confirm(ctx, h.wait, policyConfirmReads, policyConfirmPause, fmt.Sprintf("the policy of %q", identifier),
-		func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) },
-		func(got map[string]any) bool {
-			return awsapi.SamePolicy(policy, awsapi.String(got, "Policy"), defaultPolicyVersion)
-		})
+	return awsapi.ConfirmPolicy(ctx, h.wait, fmt.Sprintf("the policy of %q", identifier), policy, defaultPolicyVersion,
+		func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })
 }
 
 // Create puts the policy, waits until a read shows it, and returns ResourceArn. The identifier is known before the
@@ -177,7 +157,7 @@ func (h *ResourcePolicy) put(ctx context.Context, region string, identifier stri
 func (h *ResourcePolicy) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier := awsapi.String(request.Properties, "ResourceArn")
 	if identifier == "" {
-		return "", policyRejected("set ResourceArn of an %s", resourcePolicyType)
+		return "", awsapi.Invalid(resourcePolicyType, "ResourceArn", arnWant)
 	}
 	return identifier, h.put(ctx, request.Region, identifier, request.Properties)
 }
@@ -202,21 +182,7 @@ func (h *ResourcePolicy) List(ctx context.Context, region string) ([]native.Reso
 	return nil, fmt.Errorf("the AWS type %s can't be listed", resourcePolicyType)
 }
 
-// Progress reports a create as done once a read finds the policy, reading once, so UCP reads again while CodeBuild may
-// not show a new one yet (native.Options.CreateVisibility). An update is done, because it waited until a read showed
-// it, and a delete is done, with ErrNotFound, once a read no longer finds the policy.
+// Progress reports the progress of an operation, as awsapi.PolicyProgress does.
 func (h *ResourcePolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	switch op {
-	case native.OperationCreate:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{Done: true}, nil
-	case native.OperationDelete:
-		if _, err := h.Read(ctx, region, identifier); err != nil {
-			return native.Progress{}, err
-		}
-		return native.Progress{State: "present", Waiting: "absent"}, nil
-	}
-	return native.Progress{Done: true}, nil
+	return awsapi.PolicyProgress(ctx, op, func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })
 }

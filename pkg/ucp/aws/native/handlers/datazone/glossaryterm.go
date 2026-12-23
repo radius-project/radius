@@ -54,13 +54,13 @@ var (
 
 	// termRules are the rules of a term's string properties, from the AWS API reference. AWS takes no empty
 	// description, as a run against real AWS showed.
-	termRules = []rule{
-		{"DomainIdentifier", "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", domainID.MatchString},
-		{"GlossaryIdentifier", "the ID of a DataZone glossary", resourceID.MatchString},
-		{"Name", "1 to 256 characters", lengthBetween(1, 256)},
-		{"ShortDescription", "1 to 1024 characters", lengthBetween(1, 1024)},
-		{"LongDescription", "1 to 4096 characters", lengthBetween(1, 4096)},
-		{"Status", "ENABLED or DISABLED", oneOf(statusEnabled, statusDisabled)},
+	termRules = []awsapi.StringRule{
+		{Name: "DomainIdentifier", Want: "the ID of a DataZone domain, such as dzd-1a2b3c4d5e6f7g", Valid: domainID.MatchString},
+		{Name: "GlossaryIdentifier", Want: "the ID of a DataZone glossary", Valid: resourceID.MatchString},
+		{Name: "Name", Want: "1 to 256 characters", Valid: lengthBetween(1, 256)},
+		{Name: "ShortDescription", Want: "1 to 1024 characters", Valid: lengthBetween(1, 1024)},
+		{Name: "LongDescription", Want: "1 to 4096 characters", Valid: lengthBetween(1, 4096)},
+		{Name: "Status", Want: "ENABLED or DISABLED", Valid: oneOf(statusEnabled, statusDisabled)},
 	}
 
 	// termDescriptions are the properties AWS has no call to remove.
@@ -98,7 +98,7 @@ func (h *GlossaryTerm) Options() native.Options {
 
 // Validate checks the template's values, so UCP rejects one AWS wouldn't take before it saves anything.
 func (h *GlossaryTerm) Validate(properties map[string]any) error {
-	if err := checkRules(termType, properties, termRules); err != nil {
+	if err := awsapi.CheckStrings(termType, properties, termRules...); err != nil {
 		return err
 	}
 	_, err := termRelations(properties)
@@ -115,7 +115,7 @@ func termRelations(properties map[string]any) (*types.TermRelations, error) {
 	const want = "an object with IsA and Classifies, each a list of up to 10 different term IDs"
 	object, ok := value.(map[string]any)
 	if !ok {
-		return nil, invalid(termType, "TermRelations", want)
+		return nil, awsapi.Invalid(termType, "TermRelations", want)
 	}
 	relations := &types.TermRelations{}
 	for name, value := range object {
@@ -126,16 +126,16 @@ func termRelations(properties map[string]any) (*types.TermRelations, error) {
 		case "Classifies":
 			list = &relations.Classifies
 		default:
-			return nil, invalid(termType, "TermRelations", want)
+			return nil, awsapi.Invalid(termType, "TermRelations", want)
 		}
 		items, ok := value.([]any)
 		if value != nil && !ok || len(items) > maxRelations {
-			return nil, invalid(termType, "TermRelations/"+name, want)
+			return nil, awsapi.Invalid(termType, "TermRelations/"+name, want)
 		}
 		for _, item := range items {
 			id, ok := item.(string)
 			if !ok || !resourceID.MatchString(id) || slices.Contains(*list, id) {
-				return nil, invalid(termType, "TermRelations/"+name, want)
+				return nil, awsapi.Invalid(termType, "TermRelations/"+name, want)
 			}
 			*list = append(*list, id)
 		}
@@ -214,7 +214,7 @@ func (h *GlossaryTerm) Create(ctx context.Context, request native.CreateRequest)
 	}
 	domain, glossary, name := stringOf(properties, "DomainIdentifier"), stringOf(properties, "GlossaryIdentifier"), stringOf(properties, "Name")
 	if domain == nil || glossary == nil || name == nil {
-		return "", invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
+		return "", awsapi.Invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
 	}
 	relations, err := termRelations(properties)
 	if err != nil {
@@ -303,7 +303,7 @@ func (h *GlossaryTerm) Update(ctx context.Context, request native.UpdateRequest)
 func (h *GlossaryTerm) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	domain, glossary, name := awsapi.String(request.Properties, "DomainIdentifier"), awsapi.String(request.Properties, "GlossaryIdentifier"), awsapi.String(request.Properties, "Name")
 	if domain == "" || glossary == "" || name == "" {
-		return "", invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
+		return "", awsapi.Invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
 	}
 	input := &datazone.SearchInput{
 		DomainIdentifier: aws.String(domain),

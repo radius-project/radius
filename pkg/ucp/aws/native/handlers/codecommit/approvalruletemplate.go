@@ -122,16 +122,6 @@ func (h *ApprovalRuleTemplate) Options() native.Options {
 	}
 }
 
-// invalid is the failure of a template value the handler can't send, for a resource of typeName. It names the
-// property and what it must be, never the value.
-func invalid(typeName string, name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // utf16Length returns the length of s in UTF-16 code units, as AWS counts it.
 func utf16Length(s string) int {
 	n := 0
@@ -141,17 +131,11 @@ func utf16Length(s string) int {
 	return n
 }
 
-// checkTemplateName checks a template name, which both types take.
-func checkTemplateName(typeName string, value any) (string, error) {
-	const want = "1 to 100 letters, digits, periods, underscores, hyphens, and spaces, without a space at either end"
-	name, ok := value.(string)
-	switch {
-	case ok && name == "":
-		return "", awsapi.Empty("ApprovalRuleTemplateName", want)
-	case !ok || !templateName.MatchString(name):
-		return "", invalid(typeName, "ApprovalRuleTemplateName", want)
-	}
-	return name, nil
+// templateNameRule is the rule of a template name, which both types take.
+var templateNameRule = awsapi.StringRule{
+	Name:  "ApprovalRuleTemplateName",
+	Want:  "1 to 100 letters, digits, periods, underscores, hyphens, and spaces, without a space at either end",
+	Valid: templateName.MatchString,
 }
 
 // Validate checks the template's values, so UCP rejects one AWS wouldn't take before it saves anything or calls AWS.
@@ -163,12 +147,12 @@ func (h *ApprovalRuleTemplate) Validate(properties map[string]any) error {
 			return awsapi.Empty("ApprovalRuleTemplateContent", want)
 		}
 		if parsed, valid := parseContent(content); !ok || !valid || contentLength(parsed) > templateMaxContent {
-			return invalid(templateType, "ApprovalRuleTemplateContent", want)
+			return awsapi.Invalid(templateType, "ApprovalRuleTemplateContent", want)
 		}
 	}
 	if value, ok := properties["ApprovalRuleTemplateDescription"]; ok && value != nil {
 		if description, ok := value.(string); !ok || utf16Length(description) > templateMaxDescription {
-			return invalid(templateType, "ApprovalRuleTemplateDescription", "a string of at most 1000 characters")
+			return awsapi.Invalid(templateType, "ApprovalRuleTemplateDescription", "a string of at most 1000 characters")
 		}
 	}
 	_, err := h.Identifier(properties)
@@ -178,11 +162,10 @@ func (h *ApprovalRuleTemplate) Validate(properties map[string]any) error {
 // Identifier returns ApprovalRuleTemplateName, or "" when the template leaves it out. It checks only the name, because
 // an `existing` lookup reads other values as left out.
 func (h *ApprovalRuleTemplate) Identifier(properties map[string]any) (string, error) {
-	value, ok := properties["ApprovalRuleTemplateName"]
-	if !ok || value == nil {
-		return "", nil
+	if err := awsapi.CheckStrings(templateType, properties, templateNameRule); err != nil {
+		return "", err
 	}
-	return checkTemplateName(templateType, value)
+	return awsapi.String(properties, "ApprovalRuleTemplateName"), nil
 }
 
 // parseContent returns content decoded, with numbers as AWS keeps them, and false when it isn't one JSON object.
@@ -302,7 +285,7 @@ func (h *ApprovalRuleTemplate) get(ctx context.Context, region string, name stri
 
 // checkedName returns the identifier as a template name, or a failure when it isn't one.
 func checkedName(identifier string) (string, error) {
-	if _, err := checkTemplateName(templateType, identifier); err != nil {
+	if !templateNameRule.Valid(identifier) {
 		return "", &native.Failure{
 			Message:     fmt.Sprintf("the identifier %q of an %s must be an ApprovalRuleTemplateName", identifier, templateType),
 			ClientError: true,
@@ -354,11 +337,11 @@ func (h *ApprovalRuleTemplate) Create(ctx context.Context, request native.Create
 	}
 	name, _ := h.Identifier(request.Properties)
 	if name == "" {
-		return "", invalid(templateType, "ApprovalRuleTemplateName", "set")
+		return "", awsapi.Invalid(templateType, "ApprovalRuleTemplateName", "set")
 	}
 	content := awsapi.String(request.Properties, "ApprovalRuleTemplateContent")
 	if content == "" {
-		return "", invalid(templateType, "ApprovalRuleTemplateContent", "set")
+		return "", awsapi.Invalid(templateType, "ApprovalRuleTemplateContent", "set")
 	}
 	in := &codecommit.CreateApprovalRuleTemplateInput{
 		ApprovalRuleTemplateName:    aws.String(name),
@@ -403,7 +386,7 @@ func (h *ApprovalRuleTemplate) Update(ctx context.Context, request native.Update
 	if slices.Contains(changed, "ApprovalRuleTemplateContent") {
 		content := awsapi.String(request.Desired, "ApprovalRuleTemplateContent")
 		if content == "" {
-			return invalid(templateType, "ApprovalRuleTemplateContent", "set")
+			return awsapi.Invalid(templateType, "ApprovalRuleTemplateContent", "set")
 		}
 		calls = append(calls, func() error {
 			_, err := h.api.UpdateApprovalRuleTemplateContent(ctx, &codecommit.UpdateApprovalRuleTemplateContentInput{

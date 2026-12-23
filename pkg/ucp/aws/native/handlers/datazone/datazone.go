@@ -104,13 +104,6 @@ var (
 	resourceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,36}$`)
 )
 
-// rule is a rule of a template's string property: the property's name, what it must be, and whether a value fits.
-type rule struct {
-	name  string
-	want  string
-	valid func(string) bool
-}
-
 // lengthBetween returns whether a string has from min to max characters.
 func lengthBetween(min int, max int) func(string) bool {
 	return func(s string) bool {
@@ -122,35 +115,6 @@ func lengthBetween(min int, max int) func(string) bool {
 // oneOf returns whether a string is one of values.
 func oneOf(values ...string) func(string) bool {
 	return func(s string) bool { return slices.Contains(values, s) }
-}
-
-// invalid is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalid(typeName string, name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
-// checkRules checks the string properties of properties that rules name, so UCP rejects a value AWS wouldn't take,
-// such as "", before any AWS call. A property the template leaves out isn't checked.
-func checkRules(typeName string, properties map[string]any, rules []rule) error {
-	for _, r := range rules {
-		value, ok := properties[r.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return awsapi.Empty(r.name, r.want)
-		case !ok || !r.valid(s):
-			return invalid(typeName, r.name, r.want)
-		}
-	}
-	return nil
 }
 
 // stringOf returns the string property name of properties, or nil when the template leaves it out.
@@ -283,7 +247,7 @@ func removes(request native.UpdateRequest, name string) bool {
 
 // cantRemove is the failure of an update that removes a property AWS has no call to remove.
 func cantRemove(typeName string, name string) error {
-	return invalid(typeName, name, "kept, because AWS has no call that removes it")
+	return awsapi.Invalid(typeName, name, "kept, because AWS has no call that removes it")
 }
 
 // held reports whether another alias holds the resource with the identifier, for a Find (native.CreateRequest.Held).

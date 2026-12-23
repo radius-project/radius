@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -112,30 +113,16 @@ func (h *HubContentReference) Options() native.Options {
 	}
 }
 
-// invalidHubReference is the failure of a template value AWS wouldn't take. It names the property and what it must be,
-// never the value.
-func invalidHubReference(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, hubReferenceType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // hubReferenceChecks are the rules of the template's string values, so UCP rejects one AWS wouldn't take, such as "",
 // before any AWS call.
-var hubReferenceChecks = []struct {
-	name  string
-	want  string
-	valid func(string) bool
-}{
+var hubReferenceChecks = []awsapi.StringRule{
 	// AWS also takes a hub's ARN, but one hub would then have two identifiers, so Radius takes only the name.
-	{"HubName", "the name of a private hub: 1 to 63 letters, digits, and hyphens, starting and ending with a letter or digit", hubNamePattern.MatchString},
-	{"SageMakerPublicHubContentArn", "the ARN of a model in SageMaker's public hub, such as arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/<model>", func(s string) bool {
+	{Name: "HubName", Want: "the name of a private hub: 1 to 63 letters, digits, and hyphens, starting and ending with a letter or digit", Valid: hubNamePattern.MatchString},
+	{Name: "SageMakerPublicHubContentArn", Want: "the ARN of a model in SageMaker's public hub, such as arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/<model>", Valid: func(s string) bool {
 		return len(s) <= 255 && publicContentArn.MatchString(s)
 	}},
-	{"HubContentName", "1 to 63 letters, digits, and hyphens, starting and ending with a letter or digit", hubNamePattern.MatchString},
-	{"MinVersion", "a version such as 1.0.0", minVersionPattern.MatchString},
+	{Name: "HubContentName", Want: "1 to 63 letters, digits, and hyphens, starting and ending with a letter or digit", Valid: hubNamePattern.MatchString},
+	{Name: "MinVersion", Want: "a version such as 1.0.0", Valid: minVersionPattern.MatchString},
 }
 
 // Validate rejects a template value AWS wouldn't take, such as "", before UCP saves anything.
@@ -146,21 +133,11 @@ func (h *HubContentReference) Validate(properties map[string]any) error {
 // checkHubReference rejects a value of properties AWS wouldn't take. An `existing` lookup takes "" as a value left out,
 // so with skipEmpty it skips "".
 func checkHubReference(properties map[string]any, skipEmpty bool) error {
-	for _, check := range hubReferenceChecks {
-		value, ok := properties[check.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "" && skipEmpty:
-		case ok && s == "":
-			return awsapi.Empty(check.name, check.want)
-		case !ok || !check.valid(s):
-			return invalidHubReference(check.name, check.want)
-		}
+	if skipEmpty {
+		properties = maps.Clone(properties)
+		maps.DeleteFunc(properties, func(_ string, v any) bool { return v == "" })
 	}
-	return nil
+	return awsapi.CheckStrings(hubReferenceType, properties, hubReferenceChecks...)
 }
 
 // contentName returns the name of the reference in its hub: HubContentName, or the public model's name when the
@@ -186,7 +163,7 @@ func (h *HubContentReference) Identifier(properties map[string]any) (string, err
 		return "", nil
 	}
 	if !hubNamePattern.MatchString(name) {
-		return "", invalidHubReference("HubContentName", "set, because the public model's name is longer than a reference's name can be")
+		return "", awsapi.Invalid(hubReferenceType, "HubContentName", "set, because the public model's name is longer than a reference's name can be")
 	}
 	return hub + "|" + name, nil
 }
@@ -290,7 +267,7 @@ func (h *HubContentReference) Create(ctx context.Context, request native.CreateR
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalidHubReference("HubName and SageMakerPublicHubContentArn", "set")
+		return "", awsapi.Invalid(hubReferenceType, "HubName and SageMakerPublicHubContentArn", "set")
 	}
 	hub, name, _ := strings.Cut(identifier, "|")
 	input := &sagemaker.CreateHubContentReferenceInput{
@@ -327,7 +304,7 @@ func (h *HubContentReference) Update(ctx context.Context, request native.UpdateR
 	changed := awsapi.Changed(request)
 	setMin := slices.Contains(changed, "MinVersion")
 	if setMin && awsapi.String(request.Desired, "MinVersion") == "" {
-		return invalidHubReference("MinVersion", "set once it has been set, because AWS has no call that removes it. Set it to 1.0.0 to allow every version")
+		return awsapi.Invalid(hubReferenceType, "MinVersion", "set once it has been set, because AWS has no call that removes it. Set it to 1.0.0 to allow every version")
 	}
 	hub, name, err := splitHubReference(request.Identifier)
 	if err != nil {

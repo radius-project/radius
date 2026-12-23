@@ -148,11 +148,11 @@ func Test_Routes_Identifier(t *testing.T) {
 	require.Empty(t, id)
 
 	_, err = h.Identifier(map[string]any{"Mrap": testMrap})
-	requireRejected(t, err, "Mrap must be the ARN")
+	requireRejected(t, err, "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
 	_, err = h.Identifier(map[string]any{"Mrap": mrapARN(testMrap) + "/routes"})
-	requireRejected(t, err, "Mrap must be the ARN")
+	requireRejected(t, err, "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
 	_, err = h.Identifier(map[string]any{"Mrap": mrapARN(strings.Repeat("a", 200))})
-	requireRejected(t, err, "Mrap must be the ARN")
+	requireRejected(t, err, "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
 	_, err = h.Identifier(map[string]any{"Mrap": mrapARN(testMrap), "Routes": "all"})
 	requireRejected(t, err, "each item of Routes")
 }
@@ -161,9 +161,9 @@ func Test_Routes_IdentifierOfAnotherForm(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := NewMultiRegionAccessPointRoutes(api)
 	_, err := h.Read(t.Context(), region, testMrap)
-	requireRejected(t, err, "Mrap must be the ARN")
-	requireRejected(t, h.Reset(t.Context(), region, testMrap), "Mrap must be the ARN")
+	requireRejected(t, err, "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
+	requireRejected(t, h.Reset(t.Context(), region, testMrap), "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Mrap": testMrap, "Routes": routeItems(byBucket("bucket-east", 100))["Routes"]}})
-	requireRejected(t, err, "Mrap must be the ARN")
+	requireRejected(t, err, "Mrap of an AWS::S3::MultiRegionAccessPointRoutes must be the ARN")
 	require.Empty(t, api.calls, "nothing reaches AWS")
 }

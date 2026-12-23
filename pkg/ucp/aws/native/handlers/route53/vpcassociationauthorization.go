@@ -156,49 +156,25 @@ func (a authorization) sdkVPC() *types.VPC {
 	return &types.VPC{VPCId: aws.String(a.vpc), VPCRegion: types.VPCRegion(a.region)}
 }
 
-// invalid is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalid(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, authorizationType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // checks are the rules of the template's values, by path, so UCP rejects one AWS wouldn't take, such as "", before
 // any AWS call.
-var checks = []struct {
-	path  string
-	want  string
-	valid func(string) bool
-}{
-	{"HostedZoneId", "the ID of a hosted zone, such as Z1PA6795UKMFR9, without /hostedzone/", zoneID.MatchString},
-	{"VPC/VPCId", "the ID of a VPC, such as vpc-0123456789abcdef0", func(s string) bool { return len(s) <= maxVPCID && vpcID.MatchString(s) }},
+var checks = []awsapi.StringRule{
+	{Name: "HostedZoneId", Want: "the ID of a hosted zone, such as Z1PA6795UKMFR9, without /hostedzone/", Valid: zoneID.MatchString},
+	{Name: "VPC/VPCId", Want: "the ID of a VPC, such as vpc-0123456789abcdef0", Valid: func(s string) bool { return len(s) <= maxVPCID && vpcID.MatchString(s) }},
 	// Route 53 takes every value of the SDK's enum, including Regions of other partitions, such as cn-north-1, as live
 	// calls showed, and rejects any other with InvalidInput.
-	{"VPC/VPCRegion", "the Region of a VPC, such as us-west-2", func(s string) bool { return slices.Contains(types.VPCRegion("").Values(), types.VPCRegion(s)) }},
+	{Name: "VPC/VPCRegion", Want: "the Region of a VPC, such as us-west-2", Valid: func(s string) bool { return slices.Contains(types.VPCRegion("").Values(), types.VPCRegion(s)) }},
 }
 
 // parse checks the template's values and returns the authorization they give, and whether they give all of it.
 func parse(properties map[string]any) (authorization, bool, error) {
 	vpc, isMap := properties["VPC"].(map[string]any)
 	if properties["VPC"] != nil && !isMap {
-		return authorization{}, false, invalid("VPC", "an object with VPCId and VPCRegion")
+		return authorization{}, false, awsapi.Invalid(authorizationType, "VPC", "an object with VPCId and VPCRegion")
 	}
 	values := map[string]any{"HostedZoneId": properties["HostedZoneId"], "VPC/VPCId": vpc["VPCId"], "VPC/VPCRegion": vpc["VPCRegion"]}
-	for _, check := range checks {
-		value := values[check.path]
-		if value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return authorization{}, false, awsapi.Empty(check.path, check.want)
-		case !ok || !check.valid(s):
-			return authorization{}, false, invalid(check.path, check.want)
-		}
+	if err := awsapi.CheckStrings(authorizationType, values, checks...); err != nil {
+		return authorization{}, false, err
 	}
 	a := authorization{zone: awsapi.String(properties, "HostedZoneId"), region: awsapi.String(vpc, "VPCRegion"), vpc: awsapi.String(vpc, "VPCId")}
 	return a, a.zone != "" && a.region != "" && a.vpc != "", nil
@@ -286,7 +262,7 @@ func (h *VPCAssociationAuthorization) Create(ctx context.Context, request native
 		return "", err
 	}
 	if !ok {
-		return "", invalid("HostedZoneId, VPC/VPCId, and VPC/VPCRegion", "set")
+		return "", awsapi.Invalid(authorizationType, "HostedZoneId, VPC/VPCId, and VPC/VPCRegion", "set")
 	}
 	_, err = h.api.CreateVPCAssociationAuthorization(ctx, &route53.CreateVPCAssociationAuthorizationInput{
 		HostedZoneId: aws.String(a.zone),

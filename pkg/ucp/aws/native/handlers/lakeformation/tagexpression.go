@@ -118,18 +118,8 @@ func (h *TagExpression) Options() native.Options {
 	}
 }
 
-// invalidTagExpression is the failure of a template value the handler can't send. It names the property and what it
-// must be, never the value.
-func invalidTagExpression(path string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", path, tagExpressionType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // checkString checks the string property name of properties, when it is set: "" gets awsapi.Empty, and a value valid
-// doesn't take gets invalidTagExpression.
+// doesn't take gets awsapi.Invalid.
 func checkString(properties map[string]any, path string, name string, want string, valid func(string) bool) error {
 	value, ok := properties[name]
 	if !ok || value == nil {
@@ -140,7 +130,7 @@ func checkString(properties map[string]any, path string, name string, want strin
 	case ok && s == "" && !valid(s):
 		return awsapi.Empty(path, want)
 	case !ok || !valid(s):
-		return invalidTagExpression(path, want)
+		return awsapi.Invalid(tagExpressionType, path, want)
 	}
 	return nil
 }
@@ -179,7 +169,7 @@ func (h *TagExpression) Validate(properties map[string]any) error {
 		return err
 	}
 	if awsapi.String(properties, "Name") == "" {
-		return invalidTagExpression("Name", "set")
+		return awsapi.Invalid(tagExpressionType, "Name", "set")
 	}
 	if err := checkString(properties, "Description", "Description", descriptionWant, func(s string) bool {
 		return utf8.RuneCountInString(s) <= tagExpressionMaxDescription && tagExpressionDescription.MatchString(s)
@@ -196,13 +186,13 @@ func checkExpression(value any) error {
 	const want = "a list of 1 or more LF-tags, each with a TagKey and 1 to 50 TagValues"
 	list, ok := value.([]any)
 	if !ok || len(list) == 0 {
-		return invalidTagExpression("Expression", want)
+		return awsapi.Invalid(tagExpressionType, "Expression", want)
 	}
 	keys := []string{}
 	for _, item := range list {
 		tag, ok := item.(map[string]any)
 		if !ok {
-			return invalidTagExpression("Expression", want)
+			return awsapi.Invalid(tagExpressionType, "Expression", want)
 		}
 		if err := checkString(tag, "Expression/*/TagKey", "TagKey", tagKeyWant, func(s string) bool {
 			return utf8.RuneCountInString(s) <= tagMaxKey && tagKey.MatchString(s) && lowercase(s)
@@ -211,20 +201,20 @@ func checkExpression(value any) error {
 		}
 		key := awsapi.String(tag, "TagKey")
 		if key == "" {
-			return invalidTagExpression("Expression/*/TagKey", "set")
+			return awsapi.Invalid(tagExpressionType, "Expression/*/TagKey", "set")
 		}
 		if slices.Contains(keys, key) {
-			return invalidTagExpression("Expression", "a list where each TagKey appears once")
+			return awsapi.Invalid(tagExpressionType, "Expression", "a list where each TagKey appears once")
 		}
 		keys = append(keys, key)
 		values, ok := tag["TagValues"].([]any)
 		if !ok || len(values) == 0 || len(values) > tagMaxValues {
-			return invalidTagExpression("Expression/*/TagValues", "a list of 1 to 50 values")
+			return awsapi.Invalid(tagExpressionType, "Expression/*/TagValues", "a list of 1 to 50 values")
 		}
 		seen := []string{}
 		for _, v := range values {
 			if v == nil {
-				return invalidTagExpression("Expression/*/TagValues/*", tagValueWant)
+				return awsapi.Invalid(tagExpressionType, "Expression/*/TagValues/*", tagValueWant)
 			}
 			if err := checkString(map[string]any{"TagValues": v}, "Expression/*/TagValues/*", "TagValues", tagValueWant, func(s string) bool {
 				return utf8.RuneCountInString(s) <= tagMaxValue && tagValue.MatchString(s) && lowercase(s)
@@ -233,7 +223,7 @@ func checkExpression(value any) error {
 			}
 			s := v.(string)
 			if slices.Contains(seen, s) {
-				return invalidTagExpression("Expression/*/TagValues", "a list where each value appears once")
+				return awsapi.Invalid(tagExpressionType, "Expression/*/TagValues", "a list where each value appears once")
 			}
 			seen = append(seen, s)
 		}
@@ -382,7 +372,7 @@ func (h *TagExpression) Create(ctx context.Context, request native.CreateRequest
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalidTagExpression("Name", "set")
+		return "", awsapi.Invalid(tagExpressionType, "Name", "set")
 	}
 	identifier, err = h.ResolveIdentifier(ctx, request.Region, identifier)
 	if err != nil {

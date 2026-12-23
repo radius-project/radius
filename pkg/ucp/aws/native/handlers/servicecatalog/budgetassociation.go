@@ -96,11 +96,6 @@ func (h *BudgetAssociation) Options() native.Options {
 	}
 }
 
-// invalidBudget is the failure of a template value the handler can't send.
-func invalidBudget(name string, want string) error {
-	return awsapi.Invalid(budgetAssociationType, name, want)
-}
-
 // validBudgetName reports whether AWS takes the budget name: 1 to 100 characters, without ":" or "\", "/action/", or
 // a script tag.
 func validBudgetName(s string) bool {
@@ -199,7 +194,7 @@ func (h *BudgetAssociation) duplicateBudget(ctx context.Context, region string, 
 			Outcome:     native.OutcomeUnknown,
 		}
 	}
-	return invalidBudget("ResourceId", "a portfolio or product without another budget, because AWS associates at most one budget with each")
+	return awsapi.Invalid(budgetAssociationType, "ResourceId", "a portfolio or product without another budget, because AWS associates at most one budget with each")
 }
 
 // Create associates the budget with the resource.
@@ -209,7 +204,7 @@ func (h *BudgetAssociation) Create(ctx context.Context, request native.CreateReq
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalidBudget("BudgetName and ResourceId", "set")
+		return "", awsapi.Invalid(budgetAssociationType, "BudgetName and ResourceId", "set")
 	}
 	budget, resource, _ := h.splitBudget(identifier)
 	_, err = h.api.AssociateBudgetWithResource(ctx, &servicecatalog.AssociateBudgetWithResourceInput{
