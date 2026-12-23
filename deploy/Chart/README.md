@@ -761,6 +761,39 @@ rad install kubernetes \
   --set 'networkPolicies.controlPlaneCIDRs={10.0.0.0/16}'
 ```
 
+### Dashboard access
+
+The dashboard signs users in as a Backstage guest without credentials and sends
+every Radius API request through its Kubernetes proxy as the `dashboard`
+ServiceAccount, in every authorization mode. Anyone who can reach the dashboard
+can therefore act with that ServiceAccount's permissions, until the dashboard
+supports real user sign-in
+([radius-project/dashboard#492](https://github.com/radius-project/dashboard/issues/492)).
+The chart limits that exposure:
+
+- The `dashboard` ClusterRole grants only `get` and `list` on the `radius`
+  plane, plus `create` on `planes/local`, which the application graph's `POST`
+  needs. Kubernetes cannot scope `create` to one action, so it also allows other
+  `POST` actions on the plane, but no resource writes or deletes.
+- The dashboard runs with `NODE_ENV=production` (`dashboard.nodeEnv`).
+  `dashboard.guestSignIn` (default `true`) sets Backstage's
+  `auth.providers.guest.dangerouslyAllowOutsideDevelopment` so guest sign-in
+  keeps working; set it to `false` to turn guest sign-in off.
+- The `dashboard` NetworkPolicy, enabled by default with
+  `dashboard.networkPolicy.enabled`, denies all pod-network ingress to the
+  dashboard, independently of `networkPolicies.enabled`. `rad dashboard` and
+  `kubectl port-forward` still work because the kubelet delivers port-forwarded
+  traffic inside the pod's network namespace. To serve the dashboard through an
+  ingress controller, list its pods in `dashboard.networkPolicy.ingressFrom`:
+
+```console
+rad install kubernetes \
+  --set 'dashboard.networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx'
+```
+
+As with the other policies, enforcement requires a CNI that implements
+NetworkPolicy.
+
 ## Verify the installation
 
 Verify that the controller is running in the radius-system namespace:

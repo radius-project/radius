@@ -162,6 +162,21 @@ name as the audience, maps the ServiceAccount to the caller's
 `<component>.<namespace>.svc` identity, and removes the header before calling the
 handler. Probes and metrics stay on their plain ports.
 
+A projected token stays valid for up to 600 seconds, so a token copied out of a
+pod would otherwise keep working after that pod is gone. Each receiver therefore
+also checks the pod the token is bound to
+([pod_liveness.go](../../pkg/authz/token/pod_liveness.go)), applying the checks
+the API server applies to pod-bound tokens in a TokenReview: the pod named in
+the token must still exist in the Radius namespace with the token's pod UID, and
+must not have been deleted more than 60 seconds ago. Receivers read pods from an
+informer on the Radius namespace and fall back to a direct `get` for a pod the
+informer has not seen yet, so a check costs no API call in the steady state.
+The chart's `ucp-token-pods` Role grants UCP `get`, `list` and `watch` on pods in
+its namespace; Applications RP and Dynamic RP already read pods through their
+ClusterRoles. A token for a missing, replaced or deleted pod is invalid (`401`
+in Enforce, would-deny in DryRun); a pod lookup that fails is unavailable (`503`
+in Enforce).
+
 Callers build transports with `mtls.NewClientTransport` and
 `mtls.NewUpgradeTransport` in [pkg/authz/mtls/client.go](../../pkg/authz/mtls/client.go).
 They verify the server's chain against `ca.crt` in `/var/run/radius/ca` and

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -73,6 +74,11 @@ type Receiver struct {
 	// KeySource supplies the hosting cluster's token signing keys. Nil uses in-cluster
 	// OIDC discovery. An explicit source allows embedded servers to supply their cluster client.
 	KeySource token.KeySource
+
+	// Pods looks up the pod each caller's token is bound to, so a token stops working once
+	// its pod is gone. When both Pods and KeySource are nil, an informer on the Radius
+	// namespace's pods is used. When KeySource is set and Pods is nil, pods are not checked.
+	Pods token.PodLookup
 }
 
 // ListenAndServe serves srv according to the authorization mode in options.
@@ -240,6 +246,7 @@ func NewTokenVerifier(options authz.Options, receiver Receiver) (*token.Verifier
 
 func newTokenVerifier(options authz.Options, receiver Receiver, loadConfig func() (*rest.Config, error), now func() time.Time) (*token.Verifier, error) {
 	keys := receiver.KeySource
+	pods := receiver.Pods
 	if keys == nil {
 		// Tokens are issued by the cluster hosting Radius, which may differ from the
 		// deployment target cluster.
@@ -255,6 +262,13 @@ func newTokenVerifier(options authz.Options, receiver Receiver, loadConfig func(
 			return nil, fmt.Errorf("failed to create token key source: %w", err)
 		}
 		keys = oidc
+		if pods == nil {
+			client, err := kubernetes.NewForConfig(restConfig)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create client for token pod checks: %w", err)
+			}
+			pods = token.NewPodInformer(client, options.Namespace)
+		}
 	}
 
 	verifier, err := token.New(token.Config{
@@ -262,6 +276,7 @@ func newTokenVerifier(options authz.Options, receiver Receiver, loadConfig func(
 		Audience:  receiver.Name,
 		Keys:      keys,
 		Now:       now,
+		Pods:      pods,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token verifier: %w", err)

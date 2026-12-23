@@ -1,0 +1,60 @@
+suite: test UCP pod access for component token liveness
+templates:
+  - ucp/rbac.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: grants UCP read access to pods in its own namespace when authorization is enabled
+    set:
+      global.rbac.enabled: true
+    documentSelector:
+      path: $[?(@.kind == "Role")].metadata.name
+      value: ucp-token-pods
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: radius-system
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+
+  - it: binds the pod access to the UCP service account
+    set:
+      global.rbac.enabled: true
+    documentSelector:
+      path: $[?(@.kind == "RoleBinding")].metadata.name
+      value: ucp-token-pods
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: ucp-token-pods
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: ucp
+              namespace: radius-system
+
+  - it: grants the same access in dry-run mode
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: ucp-token-pods
+          namespace: radius-system
+          any: true
+
+  - it: grants no pod access when authorization is off
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: ucp-token-pods
+          any: true
+        not: true

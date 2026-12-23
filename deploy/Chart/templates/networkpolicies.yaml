@@ -27,11 +27,13 @@ spec:
     - Ingress
 ---
 # Re-permit east-west traffic between Radius components (UCP <-> applications-rp
-# / dynamic-rp / controller / deployment-engine / dashboard / database) that the
+# / dynamic-rp / controller / deployment-engine / database) that the
 # default-deny above would otherwise block. The source is matched by namespace
 # using the immutable kubernetes.io/metadata.name label that Kubernetes adds to
 # every namespace automatically (NamespaceDefaultLabelName, GA since 1.21), so
 # no manual labeling is required. Pods in any other namespace stay blocked.
+# When dashboard.networkPolicy is enabled, the dashboard pod is excluded: no
+# Radius component calls it, and its own policy decides who may reach it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -40,7 +42,16 @@ metadata:
   labels:
     app.kubernetes.io/part-of: radius
 spec:
+  {{- if and .Values.dashboard.enabled .Values.dashboard.networkPolicy.enabled }}
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values:
+          - dashboard
+  {{- else }}
   podSelector: {}
+  {{- end }}
   policyTypes:
     - Ingress
   ingress:

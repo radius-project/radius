@@ -65,6 +65,8 @@ KUBEBUILDER_ASSETS="$(go tool setup-envtest use -p path '1.30.*')" \
 
 `execution_slot_key_test.yaml` covers the `radius-execution-slot-key` Secret the same way: a new install generates a 32-byte key, an upgrade keeps the existing key, an existing Secret with a missing or empty key fails rendering, the `resourceVersion` precondition is rendered only for an existing Secret, the Secret is immutable, and UCP mounts it read-only with mode `0444`. The mount is optional so UCP still starts without it; only runtime slots that read secret outputs are then denied.
 
+`dashboard_test.yaml` covers dashboard hardening. The dashboard ClusterRole grants only `get` and `list` on `planes` and `planes/local`, plus `create` on `planes/local` for the application graph POST, with no mutating verbs or wildcards. The dashboard runs with `NODE_ENV=production` by default and allows guest sign-in outside development only while `dashboard.guestSignIn` is true. The dashboard NetworkPolicy denies all ingress by default, admits only `dashboard.networkPolicy.ingressFrom` peers on the dashboard port, and is not rendered when disabled. `networkpolicies_test.yaml` checks that `radius-allow-internal` excludes the dashboard while the dashboard has its own policy. `ucp_token_pods_test.yaml` checks that UCP can read pods in its own namespace, for component token liveness checks, only when authorization is in dry-run or enforce mode.
+
 ## Test Structure
 
 The tests validate:

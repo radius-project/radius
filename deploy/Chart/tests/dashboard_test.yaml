@@ -1,0 +1,134 @@
+suite: test dashboard hardening
+templates:
+  - dashboard/rbac.yaml
+  - dashboard/deployment.yaml
+  - dashboard/networkpolicy.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: grants the dashboard read access and getGraph POSTs on the radius plane only
+    template: dashboard/rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["api.ucp.dev"]
+              resources: ["planes", "planes/local"]
+              verbs: ["get", "list"]
+            - apiGroups: ["api.ucp.dev"]
+              resources: ["planes/local"]
+              verbs: ["create"]
+
+  - it: never grants the dashboard mutating verbs or wildcards
+    template: dashboard/rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - notContains:
+          path: rules[0].verbs
+          content: "*"
+      - notContains:
+          path: rules[1].verbs
+          content: "*"
+      - notContains:
+          path: rules[0].resources
+          content: "*"
+      - notContains:
+          path: rules[1].resources
+          content: "*"
+      - lengthEqual:
+          path: rules
+          count: 2
+
+  - it: runs the dashboard in production mode with guest sign-in allowed
+    template: dashboard/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_ENV
+            value: production
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_CONFIG_auth_providers_guest_dangerouslyAllowOutsideDevelopment
+            value: "true"
+
+  - it: keeps development mode available as an override
+    template: dashboard/deployment.yaml
+    set:
+      dashboard.nodeEnv: development
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_ENV
+            value: development
+
+  - it: omits the guest override when guest sign-in is disabled
+    template: dashboard/deployment.yaml
+    set:
+      dashboard.guestSignIn: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_CONFIG_auth_providers_guest_dangerouslyAllowOutsideDevelopment
+            value: "true"
+
+  - it: denies all network ingress to the dashboard by default
+    template: dashboard/networkpolicy.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: dashboard
+      - equal:
+          path: spec.policyTypes
+          value: ["Ingress"]
+      - isEmpty:
+          path: spec.ingress
+
+  - it: allows the configured peers on the dashboard port
+    template: dashboard/networkpolicy.yaml
+    set:
+      dashboard.networkPolicy.ingressFrom:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: ingress-nginx
+              ports:
+                - protocol: TCP
+                  port: 7007
+
+  - it: renders no dashboard NetworkPolicy when disabled
+    template: dashboard/networkpolicy.yaml
+    set:
+      dashboard.networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no dashboard NetworkPolicy without the dashboard
+    template: dashboard/networkpolicy.yaml
+    set:
+      dashboard.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

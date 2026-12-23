@@ -459,10 +459,35 @@ dashboard:
   image: dashboard
   # Default tag uses Chart AppVersion.
   # tag: latest
-  # nodeEnv controls the NODE_ENV environment variable for the Backstage
-  # dashboard. Defaults to "development" so the guest auth provider is
-  # enabled. Set to "production" only when a real auth provider is configured.
-  nodeEnv: development
+  # nodeEnv sets NODE_ENV for the Backstage dashboard. Set "development" only to
+  # debug the dashboard.
+  nodeEnv: production
+  # guestSignIn keeps Backstage's guest sign-in working when nodeEnv is not
+  # "development". The dashboard has no other sign-in yet
+  # (radius-project/dashboard#492), so turning this off leaves no way to sign in.
+  # Guest sign-in is unauthenticated: anyone who can reach the dashboard gets a
+  # token without credentials, and every request the dashboard makes to the
+  # Radius API runs as the dashboard ServiceAccount, with no per-user identity
+  # and no TLS between the browser and the dashboard. This holds in every
+  # global.rbac mode, including enforce. Limit who can reach the dashboard with
+  # dashboard.networkPolicy, and reach it only through `rad dashboard`.
+  guestSignIn: true
+  networkPolicy:
+    # enabled denies network ingress to the dashboard pod, except from the
+    # peers in ingressFrom. `rad dashboard` (kubectl port-forward) still works.
+    # Requires a CNI that enforces NetworkPolicy.
+    enabled: true
+    # ingressFrom lists NetworkPolicy peers allowed to reach the dashboard on
+    # containerPort, for example your ingress controller:
+    #   ingressFrom:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: ingress-nginx
+    #       podSelector:
+    #         matchLabels:
+    #           app.kubernetes.io/name: ingress-nginx
+    # Empty allows no network ingress.
+    ingressFrom: []
   resources:
     requests:
       memory: "60Mi"
