@@ -1,0 +1,219 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_INBOUND_CONNECTION_ID": "cc-168c59a7-ba8e-498e-acee-ee598ac2e83a",
+    "RADIUS_REC_OPENSEARCH_DOMAIN": "radius-rec-13670-aic-src",
+    "RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN": "radius-rec-13670-aic-dst",
+    "RADIUS_REC_OPENSEARCH_REMOTE_OWNER": "123456789012"
+  },
+  "interactions": [
+    {
+      "service": "OpenSearch",
+      "operation": "AcceptInboundConnection",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connection\":{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"APPROVED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"APPROVED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e5255b68f-35c7-4f74-865b-7702375ca26a\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"PROVISIONING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e79a23cfe-9747-450b-8540-aea618567873\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"ACTIVE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e1f9c51fa-a544-438b-9396-d3aa6f98bc66\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"ACTIVE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ec715b05c-0000-412f-8cdc-2dde943557a1\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"ACTIVE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e44c1ba3c-4526-4019-9869-d602cd0b243e\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"ACTIVE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e863efd46-60a0-4d3d-af18-bcd005b42d1f\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"ACTIVE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e44f26b36-96b2-4e5a-8e00-6216e99adf3d\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DeleteInboundConnection",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connection\":{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":\"None\",\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    }
+  ]
+}

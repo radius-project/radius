@@ -1,0 +1,159 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ENDPOINT_SERVICE_ID": "vpce-svc-07c18ac10bdaf5471",
+    "RADIUS_REC_VPC_ENDPOINT_ID": "vpce-0f82cfbcea25d5ade"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e4d29630a-83b5-43c7-86f3-a2d18fca68f2\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003ependingAcceptance\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "AcceptVpcEndpointConnections",
+      "request": "Action=AcceptVpcEndpointConnections\u0026ServiceId=vpce-svc-07c18ac10bdaf5471\u0026Version=2016-11-15\u0026VpcEndpointId.1=vpce-0f82cfbcea25d5ade",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cAcceptVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ed2d0f805-a393-4775-883a-14f22642f127\u003c/requestId\u003e\u003cunsuccessful/\u003e\u003c/AcceptVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eb1d3d141-af89-4193-9e28-858faf80f02a\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e27990b8f-dc65-4766-83ed-770a005570f9\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ebf6019c7-a5d9-41c6-9194-a426a7e38148\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e6ba9cc5d-bc5b-456b-bfa0-261d539e3eae\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e55ccc1fc-7998-4df2-9831-97da9d1fc99d\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e5cc72ad3-1ffd-4c86-a09b-f9d80c412a2a\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e72e8201d-3b0f-4bd0-b21b-04561b69364a\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2c5b3d1c-8cd3-436b-9b56-dd326d3e2ff2\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003epending\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e96c2704e-ca23-489c-b8d0-dc6c7cfd8b2c\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003eavailable\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e6daa7aaf-0e28-44dc-a526-c22358306457\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003eavailable\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e6e766fe4-e6a0-4ef4-a3fd-00c7e16b7a20\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet\u003e\u003citem\u003earn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/net/rec-13670-vpce/531dfbc26980a83c\u003c/item\u003e\u003c/networkLoadBalancerArnSet\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003eavailable\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "RejectVpcEndpointConnections",
+      "request": "Action=RejectVpcEndpointConnections\u0026ServiceId=vpce-svc-07c18ac10bdaf5471\u0026Version=2016-11-15\u0026VpcEndpointId.1=vpce-0f82cfbcea25d5ade",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cRejectVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2ec781d3-23ce-461b-94d9-aacd3552d407\u003c/requestId\u003e\u003cunsuccessful/\u003e\u003c/RejectVpcEndpointConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcEndpointConnections",
+      "request": "Action=DescribeVpcEndpointConnections\u0026Filter.1.Name=service-id\u0026Filter.1.Value.1=vpce-svc-07c18ac10bdaf5471\u0026Filter.2.Name=vpc-endpoint-id\u0026Filter.2.Value.1=vpce-0f82cfbcea25d5ade\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcEndpointConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0672afcb-e0ff-403a-a4b8-37628a27043e\u003c/requestId\u003e\u003cvpcEndpointConnectionSet\u003e\u003citem\u003e\u003ccreationTimestamp\u003e2026-12-23T23:24:59.108Z\u003c/creationTimestamp\u003e\u003cdnsEntrySet\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp-us-west-2a.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003citem\u003e\u003cdnsName\u003evpce-0f82cfbcea25d5ade-37pm7rtp.vpce-svc-07c18ac10bdaf5471.us-west-2.vpce.amazonaws.com\u003c/dnsName\u003e\u003chostedZoneId\u003eZ1YSA3EXCYUU9Z\u003c/hostedZoneId\u003e\u003c/item\u003e\u003c/dnsEntrySet\u003e\u003cipAddressType\u003eipv4\u003c/ipAddressType\u003e\u003cnetworkLoadBalancerArnSet/\u003e\u003cserviceId\u003evpce-svc-07c18ac10bdaf5471\u003c/serviceId\u003e\u003ctagSet/\u003e\u003cvpcEndpointConnectionId\u003evpce-con-017614022b537051e\u003c/vpcEndpointConnectionId\u003e\u003cvpcEndpointId\u003evpce-0f82cfbcea25d5ade\u003c/vpcEndpointId\u003e\u003cvpcEndpointOwner\u003e123456789012\u003c/vpcEndpointOwner\u003e\u003cvpcEndpointRegion\u003eus-west-2\u003c/vpcEndpointRegion\u003e\u003cvpcEndpointState\u003erejected\u003c/vpcEndpointState\u003e\u003c/item\u003e\u003c/vpcEndpointConnectionSet\u003e\u003c/DescribeVpcEndpointConnectionsResponse\u003e"
+    }
+  ]
+}

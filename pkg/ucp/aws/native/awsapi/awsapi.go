@@ -115,6 +115,19 @@ func rejected(err error, retried bool) error {
 	return &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
 }
 
+// CreateOutcome returns what a native handler's Create returns when the call that creates the resource, such as an
+// accept, failed with err, for a type whose identifier is known before that call. A call AWS rejected (see Rejected)
+// made nothing, so it returns no identifier, and UCP keeps no record. Any other failure may have reached AWS, such as
+// one whose response was lost, so it returns identifier with the error, and UCP reads the resource next time.
+func CreateOutcome(identifier string, err error) (string, error) {
+	err = Rejected(err)
+	var failure *native.Failure
+	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
+		return "", err
+	}
+	return identifier, err
+}
+
 // Unapplied returns err, from a call AWS applied none of, such as one the SDK sent once, as a failure with message whose
 // outcome is rejected. It is a client error when AWS rejected the call as a client fault, and throttled, and not a
 // client error, when AWS throttled it, so UCP answers 429 as for any AWS throttle.

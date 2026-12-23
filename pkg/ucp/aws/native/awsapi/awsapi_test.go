@@ -710,3 +710,23 @@ func Test_StartError(t *testing.T) {
 	}
 	require.NoError(t, StartError(nil))
 }
+
+func Test_CreateOutcome(t *testing.T) {
+	id, err := CreateOutcome("id-1", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue"}))
+	require.Empty(t, id, "AWS rejected the call, so it made nothing")
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+
+	id, err = CreateOutcome("id-1", &smithy.GenericAPIError{Code: "Invalid", Fault: smithy.FaultClient})
+	require.Empty(t, id, "a client fault without a status made nothing")
+	require.Error(t, err)
+
+	id, err = CreateOutcome("id-1", errors.New("connection reset"))
+	require.Equal(t, "id-1", id, "AWS may have applied the call")
+	require.False(t, errors.As(err, &failure))
+
+	id, err = CreateOutcome("id-1", response(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalError"}))
+	require.Equal(t, "id-1", id)
+	require.Error(t, err)
+}

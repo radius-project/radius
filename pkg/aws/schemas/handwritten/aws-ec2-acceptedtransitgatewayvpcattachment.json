@@ -1,0 +1,76 @@
+{
+  "typeName": "AWS::EC2::AcceptedTransitGatewayVpcAttachment",
+  "description": "A transit gateway VPC attachment another account requested of its VPC to a transit gateway this account shares with it, accepted with AcceptTransitGatewayVpcAttachment. The resource is the acceptance: a deploy accepts the attachment the template names, and takes over one this account already accepted. An attachment AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. Delete deletes the attachment, which ends it for both accounts. Nothing can change after the accept.",
+  "properties": {
+    "TransitGatewayAttachmentId": {
+      "type": "string",
+      "description": "The ID of the VPC attachment to accept, such as tgw-attach-0123456789abcdef0. Its transit gateway is in this account and Region, and its VPC in another account.",
+      "pattern": "^tgw-attach-[0-9a-f]{17}$"
+    },
+    "TransitGatewayId": {
+      "type": "string",
+      "description": "The ID of the transit gateway of this account."
+    },
+    "VpcId": {
+      "type": "string",
+      "description": "The ID of the VPC the other account attached."
+    },
+    "VpcOwnerId": {
+      "type": "string",
+      "description": "The ID of the AWS account that owns the VPC."
+    },
+    "SubnetIds": {
+      "type": "array",
+      "description": "The IDs of the subnets of the VPC the attachment uses.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["TransitGatewayAttachmentId"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/TransitGatewayAttachmentId"],
+  "createOnlyProperties": ["/properties/TransitGatewayAttachmentId"],
+  "readOnlyProperties": [
+    "/properties/TransitGatewayId",
+    "/properties/VpcId",
+    "/properties/VpcOwnerId",
+    "/properties/SubnetIds"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:AcceptTransitGatewayVpcAttachment",
+        "ec2:DescribeTransitGatewayAttachments",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "read": {
+      "permissions": [
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeTransitGatewayVpcAttachments",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "update": {
+      "permissions": [
+        "ec2:DescribeTransitGatewayAttachments",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:DeleteTransitGatewayVpcAttachment",
+        "ec2:DescribeTransitGatewayAttachments",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "ec2:DescribeTransitGatewayAttachments",
+        "ec2:DescribeTransitGatewayVpcAttachments",
+        "sts:GetCallerIdentity"
+      ]
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "typeName": "AWS::RAM::AcceptedResourceShare",
+  "description": "A resource share another account shared with this one, accepted with AcceptResourceShareInvitation. The resource is the acceptance: a deploy accepts the pending invitation of the share the template names, and takes over a share this account is a member of already. A share with no pending invitation for this account, such as one AWS doesn't have, whose invitation was rejected or expired, or that this account left, fails the deploy. Delete leaves the share with DisassociateResourceShare. AWS lets an account leave only a share whose resource types support it; otherwise the delete fails, and the share's owner must remove this account from the share, after which a delete removes only the record.",
+  "properties": {
+    "ResourceShareArn": {
+      "type": "string",
+      "description": "The ARN of the resource share to accept, such as arn:aws:ram:us-west-2:111122223333:resource-share/01234567-89ab-cdef-0123-456789abcdef. The share is in the Region of the deployment, and another account shared it with this one.",
+      "pattern": "^arn:aws[a-z-]*:ram:[a-z0-9-]+:[0-9]{12}:resource-share/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "Name": {
+      "type": "string",
+      "description": "The name of the resource share."
+    },
+    "OwningAccountId": {
+      "type": "string",
+      "description": "The ID of the AWS account that owns the resource share."
+    }
+  },
+  "required": ["ResourceShareArn"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/ResourceShareArn"],
+  "createOnlyProperties": ["/properties/ResourceShareArn"],
+  "readOnlyProperties": ["/properties/Name", "/properties/OwningAccountId"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ram:GetResourceShareInvitations",
+        "ram:AcceptResourceShareInvitation",
+        "ram:GetResourceShares"
+      ]
+    },
+    "read": {
+      "permissions": ["ram:GetResourceShares"]
+    },
+    "update": {
+      "permissions": ["ram:GetResourceShares"]
+    },
+    "delete": {
+      "permissions": [
+        "ram:DisassociateResourceShare",
+        "ram:GetResourceShares",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "list": {
+      "permissions": ["ram:GetResourceShares"]
+    }
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "typeName": "AWS::EC2::AcceptedVPCPeeringConnection",
+  "description": "A VPC peering connection another VPC requested with a VPC of this account, accepted with AcceptVpcPeeringConnection. The resource is the acceptance: a deploy accepts the connection the template names, and takes over one this account already accepted. A connection AWS doesn't have, or that was rejected, deleted, or has expired, fails the deploy with AWS's error. Delete deletes the connection, which ends it for both accounts. Only the accepter's options can change.",
+  "definitions": {
+    "PeeringOptions": {
+      "type": "object",
+      "description": "The accepter's options of the connection.",
+      "properties": {
+        "AllowDnsResolutionFromRemoteVpc": {
+          "type": "boolean",
+          "description": "Whether a DNS query from the requester VPC resolves public DNS hostnames of the accepter VPC to private IP addresses. A template that leaves it out keeps the value AWS has, except after a deploy that set it, when it goes back to false, AWS's default. AWS requires DNS hostnames and DNS resolution on both VPCs."
+        }
+      },
+      "additionalProperties": false
+    },
+    "VpcInfo": {
+      "type": "object",
+      "description": "One side of the connection, as AWS reports it.",
+      "properties": {
+        "OwnerId": {
+          "type": "string",
+          "description": "The ID of the AWS account that owns the VPC."
+        },
+        "VpcId": {
+          "type": "string",
+          "description": "The ID of the VPC."
+        },
+        "Region": {
+          "type": "string",
+          "description": "The Region of the VPC."
+        },
+        "CidrBlock": {
+          "type": "string",
+          "description": "The IPv4 CIDR block of the VPC."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "VpcPeeringConnectionId": {
+      "type": "string",
+      "description": "The ID of the VPC peering connection to accept, such as pcx-0123456789abcdef0. Its accepter VPC is in this account and Region.",
+      "pattern": "^pcx-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "AccepterPeeringConnectionOptions": {
+      "$ref": "#/definitions/PeeringOptions",
+      "description": "The accepter's options of the connection."
+    },
+    "AccepterVpcInfo": {
+      "$ref": "#/definitions/VpcInfo",
+      "description": "The VPC of this account that accepts the connection."
+    },
+    "RequesterVpcInfo": {
+      "$ref": "#/definitions/VpcInfo",
+      "description": "The VPC that requested the connection."
+    }
+  },
+  "required": ["VpcPeeringConnectionId"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/VpcPeeringConnectionId"],
+  "createOnlyProperties": ["/properties/VpcPeeringConnectionId"],
+  "readOnlyProperties": [
+    "/properties/AccepterVpcInfo",
+    "/properties/RequesterVpcInfo"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:AcceptVpcPeeringConnection",
+        "ec2:ModifyVpcPeeringConnectionOptions",
+        "ec2:DescribeVpcPeeringConnections",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "read": {
+      "permissions": [
+        "ec2:DescribeVpcPeeringConnections",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "update": {
+      "permissions": [
+        "ec2:ModifyVpcPeeringConnectionOptions",
+        "ec2:DescribeVpcPeeringConnections",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:DeleteVpcPeeringConnection",
+        "ec2:DescribeVpcPeeringConnections",
+        "sts:GetCallerIdentity"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "ec2:DescribeVpcPeeringConnections",
+        "sts:GetCallerIdentity"
+      ]
+    }
+  }
+}
