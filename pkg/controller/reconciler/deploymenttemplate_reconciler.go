@@ -1224,7 +1224,7 @@ func (r *DeploymentTemplateReconciler) inputPollDelay() time.Duration {
 	if interval <= 0 {
 		interval = time.Minute
 	}
-	return interval + time.Duration(rand.Int64N(max(1, int64(interval/5))))
+	return jitter(interval)
 }
 
 func (r *DeploymentTemplateReconciler) deleteRetryDelay() time.Duration {
@@ -1244,7 +1244,12 @@ func observeGeneration(owner *radappiov1alpha3.DeploymentTemplate) {
 }
 
 func (r *DeploymentTemplateReconciler) retryDelay(attempts int32) time.Duration {
-	return r.deleteRetryDelay() << min(max(attempts-1, 0), RetryBackoffLimit)
+	return jitter(r.deleteRetryDelay() << min(max(attempts-1, 0), RetryBackoffLimit))
+}
+
+// jitter adds up to a fifth of the delay, so templates that start waiting together don't retry together.
+func jitter(delay time.Duration) time.Duration {
+	return delay + time.Duration(rand.Int64N(max(1, int64(delay/5))))
 }
 
 func (r *DeploymentTemplateReconciler) again() ctrl.Result {
