@@ -76,6 +76,13 @@ const (
 	// peeringTimeout is how long UCP waits for a connection to become active, or deleted. AWS documents no time; runs
 	// took seconds.
 	peeringTimeout = 15 * time.Minute
+
+	// peeringActiveWait is how long a create or update reads a connection that is still provisioning before it gives
+	// up setting the accepter's options, and peeringActivePoll how long it waits between reads. AWS sets options only
+	// on an active connection, and a connection between Regions stayed provisioning for up to 11.5 seconds after the
+	// accept in runs against real AWS. A request has 60 seconds in all, so this leaves time for its other calls.
+	peeringActiveWait = 20 * time.Second
+	peeringActivePoll = time.Second
 )
 
 // peeringAccepted are the statuses of a connection the accepter has accepted and nobody has ended. The others are
@@ -97,12 +104,15 @@ var peeringAccepted = []types.VpcPeeringConnectionStateReasonCode{
 type AcceptedVPCPeeringConnection struct {
 	api      PeeringAPI
 	accounts AccountAPI
+
+	// pause waits between reads of a connection that isn't active yet. Tests replace it.
+	pause awsapi.Pause
 }
 
 // NewAcceptedVPCPeeringConnection returns the handler for accepted VPC peering connections. accounts gives the
 // current account, so the handler reads only connections this account accepts.
 func NewAcceptedVPCPeeringConnection(api PeeringAPI, accounts AccountAPI) *AcceptedVPCPeeringConnection {
-	return &AcceptedVPCPeeringConnection{api: api, accounts: accounts}
+	return &AcceptedVPCPeeringConnection{api: api, accounts: accounts, pause: awsapi.Sleep}
 }
 
 // TypeName returns AWS::EC2::AcceptedVPCPeeringConnection.
@@ -265,6 +275,30 @@ func (h *AcceptedVPCPeeringConnection) Read(ctx context.Context, region string, 
 	return peeringProperties(c), nil
 }
 
+// waitActive reads the connection until AWS shows it active, so it takes the accepter's options, for at most
+// peeringActiveWait. It returns false, without an error, when the connection is still provisioning then, or AWS still
+// shows it pending acceptance right after the accept. It returns the read's error when a read fails, and ErrNotFound
+// when the connection is in any other state, such as deleted.
+func (h *AcceptedVPCPeeringConnection) waitActive(ctx context.Context, region string, id string) (bool, error) {
+	for waited := time.Duration(0); ; waited += peeringActivePoll {
+		c, err := h.describe(ctx, region, id)
+		if err != nil {
+			return false, err
+		}
+		switch peeringStatus(c) {
+		case types.VpcPeeringConnectionStateReasonCodeActive:
+			return true, nil
+		case types.VpcPeeringConnectionStateReasonCodeProvisioning, types.VpcPeeringConnectionStateReasonCodePendingAcceptance:
+		default:
+			return false, native.ErrNotFound
+		}
+		if waited >= peeringActiveWait || ctx.Err() != nil {
+			return false, nil
+		}
+		h.pause(ctx, peeringActivePoll)
+	}
+}
+
 // setOptions sets the accepter's DNS option of the connection to dns.
 func (h *AcceptedVPCPeeringConnection) setOptions(ctx context.Context, region string, id string, dns bool) error {
 	_, err := h.api.ModifyVpcPeeringConnectionOptions(ctx, &awsec2.ModifyVpcPeeringConnectionOptionsInput{
@@ -274,8 +308,9 @@ func (h *AcceptedVPCPeeringConnection) setOptions(ctx context.Context, region st
 	return err
 }
 
-// Create accepts the connection, and sets the accepter's options the template sets. AWS takes the options while the
-// connection is provisioning, as a run against real AWS showed.
+// Create accepts the connection, and sets the accepter's options the template sets once the connection is active. AWS
+// takes the options of a connection within one Region while it is provisioning, but refuses them for a connection
+// between Regions until it is active, as runs against real AWS showed, and its guide asks for an active connection.
 func (h *AcceptedVPCPeeringConnection) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	settings, err := peeringTemplate(request.Properties)
 	if err != nil {
@@ -292,6 +327,20 @@ func (h *AcceptedVPCPeeringConnection) Create(ctx context.Context, request nativ
 	}
 	if settings.dns == nil {
 		return settings.id, nil
+	}
+	if active, err := h.waitActive(ctx, request.Region, settings.id); err != nil || !active {
+		reason := "the connection wasn't active within " + peeringActiveWait.String()
+		switch {
+		case errors.Is(err, native.ErrNotFound):
+			reason = "AWS no longer shows it accepted"
+		case err != nil:
+			reason = "reading it failed: " + err.Error()
+		}
+		return settings.id, &native.Failure{
+			Message:   fmt.Sprintf("AWS accepted the VPC peering connection %q, but UCP didn't set AccepterPeeringConnectionOptions, because %s. Deploy again to set them.", settings.id, reason),
+			Throttled: awsapi.Throttled(err),
+			Outcome:   native.OutcomePartial,
+		}
 	}
 	if err := h.setOptions(ctx, request.Region, settings.id, *settings.dns); err != nil {
 		return settings.id, &native.Failure{
@@ -313,6 +362,14 @@ func (h *AcceptedVPCPeeringConnection) Update(ctx context.Context, request nativ
 	current, _ := request.Current["AccepterPeeringConnectionOptions"].(map[string]any)
 	if dns, ok := current["AllowDnsResolutionFromRemoteVpc"].(bool); ok && dns == aws.ToBool(settings.dns) {
 		return nil
+	}
+	// A connection accepted moments ago, such as by hand before a take-over, may still be provisioning. Nothing has
+	// changed yet, so a connection that stays provisioning is one AWS can't change yet.
+	switch active, err := h.waitActive(ctx, request.Region, request.Identifier); {
+	case err != nil:
+		return awsapi.RejectedRead(err)
+	case !active:
+		return &native.NotReady{Reason: fmt.Sprintf("the VPC peering connection %q isn't active yet, and AWS sets its options only once it is", request.Identifier)}
 	}
 	return awsapi.Rejected(awsapi.NotFound(h.setOptions(ctx, request.Region, request.Identifier, aws.ToBool(settings.dns)), peeringNotFound))
 }

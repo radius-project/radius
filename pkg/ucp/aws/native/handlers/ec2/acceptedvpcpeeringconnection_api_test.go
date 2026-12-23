@@ -172,9 +172,15 @@ var acceptedPeeringAPI = map[string]nativetest.Call{
 				Code:  peeringNotFound,
 			},
 			{
-				Rule:  "options are set only on an active connection",
-				Doc:   "https://docs.aws.amazon.com/vpc/latest/peering/modify-peering-connections.html",
+				Rule:  "options are set only on an active connection, not one pending acceptance",
+				Doc:   "https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-dns.html",
 				Break: peeringAgainst(peeringDNS(peeringTestID, true)),
+				Code:  peeringNotPermitted,
+			},
+			{
+				Rule:  "options are set only on an active connection, not one provisioning after the accept",
+				Doc:   "https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-dns.html",
+				Break: peeringAgainst(acceptPeering(peeringTestID), peeringDNS(peeringTestID, true)),
 				Code:  peeringNotPermitted,
 			},
 			{
@@ -182,6 +188,9 @@ var acceptedPeeringAPI = map[string]nativetest.Call{
 				Break: peeringAgainst(func(ctx context.Context, f *peeringFake) error {
 					addPeeringRequest(f.store, peeringTestOutbound, peeringTestAccount, peeringTestRequester, "accepted")
 					f.store.Put(acceptedPeeringType, peeringTestOutbound, map[string]any{"VpcPeeringConnectionId": peeringTestOutbound})
+					if err := readPeering(peeringTestOutbound, peeringProvisioningReads)(ctx, f); err != nil {
+						return err
+					}
 					return peeringDNS(peeringTestOutbound, true)(ctx, f)
 				}),
 				Code: peeringNotPermitted,
@@ -196,13 +205,15 @@ var acceptedPeeringAPI = map[string]nativetest.Call{
 			},
 			{
 				Rule:  "AWS reports the options it set",
-				Check: peeringAgainst(acceptPeering(peeringTestID), peeringDNS(peeringTestID, true), describePeering(peeringTestID, aws.Bool(true), peeringProvisioning, peeringActive)),
+				Check: peeringAgainst(acceptPeering(peeringTestID), readPeering(peeringTestID, peeringProvisioningReads), peeringDNS(peeringTestID, true), describePeering(peeringTestID, aws.Bool(true), peeringActive)),
 			},
 		},
-		Unclear: "The guide says options are set on an active connection, but AWS took them while the connection was " +
-			"provisioning in a run against real AWS, and so does the fake. It answered a connection pending acceptance " +
-			"with OperationNotPermitted, and so does the fake. The page doesn't name the code of a change to the other " +
-			"account's options; the fake answers OperationNotPermitted.",
+		Unclear: "The DNS guide says options are set on an active connection. In runs against real AWS, AWS took them " +
+			"while a connection within one Region was provisioning, but refused them with OperationNotPermitted while a " +
+			"connection between Regions was provisioning, for up to 11.5 seconds after the accept. The fake refuses them " +
+			"until the connection is active, and answers a connection pending acceptance with OperationNotPermitted, as " +
+			"AWS did. The page doesn't name the code of a change to the other account's options; the fake answers " +
+			"OperationNotPermitted.",
 	},
 	"DeleteVpcPeeringConnection": {
 		Doc: peeringReference + "API_DeleteVpcPeeringConnection.html",

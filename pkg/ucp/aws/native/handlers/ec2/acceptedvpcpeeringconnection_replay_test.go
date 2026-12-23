@@ -17,6 +17,7 @@ limitations under the License.
 package ec2
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -29,13 +30,16 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
-// The recordings need two VPCs of the recording account with DNS hostnames and DNS resolution on, a VPC peering
-// connection between them pending acceptance, RADIUS_REC_PEERING_ID, and one the accepter rejected,
-// RADIUS_REC_REJECTED_PEERING_ID.
+// The recordings need a VPC of the recording account in us-west-2 and one in another Region, both with DNS hostnames
+// and DNS resolution on, a VPC peering connection from the other Region's VPC pending acceptance,
+// RADIUS_REC_PEERING_ID, and one the accepter rejected, RADIUS_REC_REJECTED_PEERING_ID. A connection between Regions
+// stays provisioning for seconds after the accept, which the create waits for before it sets the accepter's options.
 
 func newPeeringReplay(t *testing.T, s *awsreplay.Session) *AcceptedVPCPeeringConnection {
 	cfg := s.Config(t.Context())
-	return NewAcceptedVPCPeeringConnection(awsec2.NewFromConfig(cfg), sts.NewFromConfig(cfg))
+	h := NewAcceptedVPCPeeringConnection(awsec2.NewFromConfig(cfg), sts.NewFromConfig(cfg))
+	h.pause = func(_ context.Context, d time.Duration) { s.Wait(d) }
+	return h
 }
 
 // Test_Replay_AcceptedVPCPeeringConnection accepts a connection with the accepter's DNS option on, removes the option,

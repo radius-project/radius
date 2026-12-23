@@ -267,7 +267,9 @@ func (f *peeringFake) ModifyVpcPeeringConnectionOptions(ctx context.Context, in 
 	if in.AccepterPeeringConnectionOptions == nil && in.RequesterPeeringConnectionOptions == nil {
 		return nil, peeringFault("MissingParameter", "The request must contain the parameter AccepterPeeringConnectionOptions or RequesterPeeringConnectionOptions")
 	}
-	if !peeringLive(f.status(id, false)) {
+	// AWS's guide asks for an active connection. AWS took the options of a connection within one Region while it was
+	// provisioning, but refused them for a connection between Regions, so the fake refuses them until it is active.
+	if f.status(id, false) != string(types.VpcPeeringConnectionStateReasonCodeActive) {
 		return nil, peeringFault(peeringNotPermitted, "Peering "+id+" is not active. Peering options can be added only to active peerings.")
 	}
 	if in.AccepterPeeringConnectionOptions != nil && request["Accepter"] != peeringTestAccount ||

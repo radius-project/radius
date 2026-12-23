@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -52,11 +53,19 @@ func peeringProps(changes map[string]any) map[string]any {
 	}, changes)
 }
 
+// newPeering returns the handler with api and accounts, which reads again at once, without waiting, while a
+// connection isn't active yet.
+func newPeering(api PeeringAPI, accounts AccountAPI) *AcceptedVPCPeeringConnection {
+	h := NewAcceptedVPCPeeringConnection(api, accounts)
+	h.pause = func(context.Context, time.Duration) {}
+	return h
+}
+
 func newPeeringHandler() (*AcceptedVPCPeeringConnection, *peeringFake) {
 	store := awsfake.NewCloudControl()
 	addPeeringRequests(store)
 	f := newPeeringFake(store)
-	return NewAcceptedVPCPeeringConnection(f, f), f
+	return newPeering(f, f), f
 }
 
 func Test_Suite_AcceptedVPCPeeringConnection(t *testing.T) {
@@ -68,7 +77,7 @@ func Test_Suite_AcceptedVPCPeeringConnection(t *testing.T) {
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			addPeeringRequests(store)
 			f := newPeeringFake(store)
-			return NewAcceptedVPCPeeringConnection(f, f)
+			return newPeering(f, f)
 		},
 		IdentifierProperty: "VpcPeeringConnectionId",
 		Properties:         peeringProps(nil),
@@ -230,8 +239,10 @@ func Test_AcceptedVPCPeeringConnection_Update(t *testing.T) {
 	require.Equal(t, calls, api.calls["ModifyVpcPeeringConnectionOptions"], "an update that changes nothing makes no call")
 
 	api.store.Remove(acceptedPeeringType, peeringTestID)
+	modifies := api.calls["ModifyVpcPeeringConnectionOptions"]
 	err = h.Update(t.Context(), updateRequest(t, peeringTestID, properties, peeringProps(nil)))
-	require.ErrorContains(t, err, peeringNotPermitted, "a connection deleted outside Radius takes no options")
+	require.ErrorIs(t, err, native.ErrNotFound, "a connection deleted outside Radius takes no options")
+	require.Equal(t, modifies, api.calls["ModifyVpcPeeringConnectionOptions"])
 
 	err = h.Update(t.Context(), updateRequest(t, peeringTestID, properties, peeringProps(map[string]any{"AccepterPeeringConnectionOptions": 1})))
 	requireOutcome(t, err, native.OutcomeRejected, true)
@@ -295,7 +306,7 @@ func Test_AcceptedVPCPeeringConnection_Edges(t *testing.T) {
 	require.Equal(t, 1, api.calls["AcceptVpcPeeringConnection"], "an ID AWS would read as another is never sent")
 
 	odd := &oddPeering{peeringFake: api}
-	h = NewAcceptedVPCPeeringConnection(odd, odd)
+	h = newPeering(odd, odd)
 	odd.failed = true
 	progress, err := h.Progress(t.Context(), testRegion, peeringTestID, native.OperationCreate)
 	require.NoError(t, err)
@@ -330,7 +341,7 @@ func Test_AcceptedVPCPeeringConnection_Edges(t *testing.T) {
 // oddPeering answers with what AWS rarely returns.
 type oddPeering struct {
 	*peeringFake
-	failed, noStatus, empty, noAccount bool
+	failed, noStatus, empty, noAccount, provisioning, deleted bool
 }
 
 func (o *oddPeering) DescribeVpcPeeringConnections(ctx context.Context, in *awsec2.DescribeVpcPeeringConnectionsInput, opts ...func(*awsec2.Options)) (*awsec2.DescribeVpcPeeringConnectionsOutput, error) {
@@ -347,6 +358,10 @@ func (o *oddPeering) DescribeVpcPeeringConnections(ctx context.Context, in *awse
 			out.VpcPeeringConnections[i].Status = &types.VpcPeeringConnectionStateReason{Code: types.VpcPeeringConnectionStateReasonCodeFailed, Message: aws.String("Peering failed")}
 		case o.noStatus:
 			out.VpcPeeringConnections[i].Status = nil
+		case o.provisioning:
+			out.VpcPeeringConnections[i].Status = &types.VpcPeeringConnectionStateReason{Code: types.VpcPeeringConnectionStateReasonCodeProvisioning}
+		case o.deleted:
+			out.VpcPeeringConnections[i].Status = &types.VpcPeeringConnectionStateReason{Code: types.VpcPeeringConnectionStateReasonCodeDeleted}
 		}
 	}
 	return out, nil
@@ -403,6 +418,68 @@ func Test_Accepted_DeleteReadRejected(t *testing.T) {
 			err := h.Delete(t.Context(), testRegion, id)
 			require.ErrorContains(t, err, "UnauthorizedOperation")
 			requireOutcome(t, err, native.OutcomeRejected, true)
+		})
+	}
+}
+
+// Test_AcceptedVPCPeeringConnection_WaitsForActive checks that a create and an update set the accepter's options only
+// once AWS shows the connection active, because AWS refuses them while a connection between Regions is provisioning.
+func Test_AcceptedVPCPeeringConnection_WaitsForActive(t *testing.T) {
+	h, api := newPeeringHandler()
+	paused := 0
+	h.pause = func(context.Context, time.Duration) { paused++ }
+	id, err := h.Create(t.Context(), createRequest(peeringProps(nil)))
+	require.NoError(t, err, "the fake refuses options until the connection is active")
+	require.Equal(t, peeringTestID, id)
+	require.Equal(t, peeringProvisioningReads, paused, "the create waited while the connection was provisioning")
+	require.Equal(t, map[string]any{"AllowDnsResolutionFromRemoteVpc": true}, api.store.Resource(acceptedPeeringType, peeringTestID)["AccepterPeeringConnectionOptions"])
+
+	for name, tc := range map[string]struct {
+		set     func(o *oddPeering)
+		message string
+	}{
+		"still provisioning": {func(o *oddPeering) { o.provisioning = true }, "wasn't active within 20s"},
+		"ended":              {func(o *oddPeering) { o.deleted = true }, "no longer shows it accepted"},
+		"read fails": {func(o *oddPeering) {
+			o.errs["DescribeVpcPeeringConnections"] = peeringFault("RequestLimitExceeded", "Request limit exceeded.")
+		}, "RequestLimitExceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, api := newPeeringHandler()
+			odd := &oddPeering{peeringFake: api}
+			h := newPeering(odd, odd)
+			paused := 0
+			h.pause = func(context.Context, time.Duration) { paused++ }
+			_, err := api.AcceptVpcPeeringConnection(t.Context(), &awsec2.AcceptVpcPeeringConnectionInput{VpcPeeringConnectionId: aws.String(peeringTestID)})
+			require.NoError(t, err)
+			tc.set(odd)
+			id, err := h.Create(t.Context(), createRequest(peeringProps(nil)))
+			require.Equal(t, peeringTestID, id, "AWS accepted the connection")
+			requireOutcome(t, err, native.OutcomePartial, false)
+			require.ErrorContains(t, err, tc.message)
+			require.ErrorContains(t, err, "Deploy again")
+			require.Zero(t, api.calls["ModifyVpcPeeringConnectionOptions"])
+			if tc.message == "RequestLimitExceeded" {
+				var failure *native.Failure
+				require.ErrorAs(t, err, &failure)
+				require.True(t, failure.Throttled)
+			}
+			if name == "still provisioning" {
+				require.Equal(t, int(peeringActiveWait/peeringActivePoll), paused, "the create waited for at most peeringActiveWait")
+			}
+
+			current := map[string]any{"VpcPeeringConnectionId": peeringTestID, "AccepterPeeringConnectionOptions": map[string]any{"AllowDnsResolutionFromRemoteVpc": false}}
+			err = h.Update(t.Context(), updateRequest(t, peeringTestID, current, peeringProps(nil)))
+			switch name {
+			case "still provisioning":
+				var notReady *native.NotReady
+				require.ErrorAs(t, err, &notReady, "AWS changed nothing, so the update can wait")
+			case "ended":
+				require.ErrorIs(t, err, native.ErrNotFound)
+			default:
+				require.ErrorContains(t, err, "RequestLimitExceeded")
+			}
+			require.Zero(t, api.calls["ModifyVpcPeeringConnectionOptions"])
 		})
 	}
 }
