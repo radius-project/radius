@@ -315,7 +315,7 @@ jobs:
           sha: ${{ env.CHECKOUT_REF }}
           details_url: ${{ env.ACTION_LINK }}
 
-      - uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         if: env.PR_NUMBER != ''
         continue-on-error: true
         with:
@@ -842,7 +842,7 @@ jobs:
       # The role-to-assume is the role that the github action will assume to execute aws commands and
       # construct cloud control client in test code.
       - name: configure aws credentials using assumed role
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -1339,7 +1339,7 @@ jobs:
       - name: Comment final status
         if: always() && github.event_name == 'pull_request_target'
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           GITHUB_TOKEN: ${{ steps.get_installation_token.outputs.token }}
           header: teststatus

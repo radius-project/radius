@@ -288,7 +288,7 @@ jobs:
             --jq .content | tr -d '\n' | base64 --decode > "${output}"
 
       - name: Collect selected backports
-        uses: radius-project/.github/.github/actions/release-backport@b3198a7121a9f909679a525f8496733be2ebdf32
+        uses: radius-project/.github/.github/actions/release-backport@61a432f2ee1f262fd8129d29f19a565dd0758a1c
         with:
           operation: collect
           github-token: ${{ steps.app-token.outputs.token || github.token }}
