@@ -47,10 +47,9 @@ const (
 	testProject  = "proj1abc"
 	otherProject = "proj2abc"
 
-	// validationCode is the code of a value AWS doesn't take, and deniedCode of a domain or project the caller can't
-	// use, which AWS also answers for one that doesn't exist, as runs against real AWS showed.
+	// validationCode is the code of a value AWS doesn't take. AWS answers a domain or project the caller can't use,
+	// or one that doesn't exist, with deniedCode, as runs against real AWS showed.
 	validationCode = "ValidationException"
-	deniedCode     = "AccessDeniedException"
 )
 
 // fakeDomains are the fake's domains, by ID, and whether each is a V2 domain.

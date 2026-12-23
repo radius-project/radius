@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/service/datazone"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/wI2L/jsondiff"
 
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
@@ -58,8 +59,44 @@ const (
 	searchVisibility = time.Minute
 )
 
+// deniedCode is DataZone's answer both to a caller without a permission and to a call about a domain that doesn't
+// exist, such as one deleted outside Radius, so UCP can't take it as not found.
+const deniedCode = "AccessDeniedException"
+
+// inRegion returns the options of a call in region. A call DataZone denies gets deniedDomain's message, so a user
+// whose domain was deleted learns why a delete keeps failing.
+func inRegion(region string) func(*datazone.Options) {
+	return func(o *datazone.Options) {
+		o.Region = region
+		o.APIOptions = append(slices.Clone(o.APIOptions), func(stack *middleware.Stack) error {
+			return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("radiusDeniedDomain", func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+				out, metadata, err := next.HandleInitialize(ctx, in)
+				if awsapi.HasCode(err, deniedCode) {
+					err = &deniedDomain{err: err}
+				}
+				return out, metadata, err
+			}), middleware.Before)
+		})
+	}
+}
+
+// deniedDomain is a call DataZone denied. Its message adds that the domain may be gone, because DataZone answers a
+// call about a domain that doesn't exist the same way as one the caller has no permission for. It unwraps to the
+// call's error, so it sorts as that error does.
+type deniedDomain struct {
+	err error
+}
+
+func (e *deniedDomain) Error() string {
+	return e.err.Error() + ". DataZone answers this both for a missing permission and for a domain that doesn't exist, " +
+		"so the domain may have been deleted outside Radius"
+}
+
+func (e *deniedDomain) Unwrap() error {
+	return e.err
+}
+
 var (
-	inRegion = awsapi.InRegion[datazone.Options]
 
 	// domainID is the form of a domain ID, and resourceID of a project, glossary, or term ID, from the AWS API
 	// reference.
