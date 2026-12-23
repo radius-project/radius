@@ -907,21 +907,14 @@ jobs:
           set -euo pipefail
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
           # The dryRun UCP latched the execution mode fence, which keeps enforce-mode execution
-          # APIs closed until its token is confirmed. Confirm the latest logged token in the switch
-          # to enforce, as deploy/Chart/README.md documents; the switch replaces the dryRun UCP.
-          token="$(kubectl logs deployment/ucp -n radius-system --tail=-1 \
-            | grep 'Published the non-enforce execution mode latch' \
-            | sed -nE 's/.*"token": ?"([0-9a-f-]{36})".*/\1/p' | tail -n 1)"
-          if [[ -z "${token}" ]]; then
-            echo "::error::UCP did not log a non-enforce execution mode latch token"
-            exit 1
-          fi
+          # APIs closed until its token is confirmed. rad install confirms it once the switch has
+          # replaced every dryRun UCP pod, as deploy/Chart/README.md documents, so the switch
+          # passes no token.
           # Keep the stored image, registry and leg values from the initial install. Enforce
           # requires the engine's internal authentication, so the switch turns it on.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true \
-            --set de.internalAuth.enabled=true \
-            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
+            --set de.internalAuth.enabled=true
           for deployment in ucp applications-rp dynamic-rp controller bicep-de; do
             kubectl rollout status "deployment/${deployment}" -n radius-system --timeout=5m
           done
