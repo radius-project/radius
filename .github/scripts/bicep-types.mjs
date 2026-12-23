@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { waitForState } from "./release-reconciliation.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const repo = { owner: "radius-project", repo: "radius" };
@@ -46,6 +47,22 @@ export async function tool(args, options = {}) {
     ...options
   });
   return stdout;
+}
+
+// ORAS's exact diagnostic for a registry 404 on `subject`; any other failure is real.
+export function orasNotFound(error, subject) {
+  return (
+    error?.code === 1 &&
+    error.stderr?.trim() ===
+      `Error response from registry: ${subject}: not found`
+  );
+}
+
+export function fetchNotFound(error, reference) {
+  return orasNotFound(
+    error,
+    `failed to fetch the content of "${reference}": ${reference}`
+  );
 }
 
 export function shouldPublish(context, env) {
@@ -375,15 +392,23 @@ export function validateReceipt(receipt) {
   );
 }
 
-async function verifyDigest(reference, digest, run, registryConfig) {
+async function verifyDigest(reference, digest, run, wait, registryConfig) {
   const args = ["oras", "manifest", "fetch"];
   if (registryConfig) args.push("--registry-config", registryConfig);
   args.push(reference);
-  assert.equal(
-    sha256(await run(args, { timeout: 60_000 })),
-    digest,
-    `Digest mismatch: ${reference}`
+  const raw = await waitForState(
+    async () => {
+      try {
+        return await run(args, { timeout: 60_000 });
+      } catch (error) {
+        // GHCR can briefly answer 404 for a manifest it just accepted.
+        if (fetchNotFound(error, reference)) return undefined;
+        throw error;
+      }
+    },
+    { ...wait, description: `GHCR manifest ${reference}` }
   );
+  assert.equal(sha256(raw), digest, `Digest mismatch: ${reference}`);
 }
 
 async function anonymousConfig(directory) {
@@ -392,7 +417,7 @@ async function anonymousConfig(directory) {
   return path;
 }
 
-export async function publishGHCR(receipt, layout, mainSha, run = tool) {
+export async function publishGHCR(receipt, layout, mainSha, run = tool, wait) {
   if (mainSha !== receipt.source.commit) {
     assert.equal(
       receipt.publicationAttempt,
@@ -403,19 +428,34 @@ export async function publishGHCR(receipt, layout, mainSha, run = tool) {
     return;
   }
   receipt.status = "partial";
-  await run([
-    "oras",
-    "cp",
-    "--from-oci-layout",
-    `${layout}@${receipt.manifestDigest}`,
-    targets.ghcr
-  ]);
-  await verifyDigest(targets.ghcr, receipt.manifestDigest, run);
+  try {
+    await run([
+      "oras",
+      "cp",
+      "--from-oci-layout",
+      `${layout}@${receipt.manifestDigest}`,
+      targets.ghcr
+    ]);
+  } catch (error) {
+    // ORAS reads the manifest by digest only after its tag PUT succeeded.
+    // GHCR can briefly 404 that read; the read-back below still proves the upload.
+    if (!orasNotFound(error, receipt.manifestDigest)) throw error;
+    wait.core.info(
+      `ORAS could not read back ${receipt.manifestDigest} after writing the tag; verifying without another upload`
+    );
+  }
+  await verifyDigest(targets.ghcr, receipt.manifestDigest, run, wait);
   receipt.ghcr.digest = receipt.manifestDigest;
   receipt.status = "uploaded";
 }
 
-export async function publish({ github, core }, source, directory, run = tool) {
+export async function publish(
+  { github, core, sleep },
+  source,
+  directory,
+  run = tool
+) {
+  const wait = { core, sleep };
   const receipt = await json(join(directory, "receipt.json"));
   assert.deepEqual(
     { ...receipt.source, generationAttempt: source.generationAttempt },
@@ -431,7 +471,13 @@ export async function publish({ github, core }, source, directory, run = tool) {
     });
     assert.equal(main.protected, true);
     assert.match(main.commit.sha, /^[0-9a-f]{40}$/);
-    await publishGHCR(receipt, join(directory, "layout"), main.commit.sha, run);
+    await publishGHCR(
+      receipt,
+      join(directory, "layout"),
+      main.commit.sha,
+      run,
+      wait
+    );
     if (receipt.status === "uploaded") {
       await save(join(directory, "receipt.json"), receipt);
       receipt.visibility = "unknown";
@@ -454,12 +500,14 @@ export async function publish({ github, core }, source, directory, run = tool) {
           `${targets.ghcr.split(":")[0]}@${receipt.manifestDigest}`,
           receipt.manifestDigest,
           run,
+          wait,
           registryConfig
         );
         await verifyDigest(
           targets.ghcr,
           receipt.manifestDigest,
           run,
+          wait,
           registryConfig
         );
         receipt.status = "published";

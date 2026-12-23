@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { capture, prepareBundle, tool } from "./bicep-types.mjs";
+import { capture, fetchNotFound, prepareBundle, tool } from "./bicep-types.mjs";
 import { plannedBicepExtensions } from "./release-bicep-extensions.mjs";
 import { findReleasePull } from "./resolve-release-controller.mjs";
 
@@ -411,12 +411,7 @@ export async function existingManifest(reference, run = tool) {
   try {
     return await run(["oras", "manifest", "fetch", reference]);
   } catch (error) {
-    if (
-      error.code === 1 &&
-      error.stderr?.trim() ===
-        `Error response from registry: failed to fetch the content of "${reference}": ${reference}: not found`
-    )
-      return null;
+    if (fetchNotFound(error, reference)) return null;
     throw error;
   }
 }
