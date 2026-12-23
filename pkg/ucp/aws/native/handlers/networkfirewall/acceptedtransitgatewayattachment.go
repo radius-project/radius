@@ -30,7 +30,6 @@ import (
 	networkfirewallsdk "github.com/aws/aws-sdk-go-v2/service/networkfirewall"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -242,19 +241,15 @@ func (h *AcceptedTransitGatewayAttachment) Create(ctx context.Context, request n
 	}
 	if awsapi.HasCode(err, firewallInvalid) {
 		// AWS answers an accept of an attachment that isn't pending acceptance anymore with an error, so read it once:
-		// an earlier attempt, or someone else, may have accepted it.
+		// an earlier attempt, or someone else, may have accepted it. The read changes nothing, so it runs after a
+		// retried accept too.
 		if _, readErr := h.accepted(ctx, request.Region, id); readErr == nil {
 			return id, nil
 		}
 	}
 	// An attachment AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
 	// stands. A call that may have reached AWS keeps the identifier, so UCP reads the attachment next time.
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
-	return id, err
+	return awsapi.CreateOutcome(id, err)
 }
 
 // Update changes nothing, because every property but the identifier is what AWS reports, and the identifier is

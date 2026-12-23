@@ -28,7 +28,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ram/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -275,21 +274,17 @@ func (h *AcceptedResourceShare) Create(ctx context.Context, request native.Creat
 	if err == nil {
 		return arn, nil
 	}
-	if awsapi.HasCode(err, invitationAccepted, invitationRejected, invitationExpired, invitationNotFound) && !awsapi.Retried(err) {
-		// The invitation isn't pending anymore: the account accepted it since the read, such as in another attempt, or
-		// it ended.
+	if awsapi.HasCode(err, invitationAccepted, invitationRejected, invitationExpired, invitationNotFound) {
+		// The invitation isn't pending anymore: the account accepted it since the read, such as in an earlier attempt
+		// of this call whose response was lost, or it ended. A read tells which, and changes nothing, so it runs after
+		// a retried accept too.
 		if _, readErr := h.accepted(ctx, request.Region, arn); readErr == nil {
 			return arn, nil
 		}
 	}
 	// An invitation AWS can't accept made nothing, so AWS's answer stands. A call that may have reached AWS keeps the
 	// identifier, so UCP reads the share next time.
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
-	return arn, err
+	return awsapi.CreateOutcome(arn, err)
 }
 
 // Update changes nothing: the share's ARN is the only property a template sets, and it is create-only.

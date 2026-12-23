@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awslicensemanager "github.com/aws/aws-sdk-go-v2/service/licensemanager"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -421,4 +422,27 @@ func Test_DeleteReadRejected(t *testing.T) {
 	err := h.Delete(t.Context(), testRegion, grantTestARN)
 	require.ErrorContains(t, err, "AccessDeniedException")
 	requireOutcome(t, err, native.OutcomeRejected, true)
+}
+
+// Test_AcceptedGrant_RetriedAccept checks that a create reads the grant after AWS answers a retried accept with an
+// error, and finishes when an earlier attempt, whose response was lost, accepted it.
+func Test_AcceptedGrant_RetriedAccept(t *testing.T) {
+	_, api := newGrantHandler()
+	h := NewAcceptedGrant(&lostAccept{grantFake: api}, api)
+	id, err := h.Create(t.Context(), createRequest(grantProps(nil)))
+	require.NoError(t, err)
+	require.Equal(t, grantTestARN, id)
+	require.Equal(t, "ACTIVE", api.store.Resource(acceptedGrantType, grantTestARN)["Status"])
+}
+
+// lostAccept applies an accept, then answers as AWS answers the SDK's retry of an accept whose response was lost.
+type lostAccept struct {
+	*grantFake
+}
+
+func (l *lostAccept) AcceptGrant(ctx context.Context, in *awslicensemanager.AcceptGrantInput, opts ...func(*awslicensemanager.Options)) (*awslicensemanager.AcceptGrantOutput, error) {
+	if _, err := l.grantFake.AcceptGrant(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	return nil, &retry.MaxAttemptsError{Attempt: 2, Err: grantFault(grantInvalid, "Grant is not in PENDING_ACCEPT status.")}
 }

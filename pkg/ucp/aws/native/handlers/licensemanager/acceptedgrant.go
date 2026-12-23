@@ -30,7 +30,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/google/uuid"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -259,9 +258,10 @@ func (h *AcceptedGrant) Create(ctx context.Context, request native.CreateRequest
 	switch {
 	case err == nil:
 		status = out.Status
-	case awsapi.HasCode(err, grantInvalid) && !awsapi.Retried(err):
-		// The grant isn't pending acceptance: the account accepted it since UCP read it, such as in another attempt, or
-		// it ended, or AWS doesn't have it.
+	case awsapi.HasCode(err, grantInvalid):
+		// The grant isn't pending acceptance: the account accepted it since UCP read it, such as in an earlier attempt
+		// of this call whose response was lost, or it ended, or AWS doesn't have it. A read tells which, and changes
+		// nothing, so it runs after a retried accept too.
 		if g, readErr := h.accepted(ctx, request.Region, settings.arn); readErr == nil {
 			status = g.GrantStatus
 			break
@@ -270,12 +270,7 @@ func (h *AcceptedGrant) Create(ctx context.Context, request native.CreateRequest
 	default:
 		// A grant AWS doesn't have, or can't accept, made nothing, so AWS's answer stands. A call that may have reached
 		// AWS keeps the identifier, so UCP reads the grant next time.
-		err = awsapi.Rejected(err)
-		var failure *native.Failure
-		if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-			return "", err
-		}
-		return settings.arn, err
+		return awsapi.CreateOutcome(settings.arn, err)
 	}
 	if status == settings.status {
 		return settings.arn, nil

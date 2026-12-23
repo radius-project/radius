@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -286,14 +285,10 @@ func (h *AcceptedVPCPeeringConnection) Create(ctx context.Context, request nativ
 		return "", awsapi.Invalid(acceptedPeeringType, "VpcPeeringConnectionId", "set")
 	}
 	if _, err := h.api.AcceptVpcPeeringConnection(ctx, &awsec2.AcceptVpcPeeringConnectionInput{VpcPeeringConnectionId: aws.String(settings.id)}, inRegion(request.Region)); err != nil {
-		// A connection AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
-		// stands. A call that may have reached AWS keeps the identifier, so UCP reads the connection next time.
-		err = awsapi.Rejected(err)
-		var failure *native.Failure
-		if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-			return "", err
-		}
-		return settings.id, err
+		// AWS answers an accept of a connection it already accepted with success, so this needs no read. A connection
+		// AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer stands. A call
+		// that may have reached AWS keeps the identifier, so UCP reads the connection next time.
+		return awsapi.CreateOutcome(settings.id, err)
 	}
 	if settings.dns == nil {
 		return settings.id, nil

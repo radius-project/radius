@@ -204,14 +204,14 @@ func (h *AcceptedTransitGatewayVpcAttachment) Create(ctx context.Context, reques
 	}
 	if awsapi.HasCode(err, tgwAttachmentState) {
 		// The attachment isn't pending acceptance anymore. An earlier attempt of this create, or someone else, may
-		// have accepted it.
+		// have accepted it. A read tells which, and changes nothing, so it runs after a retried accept too.
 		if _, readErr := h.accepted(ctx, request.Region, id); readErr == nil {
 			return id, nil
 		}
 	}
 	// An attachment AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
 	// stands. A call that may have reached AWS keeps the identifier, so UCP reads the attachment next time.
-	return acceptOutcome(id, err)
+	return awsapi.CreateOutcome(id, err)
 }
 
 // Update changes nothing in AWS: every property but the identifier, which can't change, is read-only.

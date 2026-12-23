@@ -30,7 +30,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -123,10 +122,15 @@ const inboundIDWant = "the ID of an OpenSearch Service inbound connection: 10 to
 
 // checkInboundID returns a client failure for an identifier that isn't a connection ID, so it is never sent.
 func checkInboundID(id string) error {
-	if len(id) < 10 || len(id) > 256 || !connectionIDPattern.MatchString(id) {
-		return invalid(acceptedInboundType, "ConnectionId must be %s", inboundIDWant)
+	if !validInboundID(id) {
+		return awsapi.Invalid(acceptedInboundType, "ConnectionId", inboundIDWant)
 	}
 	return nil
+}
+
+// validInboundID reports whether AWS takes id as a connection ID.
+func validInboundID(id string) bool {
+	return len(id) >= 10 && len(id) <= 256 && connectionIDPattern.MatchString(id)
 }
 
 // Validate rejects a template AWS wouldn't take before UCP saves anything.
@@ -138,18 +142,11 @@ func (h *AcceptedInboundConnection) Validate(properties map[string]any) error {
 // inboundTemplate returns the ConnectionId properties set, "" when it leaves it out, or a client failure for a value AWS
 // wouldn't take.
 func inboundTemplate(properties map[string]any) (string, error) {
-	value, ok := properties["ConnectionId"]
-	if !ok || value == nil {
-		return "", nil
+	rule := awsapi.StringRule{Name: "ConnectionId", Want: inboundIDWant, Valid: validInboundID}
+	if err := awsapi.CheckStrings(acceptedInboundType, properties, rule); err != nil {
+		return "", err
 	}
-	id, ok := value.(string)
-	switch {
-	case ok && id == "":
-		return "", awsapi.Empty("ConnectionId", inboundIDWant)
-	case !ok:
-		return "", invalid(acceptedInboundType, "ConnectionId must be %s", inboundIDWant)
-	}
-	return id, checkInboundID(id)
+	return awsapi.String(properties, "ConnectionId"), nil
 }
 
 // account returns the ID of the account the handler calls AWS as.
@@ -250,27 +247,23 @@ func (h *AcceptedInboundConnection) Create(ctx context.Context, request native.C
 		return "", err
 	}
 	if id == "" {
-		return "", invalid(acceptedInboundType, "set ConnectionId")
+		return "", awsapi.Invalid(acceptedInboundType, "ConnectionId", "set")
 	}
 	_, err = h.api.AcceptInboundConnection(ctx, &opensearch.AcceptInboundConnectionInput{ConnectionId: aws.String(id)}, inRegion(request.Region))
 	switch {
 	case err == nil:
 		return id, nil
-	case inboundStateRefused(err) && !awsapi.Retried(err):
+	case inboundStateRefused(err):
 		// AWS accepts only a connection pending acceptance, or one that is active, which changes nothing. One accepted
-		// moments ago, by an earlier attempt or by hand, is the acceptance, so the create is done.
+		// moments ago, by an earlier attempt or by hand, is the acceptance, so the create is done. A read tells which,
+		// and changes nothing, so it runs after a retried accept too.
 		if _, readErr := h.accepted(ctx, request.Region, id); readErr == nil {
 			return id, nil
 		}
 	}
 	// A connection AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
 	// stands. A call that may have reached AWS keeps the identifier, so UCP reads the connection next time.
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
-	return id, err
+	return awsapi.CreateOutcome(id, err)
 }
 
 // Update changes nothing, because every property but the create-only ConnectionId is what AWS reports.

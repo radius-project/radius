@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awsram "github.com/aws/aws-sdk-go-v2/service/ram"
 	"github.com/aws/aws-sdk-go-v2/service/ram/types"
 	"github.com/aws/smithy-go"
@@ -353,4 +354,26 @@ func Test_DeleteReadRejected(t *testing.T) {
 	err := h.Delete(t.Context(), testRegion, shareTestARN)
 	require.ErrorContains(t, err, "AccessDeniedException")
 	requireOutcome(t, err, native.OutcomeRejected, true)
+}
+
+// Test_AcceptedResourceShare_RetriedAccept checks that a create reads the share after AWS answers a retried accept
+// with an error, and finishes when an earlier attempt, whose response was lost, accepted it.
+func Test_AcceptedResourceShare_RetriedAccept(t *testing.T) {
+	_, api := newShareHandler()
+	h := NewAcceptedResourceShare(&lostAccept{shareFake: api}, api)
+	id, err := h.Create(t.Context(), createRequest(shareProps(nil)))
+	require.NoError(t, err)
+	require.Equal(t, shareTestARN, id)
+}
+
+// lostAccept applies an accept, then answers as AWS answers the SDK's retry of an accept whose response was lost.
+type lostAccept struct {
+	*shareFake
+}
+
+func (l *lostAccept) AcceptResourceShareInvitation(ctx context.Context, in *awsram.AcceptResourceShareInvitationInput, opts ...func(*awsram.Options)) (*awsram.AcceptResourceShareInvitationOutput, error) {
+	if _, err := l.shareFake.AcceptResourceShareInvitation(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	return nil, &retry.MaxAttemptsError{Attempt: 2, Err: shareFault(invitationAccepted, "The invitation was already accepted.")}
 }

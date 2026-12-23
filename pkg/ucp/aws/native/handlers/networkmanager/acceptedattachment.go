@@ -31,7 +31,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/networkmanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -304,8 +303,10 @@ func (h *AcceptedAttachment) Create(ctx context.Context, request native.CreateRe
 	}
 	if awsapi.HasCode(err, attachmentInvalid) {
 		// AWS answers an accept of an attachment that isn't pending acceptance anymore with an error, so read it once:
-		// an earlier attempt, or someone else, may have accepted it. One still pending acceptance waits while its core
-		// network is busy, unless the SDK retried the accept, because an earlier attempt may then have reached AWS.
+		// an earlier attempt, or someone else, may have accepted it. The read changes nothing, so it runs after a
+		// retried accept too. One still pending acceptance waits while its core network is busy, but only on a first
+		// attempt: UCP waits only for a call AWS can't have applied, and an earlier attempt of a retried accept may have
+		// reached AWS.
 		if a, readErr := h.find(ctx, request.Region, id); readErr == nil {
 			if _, acceptedErr := h.acceptedBy(ctx, request.Region, a); acceptedErr == nil {
 				return id, nil
@@ -323,12 +324,7 @@ func (h *AcceptedAttachment) Create(ctx context.Context, request native.CreateRe
 	}
 	// An attachment AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
 	// stands. A call that may have reached AWS keeps the identifier, so UCP reads the attachment next time.
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
-	return id, err
+	return awsapi.CreateOutcome(id, err)
 }
 
 // Update changes nothing, because every property but the identifier is what AWS reports, and the identifier is

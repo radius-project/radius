@@ -259,7 +259,7 @@ func (h *AcceptedVPCEndpointConnection) Create(ctx context.Context, request nati
 	if err != nil {
 		// A service AWS doesn't have made nothing, so AWS's answer stands. A call that may have reached AWS keeps the
 		// identifier, so UCP reads the connection next time.
-		return acceptOutcome(identifier, err)
+		return awsapi.CreateOutcome(identifier, err)
 	}
 	err = endpointUnsuccessful(out.Unsuccessful)
 	switch {

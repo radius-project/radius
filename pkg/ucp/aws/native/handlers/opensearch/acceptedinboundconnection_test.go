@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -430,4 +431,27 @@ func (o *oddInbound) GetCallerIdentity(ctx context.Context, in *sts.GetCallerIde
 		return &sts.GetCallerIdentityOutput{}, nil
 	}
 	return o.inboundFake.GetCallerIdentity(ctx, in, opts...)
+}
+
+// Test_AcceptedInboundConnection_RetriedAccept checks that a create reads the connection after AWS answers a retried
+// accept with an error, and finishes when an earlier attempt, whose response was lost, accepted it.
+func Test_AcceptedInboundConnection_RetriedAccept(t *testing.T) {
+	_, api := newInboundHandler()
+	h := NewAcceptedInboundConnection(&lostInboundAccept{inboundFake: api}, api)
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: inboundProps(inboundTestID)})
+	require.NoError(t, err)
+	require.Equal(t, inboundTestID, id)
+}
+
+// lostInboundAccept applies an accept, then answers as AWS answers the SDK's retry of an accept whose response was
+// lost.
+type lostInboundAccept struct {
+	*inboundFake
+}
+
+func (l *lostInboundAccept) AcceptInboundConnection(ctx context.Context, in *opensearch.AcceptInboundConnectionInput, opts ...func(*opensearch.Options)) (*opensearch.AcceptInboundConnectionOutput, error) {
+	if _, err := l.inboundFake.AcceptInboundConnection(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	return nil, &retry.MaxAttemptsError{Attempt: 2, Err: inboundStateFault(aws.ToString(in.ConnectionId), "APPROVED")}
 }

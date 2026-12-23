@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -277,16 +276,6 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Read(ctx context.Context, regi
 	return tgwPeeringProperties(a), nil
 }
 
-// acceptOutcome returns what a create returns for id when AWS answered its accept with err.
-func acceptOutcome(id string, err error) (string, error) {
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
-	return id, err
-}
-
 // Create accepts the attachment.
 func (h *AcceptedTransitGatewayPeeringAttachment) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	id, err := tgwAttachmentTemplate(acceptedTgwPeeringType, request.Properties)
@@ -302,14 +291,14 @@ func (h *AcceptedTransitGatewayPeeringAttachment) Create(ctx context.Context, re
 	}
 	if awsapi.HasCode(err, tgwAttachmentState) {
 		// The attachment isn't pending acceptance anymore. An earlier attempt of this create, or someone else, may
-		// have accepted it.
+		// have accepted it. A read tells which, and changes nothing, so it runs after a retried accept too.
 		if _, readErr := h.accepted(ctx, request.Region, id); readErr == nil {
 			return id, nil
 		}
 	}
 	// An attachment AWS doesn't have, or one it can't accept, such as a rejected one, made nothing, so AWS's answer
 	// stands. A call that may have reached AWS keeps the identifier, so UCP reads the attachment next time.
-	return acceptOutcome(id, err)
+	return awsapi.CreateOutcome(id, err)
 }
 
 // Update changes nothing in AWS: every property but the identifier, which can't change, is read-only.
