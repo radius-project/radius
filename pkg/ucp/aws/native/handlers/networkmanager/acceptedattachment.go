@@ -85,7 +85,9 @@ const (
 
 // attachmentAccepted are the states of an attachment the core network owner has accepted and nobody has ended. The
 // others are before the accept (PENDING_ATTACHMENT_ACCEPTANCE), or the end of the attachment (REJECTED, FAILED,
-// DELETING).
+// DELETING). PENDING_TAG_ACCEPTANCE is an accepted attachment whose new tags would move it to another segment or
+// network function group, which waits for the core network owner to approve the move. A deploy reads it as accepted, so
+// it never approves a move nobody looked at, and State and the proposed change show the decision that waits.
 var attachmentAccepted = []types.AttachmentState{
 	types.AttachmentStateCreating,
 	types.AttachmentStatePendingNetworkUpdate,
@@ -99,8 +101,9 @@ var attachmentAccepted = []types.AttachmentState{
 // owner to accept. Its identifier, AttachmentId, is the ID of the attachment, which the template gives. The resource
 // is the acceptance: an attachment pending acceptance reads as absent, so the first deploy accepts it, and one accepted
 // before reads as present, so a deploy takes it over. An attachment AWS doesn't have, or that was rejected or deleted,
-// fails the deploy with AWS's error, and UCP keeps nothing. Nothing can change after the accept. Delete deletes the
-// attachment, which the core network owner may do.
+// fails the deploy with AWS's error, and UCP keeps nothing. Nothing in the template can change after the accept, and a
+// deploy never approves a move to another segment or network function group (PENDING_TAG_ACCEPTANCE). Delete deletes
+// the attachment, which the core network owner may do.
 //
 // The busy parent is the core network: AWS takes no accept of its attachments while a change to its policy runs (the
 // core network is UPDATING), and answers ValidationException, so the handler returns native.NotReady and UCP sends
@@ -232,12 +235,34 @@ func attachmentProperties(a *types.Attachment) map[string]any {
 			out[name] = *value
 		}
 	}
+	if a.State != "" {
+		out["State"] = string(a.State)
+	}
+	if c := a.ProposedSegmentChange; c != nil {
+		out["ProposedSegmentChange"] = proposedChange("SegmentName", c.SegmentName, c.AttachmentPolicyRuleNumber)
+	}
+	if c := a.ProposedNetworkFunctionGroupChange; c != nil {
+		out["ProposedNetworkFunctionGroupChange"] = proposedChange("NetworkFunctionGroupName", c.NetworkFunctionGroupName, c.AttachmentPolicyRuleNumber)
+	}
 	if len(a.EdgeLocations) > 0 {
 		locations := []any{}
 		for _, l := range a.EdgeLocations {
 			locations = append(locations, l)
 		}
 		out["EdgeLocations"] = locations
+	}
+	return out
+}
+
+// proposedChange returns the properties of a move AWS proposes for an attachment, to the segment or network function
+// group name names, which a rule of the core network policy calls for.
+func proposedChange(field string, name *string, rule *int32) map[string]any {
+	out := map[string]any{}
+	if aws.ToString(name) != "" {
+		out[field] = *name
+	}
+	if rule != nil {
+		out["AttachmentPolicyRuleNumber"] = int(*rule)
 	}
 	return out
 }
@@ -413,5 +438,7 @@ func (h *AcceptedAttachment) Progress(ctx context.Context, region string, identi
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true, State: string(a.State)}, nil
 	}
-	return awsapi.States{Done: []string{string(types.AttachmentStateAvailable)}}.Progress(string(a.State)), nil
+	// An attachment whose move to another segment waits for the core network owner is accepted, and the decision isn't
+	// the deploy's.
+	return awsapi.States{Done: []string{string(types.AttachmentStateAvailable), string(types.AttachmentStatePendingTagAcceptance)}}.Progress(string(a.State)), nil
 }

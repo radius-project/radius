@@ -64,7 +64,12 @@ func newAttachmentHandler() (*AcceptedAttachment, *attachmentFake) {
 }
 
 func Test_Suite_AcceptedAttachment(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, attachmentSuite(t))
+}
+
+// attachmentSuite returns the shared suite's description of the type.
+func attachmentSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName:    acceptedAttachmentType,
 		Schema:      handWritten(t, "aws-networkmanager-acceptedattachment.json"),
 		Metadata:    handWritten(t, "aws-networkmanager-acceptedattachment.metadata.json"),
@@ -98,6 +103,67 @@ func Test_Suite_AcceptedAttachment(t *testing.T) {
 		// network is busy.
 		BusyOperations: []native.Operation{native.OperationCreate},
 		API:            acceptedAttachmentAPI,
+	}
+}
+
+// Test_AcceptedAttachment_PendingTagAcceptance checks that a deploy of an accepted attachment whose move to another
+// segment waits for the core network owner never approves the move, and shows it.
+func Test_AcceptedAttachment_PendingTagAcceptance(t *testing.T) {
+	var api *attachmentFake
+	s := attachmentSuite(t)
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		addAttachmentRequests(store)
+		api = newAttachmentFake(store)
+		return NewAcceptedAttachment(api, api)
+	}
+	h := func() *AcceptedAttachment { return NewAcceptedAttachment(api, api) }
+	pending := func(t *testing.T) {
+		t.Helper()
+		properties, err := h().Read(t.Context(), attachmentTestRegion, attachmentTestID)
+		require.NoError(t, err)
+		require.Equal(t, "PENDING_TAG_ACCEPTANCE", properties["State"])
+		require.Equal(t, "shared", properties["SegmentName"])
+		require.Equal(t, map[string]any{"SegmentName": "production", "AttachmentPolicyRuleNumber": 200}, properties["ProposedSegmentChange"])
+		progress, err := h().Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationCreate)
+		require.NoError(t, err)
+		require.True(t, progress.Done, "a create doesn't wait for the core network owner's decision")
+		require.Nil(t, progress.Failure)
+	}
+
+	t.Run("redeploy", func(t *testing.T) {
+		d := nativetest.NewDeployment(t, s)
+		d.Deploy(attachmentProps(nil))
+		properties, err := h().Read(t.Context(), attachmentTestRegion, attachmentTestID)
+		require.NoError(t, err)
+		require.Equal(t, "AVAILABLE", properties["State"])
+		require.NotContains(t, properties, "ProposedSegmentChange")
+		api.proposeSegment(attachmentTestID, "production")
+		accepts := api.calls["AcceptAttachment"]
+		d.Deploy(attachmentProps(nil))
+		require.Equal(t, accepts, api.calls["AcceptAttachment"], "a deploy doesn't approve the move")
+		pending(t)
+	})
+
+	t.Run("take-over", func(t *testing.T) {
+		d := nativetest.NewDeployment(t, s)
+		require.NoError(t, acceptAttachment(attachmentTestID)(t.Context(), api))
+		require.NoError(t, readAttachments(2*attachmentCreatingReads)(t.Context(), api))
+		api.proposeSegment(attachmentTestID, "production")
+		accepts := api.calls["AcceptAttachment"]
+		d.Deploy(attachmentProps(nil))
+		require.Equal(t, accepts, api.calls["AcceptAttachment"], "a deploy doesn't approve the move")
+		pending(t)
+	})
+
+	t.Run("approved outside Radius", func(t *testing.T) {
+		d := nativetest.NewDeployment(t, s)
+		d.Deploy(attachmentProps(nil))
+		api.proposeSegment(attachmentTestID, "production")
+		require.NoError(t, acceptAttachment(attachmentTestID)(t.Context(), api), "AWS approves the move with AcceptAttachment")
+		properties, err := h().Read(t.Context(), attachmentTestRegion, attachmentTestID)
+		require.NoError(t, err)
+		require.Equal(t, "production", properties["SegmentName"])
+		require.NotContains(t, properties, "ProposedSegmentChange")
 	})
 }
 
@@ -126,6 +192,7 @@ func Test_AcceptedAttachment_Create(t *testing.T) {
 		"ResourceArn":    "arn:aws:ec2:" + attachmentTestRegion + ":" + attachmentTestRequester + ":vpc/vpc-0aaaaaaaaaaaaaaa1",
 		"EdgeLocation":   attachmentTestRegion,
 		"SegmentName":    "shared",
+		"State":          "PENDING_NETWORK_UPDATE",
 	}, properties)
 	for range 2 * attachmentCreatingReads {
 		_, _ = h.Progress(t.Context(), attachmentTestRegion, id, native.OperationCreate)

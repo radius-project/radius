@@ -160,7 +160,9 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 			"ValidationException (\"Attachment state is invalid\"), a deleted one with ResourceNotFoundException, and any " +
 			"accept while a change to the core network's policy ran with ValidationException (\"Core network state is " +
 			"invalid\"), and so does the fake. The ConflictException the page lists never came. It doesn't say what a caller " +
-			"that doesn't own the core network gets; the fake answers AccessDeniedException.",
+			"that doesn't own the core network gets; the fake answers AccessDeniedException. It doesn't say that it also " +
+			"approves the move of an attachment in PENDING_TAG_ACCEPTANCE to its proposed segment; a reviewer's run against " +
+			"real AWS showed it does, and so does the fake. The handler never sends it for such an attachment.",
 	},
 	"DeleteAttachment": {
 		Doc: attachmentReference + "API_DeleteAttachment.html",

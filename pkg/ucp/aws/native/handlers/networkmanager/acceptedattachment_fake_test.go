@@ -206,8 +206,11 @@ func (f *attachmentFake) attachment(id string, read bool) types.Attachment {
 		OwnerAccountId: aws.String(requester),
 		ResourceArn:    aws.String("arn:aws:ec2:" + attachmentTestRegion + ":" + requester + ":vpc/" + awsapi.String(request, "Vpc")),
 		EdgeLocation:   aws.String(attachmentTestRegion),
-		SegmentName:    aws.String("shared"),
+		SegmentName:    aws.String(segment(request)),
 		State:          types.AttachmentState(f.state(id, read)),
+	}
+	if proposed := awsapi.String(request, "ProposedSegment"); proposed != "" {
+		a.ProposedSegmentChange = &types.ProposedSegmentChange{SegmentName: aws.String(proposed), AttachmentPolicyRuleNumber: aws.Int32(200)}
 	}
 	// A Direct Connect gateway attachment connects to several edges, and an attachment AWS failed has the errors of
 	// its last change.
@@ -220,6 +223,25 @@ func (f *attachmentFake) attachment(id string, read bool) types.Attachment {
 		a.LastModificationErrors = []types.AttachmentError{{Code: types.AttachmentErrorCodeSubnetNotFound, Message: aws.String(message)}}
 	}
 	return a
+}
+
+// segment returns the segment of the attachment request is, shared unless it moved.
+func segment(request map[string]any) string {
+	if s := awsapi.String(request, "Segment"); s != "" {
+		return s
+	}
+	return "shared"
+}
+
+// proposeSegment makes the accepted attachment with the ID wait for the core network owner to approve its move to
+// segment, as AWS does after a tag change that the core network policy maps to another segment.
+func (f *attachmentFake) proposeSegment(id string, segment string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	request := f.store.Resource(attachmentRequestType, id)
+	request["State"] = string(types.AttachmentStatePendingTagAcceptance)
+	request["ProposedSegment"] = segment
+	f.store.Put(attachmentRequestType, id, request)
 }
 
 // visible reports whether the caller sees the attachment: it owns the core network or made the attachment.
@@ -266,7 +288,8 @@ func (f *attachmentFake) AcceptAttachment(ctx context.Context, in *networkmanage
 		return nil, err
 	}
 	id := *in.AttachmentId
-	if f.state(id, false) != string(types.AttachmentStatePendingAttachmentAcceptance) {
+	state := f.state(id, false)
+	if state != string(types.AttachmentStatePendingAttachmentAcceptance) && state != string(types.AttachmentStatePendingTagAcceptance) {
 		return nil, attachmentStateInvalid()
 	}
 	if coreNetwork := awsapi.String(request, "CoreNetworkId"); f.busy[coreNetwork] {
@@ -274,6 +297,12 @@ func (f *attachmentFake) AcceptAttachment(ctx context.Context, in *networkmanage
 	}
 	request["State"] = attachmentAcceptedState
 	request["Reads"] = 0
+	if state == string(types.AttachmentStatePendingTagAcceptance) {
+		// The accept approves the move: the attachment moves to the proposed segment, and its network updates.
+		request["Segment"] = request["ProposedSegment"]
+		delete(request, "ProposedSegment")
+		request["Reads"] = attachmentCreatingReads
+	}
 	f.store.Put(attachmentRequestType, id, request)
 	f.store.Put(acceptedAttachmentType, id, map[string]any{"AttachmentId": id})
 	a := f.attachment(id, false)

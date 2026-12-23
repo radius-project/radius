@@ -1,6 +1,6 @@
 {
   "typeName": "AWS::NetworkManager::AcceptedAttachment",
-  "description": "An attachment to a Cloud WAN core network of this account, such as a VPC attachment another account made, accepted with AcceptAttachment. The core network policy requires the core network owner to accept it. The resource is the acceptance: a deploy accepts the attachment the template names, and takes over one this account already accepted. An attachment AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. While a change to the core network's policy runs, the deploy waits for the core network. Delete deletes the attachment, which ends it for both accounts. Nothing can change after the accept.",
+  "description": "An attachment to a Cloud WAN core network of this account, such as a VPC attachment another account made, accepted with AcceptAttachment. The core network policy requires the core network owner to accept it. The resource is the acceptance: a deploy accepts the attachment the template names, and takes over one this account already accepted. An attachment AWS doesn't have, or that was rejected or deleted, fails the deploy with AWS's error. While a change to the core network's policy runs, the deploy waits for the core network. Delete deletes the attachment, which ends it for both accounts. Nothing in the template can change after the accept. A deploy never approves a move to another segment or network function group: when new tags would move the attachment, AWS puts it in PENDING_TAG_ACCEPTANCE, State shows it, and the proposed change shows where it would go. The core network owner approves the move outside Radius.",
   "properties": {
     "AttachmentId": {
       "type": "string",
@@ -46,6 +46,40 @@
     "NetworkFunctionGroupName": {
       "type": "string",
       "description": "The name of the network function group the core network policy puts the attachment in."
+    },
+    "State": {
+      "type": "string",
+      "description": "The state of the attachment, such as AVAILABLE, or PENDING_TAG_ACCEPTANCE while a move to another segment or network function group waits for the core network owner."
+    },
+    "ProposedSegmentChange": {
+      "type": "object",
+      "description": "The move to another segment that waits for the core network owner to approve it, while State is PENDING_TAG_ACCEPTANCE. A deploy doesn't approve it.",
+      "additionalProperties": false,
+      "properties": {
+        "SegmentName": {
+          "type": "string",
+          "description": "The name of the segment the attachment would move to."
+        },
+        "AttachmentPolicyRuleNumber": {
+          "type": "integer",
+          "description": "The number of the core network policy rule that calls for the move."
+        }
+      }
+    },
+    "ProposedNetworkFunctionGroupChange": {
+      "type": "object",
+      "description": "The move to another network function group that waits for the core network owner to approve it, while State is PENDING_TAG_ACCEPTANCE. A deploy doesn't approve it.",
+      "additionalProperties": false,
+      "properties": {
+        "NetworkFunctionGroupName": {
+          "type": "string",
+          "description": "The name of the network function group the attachment would move to."
+        },
+        "AttachmentPolicyRuleNumber": {
+          "type": "integer",
+          "description": "The number of the core network policy rule that calls for the move."
+        }
+      }
     }
   },
   "required": ["AttachmentId"],
@@ -61,7 +95,10 @@
     "/properties/EdgeLocation",
     "/properties/EdgeLocations",
     "/properties/SegmentName",
-    "/properties/NetworkFunctionGroupName"
+    "/properties/NetworkFunctionGroupName",
+    "/properties/State",
+    "/properties/ProposedSegmentChange",
+    "/properties/ProposedNetworkFunctionGroupChange"
   ],
   "handlers": {
     "create": {
