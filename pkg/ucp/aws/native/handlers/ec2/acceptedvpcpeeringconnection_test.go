@@ -69,7 +69,12 @@ func newPeeringHandler() (*AcceptedVPCPeeringConnection, *peeringFake) {
 }
 
 func Test_Suite_AcceptedVPCPeeringConnection(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, peeringSuite(t))
+}
+
+// peeringSuite returns the shared suite's configuration for AcceptedVPCPeeringConnection.
+func peeringSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName:    acceptedPeeringType,
 		Schema:      handWritten(t, "aws-ec2-acceptedvpcpeeringconnection.json"),
 		Metadata:    handWritten(t, "aws-ec2-acceptedvpcpeeringconnection.metadata.json"),
@@ -100,7 +105,7 @@ func Test_Suite_AcceptedVPCPeeringConnection(t *testing.T) {
 		},
 		EmptyRejected: []string{"VpcPeeringConnectionId"},
 		API:           acceptedPeeringAPI,
-	})
+	}
 }
 
 func Test_AcceptedVPCPeeringConnection_Create(t *testing.T) {
@@ -482,4 +487,33 @@ func Test_AcceptedVPCPeeringConnection_WaitsForActive(t *testing.T) {
 			require.Zero(t, api.calls["ModifyVpcPeeringConnectionOptions"])
 		})
 	}
+}
+
+// Test_AcceptedVPCPeeringConnection_OmittedOption checks, through UCP, that a take-over by a template that leaves the
+// accepter's DNS option out keeps the value AWS has, and that a template that leaves out an option an earlier deploy set
+// sets it back to false.
+func Test_AcceptedVPCPeeringConnection_OmittedOption(t *testing.T) {
+	var api *peeringFake
+	s := peeringSuite(t)
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		addPeeringRequests(store)
+		api = newPeeringFake(store)
+		return newPeering(api, api)
+	}
+	d := nativetest.NewDeployment(t, s)
+	options := func() any {
+		return api.store.Resource(acceptedPeeringType, peeringTestID)["AccepterPeeringConnectionOptions"]
+	}
+	require.NoError(t, acceptPeering(peeringTestID)(t.Context(), api))
+	require.NoError(t, readPeering(peeringTestID, peeringProvisioningReads)(t.Context(), api))
+	require.NoError(t, peeringDNS(peeringTestID, true)(t.Context(), api), "the option is set outside Radius")
+	modifies := api.calls["ModifyVpcPeeringConnectionOptions"]
+
+	d.Deploy(peeringProps(map[string]any{"AccepterPeeringConnectionOptions": nil}))
+	require.Equal(t, map[string]any{"AllowDnsResolutionFromRemoteVpc": true}, options(), "the take-over keeps the value AWS has")
+	require.Equal(t, modifies, api.calls["ModifyVpcPeeringConnectionOptions"])
+
+	d.Deploy(peeringProps(nil))
+	d.Deploy(peeringProps(map[string]any{"AccepterPeeringConnectionOptions": nil}))
+	require.Equal(t, map[string]any{"AllowDnsResolutionFromRemoteVpc": false}, options(), "a template that no longer sets the option sets it back to false")
 }

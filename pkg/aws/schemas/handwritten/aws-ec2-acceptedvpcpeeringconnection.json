@@ -8,7 +8,7 @@
       "properties": {
         "AllowDnsResolutionFromRemoteVpc": {
           "type": "boolean",
-          "description": "Whether a DNS query from the requester VPC resolves public DNS hostnames of the accepter VPC to private IP addresses. A template that leaves it out sets it to false. AWS requires DNS hostnames and DNS resolution on both VPCs."
+          "description": "Whether a DNS query from the requester VPC resolves public DNS hostnames of the accepter VPC to private IP addresses. A template that leaves it out keeps the value AWS has, except after a deploy that set it, when it goes back to false, AWS's default. AWS requires DNS hostnames and DNS resolution on both VPCs."
         }
       },
       "additionalProperties": false

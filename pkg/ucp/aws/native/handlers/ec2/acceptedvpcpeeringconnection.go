@@ -352,8 +352,9 @@ func (h *AcceptedVPCPeeringConnection) Create(ctx context.Context, request nativ
 	return settings.id, nil
 }
 
-// Update sets the accepter's DNS option when the template's differs from AWS's. A template that leaves it out sets it
-// back to false, AWS's default.
+// Update sets the accepter's DNS option when the template's differs from AWS's. UCP calls it for a template that leaves
+// the option out only when an earlier deploy set it, and then it sets the option back to false, AWS's default. A
+// take-over by a template that leaves it out keeps the value AWS has.
 func (h *AcceptedVPCPeeringConnection) Update(ctx context.Context, request native.UpdateRequest) error {
 	settings, err := peeringTemplate(request.Desired)
 	if err != nil {
