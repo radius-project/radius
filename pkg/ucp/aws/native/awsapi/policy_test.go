@@ -17,6 +17,7 @@ limitations under the License.
 package awsapi
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -103,4 +104,23 @@ func Test_PolicyEquivalent(t *testing.T) {
 	require.False(t, equivalent("PolicyName", `{"Statement":[]}`, `{"Statement":[]}`), "only the policy property")
 	require.False(t, equivalent("Policy", map[string]any{}, `{}`), "only strings")
 	require.False(t, equivalent("Policy", `{}`, nil))
+}
+
+// Test_SamePolicy_ConditionScalars checks a Condition whose values are JSON booleans and numbers, which services
+// store as strings: each matches the same policy with the values quoted, in either order, and not other values.
+func Test_SamePolicy_ConditionScalars(t *testing.T) {
+	const base = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":"codebuild:BatchGetReports","Resource":"arn:aws:codebuild:us-west-2:111122223333:report-group/r","Condition":%s}]}`
+	for _, c := range []struct{ name, unquoted, stored, other string }{
+		{"a boolean", `{"Bool":{"aws:SecureTransport":true}}`, `{"Bool":{"aws:SecureTransport":"true"}}`, `{"Bool":{"aws:SecureTransport":"false"}}`},
+		{"a number", `{"NumericLessThan":{"aws:MultiFactorAuthAge":3600}}`, `{"NumericLessThan":{"aws:MultiFactorAuthAge":"3600"}}`, `{"NumericLessThan":{"aws:MultiFactorAuthAge":"360"}}`},
+		{"a large number", `{"NumericLessThan":{"aws:EpochTime":1700000000}}`, `{"NumericLessThan":{"aws:EpochTime":"1700000000"}}`, `{"NumericLessThan":{"aws:EpochTime":"1.7e+09"}}`},
+		{"a list of numbers", `{"NumericEquals":{"s3:max-keys":[10,20]}}`, `{"NumericEquals":{"s3:max-keys":["20","10"]}}`, `{"NumericEquals":{"s3:max-keys":["10"]}}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			unquoted, stored, other := fmt.Sprintf(base, c.unquoted), fmt.Sprintf(base, c.stored), fmt.Sprintf(base, c.other)
+			require.True(t, SamePolicy(unquoted, stored, "2008-10-17"))
+			require.True(t, SamePolicy(stored, unquoted, "2008-10-17"))
+			require.False(t, SamePolicy(unquoted, other, "2008-10-17"))
+		})
+	}
 }

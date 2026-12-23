@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -30,7 +31,9 @@ var accountID = regexp.MustCompile(`^[0-9]{12}$`)
 
 // SamePolicy reports whether two resource policies, as JSON, mean the same in the forms services store them: with any
 // whitespace and key order, a list in any order and without duplicates, a list of one value as the value, an account
-// ID in a principal as the account's root ARN in the partition of the policy's resource, and defaultVersion, the
+// ID in a principal as the account's root ARN in the partition of the policy's resource, a boolean or number as the
+// string services store it as, such as true in a Condition as "true", which the IAM policy grammar allows, and
+// defaultVersion, the
 // Version the service gives a policy that has none, such as 2008-10-17 for SES. With defaultVersion "", a policy with
 // no Version differs from one with any. A root ARN counts only as itself, so one in another partition never matches.
 // It reports false when either isn't a JSON object.
@@ -128,6 +131,11 @@ func canonical(v any, partition string, principal bool) any {
 			out[i] = item.value
 		}
 		return out
+	case bool:
+		return canonical(strconv.FormatBool(v), partition, principal)
+	case float64:
+		// FormatFloat, not fmt.Sprint, which writes 1700000000 as 1.7e+09.
+		return canonical(strconv.FormatFloat(v, 'f', -1, 64), partition, principal)
 	case string:
 		if principal && accountID.MatchString(v) {
 			return "arn:" + partition + ":iam::" + v + ":root"
