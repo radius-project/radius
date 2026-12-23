@@ -33,7 +33,8 @@ import (
 // The recordings need an endpoint service of the recording account that requires acceptance,
 // RADIUS_REC_ENDPOINT_SERVICE_ID, with interface endpoints of the same account: one pending acceptance,
 // RADIUS_REC_VPC_ENDPOINT_ID, one the service owner rejected over two minutes before, RADIUS_REC_REJECTED_VPC_ENDPOINT_ID,
-// and one deleted, RADIUS_REC_DELETED_VPC_ENDPOINT_ID.
+// one deleted, RADIUS_REC_DELETED_VPC_ENDPOINT_ID, and one pending acceptance whose deletion started right before the
+// recording, RADIUS_REC_DELETING_VPC_ENDPOINT_ID.
 
 func newEndpointConnReplay(t *testing.T, s *awsreplay.Session) *AcceptedVPCEndpointConnection {
 	return NewAcceptedVPCEndpointConnection(awsec2.NewFromConfig(s.Config(t.Context())))
@@ -116,20 +117,22 @@ func Test_Replay_AcceptedVPCEndpointConnectionAgain(t *testing.T) {
 	remove()
 }
 
-// Test_Replay_AcceptedVPCEndpointConnectionRejected accepts a connection of a service AWS doesn't have and of an
-// endpoint the requester deleted. AWS answers both, so the deploy fails with AWS's error and UCP keeps nothing, and
-// reads neither as accepted.
+// Test_Replay_AcceptedVPCEndpointConnectionRejected accepts a connection of an endpoint the requester is deleting, of a
+// service AWS doesn't have, and of an endpoint the requester deleted. The read before the accept finds the first, and
+// AWS answers the others, so each deploy fails and UCP keeps nothing, and reads none as accepted.
 func Test_Replay_AcceptedVPCEndpointConnectionRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/acceptedvpcendpointconnectionrejected.json")
 	h := newEndpointConnReplay(t, s)
+	service := s.Input("RADIUS_REC_ENDPOINT_SERVICE_ID")
 	endpoint := s.Input("RADIUS_REC_DELETED_VPC_ENDPOINT_ID")
 	// A slice, not a map, so the calls run in the order the cassette recorded them.
 	for _, tc := range []struct {
 		template map[string]any
 		code     string
 	}{
+		{endpointConnTemplate(service, s.Input("RADIUS_REC_DELETING_VPC_ENDPOINT_ID")), "is deleting the VPC endpoint"},
 		{endpointConnTemplate("vpce-svc-0fedcba9876543210", endpoint), endpointServiceNotFound},
-		{endpointConnTemplate(s.Input("RADIUS_REC_ENDPOINT_SERVICE_ID"), endpoint), endpointNotFound},
+		{endpointConnTemplate(service, endpoint), endpointNotFound},
 	} {
 		end := s.Scope(acceptedEndpointConnType, "create")
 		created, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: tc.template})

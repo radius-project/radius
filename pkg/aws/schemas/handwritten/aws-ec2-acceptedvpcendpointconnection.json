@@ -1,6 +1,6 @@
 {
   "typeName": "AWS::EC2::AcceptedVPCEndpointConnection",
-  "description": "A connection a VPC endpoint requested with an endpoint service of this account that requires acceptance, accepted with AcceptVpcEndpointConnections. The resource is the acceptance: a deploy accepts the connection the template names, and takes over one this account already accepted. A service or endpoint AWS doesn't have, including an endpoint that was deleted, fails the deploy with AWS's error. Delete rejects the connection, which is how the service owner ends it; AWS accepts a rejected connection again, so a later deploy accepts it again. Nothing can change after the accept.",
+  "description": "A connection a VPC endpoint requested with an endpoint service of this account that requires acceptance, accepted with AcceptVpcEndpointConnections. The resource is the acceptance: a deploy accepts the connection the template names, and takes over one this account already accepted. A service or endpoint AWS doesn't have, including an endpoint that was deleted, fails the deploy with AWS's error, and so does an endpoint the requester is deleting. Delete rejects the connection, which is how the service owner ends it; AWS accepts a rejected connection again, so a later deploy accepts it again. Nothing can change after the accept.",
   "properties": {
     "ServiceId": {
       "type": "string",

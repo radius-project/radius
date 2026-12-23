@@ -18,6 +18,7 @@ package ec2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -85,6 +86,10 @@ const (
 var (
 	endpointAccepted = []types.State{types.StatePending, types.StateAvailable, types.StatePartial}
 	endpointDone     = []string{"available", "partial"}
+
+	// endpointEnded are the states of a connection whose endpoint the requester is deleting or deleted, which no accept
+	// brings back.
+	endpointEnded = []types.State{types.StateDeleting, types.StateDeleted}
 )
 
 // endpointIs reports whether state is one of states, ignoring case.
@@ -99,7 +104,10 @@ func endpointIs(state types.State, states ...types.State) bool {
 // accepted before, such as by hand, reads as present, so a deploy takes it over. AWS describes only the connections of
 // the account's services, so the account is always the one that accepts. AcceptVpcEndpointConnections of a connection
 // AWS already accepted changes nothing, as a run against real AWS showed. A service or endpoint AWS doesn't have,
-// including one the requester deleted, fails the deploy with AWS's error, and UCP keeps nothing. Nothing can change
+// including one the requester deleted, fails the deploy with AWS's error, and UCP keeps nothing. AWS answers an accept
+// of an endpoint the requester is deleting with success, so Create reads the connection first, and fails the deploy
+// for one the requester is deleting. An endpoint whose deletion starts between the read and the accept still slips
+// through: the deploy then fails once AWS no longer has it, and UCP keeps the record until a delete. Nothing can change
 // after the accept. Delete rejects the connection, which is how the service owner ends it. AWS accepts a rejected
 // connection again, so a deploy after a delete accepts it again.
 //
@@ -250,6 +258,21 @@ func (h *AcceptedVPCEndpointConnection) Create(ctx context.Context, request nati
 	}
 	if identifier == "" {
 		return "", awsapi.Invalid(acceptedEndpointConnType, "ServiceId and VpcEndpointId", "set")
+	}
+	// AWS answers an accept of a connection the requester is deleting with success and changes nothing, so the handler
+	// reads the connection first, and fails the deploy before UCP keeps anything. A connection AWS doesn't describe
+	// goes to the accept, whose error says why.
+	c, err := h.describe(ctx, request.Region, identifier)
+	switch {
+	case err == nil && endpointIs(c.VpcEndpointState, endpointEnded...):
+		return "", &native.Failure{
+			Message:     fmt.Sprintf("the requester of the connection of %q to %q is deleting the VPC endpoint (AWS reports it %s), so it can't be accepted", aws.ToString(c.VpcEndpointId), aws.ToString(c.ServiceId), c.VpcEndpointState),
+			ClientError: true,
+			Outcome:     native.OutcomeRejected,
+		}
+	case err != nil && !errors.Is(err, native.ErrNotFound):
+		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
+		return "", awsapi.RejectedRead(err)
 	}
 	service, endpoint, _ := strings.Cut(identifier, "|")
 	out, err := h.api.AcceptVpcEndpointConnections(ctx, &awsec2.AcceptVpcEndpointConnectionsInput{

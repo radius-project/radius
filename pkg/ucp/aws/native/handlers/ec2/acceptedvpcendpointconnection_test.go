@@ -158,6 +158,35 @@ func Test_AcceptedVPCEndpointConnection_Create(t *testing.T) {
 	_, err = h.Create(t.Context(), createRequest(endpointConnProps(map[string]any{"ServiceId": "x"})))
 	requireOutcome(t, err, native.OutcomeRejected, true)
 
+	// AWS answers an accept of an endpoint the requester is deleting with success, so the read before it fails the
+	// deploy, and the accept is never sent.
+	accepts := api.calls["AcceptVpcEndpointConnections"]
+	id, err = h.Create(t.Context(), createRequest(endpointConnProps(map[string]any{"VpcEndpointId": endpointTestDeleting})))
+	require.Empty(t, id)
+	require.ErrorContains(t, err, "is deleting the VPC endpoint")
+	requireOutcome(t, err, native.OutcomeRejected, true)
+	require.Equal(t, accepts, api.calls["AcceptVpcEndpointConnections"])
+
+	// A read that fails sends nothing either.
+	for _, tc := range []struct {
+		name   string
+		err    error
+		client bool
+	}{
+		{"access denied", tgwFault("UnauthorizedOperation", "You are not authorized to perform this operation."), true},
+		{"server error", errors.New("connection reset"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api.errs["DescribeVpcEndpointConnections"] = tc.err
+			id, err := h.Create(t.Context(), createRequest(endpointConnProps(map[string]any{"VpcEndpointId": endpointTestOther})))
+			require.Empty(t, id, "UCP keeps nothing")
+			require.ErrorContains(t, err, tc.err.Error())
+			require.Equal(t, tc.client, errors.As(err, new(*native.Failure)), "an AWS 4xx is the request's fault")
+			require.Equal(t, accepts, api.calls["AcceptVpcEndpointConnections"])
+		})
+	}
+	api.errs["DescribeVpcEndpointConnections"] = nil
+
 	// A connection AWS failed takes no accept.
 	addEndpointConnection(api.store, endpointTestOther, endpointFailedState)
 	id, err = h.Create(t.Context(), createRequest(endpointConnProps(map[string]any{"VpcEndpointId": endpointTestOther})))
