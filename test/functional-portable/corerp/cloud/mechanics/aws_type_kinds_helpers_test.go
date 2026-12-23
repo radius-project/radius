@@ -297,7 +297,7 @@ func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, na
 		}
 	})
 
-	require.NoError(t, ec2.NewVpcAvailableWaiter(client).Wait(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}}, 2*time.Minute))
+	require.NoError(t, waitForTestVPC(ctx, client, vpcID))
 	// MSK requires DNS hostnames.
 	_, err = client.ModifyVpcAttribute(ctx, &ec2.ModifyVpcAttributeInput{VpcId: aws.String(vpcID), EnableDnsHostnames: &ec2types.AttributeBooleanValue{Value: aws.Bool(true)}})
 	require.NoError(t, err)
@@ -328,6 +328,23 @@ func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, na
 		subnetIDs = append(subnetIDs, aws.ToString(subnet.Subnet.SubnetId))
 	}
 	return subnetIDs
+}
+
+func waitForTestVPC(ctx context.Context, client ec2.DescribeVpcsAPIClient, vpcID string) error {
+	const timeout = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	waiter := ec2.NewVpcAvailableWaiter(client)
+	input := &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}}
+	return retry.NewDefaultRetryer().RetryFunc(ctx, func(ctx context.Context) error {
+		err := waiter.Wait(ctx, input, timeout)
+		// EC2 can return not-found before a newly created VPC becomes visible.
+		if errorCode(err) == "InvalidVpcID.NotFound" {
+			return retry.RetryableError(err)
+		}
+		return err
+	})
 }
 
 // deleteTestNetwork deletes the subnets and the VPC. A deleted cluster's network interfaces can stay for a few minutes,
