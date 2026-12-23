@@ -90,9 +90,9 @@ func (f *idcFake) begin(method string) error {
 // checkIdcValues checks the values a create or a modify sets against the API reference's limits.
 func checkIdcValues(name *string, display *string, namespace *string, role *string, issuers []types.AuthorizedTokenIssuer) error {
 	for _, check := range idcStringChecks {
-		value := map[string]*string{"RedshiftIdcApplicationName": name, "IdcDisplayName": display, "IdentityNamespace": namespace, "IamRoleArn": role}[check.name]
-		if value != nil && !check.valid(*value) {
-			return idcAPIFault(idcValidation, "Invalid "+check.name)
+		value := map[string]*string{"RedshiftIdcApplicationName": name, "IdcDisplayName": display, "IdentityNamespace": namespace, "IamRoleArn": role}[check.Name]
+		if value != nil && !check.Valid(*value) {
+			return idcAPIFault(idcValidation, "Invalid "+check.Name)
 		}
 	}
 	for _, issuer := range issuers {

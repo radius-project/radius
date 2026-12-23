@@ -598,6 +598,7 @@ var (
 func ClearStart(rec *datamodel.AWSResource) {
 	rec.Properties.StartState = ""
 	rec.Properties.StartReason = ""
+	rec.Properties.StartChanged = false
 	rec.Properties.StartHolder = ""
 	rec.Properties.StartRenewal = 0
 	rec.Properties.StartPatch = nil

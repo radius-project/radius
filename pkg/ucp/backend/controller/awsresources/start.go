@@ -100,11 +100,15 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				return nil, result, nil
 			}
 		case !Now().Before(deadline):
-			reason := ""
+			reason, changed := "", false
 			if current, _, getErr := store.Get(ctx, id); getErr == nil && current != nil {
-				reason = current.Properties.StartReason
+				reason, changed = current.Properties.StartReason, current.Properties.StartChanged
 			}
-			message := fmt.Sprintf("UCP waited %s for AWS to take the %s of the AWS resource %q, because %s. Nothing was sent to AWS. Deploy again.", timeout, strings.ToLower(op), id.Name(), reason)
+			sent := "Nothing was sent to AWS."
+			if changed {
+				sent = "AWS has applied part of it."
+			}
+			message := fmt.Sprintf("UCP waited %s for AWS to take the %s of the AWS resource %q, because %s. %s Deploy again.", timeout, strings.ToLower(op), id.Name(), reason, sent)
 			// Nothing failed in UCP or AWS, so the operation fails as a conflict, as the request does when it doesn't
 			// wait, or as throttled when AWS kept limiting the rate of calls.
 			code := v1.CodeConflict
@@ -233,6 +237,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				// Keep what the call sends, such as an update's patch, for the next attempt.
 				rec.Properties.StartState = records.StartWaiting
 				rec.Properties.StartReason = reason
+				rec.Properties.StartChanged = changedAWS(err)
 				rec.Properties.StartHolder = ""
 				rec.Properties.StartRenewal = 0
 			})
@@ -526,6 +531,12 @@ func endWaiting(ctx context.Context, store *records.Store, id resources.ID, requ
 func isGone(err error) bool {
 	var other *native.OtherProductError
 	return errors.Is(err, native.ErrNotFound) || errors.As(err, &other)
+}
+
+// changedAWS reports whether err is a native.NotReady whose operation already changed AWS (native.NotReady.Changed).
+func changedAWS(err error) bool {
+	var notReady *native.NotReady
+	return errors.As(err, &notReady) && notReady.Changed
 }
 
 // throttledReason is why the worker waits to send a start call again that AWS throttled.

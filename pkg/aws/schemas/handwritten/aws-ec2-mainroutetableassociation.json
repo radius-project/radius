@@ -1,0 +1,70 @@
+{
+  "typeName": "AWS::EC2::MainRouteTableAssociation",
+  "description": "Which route table is the main route table of an Amazon VPC, set with EC2's ReplaceRouteTableAssociation. Before Radius changes a VPC's main route table, it tags that route table with a key of the resource's own, radius-original-main-route-table/ and the resource's marker, with the VPC's ID as the value, and deleting the resource makes that route table the main route table again and removes the tag. A deploy gets 409, and leaves nothing behind, when a route table of the VPC has another tag whose key starts with radius-original-main-route-table, because another resource manages the VPC's main route table. If the original route table was deleted, or its tag removed, deleting the resource leaves the VPC's main route table as it is.",
+  "additionalProperties": false,
+  "properties": {
+    "VpcId": {
+      "type": "string",
+      "description": "The ID of the VPC, such as vpc-0123456789abcdef0.",
+      "pattern": "^vpc-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "RouteTableId": {
+      "type": "string",
+      "description": "The ID of the route table to make the VPC's main route table, such as rtb-0123456789abcdef0. It must be a route table of the VPC.",
+      "pattern": "^rtb-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "Marker": {
+      "type": "string",
+      "description": "The marker in the key of the tag the resource put on the original main route table, radius-original-main-route-table/ and the marker, such as radius-3f9a1c0b7d2e. Radius makes it when it creates the resource."
+    },
+    "AssociationId": {
+      "type": "string",
+      "description": "The ID of the association that makes the route table the VPC's main route table. EC2 gives it a new ID each time the main route table changes."
+    },
+    "OriginalRouteTableId": {
+      "type": "string",
+      "description": "The route table that was the VPC's main route table before Radius changed it, which deleting the resource makes the main route table again."
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["VpcId", "RouteTableId"],
+  "createOnlyProperties": ["/properties/VpcId"],
+  "readOnlyProperties": [
+    "/properties/Marker",
+    "/properties/AssociationId",
+    "/properties/OriginalRouteTableId"
+  ],
+  "primaryIdentifier": ["/properties/VpcId", "/properties/Marker"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:DescribeRouteTables",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:ReplaceRouteTableAssociation"
+      ]
+    },
+    "read": {
+      "permissions": ["ec2:DescribeRouteTables"]
+    },
+    "update": {
+      "permissions": [
+        "ec2:DescribeRouteTables",
+        "ec2:ReplaceRouteTableAssociation"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:DescribeRouteTables",
+        "ec2:ReplaceRouteTableAssociation",
+        "ec2:DeleteTags",
+        "ec2:CreateTags"
+      ]
+    },
+    "list": {
+      "permissions": ["ec2:DescribeRouteTables"]
+    }
+  }
+}

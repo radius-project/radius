@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::EC2::SecondarySubnet",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": "SecondarySubnetArn"
+}

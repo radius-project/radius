@@ -27,6 +27,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.48.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.22
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.4
+	github.com/aws/aws-sdk-go-v2/service/acmpca v1.57.1
 	github.com/aws/aws-sdk-go-v2/service/amplify v1.49.8
 	github.com/aws/aws-sdk-go-v2/service/appsync v1.62.13
 	github.com/aws/aws-sdk-go-v2/service/chimesdkvoice v1.38.13
@@ -34,8 +35,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cloudformation v1.86.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1
+	github.com/aws/aws-sdk-go-v2/service/codecommit v1.44.8
 	github.com/aws/aws-sdk-go-v2/service/connect v1.219.0
 	github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10
+	github.com/aws/aws-sdk-go-v2/service/datazone v1.85.1
 	github.com/aws/aws-sdk-go-v2/service/dax v1.38.16
 	github.com/aws/aws-sdk-go-v2/service/docdb v1.59.2
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.350.1
@@ -43,6 +46,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.65.1
 	github.com/aws/aws-sdk-go-v2/service/emr v1.71.4
 	github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1
+	github.com/aws/aws-sdk-go-v2/service/globalaccelerator v1.45.13
 	github.com/aws/aws-sdk-go-v2/service/glue v1.177.1
 	github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7
 	github.com/aws/aws-sdk-go-v2/service/iam v1.68.1
@@ -52,13 +56,17 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.1
 	github.com/aws/aws-sdk-go-v2/service/lakeformation v1.59.1
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.13.1
+	github.com/aws/aws-sdk-go-v2/service/licensemanager v1.48.6
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1
+	github.com/aws/aws-sdk-go-v2/service/networkfirewall v1.82.1
+	github.com/aws/aws-sdk-go-v2/service/networkmanager v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2
 	github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2
 	github.com/aws/aws-sdk-go-v2/service/rds v1.134.1
 	github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0
 	github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6
+	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2
 	github.com/aws/aws-sdk-go-v2/service/s3tables v1.27.1

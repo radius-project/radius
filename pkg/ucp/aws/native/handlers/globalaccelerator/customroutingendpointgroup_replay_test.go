@@ -1,0 +1,92 @@
+/*
+Copyright 2023 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package globalaccelerator
+
+import (
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/service/globalaccelerator"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+)
+
+// The endpoint group recordings need a listener of a custom routing accelerator with no endpoint group in us-west-2,
+// RADIUS_REC_LISTENER_ARN, with at least 64 ports, and two subnets of 16 addresses in us-west-2 whose VPC has an
+// internet gateway, RADIUS_REC_SUBNET and RADIUS_REC_SUBNET2.
+
+// Test_Replay_CustomRoutingEndpointGroup creates an endpoint group with two subnets, finds it by its listener and
+// Region, removes every endpoint, and deletes it, against AWS's responses.
+func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
+	s := awsreplay.New(t, "testdata/customroutingendpointgroup.json")
+	h := NewCustomRoutingEndpointGroup(globalaccelerator.NewFromConfig(s.Config(t.Context())))
+	properties := map[string]any{
+		"ListenerArn":               s.Input("RADIUS_REC_LISTENER_ARN"),
+		"EndpointGroupRegion":       apiRegion,
+		"DestinationConfigurations": destinations(80, 81, "TCP", "UDP"),
+		"EndpointConfigurations":    endpoints(s.Input("RADIUS_REC_SUBNET"), s.Input("RADIUS_REC_SUBNET2")),
+	}
+	update := map[string]any{
+		"ListenerArn":               properties["ListenerArn"],
+		"EndpointGroupRegion":       apiRegion,
+		"DestinationConfigurations": properties["DestinationConfigurations"],
+	}
+	recording{
+		handler:    h,
+		session:    s,
+		properties: properties,
+		update:     update,
+		afterCreate: func(t *testing.T, identifier string, token string) {
+			end := s.Scope(endpointGroupType, "create")
+			found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: token, FromRecord: true})
+			end()
+			require.NoError(t, err)
+			require.Equal(t, identifier, found, "Find finds the group by its listener and Region")
+		},
+		created: func(t *testing.T, got map[string]any) { nativetest.RequireSubset(t, properties, got) },
+		updated: func(t *testing.T, got map[string]any) {
+			nativetest.RequireSubset(t, update, got)
+			require.NotContains(t, got, "EndpointConfigurations", "the update removed every endpoint")
+		},
+	}.run(t)
+}
+
+// Test_Replay_CustomRoutingEndpointGroupRejected creates an endpoint group in a Region AWS doesn't have, which AWS
+// rejects, so UCP answers 400 and drops the record, and deletes an endpoint group AWS doesn't have, which is not found.
+func Test_Replay_CustomRoutingEndpointGroupRejected(t *testing.T) {
+	s := awsreplay.New(t, "testdata/customroutingendpointgrouprejected.json")
+	h := NewCustomRoutingEndpointGroup(globalaccelerator.NewFromConfig(s.Config(t.Context())))
+	listener := s.Input("RADIUS_REC_LISTENER_ARN")
+	end := s.Scope(endpointGroupType, "create")
+	arn, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, ClientToken: uuid.NewString(), Properties: map[string]any{
+		"ListenerArn":               listener,
+		"EndpointGroupRegion":       "us-nowhere-1",
+		"DestinationConfigurations": destinations(80, 81, "TCP"),
+	}})
+	end()
+	require.Empty(t, arn, "AWS made nothing")
+	requireRejected(t, err, codeInvalid)
+
+	end = s.Scope(endpointGroupType, "delete")
+	// AWS answers InvalidArgumentException for an ID it can't parse, such as 000000000000, and not found for this one.
+	err = h.Delete(t.Context(), testRegion, listener+"/endpoint-group/000000000005")
+	end()
+	require.ErrorIs(t, err, native.ErrNotFound)
+}

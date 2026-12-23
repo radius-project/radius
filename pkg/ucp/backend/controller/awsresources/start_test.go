@@ -427,6 +427,18 @@ func Test_Run_WaitingStart(t *testing.T) {
 		require.Empty(t, f.fake.Calls())
 	})
 
+	t.Run("ReadyTimeout passes after a call that changed AWS", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationDelete)
+		f.fake.Opts.ReadyTimeout = 5 * time.Minute
+		f.fake.SetBusy(-1)
+		f.fake.SetBusyChanged(true)
+		stepClock(t, time.Minute)
+		result := f.run(v1.OperationDelete, f.db)
+		require.Equal(t, `UCP waited 5m0s for AWS to take the delete of the AWS resource "app-native", because the parent "parent-1" is busy. AWS has applied part of it. Deploy again.`, result.Error.Message,
+			"the worker saved that its call changed AWS, and the message says so")
+		require.NotEmpty(t, f.fake.Calls())
+	})
+
 	t.Run("an update the worker may have sent before it stopped", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
 		stepClock(t, records.StaleAfter)

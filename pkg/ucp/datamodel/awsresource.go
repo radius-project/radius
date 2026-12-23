@@ -146,9 +146,12 @@ type AWSResourceProperties struct {
 	// StartState is set while a native handler's first call of the operation in progress waits for AWS to take it,
 	// because the handler reported that something the resource depends on is busy (see native.NotReady): "waiting"
 	// when nothing reached AWS, and "sending" while the worker's call may be in flight. It is empty once AWS took the
-	// call, and for an operation that never waited. StartReason is the last reason the handler gave.
-	StartState  string `json:"startState,omitempty"`
-	StartReason string `json:"startReason,omitempty"`
+	// call, and for an operation that never waited. StartReason is the last reason the handler gave, and StartChanged
+	// whether an earlier call of the operation changed AWS (native.NotReady.Changed). An older UCP leaves
+	// StartChanged out, so its messages say nothing reached AWS.
+	StartState   string `json:"startState,omitempty"`
+	StartReason  string `json:"startReason,omitempty"`
+	StartChanged bool   `json:"startChanged,omitempty"`
 
 	// StartHolder names the worker that claimed the call (StartState "sending"), and StartRenewal counts how often it
 	// renewed the claim while it sends. Another worker that finds the call claimed waits until it sees the claim stop

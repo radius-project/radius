@@ -67,16 +67,6 @@ const (
 // "datashare:". It checks only that form, so the identifier splits at its first "|", and leaves the rest to AWS.
 var dataShareArn = regexp.MustCompile(`^arn:aws[a-z-]*:redshift:[a-z0-9-]+:[^:|\s]+:datashare:[^/|\s]+/[^/|\s]+$`)
 
-// dataShareInvalid is the failure of a template value the handler can't send. It names the property and what it must
-// be, never the value.
-func dataShareInvalid(typeName string, name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // dataShareCheckArn checks that DataShareArn, when the template sets it, is a data share's ARN.
 func dataShareCheckArn(typeName string, properties map[string]any) error {
 	value, ok := properties["DataShareArn"]
@@ -84,7 +74,7 @@ func dataShareCheckArn(typeName string, properties map[string]any) error {
 		return nil
 	}
 	if s, ok := value.(string); !ok || !dataShareArn.MatchString(s) {
-		return dataShareInvalid(typeName, "DataShareArn", "the ARN of a data share, such as arn:aws:redshift:us-west-2:123456789012:datashare:<namespace ID>/<name>")
+		return awsapi.Invalid(typeName, "DataShareArn", "the ARN of a data share, such as arn:aws:redshift:us-west-2:123456789012:datashare:<namespace ID>/<name>")
 	}
 	return nil
 }
@@ -94,7 +84,7 @@ func dataShareCheckBools(typeName string, properties map[string]any, names ...st
 	for _, name := range names {
 		if value, ok := properties[name]; ok && value != nil {
 			if _, ok := value.(bool); !ok {
-				return dataShareInvalid(typeName, name, "true or false")
+				return awsapi.Invalid(typeName, name, "true or false")
 			}
 		}
 	}

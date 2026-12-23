@@ -1,0 +1,31 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_BUDGET_NAME": "radius-rec-13670c-b1",
+    "RADIUS_REC_PORTFOLIO_ID": "port-ehpljd64zmrrc"
+  },
+  "interactions": [
+    {
+      "service": "Service Catalog",
+      "operation": "AssociateBudgetWithResource",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4R2NvbS5hbWF6b25hd3MuYXdzMjQyLnNlcnZpY2VjYXRhbG9nLnYyMDE1MTIxMCNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4TlVuYWJsZSB0byBnZXQgYnVkZ2V0OiByYWRpdXMtcmVjLTEzNjcwYy1iMS1taXNzaW5nIC0gdGhlIGJ1ZGdldCBkb2Vzbid0IGV4aXN0Lv8=",
+      "binary": true
+    },
+    {
+      "service": "Service Catalog",
+      "operation": "DisassociateBudgetFromResource",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4R2NvbS5hbWF6b25hd3MuYXdzMjQyLnNlcnZpY2VjYXRhbG9nLnYyMDE1MTIxMCNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4YEJ1ZGdldCB3aXRoIG5hbWUgcmFkaXVzLXJlYy0xMzY3MGMtYjEtbWlzc2luZyBpcyBub3QgYXNzb2NpYXRlZCB3aXRoIHJlc291cmNlIHBvcnQtZWhwbGpkNjR6bXJyY/8=",
+      "binary": true
+    }
+  ]
+}

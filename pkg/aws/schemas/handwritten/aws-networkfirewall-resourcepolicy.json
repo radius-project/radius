@@ -1,0 +1,48 @@
+{
+  "typeName": "AWS::NetworkFirewall::ResourcePolicy",
+  "description": "The resource policy of an AWS Network Firewall rule group, firewall policy, firewall, or container association, which shares it with other accounts through AWS RAM. Set it with Network Firewall's PutResourcePolicy. Deleting the resource deletes the policy.",
+  "additionalProperties": false,
+  "properties": {
+    "ResourceArn": {
+      "type": "string",
+      "description": "The ARN of the rule group, firewall policy, firewall, or container association, in the account and Region of the deployment, such as the RuleGroupArn of an AWS::NetworkFirewall::RuleGroup or the FirewallPolicyArn of an AWS::NetworkFirewall::FirewallPolicy.",
+      "maxLength": 256,
+      "pattern": "^arn:aws[a-z-]*:network-firewall:[a-z0-9-]+:[0-9]{12}:(stateless-rulegroup|stateful-rulegroup|firewall-rulegroup|ips-rulegroup|firewall-policy|firewall-policy-v2|firewall|container-association)/[a-zA-Z0-9-]+$"
+    },
+    "Policy": {
+      "type": "string",
+      "description": "The policy, as JSON. Network Firewall takes only Allow statements, whose resource is ResourceArn, whose principals are AWS accounts, and whose actions are among those of the resource type's default AWS RAM managed permission, such as network-firewall:CreateFirewallPolicy, network-firewall:UpdateFirewallPolicy, and network-firewall:ListRuleGroups for a stateless rule group, or network-firewall:AssociateFirewallPolicy and network-firewall:ListFirewallPolicies for a firewall policy. Network Firewall stores it in its own form, such as an account ID as the account's root ARN, a list of one value as the value, and Version 2008-10-17 when the policy has none; a value in either form counts as the same. Network Firewall takes no line break in a policy, so Radius sends it without the whitespace between its JSON tokens.",
+      "minLength": 1,
+      "maxLength": 395000
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["ResourceArn", "Policy"],
+  "createOnlyProperties": ["/properties/ResourceArn"],
+  "primaryIdentifier": ["/properties/ResourceArn"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "network-firewall:PutResourcePolicy",
+        "network-firewall:DescribeResourcePolicy"
+      ]
+    },
+    "read": {
+      "permissions": ["network-firewall:DescribeResourcePolicy"]
+    },
+    "update": {
+      "permissions": [
+        "network-firewall:PutResourcePolicy",
+        "network-firewall:DescribeResourcePolicy"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "network-firewall:DeleteResourcePolicy",
+        "network-firewall:DescribeResourcePolicy"
+      ]
+    }
+  }
+}

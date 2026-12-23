@@ -110,32 +110,18 @@ func (h *RedshiftIdcApplication) Options() native.Options {
 	return native.Options{List: native.ListRegion, Recovery: native.RecoverBySearch, CreateVisibility: idcCreateVisibility}
 }
 
-// invalidIdc is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalidIdc(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, idcType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // idcStringChecks are the rules of the template's top-level strings, so UCP rejects one AWS wouldn't take, such as "",
 // before any AWS call.
-var idcStringChecks = []struct {
-	name  string
-	want  string
-	valid func(string) bool
-}{
-	{"IdcInstanceArn", "the ARN of an IAM Identity Center instance", idcArn.MatchString},
-	{"RedshiftIdcApplicationName", "1 to 63 lowercase letters and digits, in words joined by hyphens, starting with a letter", func(s string) bool {
+var idcStringChecks = []awsapi.StringRule{
+	{Name: "IdcInstanceArn", Want: "the ARN of an IAM Identity Center instance", Valid: idcArn.MatchString},
+	{Name: "RedshiftIdcApplicationName", Want: "1 to 63 lowercase letters and digits, in words joined by hyphens, starting with a letter", Valid: func(s string) bool {
 		return len(s) <= idcMaxName && idcName.MatchString(s)
 	}},
-	{"IdcDisplayName", "1 to 127 letters, digits, and _+=,.@-", func(s string) bool {
+	{Name: "IdcDisplayName", Want: "1 to 127 letters, digits, and _+=,.@-", Valid: func(s string) bool {
 		return utf8.RuneCountInString(s) <= idcMaxText && idcDisplay.MatchString(s)
 	}},
-	{"IamRoleArn", "the ARN of an IAM role", idcArn.MatchString},
-	{"IdentityNamespace", "1 to 127 letters, digits, and _+.#@$-", func(s string) bool {
+	{Name: "IamRoleArn", Want: "the ARN of an IAM role", Valid: idcArn.MatchString},
+	{Name: "IdentityNamespace", Want: "1 to 127 letters, digits, and _+.#@$-", Valid: func(s string) bool {
 		return utf8.RuneCountInString(s) <= idcMaxText && idcNamespace.MatchString(s)
 	}},
 }
@@ -150,40 +136,30 @@ type idcInput struct {
 // a template, and awsapi.DecodeUnchecked for the values of a lost create UCP saved.
 func parseIdc(properties map[string]any, decode func(map[string]any, any) error) (idcInput, error) {
 	in := idcInput{}
-	for _, check := range idcStringChecks {
-		value, ok := properties[check.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return in, awsapi.Empty(check.name, check.want)
-		case !ok || !check.valid(s):
-			return in, invalidIdc(check.name, check.want)
-		}
+	if err := awsapi.CheckStrings(idcType, properties, idcStringChecks...); err != nil {
+		return in, err
 	}
 	if err := decode(awsapi.Without(properties, "ServiceIntegrations"), &in.create); err != nil {
 		var failure *native.Failure
 		if errors.As(err, &failure) {
 			return in, err
 		}
-		return in, invalidIdc("A property", "of the type the schema gives: "+err.Error())
+		return in, awsapi.Invalid(idcType, "A property", "of the type the schema gives: "+err.Error())
 	}
 	if t := in.create.ApplicationType; t != "" && !slices.Contains(t.Values(), t) {
-		return in, invalidIdc("ApplicationType", "None or Lakehouse")
+		return in, awsapi.Invalid(idcType, "ApplicationType", "None or Lakehouse")
 	}
 	for _, issuer := range in.create.AuthorizedTokenIssuerList {
 		if !idcArn.MatchString(aws.ToString(issuer.TrustedTokenIssuerArn)) {
-			return in, invalidIdc("AuthorizedTokenIssuerList/*/TrustedTokenIssuerArn", "the ARN of a trusted token issuer")
+			return in, awsapi.Invalid(idcType, "AuthorizedTokenIssuerList/*/TrustedTokenIssuerArn", "the ARN of a trusted token issuer")
 		}
 	}
 	if len(in.create.Tags) > idcMaxTags {
-		return in, invalidIdc("Tags", "a list of at most 50 tags")
+		return in, awsapi.Invalid(idcType, "Tags", "a list of at most 50 tags")
 	}
 	for _, tag := range in.create.Tags {
 		if aws.ToString(tag.Key) == "" {
-			return in, invalidIdc("Tags", "a list of tags whose keys aren't empty")
+			return in, awsapi.Invalid(idcType, "Tags", "a list of tags whose keys aren't empty")
 		}
 	}
 	integrations, err := parseIntegrations(properties["ServiceIntegrations"])
@@ -218,18 +194,18 @@ func parseIntegrations(value any) ([]types.ServiceIntegrationsUnion, error) {
 	const want = "a list of items that each set one of LakeFormation, S3AccessGrants, and Redshift, a list of scopes whose Authorization is Enabled or Disabled"
 	list, ok := value.([]any)
 	if !ok {
-		return nil, invalidIdc("ServiceIntegrations", want)
+		return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 	}
 	out := []types.ServiceIntegrationsUnion{}
 	for _, item := range list {
 		object, ok := item.(map[string]any)
 		if !ok || len(object) != 1 {
-			return nil, invalidIdc("ServiceIntegrations", want)
+			return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 		}
 		for service, scopes := range object {
 			scopeList, ok := scopes.([]any)
 			if !ok {
-				return nil, invalidIdc("ServiceIntegrations", want)
+				return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 			}
 			switch service {
 			case "LakeFormation":
@@ -237,7 +213,7 @@ func parseIntegrations(value any) ([]types.ServiceIntegrationsUnion, error) {
 				for _, scope := range scopeList {
 					authorization, ok := idcAuthorization(scope, "LakeFormationQuery")
 					if !ok {
-						return nil, invalidIdc("ServiceIntegrations", want)
+						return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 					}
 					member.Value = append(member.Value, &types.LakeFormationScopeUnionMemberLakeFormationQuery{Value: types.LakeFormationQuery{Authorization: authorization}})
 				}
@@ -247,7 +223,7 @@ func parseIntegrations(value any) ([]types.ServiceIntegrationsUnion, error) {
 				for _, scope := range scopeList {
 					authorization, ok := idcAuthorization(scope, "ReadWriteAccess")
 					if !ok {
-						return nil, invalidIdc("ServiceIntegrations", want)
+						return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 					}
 					member.Value = append(member.Value, &types.S3AccessGrantsScopeUnionMemberReadWriteAccess{Value: types.ReadWriteAccess{Authorization: authorization}})
 				}
@@ -257,13 +233,13 @@ func parseIntegrations(value any) ([]types.ServiceIntegrationsUnion, error) {
 				for _, scope := range scopeList {
 					authorization, ok := idcAuthorization(scope, "Connect")
 					if !ok {
-						return nil, invalidIdc("ServiceIntegrations", want)
+						return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 					}
 					member.Value = append(member.Value, &types.RedshiftScopeUnionMemberConnect{Value: types.Connect{Authorization: authorization}})
 				}
 				out = append(out, member)
 			default:
-				return nil, invalidIdc("ServiceIntegrations", want)
+				return nil, awsapi.Invalid(idcType, "ServiceIntegrations", want)
 			}
 		}
 	}
@@ -386,7 +362,7 @@ func (h *RedshiftIdcApplication) Create(ctx context.Context, request native.Crea
 	}
 	in.create.ServiceIntegrations = in.integrations
 	if in.create.IdcInstanceArn == nil || in.create.RedshiftIdcApplicationName == nil || in.create.IdcDisplayName == nil || in.create.IamRoleArn == nil {
-		return "", invalidIdc("IdcInstanceArn, RedshiftIdcApplicationName, IdcDisplayName, and IamRoleArn", "set")
+		return "", awsapi.Invalid(idcType, "IdcInstanceArn, RedshiftIdcApplicationName, IdcDisplayName, and IamRoleArn", "set")
 	}
 	out, err := h.api.CreateRedshiftIdcApplication(ctx, &in.create, idcRegion(request.Region), idcOnce)
 	if err != nil {
@@ -429,13 +405,13 @@ func (h *RedshiftIdcApplication) Update(ctx context.Context, request native.Upda
 	modify := &redshift.ModifyRedshiftIdcApplicationInput{RedshiftIdcApplicationArn: aws.String(request.Identifier)}
 	send := false
 	if in.create.IdcDisplayName == nil || in.create.IamRoleArn == nil {
-		return invalidIdc("IdcDisplayName and IamRoleArn", "set")
+		return awsapi.Invalid(idcType, "IdcDisplayName and IamRoleArn", "set")
 	}
 	for _, name := range changed {
 		switch name {
 		case "IdentityNamespace":
 			if in.create.IdentityNamespace == nil {
-				return invalidIdc("IdentityNamespace", "set once a deploy set it, because AWS has no call that removes it. Delete the application and deploy it again to remove it")
+				return awsapi.Invalid(idcType, "IdentityNamespace", "set once a deploy set it, because AWS has no call that removes it. Delete the application and deploy it again to remove it")
 			}
 			modify.IdentityNamespace = in.create.IdentityNamespace
 		case "IdcDisplayName":

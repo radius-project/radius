@@ -327,6 +327,17 @@ func Test_Native_Wait_NotEligible(t *testing.T) {
 		require.Empty(t, h.finish())
 	})
 
+	t.Run("a call whose operation already changed AWS", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.deploy(nativePath, map[string]any{"Name": "app-native", "Size": 1})
+		h.fake.SetBusy(-1)
+		h.fake.SetBusyChanged(true)
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Equal(t, `AWS can't finish changing the AWS resource "app-native" yet: the parent "parent-1" is busy. AWS has applied part of the change. Retry later.`, resp.message())
+		require.Empty(t, h.finish())
+	})
+
 	t.Run("create with a write-only value", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.fake.SetBusy(-1)

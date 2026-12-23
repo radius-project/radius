@@ -89,7 +89,7 @@ func (h *DataShareAuthorization) Identifier(properties map[string]any) (string, 
 	}
 	if value, ok := properties["ConsumerIdentifier"]; ok && value != nil {
 		if s, ok := value.(string); !ok || !dataShareConsumerIdentifier.MatchString(s) {
-			return "", dataShareInvalid(dataShareAuthorizationType, "ConsumerIdentifier", "a 12-digit AWS account ID")
+			return "", awsapi.Invalid(dataShareAuthorizationType, "ConsumerIdentifier", "a 12-digit AWS account ID")
 		}
 	}
 	if err := dataShareCheckBools(dataShareAuthorizationType, properties, "AllowWrites"); err != nil {
@@ -213,7 +213,7 @@ func (h *DataShareAuthorization) Create(ctx context.Context, request native.Crea
 		return "", err
 	}
 	if identifier == "" {
-		return "", dataShareInvalid(dataShareAuthorizationType, "DataShareArn and ConsumerIdentifier", "set")
+		return "", awsapi.Invalid(dataShareAuthorizationType, "DataShareArn and ConsumerIdentifier", "set")
 	}
 	arn, consumer := awsapi.String(request.Properties, "DataShareArn"), awsapi.String(request.Properties, "ConsumerIdentifier")
 	allowWrites := dataShareBool(request.Properties, "AllowWrites")

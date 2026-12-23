@@ -232,6 +232,7 @@ func waitToStart(ctx context.Context, r *request, rec *datamodel.AWSResource, er
 	errors.As(err, &notReady)
 	rec.Properties.StartState = records.StartWaiting
 	rec.Properties.StartReason = notReady.Reason
+	rec.Properties.StartChanged = notReady.Changed
 	ucplog.FromContextOrDiscard(ctx).Info("AWS can't take the call yet; the worker sends it when it can", "alias", r.id.Name(), "reason", notReady.Reason)
 	return uuid.New().String()
 }
@@ -1220,6 +1221,9 @@ func handleError(ctx context.Context, id resources.ID, err error) (armrpc_rest.R
 		return failureResponse(id, failure), nil
 	}
 	var notReady *native.NotReady
+	if errors.As(err, &notReady) && notReady.Changed {
+		return conflict("AWS can't finish changing the AWS resource %q yet: %s. AWS has applied part of the change. Retry later.", id.Name(), notReady.Reason), nil
+	}
 	if errors.As(err, &notReady) {
 		return conflict("AWS can't change the AWS resource %q yet: %s. UCP changed nothing. Retry later.", id.Name(), notReady.Reason), nil
 	}

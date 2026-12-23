@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::Route53::VPCAssociationAuthorization",
+  "identityScope": "account",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

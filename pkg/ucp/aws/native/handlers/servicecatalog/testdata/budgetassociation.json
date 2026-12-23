@@ -1,0 +1,64 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_BUDGET_NAME": "radius-rec-13670c-b1",
+    "RADIUS_REC_PORTFOLIO_ID": "port-ehpljd64zmrrc"
+  },
+  "interactions": [
+    {
+      "service": "Service Catalog",
+      "operation": "AssociateBudgetWithResource",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v/8=",
+      "binary": true
+    },
+    {
+      "service": "Service Catalog",
+      "operation": "ListBudgetsForResource",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2dCdWRnZXRzn79qQnVkZ2V0TmFtZXRyYWRpdXMtcmVjLTEzNjcwYy1iMf///w==",
+      "binary": true
+    },
+    {
+      "service": "Service Catalog",
+      "operation": "ListBudgetsForResource",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2dCdWRnZXRzn79qQnVkZ2V0TmFtZXRyYWRpdXMtcmVjLTEzNjcwYy1iMf///w==",
+      "binary": true
+    },
+    {
+      "service": "Service Catalog",
+      "operation": "DisassociateBudgetFromResource",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v/8=",
+      "binary": true
+    },
+    {
+      "service": "Service Catalog",
+      "operation": "ListBudgetsForResource",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2dCdWRnZXRzn///",
+      "binary": true
+    }
+  ]
+}
