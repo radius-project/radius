@@ -85,6 +85,16 @@ func requireNotReady(t *testing.T, err error) string {
 	return notReady.Reason
 }
 
+// requireWait requires err to be a *native.NotReady that says whether AWS changed part of the operation
+// (native.NotReady.Changed), and returns its reason.
+func requireWait(t *testing.T, err error, changed bool) string {
+	t.Helper()
+	var notReady *native.NotReady
+	require.True(t, errors.As(err, &notReady), "want NotReady, got %v", err)
+	require.Equal(t, changed, notReady.Changed, notReady.Reason)
+	return notReady.Reason
+}
+
 // with returns properties with changes, where a nil value removes the property.
 func with(properties map[string]any, changes map[string]any) map[string]any {
 	out := map[string]any{}

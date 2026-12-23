@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -270,6 +271,15 @@ func rangeList(in []portRange) []any {
 		out = append(out, map[string]any{"FromPort": float64(r.FromPort), "ToPort": float64(r.ToPort)})
 	}
 	return out
+}
+
+// rangesText returns ranges as a message shows them, sorted, such as "5000-5099, 6000-6009".
+func rangesText(in []portRange) string {
+	out := make([]string, 0, len(in))
+	for _, r := range sortRanges(in) {
+		out = append(out, fmt.Sprintf("%d-%d", r.FromPort, r.ToPort))
+	}
+	return strings.Join(out, ", ")
 }
 
 // stringProp returns the string property name of properties and whether it is set. A value that isn't a string, or

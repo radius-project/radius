@@ -109,7 +109,7 @@ func Test_CustomRoutingListener_CreateUpdate(t *testing.T) {
 	}
 	require.NoError(t, update(5000, 5999))
 	require.Zero(t, api.calls["UpdateCustomRoutingListener"], "ranges AWS has are sent again by no call")
-	require.Contains(t, requireFailure(t, update(5000, 5998), native.OutcomeRejected, true), "only widens")
+	require.Contains(t, requireFailure(t, update(5000, 5998), native.OutcomeRejected, true), "every port the listener has: 5000-5999.", "only widens")
 	require.Zero(t, api.calls["UpdateCustomRoutingListener"], "a narrowing is never sent")
 	require.NoError(t, update(5000, 5499, 5500, 6100))
 	got, err := h.Read(t.Context(), testRegion, testListenerArn)
@@ -199,6 +199,7 @@ func Test_CustomRoutingListener_FindProgress(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict, "it may be the create's, widened outside Radius, so it is a conflict: %v", err)
 	require.Contains(t, failure.Message, testListenerArn)
+	require.Contains(t, failure.Message, "port ranges 5000-5999 include the create's 5000-5498, 5500-5998 but")
 	found, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"AcceleratorArn": missingAccelerator})})
 	require.NoError(t, err)
 	require.Empty(t, found)

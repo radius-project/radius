@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/globalaccelerator"
@@ -170,7 +171,7 @@ func checkAccelerator(properties map[string]any) (acceleratorTemplate, error) {
 	if err != nil {
 		return t, err
 	}
-	if len(prefix) > maxPrefix {
+	if utf8.RuneCountInString(prefix) > maxPrefix {
 		return t, invalid(acceleratorType, "FlowLogsS3Prefix must be a prefix of up to %d characters", maxPrefix)
 	}
 	switch {
@@ -208,8 +209,8 @@ func ipAddressesOf(properties map[string]any) ([]string, error) {
 	return out, nil
 }
 
-// tagsOf returns the template's Tags. AWS takes keys of 1 to 128 characters and values of up to 256, and keeps keys
-// that start with aws: for itself.
+// tagsOf returns the template's Tags. AWS takes keys of 1 to 128 characters and values of up to 256, counting
+// characters rather than bytes, and keeps keys that start with aws: for itself.
 func tagsOf(properties map[string]any) ([]awsapi.Tag, error) {
 	v, ok := properties["Tags"]
 	if !ok || v == nil {
@@ -225,7 +226,7 @@ func tagsOf(properties map[string]any) ([]awsapi.Tag, error) {
 		key, keyOK := m["Key"].(string)
 		value, valueOK := m["Value"].(string)
 		switch {
-		case !keyOK || !valueOK || len(key) < 1 || len(key) > 128 || len(value) > 256:
+		case !keyOK || !valueOK || utf8.RuneCountInString(key) < 1 || utf8.RuneCountInString(key) > 128 || utf8.RuneCountInString(value) > 256:
 			return nil, invalid(acceleratorType, "each tag must have a Key of 1 to 128 characters and a Value of up to 256")
 		case strings.HasPrefix(strings.ToLower(key), "aws:"):
 			return nil, invalid(acceleratorType, "AWS keeps tag keys that start with aws: for itself, so Tags can't set %q", key)
@@ -513,7 +514,7 @@ func (h *CustomRoutingAccelerator) moveFlowLogs(ctx context.Context, arn string,
 		attrs, readErr := h.attributes(ctx, arn)
 		switch {
 		case readErr != nil:
-			return &native.Failure{Message: fmt.Sprintf("AWS's answer to turning on flow logs to %s/%s was lost (%v), and reading them failed: %v. Deploy again.", want.bucket, want.prefix, err, readErr), Outcome: native.OutcomeUnknown}
+			return &native.Failure{Message: fmt.Sprintf("AWS's answer to turning on flow logs to %s/%s was lost (%v), and reading them failed: %v. Deploy again.", want.bucket, want.prefix, err, readErr), Throttled: awsapi.Throttled(readErr), Outcome: native.OutcomeUnknown}
 		case aws.ToBool(attrs.FlowLogsEnabled):
 			if (flowLogState{bucket: aws.ToString(attrs.FlowLogsS3Bucket), prefix: aws.ToString(attrs.FlowLogsS3Prefix)}) == want {
 				return nil
@@ -523,8 +524,9 @@ func (h *CustomRoutingAccelerator) moveFlowLogs(ctx context.Context, arn string,
 	}
 	if restoreErr := h.setFlowLogs(ctx, arn, &old); restoreErr != nil {
 		return &native.Failure{
-			Message: fmt.Sprintf("AWS didn't turn on flow logs to %s/%s (%v), and turning them on again to %s/%s failed: %v. Flow logs are off. Deploy again.", want.bucket, want.prefix, err, old.bucket, old.prefix, restoreErr),
-			Outcome: native.OutcomePartial,
+			Message:   fmt.Sprintf("AWS didn't turn on flow logs to %s/%s (%v), and turning them on again to %s/%s failed: %v. Flow logs are off. Deploy again.", want.bucket, want.prefix, err, old.bucket, old.prefix, restoreErr),
+			Throttled: awsapi.Throttled(restoreErr),
+			Outcome:   native.OutcomePartial,
 		}
 	}
 	// Flow logs are on as they were, but they were off for a moment, so the outcome is partly applied: the next
@@ -650,7 +652,8 @@ func (h *CustomRoutingAccelerator) tagCalls(ctx context.Context, arn string, cur
 // change is deployed. Until then it returns native.NotReady, and UCP sends the delete again later. It first waits for
 // the accelerator's listeners to be deleted, then disables it, which AWS takes minutes to deploy, then deletes it.
 // A deploy can replace a delete that is still waiting, so before it disables the accelerator, it tags it with
-// disableTag, and that deploy enables it again (see ReadRecorded).
+// disableTag, and that deploy enables it again (see ReadRecorded). Each wait after the delete tagged or disabled the
+// accelerator says that AWS changed part of the delete (native.NotReady.Changed).
 func (h *CustomRoutingAccelerator) Delete(ctx context.Context, region string, identifier string) error {
 	if err := checkArn(acceleratorType, "accelerator", identifier, acceleratorArnPattern); err != nil {
 		return err
@@ -670,39 +673,62 @@ func (h *CustomRoutingAccelerator) Delete(ctx context.Context, region string, id
 	if aws.ToBool(a.Enabled) {
 		return h.disable(ctx, identifier)
 	}
+	// The accelerator is disabled, the delete's first change, so each wait from here on says AWS changed part of it.
 	if status := string(a.Status); status != statusDeployed {
-		return &native.NotReady{Reason: fmt.Sprintf("the custom routing accelerator %q is %s, and AWS deletes an accelerator only once its last change is deployed", identifier, status)}
+		return &native.NotReady{
+			Reason:  fmt.Sprintf("the custom routing accelerator %q is disabled, and AWS is deploying that (%s); AWS deletes an accelerator only once its last change is deployed", identifier, status),
+			Changed: true,
+		}
 	}
 	_, err = h.api.DeleteCustomRoutingAccelerator(ctx, &globalaccelerator.DeleteCustomRoutingAcceleratorInput{AcceleratorArn: aws.String(identifier)}, inAPIRegion)
 	if (awsapi.HasCode(err, codeNotDisabled, codeListenerFound) && !awsapi.Retried(err)) || busy(err) {
 		// AWS answers AcceleratorNotDisabledException for a disabled accelerator whose change is still deploying, as
 		// a run against real AWS showed, and the read before the call may be older than a change made since.
-		return &native.NotReady{Reason: fmt.Sprintf("AWS can't delete the custom routing accelerator %q yet: %s", identifier, err.Error())}
+		return &native.NotReady{Reason: fmt.Sprintf("the custom routing accelerator %q is disabled, but AWS can't delete it yet: %s", identifier, err.Error()), Changed: true}
 	}
 	return startError(err, codeAcceleratorNotFound)
 }
 
 // disable tags the accelerator with disableTag, when AWS has room for another tag, then disables it, and returns
-// native.NotReady, because AWS deletes the accelerator only once it has deployed the disable.
+// native.NotReady, because AWS deletes the accelerator only once it has deployed the disable. The NotReady says AWS
+// changed part of the delete (native.NotReady.Changed) once the accelerator carries the tag or AWS took the disable.
 func (h *CustomRoutingAccelerator) disable(ctx context.Context, arn string) error {
 	tags, err := h.tags(ctx, arn)
 	if err != nil {
 		return readError(err)
 	}
+	// Only a delete puts disableTag on, and a deploy that replaces the delete removes it.
+	marked, tagged := hasTag(tags, disableTag), false
 	// AWS allows maxTags tags, so an accelerator that has them all, such as one tagged outside Radius, is disabled
 	// without the tag: the delete must still go on. A deploy that replaces that delete while it waits then doesn't
 	// enable the accelerator on its own.
-	if !hasTag(tags, disableTag) && len(tags) < maxTags {
+	if !marked && len(tags) < maxTags {
 		_, err := h.api.TagResource(ctx, &globalaccelerator.TagResourceInput{ResourceArn: aws.String(arn), Tags: []types.Tag{{Key: aws.String(disableTag), Value: aws.String("true")}}}, inAPIRegion)
 		if err != nil {
 			return startError(err, codeAcceleratorNotFound)
 		}
+		marked, tagged = true, true
 	}
 	_, err = h.api.UpdateCustomRoutingAccelerator(ctx, &globalaccelerator.UpdateCustomRoutingAcceleratorInput{AcceleratorArn: aws.String(arn), Enabled: aws.Bool(false)}, inAPIRegion)
-	if err != nil && !busy(err) {
-		return startError(err, codeAcceleratorNotFound)
+	switch {
+	case busy(err) && marked:
+		return &native.NotReady{
+			Reason:  fmt.Sprintf("the custom routing accelerator %q carries the tag %s to disable it, and AWS is processing another change to it: %s", arn, disableTag, err.Error()),
+			Changed: true,
+		}
+	case busy(err):
+		return &native.NotReady{Reason: fmt.Sprintf("AWS is processing another change to the custom routing accelerator %q, which it must disable before it deletes it: %s", arn, err.Error())}
+	case err != nil:
+		err = startError(err, codeAcceleratorNotFound)
+		if tagged && !errors.Is(err, native.ErrNotFound) {
+			return partly(err)
+		}
+		return err
 	}
-	return &native.NotReady{Reason: fmt.Sprintf("AWS is disabling the custom routing accelerator %q, which it must do before it deletes it", arn)}
+	return &native.NotReady{
+		Reason:  fmt.Sprintf("the custom routing accelerator %q is disabled, and AWS is deploying that, which it must finish before it deletes the accelerator", arn),
+		Changed: true,
+	}
 }
 
 // List returns every custom routing accelerator in the account. Accelerators are global, so every region lists the

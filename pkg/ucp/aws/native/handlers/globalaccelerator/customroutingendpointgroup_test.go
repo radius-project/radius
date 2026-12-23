@@ -18,7 +18,10 @@ package globalaccelerator
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -165,13 +168,6 @@ func Test_CustomRoutingEndpointGroup_Update(t *testing.T) {
 	delete(api.errs, "DescribeCustomRoutingEndpointGroup")
 	requireFailure(t, update(groupProps(map[string]any{"EndpointConfigurations": endpoints("bad")})), native.OutcomeRejected, true)
 
-	many := []string{}
-	for i := range 2*endpointBatch + 1 {
-		many = append(many, fmt.Sprintf("subnet-%017x", i))
-	}
-	require.Len(t, h.endpointCalls(t.Context(), arn, many, nil), 3, "endpoints are removed in batches of 20")
-	require.Len(t, h.endpointCalls(t.Context(), arn, nil, many), 3, "endpoints are added in batches of 20")
-
 	require.NoError(t, h.Delete(t.Context(), testRegion, arn))
 	require.ErrorIs(t, update(groupProps(nil)), native.ErrNotFound)
 	require.ErrorIs(t, h.Delete(t.Context(), testRegion, arn), native.ErrNotFound)
@@ -251,4 +247,212 @@ func Test_EndpointGroupProperties(t *testing.T) {
 	_, ok = portOf("80")
 	require.False(t, ok)
 	require.Equal(t, []portRange{{1, 2}, {1, 3}, {2, 2}}, sortRanges([]portRange{{2, 2}, {1, 3}, {1, 2}}))
+}
+
+// errSkip makes endpointAnswers answer a call with success without sending it to the fake, and errApplyLost makes it
+// apply the call and lose AWS's answer.
+var (
+	errSkip      = errors.New("skip")
+	errApplyLost = errors.New("connection reset after AWS applied the call")
+	errLost      = errors.New("connection reset before AWS got the call")
+)
+
+// endpointAnswers answers each add or remove of endpoints with the next of adds or removes: nil sends it to the fake,
+// errSkip answers success without sending it, errApplyLost sends it and loses the answer, and any other error answers
+// with that error. Once an answer is lost, reads of the group fail with readErr when it is set. It records the size of
+// each batch.
+type endpointAnswers struct {
+	*fake
+	adds, removes []error
+	readErr       error
+	lost          bool
+	added         []int
+	removed       []int
+}
+
+// answer removes the next answer from list and returns it, or nil when there is none.
+func answer(list *[]error) error {
+	if len(*list) == 0 {
+		return nil
+	}
+	next := (*list)[0]
+	*list = (*list)[1:]
+	return next
+}
+
+func (e *endpointAnswers) AddCustomRoutingEndpoints(ctx context.Context, in *globalaccelerator.AddCustomRoutingEndpointsInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.AddCustomRoutingEndpointsOutput, error) {
+	e.added = append(e.added, len(in.EndpointConfigurations))
+	next := answer(&e.adds)
+	switch next {
+	case nil:
+		return e.fake.AddCustomRoutingEndpoints(ctx, in, opts...)
+	case errSkip:
+		return &globalaccelerator.AddCustomRoutingEndpointsOutput{}, nil
+	case errApplyLost:
+		if _, err := e.fake.AddCustomRoutingEndpoints(ctx, in, opts...); err != nil {
+			return nil, err
+		}
+	}
+	e.lost = next == errApplyLost || next == errLost
+	return nil, next
+}
+
+func (e *endpointAnswers) RemoveCustomRoutingEndpoints(ctx context.Context, in *globalaccelerator.RemoveCustomRoutingEndpointsInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.RemoveCustomRoutingEndpointsOutput, error) {
+	e.removed = append(e.removed, len(in.EndpointIds))
+	next := answer(&e.removes)
+	if next == nil {
+		return e.fake.RemoveCustomRoutingEndpoints(ctx, in, opts...)
+	}
+	return nil, next
+}
+
+func (e *endpointAnswers) DescribeCustomRoutingEndpointGroup(ctx context.Context, in *globalaccelerator.DescribeCustomRoutingEndpointGroupInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.DescribeCustomRoutingEndpointGroupOutput, error) {
+	if e.lost && e.readErr != nil {
+		return nil, e.readErr
+	}
+	return e.fake.DescribeCustomRoutingEndpointGroup(ctx, in, opts...)
+}
+
+// subnetIDs returns n subnet IDs in the form AWS assigns.
+func subnetIDs(n int) []string {
+	out := []string{}
+	for i := range n {
+		out = append(out, fmt.Sprintf("subnet-%017x", i+1))
+	}
+	return out
+}
+
+// storedEndpoints returns the subnets the fake's group has.
+func storedEndpoints(api *fake, arn string) []string {
+	return storedIDs(api.store.Resource(endpointGroupType, arn))
+}
+
+// Test_CustomRoutingEndpointGroup_AddsBeforeRemoves checks that an update that replaces an endpoint adds the new one
+// first, so a subnet AWS refuses, or an add AWS throttles, leaves the old one in place.
+func Test_CustomRoutingEndpointGroup_AddsBeforeRemoves(t *testing.T) {
+	api := newSeeded()
+	h := NewCustomRoutingEndpointGroup(api)
+	arn, err := h.Create(t.Context(), native.CreateRequest{Properties: groupProps(nil), ClientToken: "t"})
+	require.NoError(t, err)
+	update := func(subnets ...string) error {
+		return h.Update(t.Context(), native.UpdateRequest{Identifier: arn, Desired: groupProps(map[string]any{"EndpointConfigurations": endpoints(subnets...)})})
+	}
+
+	require.Contains(t, requireFailure(t, update(testNoGatewaySubnet), native.OutcomeRejected, true), "internet gateway")
+	require.Equal(t, []string{testSubnet}, storedEndpoints(api, arn), "AWS refused the new subnet, so the old one stays")
+	require.Zero(t, api.calls["RemoveCustomRoutingEndpoints"])
+
+	api.errs["AddCustomRoutingEndpoints"] = throttle
+	var failure *native.Failure
+	require.ErrorAs(t, update(testOtherSubnet), &failure)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome, failure.Message)
+	require.True(t, failure.Throttled, "UCP answers 429")
+	require.Equal(t, []string{testSubnet}, storedEndpoints(api, arn), "AWS throttled the add, so the old subnet stays")
+	delete(api.errs, "AddCustomRoutingEndpoints")
+
+	require.NoError(t, update(testOtherSubnet))
+	require.Equal(t, []string{testOtherSubnet}, storedEndpoints(api, arn))
+
+	api.errs["RemoveCustomRoutingEndpoints"] = apiFault(codeInvalid, "no")
+	requireFailure(t, update(), native.OutcomeRejected, true)
+	require.Equal(t, []string{testOtherSubnet}, storedEndpoints(api, arn), "a removal AWS refuses changes nothing")
+}
+
+// Test_CustomRoutingEndpointGroup_Batches checks that endpoints are added and removed in batches of 20, and that a
+// batch that fails after another applied is partly applied, naming the subnets removed so far.
+func Test_CustomRoutingEndpointGroup_Batches(t *testing.T) {
+	api := newSeeded()
+	arn, err := NewCustomRoutingEndpointGroup(api).Create(t.Context(), native.CreateRequest{Properties: groupProps(map[string]any{"EndpointConfigurations": nil}), ClientToken: "t"})
+	require.NoError(t, err)
+	many := subnetIDs(endpointBatch + 1)
+
+	answers := &endpointAnswers{fake: api, adds: []error{errSkip, apiFault(codeInvalid, "no")}}
+	err = NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, nil, many)
+	requireFailure(t, err, native.OutcomePartial, true)
+	require.Equal(t, []int{endpointBatch, 1}, answers.added)
+
+	answers = &endpointAnswers{fake: api, removes: []error{nil, apiFault(codeInvalid, "no")}}
+	api.store.Put(endpointGroupType, arn, with(api.store.Resource(endpointGroupType, arn), map[string]any{"EndpointConfigurations": endpoints(many...)}))
+	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, nil), native.OutcomePartial, true)
+	require.Equal(t, []int{endpointBatch, 1}, answers.removed)
+	require.Contains(t, message, "no longer has the subnets Radius removed: "+strings.Join(many[:endpointBatch], ", "))
+}
+
+// Test_CustomRoutingEndpointGroup_RemovesFirst checks an update that replaces an endpoint when the listener has too
+// few free ports for the old and the new one at once: AWS answers the add with LimitExceededException, so the update
+// removes the old one first, and adds it back when AWS doesn't add the new one.
+func Test_CustomRoutingEndpointGroup_RemovesFirst(t *testing.T) {
+	// Each subnet needs 16 addresses times 32 destination ports, 512 of the listener's 1000 ports, so the listener
+	// has room for one at a time.
+	props := groupProps(map[string]any{"DestinationConfigurations": destinations(80, 111, "TCP")})
+	refuse := apiFault(codeInvalid, "The subnet does not exist")
+	for name, tc := range map[string]struct {
+		adds, removes []error
+		readErr       error
+		outcome       native.Outcome
+		client        bool
+		throttled     bool
+		message       string
+		want          []string
+	}{
+		"AWS adds the new subnet": {want: []string{testOtherSubnet}},
+		"AWS refuses the new subnet": {
+			adds: []error{nil, refuse}, outcome: native.OutcomePartial, client: true,
+			message: "added back the subnets it removed to free listener ports: " + testSubnet, want: []string{testSubnet},
+		},
+		"AWS throttles the new subnet": {
+			adds: []error{nil, throttle}, outcome: native.OutcomePartial, throttled: true, message: "added back", want: []string{testSubnet},
+		},
+		"the answer is lost, and AWS added the new subnet": {adds: []error{nil, errApplyLost}, want: []string{testOtherSubnet}},
+		"the answer is lost, and AWS didn't add the new subnet": {
+			adds: []error{nil, errLost}, outcome: native.OutcomePartial, message: "added back", want: []string{testSubnet},
+		},
+		"the answer is lost, and reading the group fails": {
+			adds: []error{nil, errLost}, readErr: throttle, outcome: native.OutcomePartial, throttled: true,
+			message: "may no longer have the subnets Radius removed to free listener ports: " + testSubnet, want: []string{},
+		},
+		"AWS refuses the new subnet, and adding back the old one fails": {
+			adds: []error{nil, refuse, throttle}, outcome: native.OutcomePartial, throttled: true,
+			message: "no longer has " + testSubnet, want: []string{},
+		},
+		"AWS refuses removing the old subnet": {
+			removes: []error{refuse}, outcome: native.OutcomeRejected, client: true,
+			message: "so Radius removed the subnets the template drops first", want: []string{testSubnet},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newSeeded()
+			arn, err := NewCustomRoutingEndpointGroup(api).Create(t.Context(), native.CreateRequest{Properties: props, ClientToken: "t"})
+			require.NoError(t, err)
+			answers := &endpointAnswers{fake: api, adds: tc.adds, removes: tc.removes, readErr: tc.readErr}
+			err = NewCustomRoutingEndpointGroup(answers).Update(t.Context(), native.UpdateRequest{Identifier: arn, Desired: with(props, map[string]any{"EndpointConfigurations": endpoints(testOtherSubnet)})})
+			if tc.outcome == native.OutcomeUnknown {
+				require.NoError(t, err)
+			} else {
+				var failure *native.Failure
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, tc.outcome, failure.Outcome, failure.Message)
+				require.Equal(t, tc.client, failure.ClientError, failure.Message)
+				require.Equal(t, tc.throttled, failure.Throttled, failure.Message)
+				require.Contains(t, failure.Message, tc.message)
+			}
+			require.Equal(t, tc.want, storedEndpoints(api, arn))
+		})
+	}
+
+	// A listener with no room for the template's endpoints and nothing to remove refuses them.
+	api := newSeeded()
+	h := NewCustomRoutingEndpointGroup(api)
+	_, err := h.Create(t.Context(), native.CreateRequest{Properties: with(props, map[string]any{"EndpointConfigurations": endpoints(testSubnet, testOtherSubnet)}), ClientToken: "t"})
+	require.Contains(t, requireFailure(t, err, native.OutcomePartial, true), codeLimitExceeded)
+
+	// A removal that fails after another removed subnets names them.
+	many := subnetIDs(endpointBatch + 1)
+	arn, err := h.Create(t.Context(), native.CreateRequest{Properties: with(props, map[string]any{"EndpointGroupRegion": "us-east-1", "EndpointConfigurations": nil}), ClientToken: "u"})
+	require.NoError(t, err)
+	api.store.Put(endpointGroupType, arn, with(api.store.Resource(endpointGroupType, arn), map[string]any{"EndpointConfigurations": endpoints(many...)}))
+	answers := &endpointAnswers{fake: api, removes: []error{nil, refuse}}
+	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, []string{testSubnet}), native.OutcomePartial, true)
+	require.Contains(t, message, "no longer has the subnets Radius removed: "+strings.Join(many[:endpointBatch], ", "))
+	require.True(t, slices.Equal([]int{1}, answers.added), "the add AWS answered with LimitExceededException comes first")
 }

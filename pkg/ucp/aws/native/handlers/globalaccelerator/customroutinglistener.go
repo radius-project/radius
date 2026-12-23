@@ -210,7 +210,7 @@ func (h *CustomRoutingListener) Update(ctx context.Context, request native.Updat
 		return nil
 	}
 	if !covers(ranges, have) {
-		return invalid(listenerType, "AWS only widens the port ranges of a listener, so PortRanges must keep every port the listener has: %v. Delete the listener and deploy again to narrow them", rangeList(have))
+		return invalid(listenerType, "AWS only widens the port ranges of a listener, so PortRanges must keep every port the listener has: %s. Delete the listener and deploy again to narrow them", rangesText(have))
 	}
 	_, err = h.api.UpdateCustomRoutingListener(ctx, &globalaccelerator.UpdateCustomRoutingListenerInput{
 		ListenerArn: aws.String(request.Identifier),
@@ -275,9 +275,9 @@ func (h *CustomRoutingListener) Find(ctx context.Context, request native.CreateR
 				found = append(found, aws.ToString(l.ListenerArn))
 			case covers(have, ranges):
 				// The create's listener widened outside Radius would look like this, and so would another listener.
-				return "", conflict("AWS has the custom routing listener %q of %q, whose port ranges %v include the create's %v but aren't the same, so "+
+				return "", conflict("AWS has the custom routing listener %q of %q, whose port ranges %s include the create's %s but aren't the same, so "+
 					"UCP can't tell whether the interrupted create made it, and adopted nothing. Delete that listener, or deploy it under the alias with "+
-					"its port ranges, then retry", aws.ToString(l.ListenerArn), acceleratorArn, rangeList(have), rangeList(ranges))
+					"its port ranges, then retry", aws.ToString(l.ListenerArn), acceleratorArn, rangesText(have), rangesText(ranges))
 			}
 		}
 	}

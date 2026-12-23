@@ -72,7 +72,7 @@
     },
     "EndpointConfigurations": {
       "type": "array",
-      "description": "The group's endpoints, which are VPC subnets.",
+      "description": "The group's endpoints, which are VPC subnets. A deploy adds new subnets before it removes old ones, so a subnet AWS refuses leaves the old ones in place. When the listener has too few free ports for the old and the new subnets at once, it removes the old ones first, and adds them back if AWS then refuses a new one. AWS denies all traffic to a subnet it adds back.",
       "insertionOrder": false,
       "uniqueItems": true,
       "items": {

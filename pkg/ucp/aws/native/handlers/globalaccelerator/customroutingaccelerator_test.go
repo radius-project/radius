@@ -330,11 +330,12 @@ func (f *failEnable) DescribeCustomRoutingAcceleratorAttributes(ctx context.Cont
 func Test_CustomRoutingAccelerator_FlowLogsMove(t *testing.T) {
 	lost := errors.New("connection reset")
 	for name, tc := range map[string]struct {
-		api     func(*fake) API
-		bucket  string
-		outcome native.Outcome
-		client  bool
-		want    string
+		api       func(*fake) API
+		bucket    string
+		outcome   native.Outcome
+		client    bool
+		throttled bool
+		want      string
 	}{
 		"AWS refuses the bucket": {
 			api: func(f *fake) API { return f }, bucket: "missing-bucket", outcome: native.OutcomePartial, client: true, want: "true " + testBucket + " logs",
@@ -351,11 +352,15 @@ func Test_CustomRoutingAccelerator_FlowLogsMove(t *testing.T) {
 		},
 		"the answer is lost, and the read back fails": {
 			api:     func(f *fake) API { return &failEnable{fake: f, err: lost, readErr: throttle} },
-			outcome: native.OutcomeUnknown, want: "false " + testBucket + " logs",
+			outcome: native.OutcomeUnknown, throttled: true, want: "false " + testBucket + " logs",
 		},
 		"AWS refuses the bucket, and turning the old one on again fails": {
 			api:     func(f *fake) API { return &failEnable{fake: f, err: apiFault(codeInvalid, "no"), all: true} },
 			outcome: native.OutcomePartial, want: "false " + testBucket + " logs",
+		},
+		"AWS throttles both calls that turn flow logs on": {
+			api:     func(f *fake) API { return &failEnable{fake: f, err: throttle, all: true} },
+			outcome: native.OutcomePartial, throttled: true, want: "false " + testBucket + " logs",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -373,8 +378,35 @@ func Test_CustomRoutingAccelerator_FlowLogsMove(t *testing.T) {
 			} else {
 				requireFailure(t, err, tc.outcome, tc.client)
 			}
+			require.Equal(t, tc.throttled, awsapi.Throttled(err), "UCP answers 429 when AWS throttled the call that decides the outcome: %v", err)
 			require.NoError(t, flowLogs(arn, tc.want)(t.Context(), api))
 		})
+	}
+}
+
+// Test_CustomRoutingAccelerator_LengthsInCharacters checks that tags and the flow logs prefix are limited in
+// characters, as AWS counts them, not in bytes.
+func Test_CustomRoutingAccelerator_LengthsInCharacters(t *testing.T) {
+	api := newFake(awsfake.NewCloudControl())
+	h := NewCustomRoutingAccelerator(api)
+	jp := func(n int) string { return strings.Repeat("あ", n) }
+	tags := func(key string, value string) map[string]any {
+		return acceleratorProps(map[string]any{"Tags": []any{map[string]any{"Key": key, "Value": value}}})
+	}
+	for i, props := range []map[string]any{
+		tags(jp(100), jp(100)),
+		tags(jp(128), jp(256)),
+		acceleratorProps(map[string]any{"FlowLogsS3Prefix": jp(maxPrefix)}),
+	} {
+		require.NoError(t, h.Validate(props))
+		createAcc(t, h, props, fmt.Sprintf("t%d", i))
+	}
+	for _, props := range []map[string]any{
+		tags(jp(129), "v"),
+		tags("k", jp(257)),
+		acceleratorProps(map[string]any{"FlowLogsS3Prefix": jp(maxPrefix + 1)}),
+	} {
+		requireFailure(t, h.Validate(props), native.OutcomeRejected, true)
 	}
 }
 
@@ -399,7 +431,7 @@ func Test_CustomRoutingAccelerator_TagQuota(t *testing.T) {
 func Test_CustomRoutingAccelerator_Delete(t *testing.T) {
 	api := newSeeded()
 	h := NewCustomRoutingAccelerator(api)
-	require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, testAcceleratorArn)), "has listeners")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), false), "has listeners")
 	require.True(t, api.store.Resource(acceleratorType, testAcceleratorArn)["Enabled"].(bool), "nothing changes while it has listeners")
 	api.store.Remove(listenerType, testListenerArn)
 
@@ -410,21 +442,23 @@ func Test_CustomRoutingAccelerator_Delete(t *testing.T) {
 		require.True(t, api.store.Resource(acceleratorType, testAcceleratorArn)["Enabled"].(bool), "nothing is disabled before the tag is on")
 	}
 	api.errs["UpdateCustomRoutingAccelerator"] = apiFault(codeInvalid, "no")
+	requireFailure(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), native.OutcomePartial, true)
+	require.NoError(t, tagsAre(testAcceleratorArn, disableTag+"=true")(t.Context(), api), "AWS refused the disable after the delete tagged the accelerator, so it is partly applied")
 	requireFailure(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), native.OutcomeRejected, true)
 	api.errs["UpdateCustomRoutingAccelerator"] = apiFault(codeTransaction, "busy")
-	requireNotReady(t, h.Delete(t.Context(), testRegion, testAcceleratorArn))
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), true), "carries the tag "+disableTag)
 	delete(api.errs, "UpdateCustomRoutingAccelerator")
 
 	tagCalls := api.calls["TagResource"]
-	require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, testAcceleratorArn)), "disabling")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), true), "is disabled, and AWS is deploying that")
 	require.False(t, api.store.Resource(acceleratorType, testAcceleratorArn)["Enabled"].(bool))
 	require.Equal(t, tagCalls, api.calls["TagResource"], "the tag an earlier attempt put on isn't sent again")
 	require.NoError(t, tagsAre(testAcceleratorArn, disableTag+"=true")(t.Context(), api), "the delete marks the accelerator before it disables it")
-	require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, testAcceleratorArn)), "IN_PROGRESS")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, testAcceleratorArn), true), "is disabled, and AWS is deploying that (IN_PROGRESS)")
 
 	free := api.hold(testAcceleratorArn)
 	racing := &deployedOnce{fake: api}
-	require.Contains(t, requireNotReady(t, NewCustomRoutingAccelerator(racing).Delete(t.Context(), testRegion, testAcceleratorArn)), codeNotDisabled,
+	require.Contains(t, requireWait(t, NewCustomRoutingAccelerator(racing).Delete(t.Context(), testRegion, testAcceleratorArn), true), codeNotDisabled,
 		"AWS's answer for an accelerator still deploying is NotReady")
 	free()
 	api.busy[testAcceleratorArn] = 0
@@ -627,7 +661,7 @@ func Test_CustomRoutingAccelerator_DeployAfterReplacedDelete(t *testing.T) {
 	d.Deploy(props)
 	arn := api.store.List(acceleratorType)[0]
 	h := NewCustomRoutingAccelerator(api)
-	require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, arn)), "disabling")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, arn), true), "is disabled")
 
 	got, unknown, err := h.ReadRecorded(t.Context(), testRegion, arn, props)
 	require.NoError(t, err)
@@ -723,11 +757,14 @@ func Test_CustomRoutingAccelerator_DeleteAtTagLimit(t *testing.T) {
 	require.NoError(t, h.Cleanup(t.Context(), testRegion, arn, "t"))
 	require.NoError(t, tagAccelerator(arn, manySDKTags(maxTags)...)(t.Context(), api))
 
-	require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, arn)), "disabling")
+	api.errs["UpdateCustomRoutingAccelerator"] = apiFault(codeTransaction, "busy")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, arn), false), "another change", "AWS has changed nothing")
+	delete(api.errs, "UpdateCustomRoutingAccelerator")
+	require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, arn), true), "is disabled")
 	require.False(t, api.store.Resource(acceleratorType, arn)["Enabled"].(bool))
 	require.Zero(t, api.calls["TagResource"]-1, "the delete sent no tag AWS has no room for")
 	for range busyReads {
-		require.Contains(t, requireNotReady(t, h.Delete(t.Context(), testRegion, arn)), "IN_PROGRESS")
+		require.Contains(t, requireWait(t, h.Delete(t.Context(), testRegion, arn), true), "IN_PROGRESS")
 	}
 	require.NoError(t, h.Delete(t.Context(), testRegion, arn))
 	require.Nil(t, api.store.Resource(acceleratorType, arn))
@@ -753,7 +790,7 @@ func (e emptyFirstPage) ListCustomRoutingEndpointGroups(ctx context.Context, in 
 func Test_Delete_EmptyPageWithNextToken(t *testing.T) {
 	api := newSeeded()
 	paged := emptyFirstPage{fake: api}
-	require.Contains(t, requireNotReady(t, NewCustomRoutingAccelerator(paged).Delete(t.Context(), testRegion, testAcceleratorArn)), "has listeners")
+	require.Contains(t, requireWait(t, NewCustomRoutingAccelerator(paged).Delete(t.Context(), testRegion, testAcceleratorArn), false), "has listeners")
 	require.True(t, api.store.Resource(acceleratorType, testAcceleratorArn)["Enabled"].(bool), "the accelerator isn't disabled")
 	require.Zero(t, api.calls["UpdateCustomRoutingAccelerator"]+api.calls["TagResource"])
 

@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/globalaccelerator"
@@ -190,7 +191,7 @@ func (f *fake) checkTransaction(arn string) error {
 // checkTags returns the error AWS gives tags it doesn't take.
 func checkTags(tags []types.Tag) error {
 	for _, t := range tags {
-		if n := len(aws.ToString(t.Key)); n < 1 || n > 128 || len(aws.ToString(t.Value)) > 256 {
+		if n := utf8.RuneCountInString(aws.ToString(t.Key)); n < 1 || n > 128 || utf8.RuneCountInString(aws.ToString(t.Value)) > 256 {
 			return apiFault(codeInvalid, "Invalid tag")
 		}
 	}
@@ -504,7 +505,7 @@ func (f *fake) UpdateCustomRoutingAcceleratorAttributes(ctx context.Context, in 
 		switch {
 		case state.bucket == "" || state.prefix == "":
 			return nil, apiFault(codeInvalid, "FlowLogsS3Bucket and FlowLogsS3Prefix are required when flow logs are enabled")
-		case len(state.prefix) > maxPrefix:
+		case utf8.RuneCountInString(state.prefix) > maxPrefix:
 			return nil, apiFault(codeInvalid, "Invalid arguments passed while trying to enable access logs.")
 		case state.bucket != testBucket:
 			return nil, apiFault(codeInvalid, "Looks like your S3 bucket has some permissions issue or does not exist.")
