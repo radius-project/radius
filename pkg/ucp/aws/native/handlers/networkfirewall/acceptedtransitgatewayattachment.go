@@ -235,7 +235,7 @@ func (h *AcceptedTransitGatewayAttachment) Create(ctx context.Context, request n
 	if id == "" {
 		return "", awsapi.Invalid(acceptedAttachmentType, "TransitGatewayAttachmentId", "set")
 	}
-	_, err = h.api.AcceptNetworkFirewallTransitGatewayAttachment(ctx, &networkfirewallsdk.AcceptNetworkFirewallTransitGatewayAttachmentInput{TransitGatewayAttachmentId: aws.String(id)}, inRegion(request.Region))
+	_, err = h.api.AcceptNetworkFirewallTransitGatewayAttachment(ctx, &networkfirewallsdk.AcceptNetworkFirewallTransitGatewayAttachmentInput{TransitGatewayAttachmentId: aws.String(id)}, firewallInRegion(request.Region))
 	if err == nil {
 		return id, nil
 	}
@@ -265,7 +265,7 @@ func (h *AcceptedTransitGatewayAttachment) Delete(ctx context.Context, region st
 		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
 		return awsapi.RejectedRead(err)
 	}
-	_, err := h.api.DeleteNetworkFirewallTransitGatewayAttachment(ctx, &networkfirewallsdk.DeleteNetworkFirewallTransitGatewayAttachmentInput{TransitGatewayAttachmentId: aws.String(identifier)}, inRegion(region))
+	_, err := h.api.DeleteNetworkFirewallTransitGatewayAttachment(ctx, &networkfirewallsdk.DeleteNetworkFirewallTransitGatewayAttachmentInput{TransitGatewayAttachmentId: aws.String(identifier)}, firewallInRegion(region))
 	if awsapi.HasCode(err, firewallInvalid, firewallDenied) && !awsapi.Retried(err) {
 		// The attachment ended since the read, such as the firewall owner deleting it.
 		if _, readErr := h.accepted(ctx, region, identifier); errors.Is(readErr, native.ErrNotFound) {

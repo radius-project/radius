@@ -122,7 +122,7 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 			{
 				Rule:  "the attachment exists",
 				Break: attachmentAgainst(acceptAttachment(attachmentTestMissing)),
-				Code:  attachmentNotFound,
+				Code:  acceptedAttachmentNotFound,
 			},
 			{
 				Rule:  "the attachment is pending attachment acceptance",
@@ -152,7 +152,7 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 				Rule:  "a deleted attachment can't be accepted again",
 				Doc:   "https://docs.aws.amazon.com/network-manager/latest/cloudwan/cloudwan-attachments-deleting.html",
 				Break: attachmentAgainst(acceptAttachment(attachmentTestID), deleteAttachment(attachmentTestID), readAttachments(attachmentDeletingReads+1), acceptAttachment(attachmentTestID)),
-				Code:  attachmentNotFound,
+				Code:  acceptedAttachmentNotFound,
 			},
 		},
 		Unclear: "The page doesn't say what AWS answers for an attachment that isn't pending acceptance, or while the core " +
@@ -168,7 +168,7 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 			{
 				Rule:  "the attachment exists",
 				Break: attachmentAgainst(deleteAttachment(attachmentTestMissing)),
-				Code:  attachmentNotFound,
+				Code:  acceptedAttachmentNotFound,
 			},
 			{
 				Rule: "the core network owner deletes an attachment, which is deleting, then gone",
@@ -239,7 +239,7 @@ var acceptedAttachmentAPI = map[string]nativetest.Call{
 					_, err := f.GetCoreNetwork(ctx, &networkmanagersdk.GetCoreNetworkInput{CoreNetworkId: aws.String(attachmentTestOtherCoreNetwork)})
 					return err
 				}),
-				Code: attachmentNotFound,
+				Code: acceptedAttachmentNotFound,
 			},
 			{
 				Rule: "a core network is UPDATING while a change to its policy runs",

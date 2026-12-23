@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	testRegion = "us-west-2"
+	attachmentTestRegion = "us-west-2"
 
 	// attachmentTestAccount is the account that owns the core network and accepts, and attachmentTestRequester the
 	// account that makes the attachments.
@@ -204,8 +204,8 @@ func (f *attachmentFake) attachment(id string, read bool) types.Attachment {
 		CoreNetworkId:  aws.String(coreNetwork),
 		CoreNetworkArn: aws.String("arn:aws:networkmanager::" + awsapi.String(request, "CoreNetworkOwner") + ":core-network/" + coreNetwork),
 		OwnerAccountId: aws.String(requester),
-		ResourceArn:    aws.String("arn:aws:ec2:" + testRegion + ":" + requester + ":vpc/" + awsapi.String(request, "Vpc")),
-		EdgeLocation:   aws.String(testRegion),
+		ResourceArn:    aws.String("arn:aws:ec2:" + attachmentTestRegion + ":" + requester + ":vpc/" + awsapi.String(request, "Vpc")),
+		EdgeLocation:   aws.String(attachmentTestRegion),
 		SegmentName:    aws.String("shared"),
 		State:          types.AttachmentState(f.state(id, read)),
 	}
@@ -234,7 +234,7 @@ func (f *attachmentFake) request(id *string) (map[string]any, error) {
 	}
 	request := f.store.Resource(attachmentRequestType, *id)
 	if request == nil || !visible(request) || f.state(*id, false) == attachmentGone {
-		return nil, attachmentFault(http.StatusNotFound, attachmentNotFound, "Resource not found.")
+		return nil, attachmentFault(http.StatusNotFound, acceptedAttachmentNotFound, "Resource not found.")
 	}
 	return request, nil
 }
@@ -361,7 +361,7 @@ func (f *attachmentFake) GetCoreNetwork(ctx context.Context, in *networkmanagers
 	}
 	id := aws.ToString(in.CoreNetworkId)
 	if id != attachmentTestCoreNetwork {
-		return nil, attachmentFault(http.StatusNotFound, attachmentNotFound, "Resource not found.")
+		return nil, attachmentFault(http.StatusNotFound, acceptedAttachmentNotFound, "Resource not found.")
 	}
 	state := types.CoreNetworkStateAvailable
 	if f.busy[id] {

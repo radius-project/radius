@@ -60,12 +60,12 @@ var (
 )
 
 const (
-	// attachmentNotFound is the code of an attachment or core network AWS doesn't have, and attachmentInvalid of an
+	// acceptedAttachmentNotFound is the code of an attachment or core network AWS doesn't have, and attachmentInvalid of an
 	// accept AWS can't make in the attachment's state, such as of one that is available or rejected ("Attachment state
 	// is invalid"), or in the core network's state, while it is UPDATING ("Core network state is invalid"), as runs
 	// against real AWS showed.
-	attachmentNotFound = "ResourceNotFoundException"
-	attachmentInvalid  = "ValidationException"
+	acceptedAttachmentNotFound = "ResourceNotFoundException"
+	attachmentInvalid          = "ValidationException"
 
 	// coreNetworkStateInvalid is how AWS's message of attachmentInvalid starts for an accept the core network's state
 	// blocks.
@@ -347,7 +347,7 @@ func (h *AcceptedAttachment) Delete(ctx context.Context, region string, identifi
 			return readErr
 		}
 	}
-	return awsapi.Rejected(awsapi.NotFound(err, attachmentNotFound))
+	return awsapi.Rejected(awsapi.NotFound(err, acceptedAttachmentNotFound))
 }
 
 // List returns every attachment to a core network of the account that is accepted and nobody has ended.

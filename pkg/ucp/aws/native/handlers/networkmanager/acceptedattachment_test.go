@@ -53,7 +53,7 @@ func attachmentProps(changes map[string]any) map[string]any {
 }
 
 func createRequest(properties map[string]any) native.CreateRequest {
-	return native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
+	return native.CreateRequest{Region: attachmentTestRegion, Properties: properties, ClientToken: "11111111-2222-3333-4444-555555555555"}
 }
 
 func newAttachmentHandler() (*AcceptedAttachment, *attachmentFake) {
@@ -106,7 +106,7 @@ func Test_AcceptedAttachment_Create(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	require.Equal(t, attachmentTestID, id)
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), attachmentTestRegion, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "CREATING", Waiting: "AVAILABLE"}, progress)
 
@@ -115,7 +115,7 @@ func Test_AcceptedAttachment_Create(t *testing.T) {
 	require.NoError(t, err, "an accept of an attachment AWS already accepted reads it and succeeds")
 	require.Equal(t, attachmentTestID, id)
 	require.Greater(t, api.calls["ListAttachments"], calls)
-	properties, err := h.Read(t.Context(), testRegion, id)
+	properties, err := h.Read(t.Context(), attachmentTestRegion, id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"AttachmentId":   attachmentTestID,
@@ -123,21 +123,21 @@ func Test_AcceptedAttachment_Create(t *testing.T) {
 		"CoreNetworkId":  attachmentTestCoreNetwork,
 		"CoreNetworkArn": "arn:aws:networkmanager::" + attachmentTestAccount + ":core-network/" + attachmentTestCoreNetwork,
 		"OwnerAccountId": attachmentTestRequester,
-		"ResourceArn":    "arn:aws:ec2:" + testRegion + ":" + attachmentTestRequester + ":vpc/vpc-0aaaaaaaaaaaaaaa1",
-		"EdgeLocation":   testRegion,
+		"ResourceArn":    "arn:aws:ec2:" + attachmentTestRegion + ":" + attachmentTestRequester + ":vpc/vpc-0aaaaaaaaaaaaaaa1",
+		"EdgeLocation":   attachmentTestRegion,
 		"SegmentName":    "shared",
 	}, properties)
 	for range 2 * attachmentCreatingReads {
-		_, _ = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+		_, _ = h.Progress(t.Context(), attachmentTestRegion, id, native.OperationCreate)
 	}
-	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), attachmentTestRegion, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Nil(t, progress.Failure)
 
 	// A slice, not a map, so a failure names the case.
 	for _, tc := range []struct{ name, id, code string }{
-		{"missing", attachmentTestMissing, attachmentNotFound},
+		{"missing", attachmentTestMissing, acceptedAttachmentNotFound},
 		{"rejected", attachmentTestRejected, attachmentInvalid},
 		{"another account's core network", attachmentTestOutbound, attachmentAccessDenied},
 	} {
@@ -229,7 +229,7 @@ func Test_AcceptedAttachment_Busy(t *testing.T) {
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	free = api.hold(attachmentTestCoreNetwork)
-	require.NoError(t, h.Delete(t.Context(), testRegion, attachmentTestID))
+	require.NoError(t, h.Delete(t.Context(), attachmentTestRegion, attachmentTestID))
 	free()
 }
 
@@ -254,35 +254,35 @@ func Test_AcceptedAttachment_CreateFails(t *testing.T) {
 func Test_AcceptedAttachment_Read(t *testing.T) {
 	h, api := newAttachmentHandler()
 	for _, id := range []string{attachmentTestID, attachmentTestRejected, attachmentTestMissing} {
-		_, err := h.Read(t.Context(), testRegion, id)
+		_, err := h.Read(t.Context(), attachmentTestRegion, id)
 		require.ErrorIs(t, err, native.ErrNotFound, "%s isn't accepted", id)
 	}
 	addAttachmentRequest(api.store, attachmentTestOutbound, attachmentTestOtherCoreNetwork, attachmentTestRequester, attachmentTestAccount, attachmentAcceptedState)
 	api.store.Put(acceptedAttachmentType, attachmentTestOutbound, map[string]any{"AttachmentId": attachmentTestOutbound})
-	_, err := h.Read(t.Context(), testRegion, attachmentTestOutbound)
+	_, err := h.Read(t.Context(), attachmentTestRegion, attachmentTestOutbound)
 	require.ErrorIs(t, err, native.ErrNotFound, "the account made the attachment to another account's core network")
 
-	_, err = h.Read(t.Context(), testRegion, "attachment-ABC")
+	_, err = h.Read(t.Context(), attachmentTestRegion, "attachment-ABC")
 	requireOutcome(t, err, native.OutcomeRejected, true)
 
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	api.errs["GetCallerIdentity"] = errors.New("sts down")
-	_, err = h.Read(t.Context(), testRegion, attachmentTestID)
+	_, err = h.Read(t.Context(), attachmentTestRegion, attachmentTestID)
 	require.ErrorContains(t, err, "sts down")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), attachmentTestRegion)
 	require.ErrorContains(t, err, "sts down")
-	_, err = h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationCreate)
 	require.ErrorContains(t, err, "sts down")
 	api.errs["GetCallerIdentity"] = nil
 	api.errs["ListAttachments"] = attachmentFault(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), attachmentTestRegion)
 	require.ErrorContains(t, err, "ThrottlingException")
-	_, err = h.Read(t.Context(), testRegion, attachmentTestID)
+	_, err = h.Read(t.Context(), attachmentTestRegion, attachmentTestID)
 	require.ErrorContains(t, err, "ThrottlingException")
 	api.errs["ListAttachments"] = nil
 
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), attachmentTestRegion)
 	require.NoError(t, err)
 	require.Len(t, resources, 1)
 	require.Equal(t, attachmentTestID, resources[0].Identifier)
@@ -292,7 +292,7 @@ func Test_AcceptedAttachment_Read(t *testing.T) {
 	api.store.Put(attachmentRequestType, attachmentTestOther, gateway)
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(map[string]any{"AttachmentId": attachmentTestOther})))
 	require.NoError(t, err)
-	properties, err := h.Read(t.Context(), testRegion, attachmentTestOther)
+	properties, err := h.Read(t.Context(), attachmentTestRegion, attachmentTestOther)
 	require.NoError(t, err)
 	require.Equal(t, "DIRECT_CONNECT_GATEWAY", properties["AttachmentType"])
 	require.Equal(t, []any{"us-west-2", "us-east-1"}, properties["EdgeLocations"])
@@ -302,54 +302,54 @@ func Test_AcceptedAttachment_Read(t *testing.T) {
 // Test_AcceptedAttachment_Progress checks the progress of an attachment AWS failed or rejected, and of an update.
 func Test_AcceptedAttachment_Progress(t *testing.T) {
 	h, api := newAttachmentHandler()
-	progress, err := h.Progress(t.Context(), testRegion, attachmentTestRejected, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), attachmentTestRegion, attachmentTestRejected, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.NotNil(t, progress.Failure)
 	require.Contains(t, progress.Failure.Message, "REJECTED")
 
-	_, err = h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationCreate)
+	_, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound, "an attachment pending acceptance isn't accepted")
-	_, err = h.Progress(t.Context(), testRegion, attachmentTestRejected, native.OperationDelete)
+	_, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestRejected, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound, "a rejected attachment has no acceptance to delete")
 
 	failed := api.store.Resource(attachmentRequestType, attachmentTestOther)
 	failed["State"] = string(types.AttachmentStateFailed)
 	failed["Error"] = "The subnet doesn't exist."
 	api.store.Put(attachmentRequestType, attachmentTestOther, failed)
-	progress, err = h.Progress(t.Context(), testRegion, attachmentTestOther, native.OperationCreate)
+	progress, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestOther, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 	require.Contains(t, progress.Failure.Message, "SUBNET_NOT_FOUND: The subnet doesn't exist.")
 
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
-	progress, err = h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationUpdate)
+	progress, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
-	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: attachmentTestID, Desired: attachmentProps(nil)}))
-	require.Error(t, h.Update(t.Context(), native.UpdateRequest{Region: testRegion, Identifier: attachmentTestID, Desired: attachmentProps(map[string]any{"AttachmentId": 1})}))
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: attachmentTestRegion, Identifier: attachmentTestID, Desired: attachmentProps(nil)}))
+	require.Error(t, h.Update(t.Context(), native.UpdateRequest{Region: attachmentTestRegion, Identifier: attachmentTestID, Desired: attachmentProps(map[string]any{"AttachmentId": 1})}))
 	require.Zero(t, api.calls["DeleteAttachment"])
 }
 
 func Test_AcceptedAttachment_Delete(t *testing.T) {
 	h, api := newAttachmentHandler()
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, attachmentTestID), native.ErrNotFound, "an attachment pending acceptance has no acceptance to delete")
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, attachmentTestMissing), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), attachmentTestRegion, attachmentTestID), native.ErrNotFound, "an attachment pending acceptance has no acceptance to delete")
+	require.ErrorIs(t, h.Delete(t.Context(), attachmentTestRegion, attachmentTestMissing), native.ErrNotFound)
 	require.Zero(t, api.calls["DeleteAttachment"])
 
 	_, err := h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
-	require.NoError(t, h.Delete(t.Context(), testRegion, attachmentTestID))
-	progress, err := h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), attachmentTestRegion, attachmentTestID))
+	progress, err := h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "DELETING", Waiting: "deleted"}, progress)
 	for range attachmentDeletingReads {
-		_, _ = h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationDelete)
+		_, _ = h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationDelete)
 	}
-	_, err = h.Progress(t.Context(), testRegion, attachmentTestID, native.OperationDelete)
+	_, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestID, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
-	_, err = h.Progress(t.Context(), testRegion, attachmentTestMissing, native.OperationDelete)
+	_, err = h.Progress(t.Context(), attachmentTestRegion, attachmentTestMissing, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	// The attachment owner deletes the attachment between the read and the delete call.
@@ -357,13 +357,13 @@ func Test_AcceptedAttachment_Delete(t *testing.T) {
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	racing := &AcceptedAttachment{api: &deletedOnDelete{attachmentFake: api}, accounts: api}
-	require.ErrorIs(t, racing.Delete(t.Context(), testRegion, attachmentTestID), native.ErrNotFound)
+	require.ErrorIs(t, racing.Delete(t.Context(), attachmentTestRegion, attachmentTestID), native.ErrNotFound)
 
 	h, api = newAttachmentHandler()
 	_, err = h.Create(t.Context(), createRequest(attachmentProps(nil)))
 	require.NoError(t, err)
 	api.errs["DeleteAttachment"] = attachmentFault(http.StatusForbidden, attachmentAccessDenied, "no")
-	err = h.Delete(t.Context(), testRegion, attachmentTestID)
+	err = h.Delete(t.Context(), attachmentTestRegion, attachmentTestID)
 	require.ErrorContains(t, err, attachmentAccessDenied)
 	requireOutcome(t, err, native.OutcomeRejected, true)
 }
@@ -400,7 +400,7 @@ func Test_DeleteReadRejected(t *testing.T) {
 			Err:      &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"},
 		},
 	}
-	err := h.Delete(t.Context(), testRegion, attachmentTestID)
+	err := h.Delete(t.Context(), attachmentTestRegion, attachmentTestID)
 	require.ErrorContains(t, err, "AccessDeniedException")
 	requireOutcome(t, err, native.OutcomeRejected, true)
 }

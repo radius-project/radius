@@ -26,6 +26,6 @@ import (
 )
 
 var (
-	inRegion    = awsapi.InRegion[awslicensemanager.Options]
-	stsInRegion = awsapi.InRegion[sts.Options]
+	grantInRegion    = awsapi.InRegion[awslicensemanager.Options]
+	grantSTSInRegion = awsapi.InRegion[sts.Options]
 )

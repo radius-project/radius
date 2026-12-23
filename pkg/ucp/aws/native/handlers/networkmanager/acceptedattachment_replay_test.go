@@ -75,7 +75,7 @@ func Test_Replay_AcceptedAttachmentRejected(t *testing.T) {
 	// A slice, not a map, so the calls run in the order the cassette recorded them.
 	for _, tc := range []struct{ id, code string }{
 		{s.Input("RADIUS_REC_REJECTED_ATTACHMENT_ID"), attachmentInvalid},
-		{"attachment-0fedcba9876543210", attachmentNotFound},
+		{"attachment-0fedcba9876543210", acceptedAttachmentNotFound},
 	} {
 		id, code := tc.id, tc.code
 		end := s.Scope(acceptedAttachmentType, "create")

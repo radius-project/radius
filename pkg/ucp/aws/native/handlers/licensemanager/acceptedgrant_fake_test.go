@@ -79,10 +79,10 @@ func grantFault(code string, message string) error {
 
 // addGrants adds the fake's grants to store.
 func addGrants(store *awsfake.CloudControl) {
-	addGrant(store, grantTestARN, grantTestAccount, testRegion, types.GrantStatusPendingAccept)
-	addGrant(store, grantTestOther, grantTestAccount, testRegion, types.GrantStatusPendingAccept)
-	addGrant(store, grantTestOutbound, grantTestGrantor, testRegion, types.GrantStatusPendingAccept)
-	addGrant(store, grantTestRejected, grantTestAccount, testRegion, types.GrantStatusRejected)
+	addGrant(store, grantTestARN, grantTestAccount, grantTestRegion, types.GrantStatusPendingAccept)
+	addGrant(store, grantTestOther, grantTestAccount, grantTestRegion, types.GrantStatusPendingAccept)
+	addGrant(store, grantTestOutbound, grantTestGrantor, grantTestRegion, types.GrantStatusPendingAccept)
+	addGrant(store, grantTestRejected, grantTestAccount, grantTestRegion, types.GrantStatusRejected)
 	addGrant(store, grantTestElsewhere, grantTestAccount, "us-east-1", types.GrantStatusPendingAccept)
 }
 
@@ -97,7 +97,7 @@ func addGrant(store *awsfake.CloudControl, arn string, grantee string, region st
 	})
 }
 
-// grantFake is an in-memory License Manager and STS API for grants, which calls AWS as grantTestAccount in testRegion.
+// grantFake is an in-memory License Manager and STS API for grants, which calls AWS as grantTestAccount in grantTestRegion.
 // It keeps the acceptances in an awsfake store, in the type's property format, so the suite's Cloud Control sees the
 // same resources, and the grants under grantRequestType. A grant whose acceptance the store has is accepted, with the
 // acceptance's Status, and an accepted grant whose acceptance the store no longer has was rejected outside Radius. It
@@ -200,7 +200,7 @@ func (f *grantFake) lookup(arn *string) (map[string]any, error) {
 		return nil, grantFault(grantInvalidParameter, "Invalid grant ARN "+aws.ToString(arn)+".")
 	}
 	request := f.store.Resource(grantRequestType, *arn)
-	if request == nil || request["HomeRegion"] != testRegion {
+	if request == nil || request["HomeRegion"] != grantTestRegion {
 		return nil, grantFault(grantInvalid, "Invalid grant ARN "+*arn+".")
 	}
 	return request, nil

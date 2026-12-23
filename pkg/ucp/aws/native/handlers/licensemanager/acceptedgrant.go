@@ -157,7 +157,7 @@ func grantTemplate(properties map[string]any) (grantSettings, error) {
 
 // account returns the ID of the account the handler calls AWS as.
 func (h *AcceptedGrant) account(ctx context.Context, region string) (string, error) {
-	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, stsInRegion(region)))
+	return awsapi.CallerAccount(h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, grantSTSInRegion(region)))
 }
 
 // describe returns the grant with the ARN, as AWS describes it to the account. AWS answers a grant it doesn't have in
@@ -166,7 +166,7 @@ func (h *AcceptedGrant) describe(ctx context.Context, region string, arn string)
 	if !grantARN.MatchString(arn) {
 		return nil, awsapi.Invalid(acceptedGrantType, "the identifier", grantARNForm)
 	}
-	out, err := h.api.GetGrant(ctx, &awslicensemanager.GetGrantInput{GrantArn: aws.String(arn)}, inRegion(region))
+	out, err := h.api.GetGrant(ctx, &awslicensemanager.GetGrantInput{GrantArn: aws.String(arn)}, grantInRegion(region))
 	if err != nil {
 		return nil, awsapi.NotFound(err, grantInvalid)
 	}
@@ -239,7 +239,7 @@ func (h *AcceptedGrant) setStatus(ctx context.Context, region string, arn string
 		GrantArn:    aws.String(arn),
 		ClientToken: aws.String(token),
 		Status:      status,
-	}, inRegion(region))
+	}, grantInRegion(region))
 	return err
 }
 
@@ -253,7 +253,7 @@ func (h *AcceptedGrant) Create(ctx context.Context, request native.CreateRequest
 	if settings.arn == "" {
 		return "", awsapi.Invalid(acceptedGrantType, "GrantArn", "set")
 	}
-	out, err := h.api.AcceptGrant(ctx, &awslicensemanager.AcceptGrantInput{GrantArn: aws.String(settings.arn)}, inRegion(request.Region))
+	out, err := h.api.AcceptGrant(ctx, &awslicensemanager.AcceptGrantInput{GrantArn: aws.String(settings.arn)}, grantInRegion(request.Region))
 	var status types.GrantStatus
 	switch {
 	case err == nil:
@@ -311,7 +311,7 @@ func (h *AcceptedGrant) Delete(ctx context.Context, region string, identifier st
 		// The read changed nothing, so an AWS 4xx such as an access denial is the request's fault, not unknown.
 		return awsapi.RejectedRead(err)
 	}
-	_, err := h.api.RejectGrant(ctx, &awslicensemanager.RejectGrantInput{GrantArn: aws.String(identifier)}, inRegion(region))
+	_, err := h.api.RejectGrant(ctx, &awslicensemanager.RejectGrantInput{GrantArn: aws.String(identifier)}, grantInRegion(region))
 	if awsapi.HasCode(err, grantInvalid) && !awsapi.Retried(err) {
 		// The grant ended since the read, such as the grantor deleting it.
 		if _, readErr := h.accepted(ctx, region, identifier); errors.Is(readErr, native.ErrNotFound) {
@@ -331,7 +331,7 @@ func (h *AcceptedGrant) List(ctx context.Context, region string) ([]native.Resou
 	out := []native.Resource{}
 	input := &awslicensemanager.ListReceivedGrantsInput{}
 	for {
-		page, err := h.api.ListReceivedGrants(ctx, input, inRegion(region))
+		page, err := h.api.ListReceivedGrants(ctx, input, grantInRegion(region))
 		if err != nil {
 			return nil, err
 		}

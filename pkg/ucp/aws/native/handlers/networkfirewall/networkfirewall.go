@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	inRegion    = awsapi.InRegion[networkfirewallsdk.Options]
-	ec2InRegion = awsapi.InRegion[ec2.Options]
-	stsInRegion = awsapi.InRegion[sts.Options]
+	firewallInRegion = awsapi.InRegion[networkfirewallsdk.Options]
+	ec2InRegion      = awsapi.InRegion[ec2.Options]
+	stsInRegion      = awsapi.InRegion[sts.Options]
 )

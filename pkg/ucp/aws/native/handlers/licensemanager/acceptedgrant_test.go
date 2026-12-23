@@ -37,7 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
-const testRegion = "us-west-2"
+const grantTestRegion = "us-west-2"
 
 // handWritten returns the hand-written schema or metadata file.
 func handWritten(t *testing.T, file string) string {
@@ -50,14 +50,14 @@ func handWritten(t *testing.T, file string) string {
 // create.
 func createRequest(properties map[string]any) native.CreateRequest {
 	arn, _ := properties["GrantArn"].(string)
-	return native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "token-" + arn}
+	return native.CreateRequest{Region: grantTestRegion, Properties: properties, ClientToken: "token-" + arn}
 }
 
 // updateRequest returns the update from current to desired, with the patch UCP would compute.
 func updateRequest(t *testing.T, identifier string, current map[string]any, desired map[string]any) native.UpdateRequest {
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	return native.UpdateRequest{Region: testRegion, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
+	return native.UpdateRequest{Region: grantTestRegion, Identifier: identifier, Current: current, Desired: desired, Patch: patch}
 }
 
 // grantProps returns the template that accepts and activates grantTestARN, with changes, where a nil value removes the
@@ -170,10 +170,10 @@ func Test_AcceptedGrant_Create(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, grantTestARN, id)
 	require.Equal(t, 1, api.calls["CreateGrantVersion"], "AWS accepts a grant as DISABLED, so the create activates it")
-	progress, err := h.Progress(t.Context(), testRegion, id, native.OperationCreate)
+	progress, err := h.Progress(t.Context(), grantTestRegion, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{Done: true, State: "ACTIVE"}, progress)
-	properties, err := h.Read(t.Context(), testRegion, id)
+	properties, err := h.Read(t.Context(), grantTestRegion, id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"GrantArn":          grantTestARN,
@@ -231,7 +231,7 @@ func Test_AcceptedGrant_CreateFails(t *testing.T) {
 	require.True(t, failure.Throttled)
 
 	// The next deploy reads the grant as accepted, and the update activates it.
-	current, err := h.Read(t.Context(), testRegion, grantTestARN)
+	current, err := h.Read(t.Context(), grantTestRegion, grantTestARN)
 	require.NoError(t, err)
 	require.Equal(t, "DISABLED", current["Status"])
 	api.errs["CreateGrantVersion"] = nil
@@ -270,7 +270,7 @@ func Test_AcceptedGrant_CreateRace(t *testing.T) {
 	id, err := h.Create(t.Context(), createRequest(grantProps(map[string]any{"Status": "DISABLED"})))
 	require.NoError(t, err)
 	require.Equal(t, grantTestARN, id)
-	properties, err := h.Read(t.Context(), testRegion, id)
+	properties, err := h.Read(t.Context(), grantTestRegion, id)
 	require.NoError(t, err)
 	require.Equal(t, "DISABLED", properties["Status"], "the create sets the template's status on the grant another attempt accepted")
 }
@@ -278,33 +278,33 @@ func Test_AcceptedGrant_CreateRace(t *testing.T) {
 func Test_AcceptedGrant_Read(t *testing.T) {
 	h, api := newGrantHandler()
 	for _, arn := range []string{grantTestARN, grantTestRejected, grantTestMissing, grantTestElsewhere} {
-		_, err := h.Read(t.Context(), testRegion, arn)
+		_, err := h.Read(t.Context(), grantTestRegion, arn)
 		require.ErrorIs(t, err, native.ErrNotFound, "%s isn't accepted", arn)
 	}
 	api.store.Put(acceptedGrantType, grantTestOutbound, map[string]any{"GrantArn": grantTestOutbound, "Status": "ACTIVE"})
-	_, err := h.Read(t.Context(), testRegion, grantTestOutbound)
+	_, err := h.Read(t.Context(), grantTestRegion, grantTestOutbound)
 	require.ErrorIs(t, err, native.ErrNotFound, "another account accepted the grant this account gave")
 
-	_, err = h.Read(t.Context(), testRegion, "arn:aws:license-manager::210987654321:grant:g-ABC")
+	_, err = h.Read(t.Context(), grantTestRegion, "arn:aws:license-manager::210987654321:grant:g-ABC")
 	requireOutcome(t, err, native.OutcomeRejected, true)
 
 	_, err = h.Create(t.Context(), createRequest(grantProps(nil)))
 	require.NoError(t, err)
 	api.set(grantTestElsewhere, "ACTIVE")
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), grantTestRegion)
 	require.NoError(t, err)
 	require.Len(t, resources, 1, "AWS lists grants of every Region, and grants the account gave")
 	require.Equal(t, grantTestARN, resources[0].Identifier)
 	require.Equal(t, "ACTIVE", resources[0].Properties["Status"])
 
 	api.errs["GetCallerIdentity"] = errors.New("sts down")
-	_, err = h.Read(t.Context(), testRegion, grantTestARN)
+	_, err = h.Read(t.Context(), grantTestRegion, grantTestARN)
 	require.ErrorContains(t, err, "sts down")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), grantTestRegion)
 	require.ErrorContains(t, err, "sts down")
 	api.errs["GetCallerIdentity"] = nil
 	api.errs["ListReceivedGrants"] = grantFault("ThrottlingException", "Rate exceeded")
-	_, err = h.List(t.Context(), testRegion)
+	_, err = h.List(t.Context(), grantTestRegion)
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
@@ -317,7 +317,7 @@ func Test_AcceptedGrant_ListPages(t *testing.T) {
 		_, err := h.Create(t.Context(), createRequest(grantProps(map[string]any{"GrantArn": arn})))
 		require.NoError(t, err)
 	}
-	resources, err := h.List(t.Context(), testRegion)
+	resources, err := h.List(t.Context(), grantTestRegion)
 	require.NoError(t, err)
 	require.Len(t, resources, 2)
 	require.Greater(t, paged.pages, 2)
@@ -339,15 +339,15 @@ func Test_AcceptedGrant_Update(t *testing.T) {
 	h, api := newGrantHandler()
 	_, err := h.Create(t.Context(), createRequest(grantProps(map[string]any{"Status": "DISABLED"})))
 	require.NoError(t, err)
-	current, err := h.Read(t.Context(), testRegion, grantTestARN)
+	current, err := h.Read(t.Context(), grantTestRegion, grantTestARN)
 	require.NoError(t, err)
 	require.Equal(t, "DISABLED", current["Status"])
 
 	require.NoError(t, h.Update(t.Context(), updateRequest(t, grantTestARN, current, grantProps(nil))))
-	properties, err := h.Read(t.Context(), testRegion, grantTestARN)
+	properties, err := h.Read(t.Context(), grantTestRegion, grantTestARN)
 	require.NoError(t, err)
 	require.Equal(t, "ACTIVE", properties["Status"], "removing the status activates the grant")
-	progress, err := h.Progress(t.Context(), testRegion, grantTestARN, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), grantTestRegion, grantTestARN, native.OperationUpdate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
 
@@ -370,30 +370,30 @@ func Test_AcceptedGrant_Update(t *testing.T) {
 
 func Test_AcceptedGrant_Delete(t *testing.T) {
 	h, api := newGrantHandler()
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, grantTestARN), native.ErrNotFound, "a grant pending acceptance has no acceptance to delete")
-	require.ErrorIs(t, h.Delete(t.Context(), testRegion, grantTestMissing), native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), grantTestRegion, grantTestARN), native.ErrNotFound, "a grant pending acceptance has no acceptance to delete")
+	require.ErrorIs(t, h.Delete(t.Context(), grantTestRegion, grantTestMissing), native.ErrNotFound)
 	require.Zero(t, api.calls["RejectGrant"])
 
 	_, err := h.Create(t.Context(), createRequest(grantProps(nil)))
 	require.NoError(t, err)
-	progress, err := h.Progress(t.Context(), testRegion, grantTestARN, native.OperationDelete)
+	progress, err := h.Progress(t.Context(), grantTestRegion, grantTestARN, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "ACTIVE", Waiting: "REJECTED"}, progress)
-	require.NoError(t, h.Delete(t.Context(), testRegion, grantTestARN))
-	_, err = h.Progress(t.Context(), testRegion, grantTestARN, native.OperationDelete)
+	require.NoError(t, h.Delete(t.Context(), grantTestRegion, grantTestARN))
+	_, err = h.Progress(t.Context(), grantTestRegion, grantTestARN, native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
 	// The grantor deletes the grant between the read and the reject.
 	_, err = h.Create(t.Context(), createRequest(grantProps(map[string]any{"GrantArn": grantTestOther})))
 	require.NoError(t, err)
 	racing := NewAcceptedGrant(&endedOnReject{grantFake: api}, api)
-	require.ErrorIs(t, racing.Delete(t.Context(), testRegion, grantTestOther), native.ErrNotFound)
+	require.ErrorIs(t, racing.Delete(t.Context(), grantTestRegion, grantTestOther), native.ErrNotFound)
 
 	h2, api2 := newGrantHandler()
 	_, err = h2.Create(t.Context(), createRequest(grantProps(nil)))
 	require.NoError(t, err)
 	api2.errs["RejectGrant"] = grantFault(grantInvalid, "Grants can only be rejected in [PENDING_ACCEPT, DISABLED] status.")
-	err = h2.Delete(t.Context(), testRegion, grantTestARN)
+	err = h2.Delete(t.Context(), grantTestRegion, grantTestARN)
 	requireOutcome(t, err, native.OutcomeRejected, true)
 }
 
@@ -419,7 +419,7 @@ func Test_DeleteReadRejected(t *testing.T) {
 			Err:      &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"},
 		},
 	}
-	err := h.Delete(t.Context(), testRegion, grantTestARN)
+	err := h.Delete(t.Context(), grantTestRegion, grantTestARN)
 	require.ErrorContains(t, err, "AccessDeniedException")
 	requireOutcome(t, err, native.OutcomeRejected, true)
 }
