@@ -69,7 +69,11 @@ func (e *OtherProductError) Error() string {
 // NotReady is returned, or wrapped, by a start call (Create, Update, Delete, DeleteWithToken, or Reset) when AWS can't
 // take the call yet because something the resource depends on is busy, such as the DB instance of a tenant database
 // while RDS backs it up. AWS changed nothing, so the same call, with the same tokens, can be sent again later. A
-// handler whose operation makes several calls returns it only before the first change, and a Failure after one.
+// handler whose operation makes several calls returns it only before the first change, and a Failure after one, with
+// one exception: a step AWS must finish before the next call, such as disabling a Global Accelerator accelerator
+// before deleting it, returns NotReady with Changed set. Sending the call again then continues from what AWS has, and
+// the next operation of any kind finds, finishes, or undoes the step on its own, so UCP settles such an operation as
+// it does any NotReady, and only its messages say that AWS changed part of it.
 //
 // When the handler sets Options.ReadyTimeout, UCP accepts the request and its worker sends the call again until AWS
 // takes it or ReadyTimeout passes. UCP does that only for a call that carries no write-only or secret value, because
@@ -83,6 +87,11 @@ type NotReady struct {
 	// that says how AWS applies another change. UCP never stores write-only values, so its worker would send the call
 	// without it, and UCP answers 409 instead of waiting (see MarkWriteOnly).
 	WriteOnly bool
+
+	// Changed is true when an earlier call of the operation changed AWS, and the call waits for AWS to finish that
+	// change, such as a delete that disabled an accelerator and waits for AWS to deploy that. Reason says what AWS
+	// changed. UCP's messages then don't say that nothing reached AWS.
+	Changed bool
 }
 
 // Error returns the reason.
