@@ -19,6 +19,7 @@ package token
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ type fakePods struct {
 	err    error
 }
 
-func (f *fakePods) Pod(_ context.Context, namespace, name string) (PodState, bool, error) {
+func (f *fakePods) Pod(_ context.Context, namespace, name, _ string) (PodState, bool, error) {
 	if namespace != testNamespace || name != testPodName {
 		return PodState{}, false, nil
 	}
@@ -108,18 +109,18 @@ func TestPodInformer(t *testing.T) {
 	pods := NewPodInformer(client, testNamespace)
 	go pods.Run(t.Context())
 
-	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName)
+	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
 	require.NoError(t, err)
 	require.True(t, exists)
 	require.Equal(t, PodState{UID: testPodUID, DeletionTime: start}, pod)
 
 	require.NoError(t, client.CoreV1().Pods(testNamespace).Delete(t.Context(), testPodName, metav1.DeleteOptions{}))
 	require.Eventually(t, func() bool {
-		_, exists, err := pods.Pod(t.Context(), testNamespace, testPodName)
+		_, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
 		return err == nil && !exists
 	}, 5*time.Second, 10*time.Millisecond)
 
-	_, _, err = pods.Pod(t.Context(), "other", testPodName)
+	_, _, err = pods.Pod(t.Context(), "other", testPodName, testPodUID)
 	require.Error(t, err)
 }
 
@@ -136,12 +137,12 @@ func TestPodInformer_ReadsThroughOnCacheMiss(t *testing.T) {
 	pods := NewPodInformer(client, testNamespace)
 	go pods.Run(t.Context())
 
-	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName)
+	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
 	require.NoError(t, err)
 	require.True(t, exists)
 	require.Equal(t, testPodUID, pod.UID)
 
-	_, exists, err = pods.Pod(t.Context(), testNamespace, "missing")
+	_, exists, err = pods.Pod(t.Context(), testNamespace, "missing", testPodUID)
 	require.NoError(t, err)
 	require.False(t, exists)
 }
@@ -151,6 +152,72 @@ func TestPodInformer_NotSynced(t *testing.T) {
 	pods := NewPodInformer(fake.NewClientset(), testNamespace)
 	pods.syncTimeout = 50 * time.Millisecond
 
-	_, _, err := pods.Pod(t.Context(), testNamespace, testPodName)
+	_, _, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
+	require.Error(t, err)
+}
+
+// cachedPods returns a fake client whose informer list returns pods. Once broken is set,
+// list and watch fail, and watcher's open watch ends with an error.
+func cachedPods(client *fake.Clientset, pods ...corev1.Pod) (broken *atomic.Bool, watcher *watch.FakeWatcher) {
+	broken = &atomic.Bool{}
+	watcher = watch.NewFake()
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if broken.Load() {
+			return true, nil, errors.New("list failed")
+		}
+		return true, &corev1.PodList{Items: pods}, nil
+	})
+	client.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+		if broken.Load() {
+			return true, nil, errors.New("watch failed")
+		}
+		return true, watcher, nil
+	})
+	return broken, watcher
+}
+
+func TestPodInformer_ReadsThroughOnCachedUIDMismatch(t *testing.T) {
+	t.Parallel()
+	const replacementUID = "replacement-uid"
+	// The API server has a replacement pod with the same name; the cache still has the old one.
+	client := fake.NewClientset(testPod(replacementUID, false))
+	cachedPods(client, *testPod(testPodUID, false))
+	pods := NewPodInformer(client, testNamespace)
+	go pods.Run(t.Context())
+
+	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, replacementUID)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.Equal(t, replacementUID, pod.UID)
+}
+
+func TestPodInformer_StaleAfterWatchFailure(t *testing.T) {
+	t.Parallel()
+	client := fake.NewClientset(testPod(testPodUID, false))
+	broken, watcher := cachedPods(client, *testPod(testPodUID, false))
+	pods := NewPodInformer(client, testNamespace)
+	go pods.Run(t.Context())
+
+	pod, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.Equal(t, testPodUID, pod.UID)
+
+	// The pod is deleted, but the watch fails instead of delivering the deletion, so the
+	// cache still has the pod.
+	require.NoError(t, client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), testNamespace, testPodName))
+	broken.Store(true)
+	watcher.Error(&metav1.Status{Status: metav1.StatusFailure, Code: 500, Reason: metav1.StatusReasonInternalError, Message: "watch failed"})
+
+	require.Eventually(t, func() bool {
+		_, exists, err := pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
+		return err == nil && !exists
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// While the cache is stale, a lookup the API server cannot answer fails.
+	client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("get failed")
+	})
+	_, _, err = pods.Pod(t.Context(), testNamespace, testPodName, testPodUID)
 	require.Error(t, err)
 }

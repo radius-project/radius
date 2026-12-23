@@ -34,7 +34,7 @@ type livePods struct {
 	alive atomic.Bool
 }
 
-func (p *livePods) Pod(_ context.Context, _, name string) (token.PodState, bool, error) {
+func (p *livePods) Pod(_ context.Context, _, name, _ string) (token.PodState, bool, error) {
 	if name != "ucp-0" || !p.alive.Load() {
 		return token.PodState{}, false, nil
 	}
