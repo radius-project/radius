@@ -1,0 +1,27 @@
+// A fake of the {{.DisplayName}} APIs for rad cloud test, so the provider is tested without an account or cost.
+//
+// Write it from the API's documentation, not from the OpenAPI document the types are generated from: a fake that
+// shares the generator's input shares its mistakes. Record the real API's responses where you can.
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+)
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	mux := http.NewServeMux()
+	// The token endpoint the jwtBearer credential calls.
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fake-token", "expires_in": 3600})
+	})
+	// TODO: the resource APIs.
+	log.Printf("the {{.DisplayName}} fake listens on :%s", port)
+	log.Fatal(http.ListenAndServe(":"+port, mux))
+}

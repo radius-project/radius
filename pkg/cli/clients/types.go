@@ -23,6 +23,8 @@ type Providers struct {
 	AWS *AWSProvider
 	// GCP provider information. This field is optional.
 	GCP *GCPProvider
+	// Clouds are the scopes of the clouds cloud provider plugins serve, keyed by plane type. This field is optional.
+	Clouds map[string]string
 	// Radius provider information.
 	Radius *RadiusProvider
 }

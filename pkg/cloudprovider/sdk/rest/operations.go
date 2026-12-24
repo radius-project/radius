@@ -77,7 +77,7 @@ func (h *Handler) pollLongRunning(ctx context.Context, request cloudresource.Pro
 	}
 	progress := cloudresource.Progress{Done: true}
 	if response, ok := operation["response"].(map[string]any); ok {
-		if name, ok := h.fromAPI(response)["name"].(string); ok {
+		if name, ok := h.fromAPI(response)[h.idField()].(string); ok {
 			progress.Identifier = name
 		}
 	}

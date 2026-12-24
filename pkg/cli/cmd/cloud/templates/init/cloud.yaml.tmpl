@@ -1,0 +1,53 @@
+# The manifest of the {{.DisplayName}} cloud provider for Radius. rad cloud generate, rad cloud test, rad cloud install,
+# and the provider itself read it. See https://github.com/radius-project/radius/tree/main/pkg/cloudprovider.
+
+# The plane type and Bicep extension name, as in /planes/{{.Name}}/{{.Name}} and `extension {{.Name}}`.
+name: {{.Name}}
+displayName: {{.DisplayName}}
+# Types are {{.Namespace}}.<Service>/<Kind>.
+namespace: {{.Namespace}}
+
+# The scope segments after /planes/{{.Name}}/{planeName}, in order. Paths in the type schemas use each one's singular
+# form as a placeholder, such as {{"{"}}{{index .Singulars 0}}{{"}"}}.
+scope:
+{{- range .Scope}}
+  - {{.}}
+{{- end}}
+
+# A link to a resource in the console, with {type}, {identifier}, and the scope's placeholders.
+consoleURL: ""
+
+# The credential kinds Radius stores for the cloud and sends on every call. Each auth block turns one into a token.
+credentials:
+  - kind: serviceAccountKey
+    description: A service account key file.
+    fields: [key]
+    auth: jwtBearer
+    jwtBearer:
+      # TODO: the token endpoint and where the key file keeps each value.
+      tokenURL: https://example.com/token
+      privateKey: "{private_key}"
+      keyID: "{private_key_id}"
+      claims:
+        iss: "{client_email}"
+        aud: https://example.com/token
+
+# rad cloud generate builds types/ and bicep/ from these OpenAPI documents.
+generate:
+  openapi: []
+  # - spec: spec/<service>.json
+  #   types:
+  #     - type: {{.Namespace}}.<Service>/<Kind>
+  #       resource: /v1/projects/{projectId}/things/{thingName}
+  #       collection: /v1/projects/{projectId}/things
+  #       params: {projectId: {{index .Singulars 0}}, thingName: name}
+  #       schema: Thing
+  #       overrides: overrides/<service>-<kind>.yaml
+
+# How a Terraform Recipe configures the cloud's Terraform provider, from the environment's scope and the credential.
+terraform:
+  source: ""
+  config: {}
+
+provider:
+  image: ""

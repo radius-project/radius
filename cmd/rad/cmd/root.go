@@ -44,6 +44,7 @@ import (
 	bicep_generate_kubernetes_manifest "github.com/radius-project/radius/pkg/cli/cmd/bicep/generatekubernetesmanifest"
 	bicep_publish "github.com/radius-project/radius/pkg/cli/cmd/bicep/publish"
 	bicep_publishextension "github.com/radius-project/radius/pkg/cli/cmd/bicep/publishextension"
+	cloud_cmd "github.com/radius-project/radius/pkg/cli/cmd/cloud"
 	credential "github.com/radius-project/radius/pkg/cli/cmd/credential"
 	cmd_deploy "github.com/radius-project/radius/pkg/cli/cmd/deploy"
 	env_create "github.com/radius-project/radius/pkg/cli/cmd/env/create"
@@ -310,6 +311,8 @@ func initSubCommands() {
 
 	deployCmd, _ := cmd_deploy.NewCommand(framework)
 	RootCmd.AddCommand(deployCmd)
+
+	RootCmd.AddCommand(cloud_cmd.NewCommand(framework))
 
 	runCmd, _ := run.NewCommand(framework)
 	RootCmd.AddCommand(runCmd)

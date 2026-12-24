@@ -108,3 +108,23 @@ func Test_ProviderConfig_GCPJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"gcp":{"type":"GCP","value":{"scope":"/planes/gcp/gcp/projects/p/locations/l","owner":"owner"}}}`, string(b))
 }
+
+func TestProviderConfig_Clouds(t *testing.T) {
+	config := NewDefaultProviderConfig("rg")
+	config.Clouds = map[string]*Cloud{"stackit": {Type: "stackit", Value: Value{Scope: "/planes/stackit/stackit/projects/p/regions/eu01", Owner: "o"}}}
+
+	data, err := json.Marshal(config)
+	require.NoError(t, err)
+	raw := map[string]any{}
+	require.NoError(t, json.Unmarshal(data, &raw))
+	require.Equal(t, map[string]any{"type": "stackit", "value": map[string]any{"scope": "/planes/stackit/stackit/projects/p/regions/eu01", "owner": "o"}}, raw["stackit"])
+	require.Contains(t, raw, "radius")
+
+	parsed := ProviderConfig{}
+	require.NoError(t, json.Unmarshal(data, &parsed))
+	require.Equal(t, config, parsed)
+
+	config.Clouds = map[string]*Cloud{"aws": {Type: "aws"}}
+	_, err = json.Marshal(config)
+	require.ErrorContains(t, err, "built-in provider")
+}

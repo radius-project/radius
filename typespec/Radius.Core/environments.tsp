@@ -215,6 +215,12 @@ model ProvidersGcp {
   region: string;
 }
 
+@doc("A cloud a cloud provider plugin serves, such as STACKIT.")
+model ProvidersCloud {
+  @doc("(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`. The scope's segments are the ones the cloud's provider declares.")
+  scope: string;
+}
+
 model Providers {
   @doc("(Optional) Configuration for deploying resources to Azure.")
   azure?: ProvidersAzure;
@@ -227,6 +233,9 @@ model Providers {
 
   @doc("(Optional) Configuration for deploying resources to Google Cloud.")
   gcp?: ProvidersGcp;
+
+  @doc("(Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane type, such as `stackit`.")
+  clouds?: Record<ProvidersCloud>;
 }
 
 @armResourceOperations

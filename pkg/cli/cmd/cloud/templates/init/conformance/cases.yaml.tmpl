@@ -1,0 +1,10 @@
+# The cases rad cloud test runs against the fake, one per type. See pkg/cloudprovider/conformance.
+credential:
+  kind: serviceAccountKey
+  files:
+    key: testdata/fake-key.json
+cases: []
+# - type: {{.Namespace}}.<Service>/<Kind>
+#   scope: { {{- range $i, $s := .Scope}}{{if $i}}, {{end}}{{$s}}: example{{end -}} }
+#   create: {name: example}
+#   invalid: {name: "!"}

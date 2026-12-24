@@ -37,7 +37,7 @@ const (
 	DefaultRoot = "hack/bicep-types-gcp"
 
 	// DefaultSchemasDir is where the Radius schemas the GCP cloud provider serves are written, relative to the repository root.
-	DefaultSchemasDir = "hack/bicep-types-gcp/generated/schemas"
+	DefaultSchemasDir = "hack/bicep-types-gcp/types"
 
 	// generatedDir holds the Bicep types under the generator's directory.
 	generatedDir = "generated"

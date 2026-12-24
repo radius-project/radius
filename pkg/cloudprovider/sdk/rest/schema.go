@@ -100,7 +100,8 @@ type API struct {
 	// handler then shows the identifier in properties.name and the full path in properties.id.
 	FullName bool `json:"fullName,omitempty"`
 
-	// NameField is the field of the API's resource that holds the identifier. Default name.
+	// NameField is the field of the API's resource that holds the identifier. Default name. The handler shows it in
+	// the property the primary identifier names.
 	NameField string `json:"nameField,omitempty"`
 
 	// ResponseField, when set, is the field of a read response that holds the resource, such as bucket for
@@ -140,6 +141,10 @@ type CreateAPI struct {
 
 	// NoBody is true when the create sends no body, such as a STACKIT bucket, whose path names it.
 	NoBody bool `json:"noBody,omitempty"`
+
+	// QueryProperties are properties the create sends as query parameters, such as a STACKIT bucket's
+	// objectLockEnabled, rather than in the body.
+	QueryProperties []string `json:"queryProperties,omitempty"`
 
 	// Query are more query parameters of the create and of List, with templates as in paths.
 	Query map[string]string `json:"query,omitempty"`

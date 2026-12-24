@@ -157,7 +157,7 @@ generate-rad-authorization-client: generate-tsp-installed ## Generates UCP autho
 # generate-gcp-types needs no network. update-gcp-types-inputs downloads them again at the pins in
 # hack/bicep-types-gcp/catalog.yaml.
 .PHONY: generate-gcp-types
-generate-gcp-types: ## Generates the GCP Radius schemas (hack/bicep-types-gcp/generated/schemas) and Bicep types (hack/bicep-types-gcp/generated).
+generate-gcp-types: ## Generates the GCP Radius schemas (hack/bicep-types-gcp/types) and Bicep types (hack/bicep-types-gcp/generated).
 	@echo "$(ARROW) Generating GCP schemas and Bicep types..."
 	go run ./hack/bicep-types-gcp/cmd/gcp-types generate
 

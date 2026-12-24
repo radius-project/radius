@@ -704,6 +704,15 @@ func (r *Runner) setupCloudProviders(properties any) {
 					Scope: resources_gcp.Scope(to.String(props.Providers.Gcp.ProjectID), to.String(props.Providers.Gcp.Region)),
 				}
 			}
+			for name, cloud := range props.Providers.Clouds {
+				if cloud == nil || to.String(cloud.Scope) == "" {
+					continue
+				}
+				if r.Providers.Clouds == nil {
+					r.Providers.Clouds = map[string]string{}
+				}
+				r.Providers.Clouds[name] = to.String(cloud.Scope)
+			}
 			if props.Providers.Azure != nil {
 				scope := "/subscriptions/" + *props.Providers.Azure.SubscriptionID
 				if props.Providers.Azure.ResourceGroupName != nil && *props.Providers.Azure.ResourceGroupName != "" {

@@ -1938,6 +1938,13 @@
         "gcp": {
           "$ref": "#/definitions/ProvidersGcp",
           "description": "(Optional) Configuration for deploying resources to Google Cloud."
+        },
+        "clouds": {
+          "type": "object",
+          "description": "(Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane type, such as `stackit`.",
+          "additionalProperties": {
+            "$ref": "#/definitions/ProvidersCloud"
+          }
         }
       }
     },
@@ -1978,6 +1985,19 @@
       },
       "required": [
         "subscriptionId"
+      ]
+    },
+    "ProvidersCloud": {
+      "type": "object",
+      "description": "A cloud a cloud provider plugin serves, such as STACKIT.",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`. The scope's segments are the ones the cloud's provider declares."
+        }
+      },
+      "required": [
+        "scope"
       ]
     },
     "ProvidersGcp": {

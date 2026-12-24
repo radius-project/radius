@@ -90,6 +90,9 @@ rad env update myenv --clear-aws
 ## Remove GCP cloud provider
 rad env update myenv --clear-gcp
 
+## Deploy resources of a cloud a cloud provider plugin serves, such as STACKIT
+rad env update myenv --cloud-scope stackit=projects/<project>/regions/eu01
+
 ## Add Kubernetes cloud provider
 ## The namespace can only be set on an environment that does not already have one; it is
 ## immutable afterwards.
@@ -123,6 +126,7 @@ rad env update myenv --recipe-packs pack1 --recipe-pack-group other-group
 	commonflags.AddAzureScopeFlags(cmd)
 	commonflags.AddAWSScopeFlags(cmd)
 	commonflags.AddGCPScopeFlags(cmd)
+	commonflags.AddCloudScopeFlags(cmd)
 	commonflags.AddKubernetesScopeFlags(cmd)
 	commonflags.AddNamespaceFlag(cmd)
 	commonflags.MarkNamespaceFlagDeprecated(cmd)
@@ -145,6 +149,8 @@ type Runner struct {
 	clearEnvAzure      bool
 	clearEnvAws        bool
 	clearEnvGcp        bool
+	cloudScopes        map[string]string
+	clearClouds        []string
 	gcp                commonflags.GCPFlags
 	clearEnvKubernetes bool
 	providers          *corerpv20250801.Providers
@@ -232,6 +238,15 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	}
 
 	r.clearEnvGcp, err = cmd.Flags().GetBool(commonflags.ClearEnvGCPFlag)
+	if err != nil {
+		return err
+	}
+
+	r.cloudScopes, err = commonflags.GetCloudScopes(cmd)
+	if err != nil {
+		return clierrors.Message("%s", err.Error())
+	}
+	r.clearClouds, err = commonflags.GetClearClouds(cmd)
 	if err != nil {
 		return err
 	}
@@ -361,6 +376,22 @@ func (r *Runner) Run(ctx context.Context) error {
 			return clierrors.Message("Cannot update the GCP provider on environment %q: %s", r.EnvironmentName, err.Error())
 		}
 		env.Properties.Providers.Gcp = gcp
+	}
+
+	// The clouds cloud provider plugins serve.
+	if len(r.cloudScopes) > 0 && env.Properties.Providers == nil {
+		env.Properties.Providers = &corerpv20250801.Providers{}
+	}
+	for name, scope := range r.cloudScopes {
+		if env.Properties.Providers.Clouds == nil {
+			env.Properties.Providers.Clouds = map[string]*corerpv20250801.ProvidersCloud{}
+		}
+		env.Properties.Providers.Clouds[name] = &corerpv20250801.ProvidersCloud{Scope: new(scope)}
+	}
+	if env.Properties.Providers != nil {
+		for _, name := range r.clearClouds {
+			delete(env.Properties.Providers.Clouds, name)
+		}
 	}
 
 	// only update kubernetes provider info if user requires it.

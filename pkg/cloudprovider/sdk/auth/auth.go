@@ -134,7 +134,11 @@ func (t *Tokens) jwtBearer(ctx context.Context, config *manifest.JWTBearer, cred
 	for k, v := range config.Claims {
 		claims[k] = fill(v, document)
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	var method jwt.SigningMethod = jwt.SigningMethodRS256
+	if config.Algorithm == "RS512" {
+		method = jwt.SigningMethodRS512
+	}
+	token := jwt.NewWithClaims(method, claims)
 	if config.KeyID != "" {
 		token.Header["kid"] = fill(config.KeyID, document)
 	}

@@ -2,7 +2,7 @@
 
 This directory generates two things from one run, for the GCP resource types listed in [catalog.yaml](catalog.yaml):
 
-- The Radius schemas the GCP cloud provider serves, written to [generated/schemas](generated/schemas), one `gcp-<service>-<kind>.json` file per type.
+- The Radius schemas the GCP cloud provider serves, written to [types](types), one `gcp-<service>-<kind>.json` file per type.
 - The Bicep types of the `gcp` extension, written to [generated](generated): `index.json`, a `types.json` per service, and the extension's configuration type.
 
 It is a prototype that lives in Radius for now. It doesn't import Radius code (a test checks this), so it can move to its own repository later.

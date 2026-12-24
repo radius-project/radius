@@ -146,7 +146,7 @@ func (dst *EnvironmentResource) ConvertFrom(src v1.DataModelInterface) error {
 	}
 	dst.Properties.RecipeConfig = fromRecipeConfigDatamodel(env.Properties.RecipeConfig)
 
-	if env.Properties.Providers != (datamodel.Providers{}) {
+	if !env.Properties.Providers.IsZero() {
 		dst.Properties.Providers = &Providers{}
 		if env.Properties.Providers.Azure != (datamodel.ProvidersAzure{}) {
 			dst.Properties.Providers.Azure = &ProvidersAzure{

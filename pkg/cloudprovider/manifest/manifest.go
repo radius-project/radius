@@ -111,6 +111,9 @@ type JWTBearer struct {
 
 	// Claims are the JWT's claims, such as iss and aud. iat, exp, and jti are added.
 	Claims map[string]string `json:"claims"`
+
+	// Algorithm is the JWT's signing algorithm: RS256 (the default) or RS512.
+	Algorithm string `json:"algorithm,omitempty"`
 }
 
 // Generate says how rad cloud generate builds type schemas from OpenAPI documents.
@@ -147,6 +150,12 @@ type GenerateType struct {
 
 	// Schema is the component schema of the resource's properties, such as Bucket.
 	Schema string `json:"schema"`
+
+	// Identifier is the property that identifies the resource, such as name or id. Default name.
+	Identifier string `json:"identifier,omitempty"`
+
+	// Host replaces the document's host for this type.
+	Host string `json:"host,omitempty"`
 
 	// Overrides is a file of schema overrides, relative to the manifest.
 	Overrides string `json:"overrides,omitempty"`
@@ -257,6 +266,11 @@ func (m *Manifest) Validate() error {
 		case "jwtBearer":
 			if c.JWTBearer == nil || c.JWTBearer.TokenURL == "" || c.JWTBearer.PrivateKey == "" {
 				return fmt.Errorf("the credential %s needs jwtBearer.tokenURL and jwtBearer.privateKey", c.Kind)
+			}
+			switch c.JWTBearer.Algorithm {
+			case "", "RS256", "RS512":
+			default:
+				return fmt.Errorf("the credential %s has the unknown algorithm %q: use RS256 or RS512", c.Kind, c.JWTBearer.Algorithm)
 			}
 		case "staticToken":
 		default:

@@ -1,0 +1,9 @@
+# {{.DisplayName}} cloud provider for Radius
+
+Made with `rad cloud init {{.Name}}`. Radius core keeps state and safety rules; this provider only translates calls to
+the {{.DisplayName}} APIs.
+
+1. Put the OpenAPI documents in `spec/`, list the types under `generate` in `cloud.yaml`, and run `rad cloud generate`.
+2. Review `types/`, and add overrides in `overrides/` for what the documents don't say.
+3. Write the fake in `cmd/fake` and the cases in `conformance/`, then run `rad cloud test`.
+4. Build the image, then run `rad cloud install . --image <image>`.

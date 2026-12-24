@@ -1,0 +1,10 @@
+// Package {{.Name}} is the {{.DisplayName}} cloud provider for Radius: its manifest and type schemas, which the
+// provider serves with the Radius cloud provider SDK.
+package {{.Name}}
+
+import "embed"
+
+// Files holds the manifest and the type schemas.
+//
+//go:embed cloud.yaml types
+var Files embed.FS

@@ -1,0 +1,15 @@
+// The {{.DisplayName}} cloud provider: serves the Cloud Provider Protocol for the types in types/.
+package main
+
+import (
+	{{.Name}} "{{.Module}}"
+	"github.com/radius-project/radius/pkg/cloudprovider/sdk"
+)
+
+func main() {
+	sdk.Main(sdk.Options{
+		Files: {{.Name}}.Files,
+		// Hooks of the types the generic REST handler can't serve alone, by type name.
+		// Hooks: map[string]rest.Hooks{},
+	})
+}

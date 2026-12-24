@@ -1,0 +1,9 @@
+module {{.Module}}
+
+go 1.27.3
+
+require github.com/radius-project/radius v0.0.0
+{{- if .RadiusSource}}
+
+replace github.com/radius-project/radius => {{.RadiusSource}}
+{{- end}}

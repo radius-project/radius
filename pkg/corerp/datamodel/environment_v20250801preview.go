@@ -69,6 +69,9 @@ type Providers_v20250801preview struct {
 	// GCP provider configuration
 	GCP *ProvidersGCP_v20250801preview `json:"gcp,omitempty"`
 
+	// Clouds are the clouds cloud provider plugins serve, keyed by plane type, such as stackit.
+	Clouds map[string]ProvidersCloud_v20250801preview `json:"clouds,omitempty"`
+
 	// Kubernetes provider configuration
 	Kubernetes *ProvidersKubernetes_v20250801preview `json:"kubernetes,omitempty"`
 }
@@ -103,6 +106,12 @@ type ProvidersAWS_v20250801preview struct {
 
 	// Region is the AWS region hosting deployed resources.
 	Region string `json:"region"`
+}
+
+// ProvidersCloud_v20250801preview is a cloud a cloud provider plugin serves.
+type ProvidersCloud_v20250801preview struct {
+	// Scope is the UCP scope of the cloud's resources, such as /planes/stackit/stackit/projects/p/regions/eu01.
+	Scope string `json:"scope"`
 }
 
 // ProvidersGCP_v20250801preview represents the Google Cloud provider configuration.

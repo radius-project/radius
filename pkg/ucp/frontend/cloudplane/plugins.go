@@ -46,6 +46,10 @@ var ConnectTimeout = 2 * time.Minute
 // DefaultCredentialName is the credential UCP sends on a plane's calls.
 const DefaultCredentialName = "default"
 
+// credentialCacheTime is how long UCP reuses a credential it read, so a credential registered or changed takes
+// effect within it.
+const credentialCacheTime = 5 * time.Second
+
 // Providers returns the plugins the config lists, including those in its directory.
 func Providers(config ucp.CloudProvidersConfig) ([]ucp.CloudProviderConfig, error) {
 	providers := append([]ucp.CloudProviderConfig{}, config.Providers...)
@@ -91,19 +95,13 @@ func Initialize(ctx context.Context, options *ucp.Options) error {
 	if len(providers) == 0 {
 		return nil
 	}
-	secretClient, err := options.SecretProvider.GetClient(ctx)
-	if err != nil {
-		return err
-	}
-
 	planes := make([]*ucp.CloudPlane, len(providers))
-	keys := fingerprintKeyLoader(ctx, options)
 	var wg sync.WaitGroup
 	for i, provider := range providers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			plane, err := connect(ctx, provider, secretClient, keys)
+			plane, err := connect(ctx, options, provider)
 			if err != nil {
 				logger.Error(err, "UCP serves no plane for the cloud provider", "cloud", provider.Name, "endpoint", provider.Endpoint)
 				return
@@ -123,7 +121,7 @@ func Initialize(ctx context.Context, options *ucp.Options) error {
 }
 
 // connect asks the plugin at provider.Endpoint what it serves, retrying until ConnectTimeout.
-func connect(ctx context.Context, provider ucp.CloudProviderConfig, secretClient secret.Client, fingerprintKey func() (*cloudresource.FingerprintKey, error)) (*ucp.CloudPlane, error) {
+func connect(ctx context.Context, options *ucp.Options, provider ucp.CloudProviderConfig) (*ucp.CloudPlane, error) {
 	client, err := protocol.Dial(provider.Endpoint)
 	if err != nil {
 		return nil, err
@@ -131,10 +129,10 @@ func connect(ctx context.Context, provider ucp.CloudProviderConfig, secretClient
 	deadline := time.Now().Add(ConnectTimeout)
 	for {
 		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		plugin, err := adapter.Connect(callCtx, client)
+		plane, err := NewPlane(callCtx, options, provider.Name, client)
 		cancel()
 		if err == nil {
-			return Plane(plugin, provider.Name, secretClient, fingerprintKey)
+			return plane, nil
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return nil, fmt.Errorf("the cloud provider didn't answer: %w", err)
@@ -143,12 +141,22 @@ func connect(ctx context.Context, provider ucp.CloudProviderConfig, secretClient
 	}
 }
 
-// Plane returns the plane of a connected plugin, whose calls send the plane's default credential.
-func Plane(plugin *adapter.Plugin, name string, secretClient secret.Client, fingerprintKey func() (*cloudresource.FingerprintKey, error)) (*ucp.CloudPlane, error) {
+// NewPlane asks a plugin what it serves and returns its plane. The plane's calls send the plane's default credential
+// from options' secret store, and its fingerprints use the key options' config names. name, when set, is the plane
+// type the plugin must serve.
+func NewPlane(ctx context.Context, options *ucp.Options, name string, server protocol.Server) (*ucp.CloudPlane, error) {
+	plugin, err := adapter.Connect(ctx, server)
+	if err != nil {
+		return nil, err
+	}
 	if name != "" && !strings.EqualFold(name, plugin.Describe.Plane.Type) {
 		return nil, fmt.Errorf("the cloud provider configured as %s serves the plane type %s", name, plugin.Describe.Plane.Type)
 	}
-	plane, err := plugin.Plane(credentialLoader(plugin.Describe.Plane.Type, secretClient), fingerprintKey)
+	secretClient, err := options.SecretProvider.GetClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	plane, err := plugin.Plane(credentialLoader(plugin.Describe.Plane.Type, secretClient), fingerprintKeyLoader(ctx, options))
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +182,7 @@ func credentialLoader(planeType string, secretClient secret.Client) adapter.Cred
 		mu.Lock()
 		c, ok := cache[id.String()]
 		mu.Unlock()
-		if ok && time.Since(c.read) < 30*time.Second {
+		if ok && time.Since(c.read) < credentialCacheTime {
 			return c.credential, nil
 		}
 		credential, err := secret.GetSecret[protocol.Credential](ctx, secretClient, credentials.GetSecretName(id))

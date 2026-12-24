@@ -591,6 +591,10 @@ type Providers struct {
 	// (Optional) Configuration for deploying resources to Azure.
 	Azure *ProvidersAzure
 
+	// (Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane
+	// type, such as `stackit`.
+	Clouds map[string]*ProvidersCloud
+
 	// (Optional) Configuration for deploying resources to Google Cloud.
 	Gcp *ProvidersGcp
 
@@ -618,6 +622,13 @@ type ProvidersAzure struct {
 	// (Optional) Name of the Azure resource group that resources are deployed into. Most Bicep and Terraform Recipes expect a
 	// resource group in the deployment context, so set this whenever deploying Azure resources.
 	ResourceGroupName *string
+}
+
+// ProvidersCloud - A cloud a cloud provider plugin serves, such as STACKIT.
+type ProvidersCloud struct {
+	// REQUIRED; (Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`.
+	// The scope's segments are the ones the cloud's provider declares.
+	Scope *string
 }
 
 // ProvidersGcp - The Google Cloud provider definition.

@@ -1,0 +1,37 @@
+suite: UCP cloud provider plugins
+templates:
+  - ucp/configmaps.yaml
+  - ucp/deployment.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: reads the plugins rad cloud install adds from an optional ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^cloudProviders:\n  directory: "/etc/radius/cloud-providers"$'
+        template: ucp/configmaps.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cloud-providers
+            configMap:
+              name: ucp-cloud-providers
+              optional: true
+        template: ucp/deployment.yaml
+
+  - it: lists plugins from values and rolls UCP when they change
+    set:
+      ucp.cloudProviders:
+        - name: gcp
+          endpoint: gcp-provider.radius-system:50051
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^  providers:\n    - endpoint: gcp-provider.radius-system:50051\n      name: gcp$'
+        template: ucp/configmaps.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/cloud-providers"]
+          value: 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945
+        template: ucp/deployment.yaml

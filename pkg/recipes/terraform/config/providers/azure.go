@@ -103,7 +103,7 @@ func (p *azureProvider) BuildConfig(ctx context.Context, envConfig *recipes.Conf
 // Example scope: /subscriptions/test-sub/resourceGroups/test-rg
 func (p *azureProvider) parseScope(ctx context.Context, envConfig *recipes.Configuration) (subscriptionID string, err error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
-	if (envConfig == nil) || (envConfig.Providers == datamodel.Providers{}) || (envConfig.Providers.Azure == datamodel.ProvidersAzure{}) || envConfig.Providers.Azure.Scope == "" {
+	if (envConfig == nil) || envConfig.Providers.IsZero() || (envConfig.Providers.Azure == datamodel.ProvidersAzure{}) || envConfig.Providers.Azure.Scope == "" {
 		logger.Info("Azure provider scope is not configured on the Environment, skipping Azure subscriptionID configuration.")
 		return "", nil
 	}

@@ -64,7 +64,18 @@ type Case struct {
 
 // Suite is the file of cases.
 type Suite struct {
+	// Credential is the credential the provider gets on every call, such as a fake key the fake accepts. Without one,
+	// the provider uses its ambient token.
+	Credential *Credential `json:"credential,omitempty"`
+
 	Cases []Case `json:"cases"`
+}
+
+// Credential is a credential of a suite: its kind and fields, each given as a value or a file relative to the suite.
+type Credential struct {
+	Kind  string            `json:"kind"`
+	Data  map[string]string `json:"data,omitempty"`
+	Files map[string]string `json:"files,omitempty"`
 }
 
 // ParseSuite reads a suite file.

@@ -176,6 +176,16 @@ func (dc *ResourceDeploymentClient) GetProviderConfigs(options clients.Deploymen
 		}
 	}
 
+	for name, scope := range options.Providers.Clouds {
+		if providerConfig.Clouds == nil {
+			providerConfig.Clouds = map[string]*sdkclients.Cloud{}
+		}
+		providerConfig.Clouds[name] = &sdkclients.Cloud{
+			Type:  name,
+			Value: sdkclients.Value{Scope: scope, Owner: sdkclients.AWSDeploymentOwner(dc.RadiusResourceGroup, applicationID, environmentID)},
+		}
+	}
+
 	return providerConfig
 }
 

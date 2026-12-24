@@ -37,7 +37,7 @@ import (
 )
 
 // The tests run in the generator package directory.
-var testOptions = Options{Root: "..", SchemasDir: filepath.Join("..", "..", "..", "pkg", "gcp", "schemas", "types")}
+var testOptions = Options{Root: "..", SchemasDir: filepath.Join("..", "types")}
 
 func TestGeneratedUpToDate(t *testing.T) {
 	differ, err := Diff(testOptions)

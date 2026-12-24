@@ -102,7 +102,7 @@ func (p *awsProvider) BuildConfig(ctx context.Context, envConfig *recipes.Config
 // Example scope: /planes/aws/aws/accounts/123456789/regions/us-east-1
 func (p *awsProvider) parseScope(ctx context.Context, envConfig *recipes.Configuration) (string, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
-	if (envConfig == nil) || (envConfig.Providers == datamodel.Providers{}) || (envConfig.Providers.AWS == datamodel.ProvidersAWS{}) || envConfig.Providers.AWS.Scope == "" {
+	if (envConfig == nil) || envConfig.Providers.IsZero() || (envConfig.Providers.AWS == datamodel.ProvidersAWS{}) || envConfig.Providers.AWS.Scope == "" {
 		logger.Info("AWS provider/scope is not configured on the Environment, skipping AWS region configuration.")
 		return "", nil
 	}

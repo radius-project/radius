@@ -81,6 +81,16 @@ func (h *Handler) Options() cloudresource.Options {
 
 func (h *Handler) api() API { return h.schema.API }
 
+// idField returns the property that holds the identifier: the last segment of the primary identifier, such as name or
+// id.
+func (h *Handler) idField() string {
+	if len(h.schema.PrimaryIdentifier) == 0 {
+		return "name"
+	}
+	pointer := h.schema.PrimaryIdentifier[0]
+	return pointer[strings.LastIndex(pointer, "/")+1:]
+}
+
 // expand fills a template with the scope's values by singular segment type, such as {project}, and {name}.
 func expand(template string, scope cloudresource.Scope, name string, escape func(string) string) string {
 	pairs := []string{"{name}", escape(name)}
@@ -126,9 +136,9 @@ func (h *Handler) fromAPI(body map[string]any) map[string]any {
 	for k, v := range body {
 		properties[k] = v
 	}
-	if nameField := h.api().nameField(); nameField != "name" {
+	if nameField, idField := h.api().nameField(), h.idField(); nameField != idField {
 		if v, ok := body[nameField]; ok {
-			properties["name"] = v
+			properties[idField] = v
 		}
 	}
 	if full, ok := body["name"].(string); ok && h.api().FullName {
@@ -148,7 +158,7 @@ func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, n
 	data, _ := json.Marshal(properties)
 	_ = json.Unmarshal(data, &body)
 	propertypatch.RemovePaths(body, h.schema.ReadOnlyPaths())
-	delete(body, "name")
+	delete(body, h.idField())
 	if name != "" {
 		if h.api().FullName {
 			body["name"] = h.fullName(scope, name)
@@ -186,6 +196,14 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, request.Identifier, request.Properties)
 		}
 	}
+	for _, property := range api.Create.QueryProperties {
+		if v, ok := request.Properties[property]; ok && v != nil {
+			c.query.Set(property, fmt.Sprint(v))
+		}
+		if body, ok := c.body.(map[string]any); ok {
+			delete(body, property)
+		}
+	}
 	if api.Create.NoBody {
 		c.body = nil
 	}
@@ -215,7 +233,7 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool)
 	}
 	started := cloudresource.Started{}
 	if assigned {
-		if name, ok := h.fromAPI(response)["name"].(string); ok {
+		if name, ok := h.fromAPI(response)[h.idField()].(string); ok {
 			started.Identifier = name
 		}
 	}
@@ -374,7 +392,7 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 				continue
 			}
 			properties := h.fromAPI(body)
-			name, _ := properties["name"].(string)
+			name, _ := properties[h.idField()].(string)
 			out = append(out, cloudresource.Resource{Identifier: name, Properties: properties})
 		}
 		pageToken, _ = page["nextPageToken"].(string)

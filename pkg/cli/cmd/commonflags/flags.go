@@ -252,3 +252,51 @@ func AddKubeContextFlagVar(cmd *cobra.Command, ref *string) {
 func AddFromFileFlagVar(cmd *cobra.Command, ref *string) {
 	cmd.Flags().StringVarP(ref, "from-file", "f", "", "The input file. May be an absolute path or a path relative to the current working directory")
 }
+
+const (
+	// CloudScopeFlag sets the scope of a cloud a cloud provider plugin serves, as NAME=SCOPE.
+	CloudScopeFlag = "cloud-scope"
+	// ClearCloudFlag removes a cloud a cloud provider plugin serves.
+	ClearCloudFlag = "clear-cloud"
+)
+
+// AddCloudScopeFlags adds the flags that set and clear the clouds cloud provider plugins serve.
+func AddCloudScopeFlags(cmd *cobra.Command) {
+	cmd.Flags().StringArray(CloudScopeFlag, nil, "The scope of a cloud a cloud provider plugin serves, as NAME=SCOPE, such as stackit=projects/<project>/regions/eu01")
+	cmd.Flags().StringArray(ClearCloudFlag, nil, "The name of a cloud whose scope to remove, such as stackit")
+}
+
+// GetCloudScopes returns the cloud scopes set on the command as full UCP scopes by cloud name. A scope that doesn't
+// start with /planes/ is under the cloud's default plane, /planes/<name>/<name>.
+func GetCloudScopes(cmd *cobra.Command) (map[string]string, error) {
+	scopes := map[string]string{}
+	if cmd.Flags().Lookup(CloudScopeFlag) == nil {
+		return scopes, nil
+	}
+	values, err := cmd.Flags().GetStringArray(CloudScopeFlag)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range values {
+		name, scope, ok := strings.Cut(v, "=")
+		if !ok || name == "" || scope == "" {
+			return nil, fmt.Errorf("--%s takes NAME=SCOPE, not %q", CloudScopeFlag, v)
+		}
+		if !strings.HasPrefix(scope, "/planes/") {
+			scope = "/planes/" + name + "/" + name + "/" + strings.TrimPrefix(scope, "/")
+		}
+		if !strings.HasPrefix(scope, "/planes/"+name+"/") {
+			return nil, fmt.Errorf("the scope of %s must be under /planes/%s/, not %q", name, name, scope)
+		}
+		scopes[name] = scope
+	}
+	return scopes, nil
+}
+
+// GetClearClouds returns the clouds whose scopes to remove.
+func GetClearClouds(cmd *cobra.Command) ([]string, error) {
+	if cmd.Flags().Lookup(ClearCloudFlag) == nil {
+		return nil, nil
+	}
+	return cmd.Flags().GetStringArray(ClearCloudFlag)
+}

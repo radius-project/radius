@@ -1,0 +1,9 @@
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/provider ./cmd/provider && CGO_ENABLED=0 go build -o /out/fake ./cmd/fake
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=build /out/provider /out/fake /
+USER nonroot:nonroot
+ENTRYPOINT ["/provider"]

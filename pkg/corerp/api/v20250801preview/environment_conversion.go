@@ -178,6 +178,17 @@ func toProvidersDataModel(providers *Providers) *datamodel.Providers_v20250801pr
 		}
 	}
 
+	// Convert the clouds cloud provider plugins serve
+	for name, cloud := range providers.Clouds {
+		if cloud == nil {
+			continue
+		}
+		if result.Clouds == nil {
+			result.Clouds = map[string]datamodel.ProvidersCloud_v20250801preview{}
+		}
+		result.Clouds[name] = datamodel.ProvidersCloud_v20250801preview{Scope: to.String(cloud.Scope)}
+	}
+
 	return result
 }
 
@@ -230,6 +241,14 @@ func fromProvidersDataModel(providers *datamodel.Providers_v20250801preview) *Pr
 		if providers.GCP.ProjectNumber != "" {
 			result.Gcp.ProjectNumber = new(providers.GCP.ProjectNumber)
 		}
+	}
+
+	// Convert the clouds cloud provider plugins serve
+	for name, cloud := range providers.Clouds {
+		if result.Clouds == nil {
+			result.Clouds = map[string]*ProvidersCloud{}
+		}
+		result.Clouds[name] = &ProvidersCloud{Scope: new(cloud.Scope)}
 	}
 
 	return result

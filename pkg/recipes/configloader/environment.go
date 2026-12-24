@@ -186,6 +186,12 @@ func getConfigurationV20250801(ctx context.Context, environment *v20250801previe
 				Scope: resources_gcp.Scope(envDatamodel.Properties.Providers.GCP.ProjectID, envDatamodel.Properties.Providers.GCP.Region),
 			}
 		}
+		for name, cloud := range envDatamodel.Properties.Providers.Clouds {
+			if config.Providers.Clouds == nil {
+				config.Providers.Clouds = map[string]datamodel.ProvidersCloud{}
+			}
+			config.Providers.Clouds[name] = datamodel.ProvidersCloud{Scope: cloud.Scope}
+		}
 	}
 	// Radius enables keying in of a preexisting namespace for kubernetes resources using
 	// properties.providers.kubernetes.namespace. However, it does not mandate configuring a
