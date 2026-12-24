@@ -109,7 +109,9 @@ func Test_ResourcePolicy_OtherRegion(t *testing.T) {
 	_ = requirePolicyFailure(t, err, native.OutcomeRejected, true)
 	_ = requirePolicyFailure(t, h.Delete(t.Context(), region, other), native.OutcomeRejected, true)
 	_, err = h.Read(t.Context(), region, "app")
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::NetworkFirewall::ResourcePolicy must be an ARN")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), `ResourceArn "app" of an AWS::NetworkFirewall::ResourcePolicy must be an ARN`)
+	_, err = h.Identifier(map[string]any{"ResourceArn": "arn:aws:s3:::app"})
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), `ResourceArn "arn:aws:s3:::app" of an AWS::NetworkFirewall::ResourcePolicy must be the ARN`)
 	require.Empty(t, api.calls)
 }
 

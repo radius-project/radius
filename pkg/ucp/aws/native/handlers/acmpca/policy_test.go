@@ -116,10 +116,12 @@ func Test_Policy_OtherRegion(t *testing.T) {
 	_ = requirePolicyFailure(t, err, native.OutcomeRejected, true)
 	_ = requirePolicyFailure(t, h.Delete(t.Context(), region, other), native.OutcomeRejected, true)
 	_, err = h.Read(t.Context(), region, "app")
-	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::ACMPCA::Policy must be an ARN")
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), `ResourceArn "app" of an AWS::ACMPCA::Policy must be an ARN`)
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Policy": caPolicy}})
 	require.Empty(t, id)
 	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), "ResourceArn of an AWS::ACMPCA::Policy must be the ARN")
+	_, err = h.Identifier(map[string]any{"ResourceArn": "arn:aws:s3:::app"})
+	require.Contains(t, requirePolicyFailure(t, err, native.OutcomeRejected, true), `ResourceArn "arn:aws:s3:::app" of an AWS::ACMPCA::Policy must be the ARN`)
 	require.Empty(t, api.calls)
 }
 

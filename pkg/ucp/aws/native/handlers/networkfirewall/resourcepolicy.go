@@ -133,7 +133,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 	parsed, err := arn.Parse(identifier)
 	kind, name, _ := strings.Cut(parsed.Resource, "/")
 	if err != nil || parsed.Service != "network-firewall" || !slices.Contains(sharedKinds, kind) || !resourceName.MatchString(name) {
-		return "", awsapi.Invalid(resourcePolicyType, "ResourceArn", "the ARN of a Network Firewall rule group, firewall policy, firewall, or container association")
+		return "", awsapi.InvalidID(resourcePolicyType, "ResourceArn", identifier, "the ARN of a Network Firewall rule group, firewall policy, firewall, or container association")
 	}
 	return identifier, nil
 }

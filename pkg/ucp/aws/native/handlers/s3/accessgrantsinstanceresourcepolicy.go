@@ -142,7 +142,7 @@ func (h *AccessGrantsInstanceResourcePolicy) Identifier(properties map[string]an
 		return "", nil
 	}
 	if !accountIDFormat.MatchString(identifier) {
-		return "", awsapi.Invalid(grantsPolicyType, "AccountId", accountIDWant)
+		return "", awsapi.InvalidID(grantsPolicyType, "AccountId", identifier, accountIDWant)
 	}
 	return identifier, nil
 }

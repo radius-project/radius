@@ -105,7 +105,7 @@ func (h *ResourcePolicy) Identifier(properties map[string]any) (string, error) {
 	parsed, err := arn.Parse(identifier)
 	kind, name, _ := strings.Cut(parsed.Resource, "/")
 	if err != nil || parsed.Service != "codebuild" || (kind != "project" && kind != "report-group") || name == "" || strings.ContainsAny(name, "/|") {
-		return "", awsapi.Invalid(resourcePolicyType, "ResourceArn", arnWant)
+		return "", awsapi.InvalidID(resourcePolicyType, "ResourceArn", identifier, arnWant)
 	}
 	return identifier, nil
 }

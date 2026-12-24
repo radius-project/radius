@@ -290,6 +290,17 @@ func Invalid(typeName string, name string, want string) error {
 	}
 }
 
+// InvalidID returns the rejected client failure for a template whose property name of typeName holds an ARN or an ID,
+// value, that AWS wouldn't take. Unlike Invalid, it names the value, so the user sees which ARN or ID is wrong. Use it
+// only for a property that holds an ARN or an ID, never for one that could hold a secret.
+func InvalidID(typeName string, name string, value string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s %q of an %s must be %s", name, value, typeName, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
+}
+
 // StringRule is what a string property of a template must be: Valid reports whether AWS takes a value, and Want says
 // what that is, for the failure of one it doesn't.
 type StringRule struct {

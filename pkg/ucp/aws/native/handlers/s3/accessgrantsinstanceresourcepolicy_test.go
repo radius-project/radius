@@ -170,6 +170,8 @@ func Test_AccessGrantsInstanceResourcePolicy_PutKeepsIdentifier(t *testing.T) {
 
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"Policy": grantsPolicy}})
 	requireRejected(t, err, "AccountId of an AWS::S3::AccessGrantsInstanceResourcePolicy must be")
+	_, err = h.Identifier(map[string]any{"AccountId": "1234"})
+	requireRejected(t, err, `AccountId "1234" of an AWS::S3::AccessGrantsInstanceResourcePolicy must be a 12-digit account ID`)
 }
 
 // Test_AccessGrantsInstanceResourcePolicy_InvalidPolicy checks that a policy S3 rejects is a client failure that

@@ -101,9 +101,14 @@ func Test_PolicyProgress(t *testing.T) {
 	require.Equal(t, native.Progress{Done: true}, progress)
 }
 
+func Test_InvalidID(t *testing.T) {
+	requireRejected(t, InvalidID("AWS::X::Policy", "ResourceArn", "arn:aws:s3:::bucket", "the ARN of a thing"),
+		`ResourceArn "arn:aws:s3:::bucket" of an AWS::X::Policy must be the ARN of a thing`)
+}
+
 func Test_ARNInRegion(t *testing.T) {
 	require.NoError(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "arn:aws:x:us-west-2:123456789012:thing/a", "us-west-2"))
-	requireRejected(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "thing/a", "us-west-2"), "ResourceArn of an AWS::X::Policy must be an ARN")
+	requireRejected(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "thing/a", "us-west-2"), `ResourceArn "thing/a" of an AWS::X::Policy must be an ARN`)
 	requireRejected(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "arn:aws:x:us-east-1:123456789012:thing/a", "us-west-2"),
 		`ResourceArn "arn:aws:x:us-east-1:123456789012:thing/a" of an AWS::X::Policy names a resource in us-east-1, but the deployment is in us-west-2`)
 }

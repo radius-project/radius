@@ -80,7 +80,7 @@ func PolicyProgress(ctx context.Context, op native.Operation, read func(context.
 func ARNInRegion(typeName string, name string, value string, region string) error {
 	parsed, err := arn.Parse(value)
 	if err != nil {
-		return Invalid(typeName, name, "an ARN")
+		return InvalidID(typeName, name, value, "an ARN")
 	}
 	if parsed.Region != region {
 		return &native.Failure{

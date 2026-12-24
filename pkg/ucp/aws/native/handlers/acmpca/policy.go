@@ -141,7 +141,7 @@ func (h *Policy) Identifier(properties map[string]any) (string, error) {
 	}
 	parsed, err := arn.Parse(identifier)
 	if err != nil || parsed.Service != "acm-pca" || !caResource.MatchString(parsed.Resource) {
-		return "", awsapi.Invalid(policyType, "ResourceArn", arnWant)
+		return "", awsapi.InvalidID(policyType, "ResourceArn", identifier, arnWant)
 	}
 	return identifier, nil
 }
