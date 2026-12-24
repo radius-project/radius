@@ -7,8 +7,9 @@ Both run against fakes, so nothing calls a cloud and nothing costs money.
 ## Prerequisites
 
 - Docker, kind, kubectl, Helm, Go, and jq.
-- The provider repositories next to each other, such as `radius-cloud-stackit` and `radius-cloud-gcp`, each with a
-  `go.mod` that replaces `github.com/radius-project/radius` with this checkout.
+- The provider repositories, [radius-cloud-stackit](https://github.com/radius-project/radius-cloud-stackit) and
+  [radius-cloud-gcp](https://github.com/radius-project/radius-cloud-gcp) (private), each with a
+  `go.mod` that replaces `github.com/radius-project/radius` with this checkout (`../radius`, or a `go.work`).
 - A Deployment Engine image with scope-based routing, `localhost/deployment-engine:gcp-dev` by default (`DE_IMAGE`).
   It routes any extension whose config scope is under `/planes/` to UCP, so STACKIT needs nothing from it.
 
