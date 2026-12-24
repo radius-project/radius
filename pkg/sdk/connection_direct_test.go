@@ -33,7 +33,7 @@ func Test_NewDirectConnection_Valid(t *testing.T) {
 	require.IsType(t, &directConnection{}, connection)
 	require.Equal(t, endpoint, connection.(*directConnection).endpoint)
 	require.IsType(t, &http.Client{}, connection.Client())
-	require.IsType(t, &otelhttp.Transport{}, connection.Client().Transport)
+	require.IsType(t, otelhttp.NewTransport(http.DefaultTransport), connection.Client().Transport)
 	require.Equal(t, endpoint, connection.Endpoint())
 }
 
