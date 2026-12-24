@@ -1083,33 +1083,3 @@ Call with (dict "root" $ "receivers" (list "<receiver>" ...)).
 {{- end }}
 {{- end }}
 {{- end -}}
-
-{{/*
-"true" when UCP gets Google credentials through workload identity federation (global.gcp.workloadIdentity), and ""
-otherwise. Rendering fails when it is enabled without a project number.
-*/}}
-{{- define "radius.gcp.workloadIdentity.enabled" -}}
-{{- $wi := dig "gcp" "workloadIdentity" (dict) .Values.global -}}
-{{- if $wi.enabled -}}
-{{- if not (regexMatch "^[0-9]+$" (toString ($wi.projectNumber | default ""))) -}}
-{{- fail "global.gcp.workloadIdentity.projectNumber must be the project's number, such as 123456789012, when global.gcp.workloadIdentity.enabled is true" -}}
-{{- end -}}
-true
-{{- end -}}
-{{- end -}}
-
-{{/* The full name of the workload identity pool provider that trusts the cluster. */}}
-{{- define "radius.gcp.workloadIdentity.provider" -}}
-{{- $wi := .Values.global.gcp.workloadIdentity -}}
-{{- printf "projects/%s/locations/global/workloadIdentityPools/%s/providers/%s" (toString $wi.projectNumber) ($wi.pool | default "radius") ($wi.provider | default "kubernetes") -}}
-{{- end -}}
-
-{{/* The audience of UCP's projected token: the provider's default allowed audience. */}}
-{{- define "radius.gcp.workloadIdentity.tokenAudience" -}}
-{{- printf "https://iam.googleapis.com/%s" (include "radius.gcp.workloadIdentity.provider" .) -}}
-{{- end -}}
-
-{{/* Where UCP's pod mounts the token and the credential config. */}}
-{{- define "radius.gcp.workloadIdentity.mountPath" -}}
-/var/run/secrets/radapp.io/gcp
-{{- end -}}

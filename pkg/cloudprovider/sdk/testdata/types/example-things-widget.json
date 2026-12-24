@@ -1,0 +1,26 @@
+{
+  "typeName": "Example.Things/Widget",
+  "description": "A widget.",
+  "properties": {
+    "name": { "type": "string" },
+    "size": { "type": "integer" },
+    "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+    "state": { "type": "string" }
+  },
+  "required": ["name"],
+  "primaryIdentifier": ["/properties/name"],
+  "readOnlyProperties": ["/properties/state"],
+  "createOnlyProperties": ["/properties/name"],
+  "api": {
+    "host": "things.example.com",
+    "basePath": "v1",
+    "resourcePath": "projects/{project}/regions/{region}/widgets/{name}",
+    "collectionPath": "projects/{project}/regions/{region}/widgets",
+    "responseField": "widget",
+    "create": { "target": "resource" },
+    "update": { "mask": "none" },
+    "operation": "status",
+    "status": { "field": "state", "succeeded": ["READY"], "failed": ["FAILED"] },
+    "listField": "widgets"
+  }
+}

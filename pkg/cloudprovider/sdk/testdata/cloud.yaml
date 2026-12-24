@@ -1,0 +1,17 @@
+# A test cloud for the SDK's tests.
+name: example
+displayName: Example
+namespace: Example
+scope: [projects, regions]
+consoleURL: https://console.example.com/{project}/{region}/{identifier}
+credentials:
+  - kind: serviceAccountKey
+    fields: [key]
+    auth: jwtBearer
+    jwtBearer:
+      tokenURL: "{token_uri}"
+      privateKey: "{private_key}"
+      keyID: "{private_key_id}"
+      claims:
+        iss: "{client_email}"
+        aud: "{token_uri}"

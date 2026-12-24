@@ -28,8 +28,8 @@ import (
 // deploy, whatever the cloud's own schema format. Property paths are JSON Pointers into the resource, such as
 // /properties/name or /properties/labels/team, as in CloudFormation schemas, so an AWS schema maps onto it unchanged.
 //
-// A cloud's schema file holds these fields plus a block of its own, such as GCP's "api" block (see
-// pkg/gcp/schemas.Schema).
+// A cloud's schema file holds these fields plus a block of its own, such as the provider SDK's "api" block (see
+// pkg/cloudprovider/sdk/rest.Schema).
 type Schema struct {
 	// TypeName is the Radius type, such as GCP.Storage/Bucket.
 	TypeName string `json:"typeName"`

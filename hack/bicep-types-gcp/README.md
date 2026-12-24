@@ -2,7 +2,7 @@
 
 This directory generates two things from one run, for the GCP resource types listed in [catalog.yaml](catalog.yaml):
 
-- The Radius schemas UCP embeds, written to [pkg/gcp/schemas/types](../../pkg/gcp/schemas/types), one `gcp-<service>-<kind>.json` file per type.
+- The Radius schemas the GCP cloud provider serves, written to [generated/schemas](generated/schemas), one `gcp-<service>-<kind>.json` file per type.
 - The Bicep types of the `gcp` extension, written to [generated](generated): `index.json`, a `types.json` per service, and the extension's configuration type.
 
 It is a prototype that lives in Radius for now. It doesn't import Radius code (a test checks this), so it can move to its own repository later.
@@ -14,7 +14,7 @@ It is a prototype that lives in Radius for now. It doesn't import Radius code (a
 | `catalog.yaml` | The types to generate, the extension's name and version, and the pinned input commits. |
 | `inputs/` | Copies of the pinned protos and Discovery documents, and `lock.yaml` with each file's source URL and hash. Don't edit them. |
 | `overrides/` | One hand-reviewed file per type, for what the sources don't say. Each entry cites its source. |
-| `schema/` | The Go model of the Radius schema. It mirrors the shape UCP loads (`pkg/gcp/schemas.Schema`). |
+| `schema/` | The Go model of the Radius schema. It mirrors the shape the provider SDK loads (`pkg/cloudprovider/sdk/rest.Schema`). |
 | `generator/` | Reads the inputs, builds the schemas, and converts them to Bicep types with bicep-types-go. |
 | `cmd/gcp-types/` | The command the make targets run. |
 | `generated/` | The generated Bicep types. Don't edit them. |

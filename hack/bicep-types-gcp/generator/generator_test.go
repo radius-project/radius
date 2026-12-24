@@ -45,7 +45,7 @@ func TestGeneratedUpToDate(t *testing.T) {
 	require.Empty(t, differ, "the generated GCP schemas or Bicep types are stale. Run make generate-gcp-types")
 }
 
-// TestSchemasMatchUCPShape reads the generated schemas the way UCP does (pkg/gcp/schemas.LoadFS), with unknown fields
+// TestSchemasMatchUCPShape reads the generated schemas the way UCP does (pkg/cloudprovider/sdk/rest.LoadFS), with unknown fields
 // rejected, and checks the rules UCP validates, so the generator can't drift from the shape UCP loads.
 func TestSchemasMatchUCPShape(t *testing.T) {
 	entries, err := os.ReadDir(testOptions.SchemasDir)
@@ -114,7 +114,7 @@ func TestSchemasMatchUCPShape(t *testing.T) {
 	require.Contains(t, subscription.ReadOnlyProperties, "/properties/bigqueryConfig/state")
 }
 
-// requireValidForUCP checks what pkg/gcp/schemas.Schema.Validate checks.
+// requireValidForUCP checks what pkg/cloudprovider/sdk/rest.Schema.Validate checks.
 func requireValidForUCP(t *testing.T, s *schema.Schema) {
 	t.Helper()
 	require.NotEmpty(t, s.TypeName)

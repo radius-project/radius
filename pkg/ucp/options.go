@@ -53,9 +53,10 @@ type Options struct {
 	// builds the broker; until then brokered AWS-plane calls fail.
 	AWSPlaneIssuer *DeferredAWSPlaneIssuer
 
-	// GCPPlane is the GCP plane the frontend and backend share. NewOptions leaves it unset, and server.NewServer
-	// creates it before the frontend and backend start. Tests set it first to use the GCP fake.
-	GCPPlane *cloudresource.Plane
+	// CloudPlanes are the planes of the cloud provider plugins UCP serves, which the frontend and backend share.
+	// NewOptions leaves them unset, and server.NewServer connects to the plugins Config.CloudProviders lists before
+	// the frontend and backend start. Tests set them first to use an in-process plugin.
+	CloudPlanes []*CloudPlane
 
 	// Config is the configuration for the server.
 	Config *Config
@@ -198,4 +199,16 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	}
 
 	return &options, nil
+}
+
+// CloudPlane is the plane of a cloud provider plugin: the plane UCP's cloud-neutral core serves, and what the plugin
+// described about the cloud.
+type CloudPlane struct {
+	Plane *cloudresource.Plane
+
+	// CredentialKinds are the credential kinds the plugin accepts.
+	CredentialKinds []string
+
+	// ConsoleURL is the plugin's template of a link to a resource in the cloud's console.
+	ConsoleURL string
 }

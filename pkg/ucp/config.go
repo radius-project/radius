@@ -43,8 +43,8 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
-	// GCP is the configuration for the GCP plane.
-	GCP GCPConfig `yaml:"gcp"`
+	// CloudProviders are the cloud provider plugins UCP serves planes for, such as GCP and STACKIT.
+	CloudProviders CloudProvidersConfig `yaml:"cloudProviders"`
 
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
@@ -216,20 +216,23 @@ type AWSConfig struct {
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
 }
 
-// GCPConfig provides configuration for the GCP plane.
-type GCPConfig struct {
-	// Endpoint, when set, replaces https://{host} of every Google API call, such as http://gcp-fake.radius-system:8080
-	// for the GCP fake (cmd/gcp-fake). Leave it empty to call Google.
-	Endpoint string `yaml:"endpoint"`
+// CloudProvidersConfig lists the cloud provider plugins UCP serves planes for.
+type CloudProvidersConfig struct {
+	// Providers are plugins listed in the config.
+	Providers []CloudProviderConfig `yaml:"providers"`
 
-	// CredentialFile, when set, is an external_account credential config UCP uses for every Google API call, instead of
-	// a credential registered with rad credential register gcp. The Helm chart sets it with
-	// global.gcp.workloadIdentity, which also mounts the projected service account token the config reads.
-	CredentialFile string `yaml:"credentialFile"`
+	// Directory, when set, holds one YAML file per plugin, each a CloudProviderConfig. rad cloud install writes them
+	// to a ConfigMap the Helm chart mounts here.
+	Directory string `yaml:"directory"`
+}
 
-	// StaticToken, when set, is the bearer token of every Google API call, instead of a token from the registered GCP
-	// credential. It is for the GCP fake, which checks only that a token is sent. Never set it with Google.
-	StaticToken string `yaml:"staticToken"`
+// CloudProviderConfig is one cloud provider plugin.
+type CloudProviderConfig struct {
+	// Name is the plane type the plugin serves, such as stackit.
+	Name string `yaml:"name" json:"name"`
+
+	// Endpoint is the plugin's gRPC address, such as stackit-provider.radius-system:50051.
+	Endpoint string `yaml:"endpoint" json:"endpoint"`
 }
 
 // ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.

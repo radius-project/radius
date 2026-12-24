@@ -46,7 +46,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
 	aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
 	azure_frontend "github.com/radius-project/radius/pkg/ucp/frontend/azure"
-	gcp_frontend "github.com/radius-project/radius/pkg/ucp/frontend/gcp"
+	"github.com/radius-project/radius/pkg/ucp/frontend/cloudplane"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	radius_frontend "github.com/radius-project/radius/pkg/ucp/frontend/radius"
 	"github.com/radius-project/radius/pkg/ucp/frontend/versions"
@@ -85,12 +85,11 @@ type Service struct {
 
 // DefaultModules returns a list of default modules that will be registered with the router.
 func DefaultModules(options *ucp.Options) []modules.Initializer {
-	return []modules.Initializer{
+	return append([]modules.Initializer{
 		aws_frontend.NewModule(options),
 		azure_frontend.NewModule(options),
-		gcp_frontend.NewModule(options),
 		radius_frontend.NewModule(options),
-	}
+	}, cloudplane.NewModules(options)...)
 }
 
 var _ hosting.Service = (*Service)(nil)

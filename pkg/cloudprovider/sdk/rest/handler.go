@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package gcp
+package rest
 
 import (
 	"context"
@@ -29,15 +29,14 @@ import (
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 
-	"github.com/radius-project/radius/pkg/gcp/schemas"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
 var _ cloudresource.Handler = (*Handler)(nil)
 
-// Hooks are per-type code for what a schema's api block can't declare, such as a request or response field that
-// needs encoding. Most types need none.
+// Hooks are per-type code for what a schema's api block can't declare, such as a field that needs encoding. Most
+// types need none.
 type Hooks struct {
 	// RequestBody, when set, changes the body of a create or update before it is sent.
 	RequestBody func(op cloudresource.Operation, body map[string]any) map[string]any
@@ -46,26 +45,26 @@ type Hooks struct {
 	ResponseProperties func(properties map[string]any) map[string]any
 }
 
-// Handler serves one GCP resource type through its REST API, as its schema's api block says. It implements
-// cloudresource.Handler.
+// Handler serves one resource type through its REST API, as its schema's api block says.
 type Handler struct {
-	schema *schemas.Schema
+	schema *Schema
 	client *Client
 	hooks  Hooks
 }
 
 // NewHandler creates a Handler for the type the schema describes.
-func NewHandler(schema *schemas.Schema, client *Client, hooks Hooks) *Handler {
+func NewHandler(schema *Schema, client *Client, hooks Hooks) *Handler {
 	return &Handler{schema: schema, client: client, hooks: hooks}
 }
 
-// TypeName returns the type the handler serves.
-func (h *Handler) TypeName() string {
-	return h.schema.TypeName
-}
+// Schema returns the type's schema.
+func (h *Handler) Schema() *Schema { return h.schema }
 
-// Options returns how UCP uses the handler. A name the template gives is known before the create, so a lost create
-// is found by reading it. A type with a list field can be listed.
+// TypeName returns the type the handler serves.
+func (h *Handler) TypeName() string { return h.schema.TypeName }
+
+// Options returns how UCP uses the handler. An identifier the template gives is known before the create, so a lost
+// create is found by reading it. A type with a list field can be listed.
 func (h *Handler) Options() cloudresource.Options {
 	options := cloudresource.Options{
 		Recovery:         cloudresource.RecoverByIdentifier,
@@ -80,32 +79,30 @@ func (h *Handler) Options() cloudresource.Options {
 	return options
 }
 
-// api returns the api block.
-func (h *Handler) api() schemas.API {
-	return h.schema.API
+func (h *Handler) api() API { return h.schema.API }
+
+// expand fills a template with the scope's values by singular segment type, such as {project}, and {name}.
+func expand(template string, scope cloudresource.Scope, name string, escape func(string) string) string {
+	pairs := []string{"{name}", escape(name)}
+	for _, segment := range scope.Segments {
+		pairs = append(pairs, "{"+strings.TrimSuffix(segment.Type, "s")+"}", escape(segment.Name))
+	}
+	return strings.NewReplacer(pairs...).Replace(template)
 }
 
-// expand fills a path template with the scope's project and location and the resource's ID.
-func expand(template string, scope cloudresource.Scope, name string) string {
-	return strings.NewReplacer(
-		"{project}", url.PathEscape(scope.Value("projects")),
-		"{location}", url.PathEscape(scope.Value("locations")),
-		"{name}", url.PathEscape(name),
-	).Replace(template)
-}
+func plain(s string) string { return s }
 
-// path returns the path of a call to the template relative to the base path.
 func (h *Handler) path(template string, scope cloudresource.Scope, name string) string {
-	return strings.Trim(h.api().BasePath, "/") + "/" + expand(template, scope, name)
+	return strings.Trim(h.api().BasePath, "/") + "/" + expand(template, scope, name, url.PathEscape)
 }
 
 func (h *Handler) host(scope cloudresource.Scope) string {
-	return expand(h.api().Host, scope, "")
+	return expand(h.api().Host, scope, "", plain)
 }
 
-// fullName returns the resource's full name, the resource path with its values, such as projects/p/topics/t.
+// fullName returns the resource's full name, the resource path with its values.
 func (h *Handler) fullName(scope cloudresource.Scope, name string) string {
-	return strings.NewReplacer("{project}", scope.Value("projects"), "{location}", scope.Value("locations"), "{name}", name).Replace(h.api().ResourcePath)
+	return expand(h.api().ResourcePath, scope, name, plain)
 }
 
 // Read reads the resource.
@@ -118,12 +115,21 @@ func (h *Handler) Read(ctx context.Context, scope cloudresource.Scope, identifie
 	return h.fromAPI(body), nil
 }
 
-// fromAPI returns the properties of a resource the API returned. With a full name, properties.name is the ID and
-// properties.id the full name.
+// fromAPI returns the properties of a resource the API returned.
 func (h *Handler) fromAPI(body map[string]any) map[string]any {
+	if field := h.api().ResponseField; field != "" {
+		if inner, ok := body[field].(map[string]any); ok {
+			body = inner
+		}
+	}
 	properties := map[string]any{}
 	for k, v := range body {
 		properties[k] = v
+	}
+	if nameField := h.api().nameField(); nameField != "name" {
+		if v, ok := body[nameField]; ok {
+			properties["name"] = v
+		}
 	}
 	if full, ok := body["name"].(string); ok && h.api().FullName {
 		properties["id"] = full
@@ -135,8 +141,8 @@ func (h *Handler) fromAPI(body map[string]any) map[string]any {
 	return properties
 }
 
-// toAPI returns the API's form of properties: without read-only values, at any depth, and with name set to the ID,
-// or the full name when the API takes one. An empty name leaves name out.
+// toAPI returns the API's form of properties: without read-only values, and with name set to the identifier, or
+// the full name when the API takes one. An empty name leaves name out.
 func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, name string, properties map[string]any) map[string]any {
 	body := map[string]any{}
 	data, _ := json.Marshal(properties)
@@ -147,7 +153,7 @@ func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, n
 		if h.api().FullName {
 			body["name"] = h.fullName(scope, name)
 		} else {
-			body["name"] = name
+			body[h.api().nameField()] = name
 		}
 	}
 	if h.hooks.RequestBody != nil {
@@ -156,19 +162,17 @@ func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, n
 	return body
 }
 
-// Create sends the create the api block describes: POST on the collection with the ID in a query parameter or in the
-// body, or a PUT on the resource's path.
+// Create sends the create the api block describes.
 func (h *Handler) Create(ctx context.Context, request cloudresource.CreateRequest) (cloudresource.Started, error) {
 	api := h.api()
 	c := call{host: h.host(request.Scope), query: url.Values{}}
 	for k, v := range api.Create.Query {
-		c.query.Set(k, expand(v, request.Scope, request.Identifier))
+		c.query.Set(k, expand(v, request.Scope, request.Identifier, plain))
 	}
 	switch api.Create.Target {
-	case schemas.CreateOnResource:
+	case CreateOnResource:
 		c.method = http.MethodPut
 		c.path = h.path(api.ResourcePath, request.Scope, request.Identifier)
-		// The path names the resource, so the body leaves name out.
 		c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
 	default:
 		c.method = http.MethodPost
@@ -182,6 +186,9 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, request.Identifier, request.Properties)
 		}
 	}
+	if api.Create.NoBody {
+		c.body = nil
+	}
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
@@ -192,11 +199,10 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool) (cloudresource.Started, error) {
 	response := map[string]any{}
 	if err := h.client.do(ctx, c, &response); err != nil {
-		return cloudresource.Started{}, startFailure(err, create)
+		return cloudresource.Started{}, h.client.startFailure(err, create)
 	}
-	poller := pollers[h.api().Operation]
-	if poller != nil {
-		token, done, failure := poller.started(response)
+	if h.api().Operation == OperationLongRunning {
+		token, done, failure := longRunningStarted(response)
 		if failure != nil {
 			return cloudresource.Started{}, failure
 		}
@@ -216,12 +222,11 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool)
 	return started, nil
 }
 
-// Update sends the update the api block describes. It sends the fields the patch changes, as UCP's comparison left
-// them, so a field the template never set keeps the value GCP has. With a mask, the mask names those fields, and a
-// field the update removes is in the mask and not in the body, which clears it. Without one, a removed field or map
-// key is sent as null, as a JSON merge patch.
+// Update sends the fields the patch changes. With a mask, the mask names those fields, and a removed field is in the
+// mask and not in the body, which clears it. Without one, a removed field or map key is sent as null, as a JSON merge
+// patch.
 func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateRequest) (cloudresource.Started, error) {
-	target, err := patched(request)
+	target, err := h.patched(request)
 	if err != nil {
 		return cloudresource.Started{}, err
 	}
@@ -251,16 +256,16 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 	}
 	var resource map[string]any
 	switch api.Update.Mask {
-	case schemas.MaskNone:
+	case MaskNone:
 		resource = mergePatch(request.Current, target, fields)
+		if h.hooks.RequestBody != nil {
+			resource = h.hooks.RequestBody(cloudresource.OperationUpdate, resource)
+		}
 	default:
 		resource = h.toAPI(cloudresource.OperationUpdate, request.Scope, "", changed)
 		if api.FullName {
 			resource["name"] = h.fullName(request.Scope, request.Identifier)
 		}
-	}
-	if h.hooks.RequestBody != nil && api.Update.Mask == schemas.MaskNone {
-		resource = h.hooks.RequestBody(cloudresource.OperationUpdate, resource)
 	}
 	mask := strings.Join(fields, ",")
 	body := map[string]any{}
@@ -270,9 +275,9 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 		body = resource
 	}
 	switch api.Update.Mask {
-	case schemas.MaskInBody:
+	case MaskInBody:
 		body["updateMask"] = mask
-	case schemas.MaskNone:
+	case MaskNone:
 	default:
 		c.query.Set("updateMask", mask)
 	}
@@ -280,8 +285,8 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 	return h.start(ctx, c, false, false)
 }
 
-// patched returns the properties the update leaves the resource with: Current with Patch applied.
-func patched(request cloudresource.UpdateRequest) (map[string]any, error) {
+// patched returns Current with Patch applied.
+func (h *Handler) patched(request cloudresource.UpdateRequest) (map[string]any, error) {
 	current, _ := json.Marshal(request.Current)
 	ops, _ := json.Marshal(request.Patch)
 	patch, err := jsonpatch.DecodePatch(ops)
@@ -289,15 +294,14 @@ func patched(request cloudresource.UpdateRequest) (map[string]any, error) {
 		current, err = patch.Apply(current)
 	}
 	if err != nil {
-		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what GCP has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
+		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what " + h.client.cloud() + " has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
 	}
 	out := map[string]any{}
 	_ = json.Unmarshal(current, &out)
 	return out, nil
 }
 
-// mergePatch returns a JSON merge patch (RFC 7386) of fields from current to target: a removed field or map key is
-// null, an object is patched key by key, and any other changed value is sent whole.
+// mergePatch returns a JSON merge patch (RFC 7386) of fields from current to target.
 func mergePatch(current map[string]any, target map[string]any, fields []string) map[string]any {
 	out := map[string]any{}
 	for _, f := range fields {
@@ -347,14 +351,14 @@ func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identif
 func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudresource.Resource, error) {
 	api := h.api()
 	if api.ListField == "" {
-		return nil, fmt.Errorf("the GCP type %s can't be listed", h.schema.TypeName)
+		return nil, fmt.Errorf("the type %s can't be listed", h.schema.TypeName)
 	}
 	out := []cloudresource.Resource{}
 	pageToken := ""
 	for {
 		query := url.Values{}
 		for k, v := range api.Create.Query {
-			query.Set(k, expand(v, scope, ""))
+			query.Set(k, expand(v, scope, "", plain))
 		}
 		if pageToken != "" {
 			query.Set("pageToken", pageToken)
@@ -380,16 +384,15 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 	}
 }
 
-// Progress reads how far an operation has got. An operation GCP returned is polled at its name. Otherwise the call
-// finished when it returned: a create or update is done once a read shows the resource, which an eventually
-// consistent API may not do yet (see cloudresource.Options.CreateVisibility), and a delete once a read finds nothing.
+// Progress reads how far an operation has got. An operation resource the API returned is polled at its name. With
+// the status style, the resource's status field says. Otherwise the call finished when it returned: a create or
+// update is done once a read shows the resource, and a delete once a read finds nothing.
 func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRequest) (cloudresource.Progress, error) {
 	if request.Token != "" {
-		poller := pollers[h.api().Operation]
-		if poller == nil {
-			return cloudresource.Progress{}, fmt.Errorf("the GCP type %s has an operation to poll, but its api block declares no operation style", h.schema.TypeName)
+		if h.api().Operation != OperationLongRunning {
+			return cloudresource.Progress{}, fmt.Errorf("the type %s has an operation to poll, but its api block declares no operation style", h.schema.TypeName)
 		}
-		progress, err := poller.poll(ctx, h, request)
+		progress, err := h.pollLongRunning(ctx, request)
 		if err != nil || !progress.Done || progress.Failure != nil {
 			return progress, err
 		}
@@ -403,12 +406,38 @@ func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRe
 	if request.Operation == cloudresource.OperationCreate && request.Identifier == "" {
 		return cloudresource.Progress{Done: true}, nil
 	}
-	_, err := h.Read(ctx, request.Scope, request.Identifier)
+	properties, err := h.Read(ctx, request.Scope, request.Identifier)
 	switch {
 	case request.Operation == cloudresource.OperationDelete && err == nil:
+		if status := h.api().Status; status != nil && h.api().Operation == OperationStatus {
+			state, _ := properties[status.Field].(string)
+			return cloudresource.Progress{State: state, Waiting: "deleted"}, nil
+		}
 		return cloudresource.Progress{State: "exists", Waiting: "deleted"}, nil
 	case err != nil:
 		return cloudresource.Progress{}, err
 	}
+	if h.api().Operation == OperationStatus {
+		return h.statusProgress(request, properties), nil
+	}
 	return cloudresource.Progress{Done: true, Identifier: request.Identifier}, nil
+}
+
+// statusProgress reads the status field of a resource that shows the progress of its last operation.
+func (h *Handler) statusProgress(request cloudresource.ProgressRequest, properties map[string]any) cloudresource.Progress {
+	status := h.api().Status
+	state, _ := properties[status.Field].(string)
+	switch {
+	case slices.Contains(status.Succeeded, state):
+		return cloudresource.Progress{Done: true, Identifier: request.Identifier, State: state}
+	case slices.Contains(status.Failed, state):
+		message := fmt.Sprintf("%s reports %s %s", h.client.cloud(), status.Field, state)
+		if status.ErrorField != "" {
+			if reason, ok := properties[status.ErrorField].(string); ok && reason != "" {
+				message += ": " + reason
+			}
+		}
+		return cloudresource.Progress{Done: true, Failure: &cloudresource.Failure{Message: message}, State: state}
+	}
+	return cloudresource.Progress{State: state, Waiting: strings.Join(status.Succeeded, " or ")}
 }

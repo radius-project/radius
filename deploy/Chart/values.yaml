@@ -67,19 +67,6 @@ global:
     irsa:
       enabled: false
 
-  # Configure global.gcp.workloadIdentity.enabled=true to give UCP Google credentials through workload identity
-  # federation, on any cluster. UCP's pod gets a projected service account token with the pool provider's audience,
-  # and an external_account credential config that reads it, so no key or rad credential register gcp is needed.
-  # The pool and provider must trust the cluster and grant system:serviceaccount:<namespace>:ucp; the gcp-kubernetes
-  # Recipe Pack's setup/gcp-setup.sh in resource-types-contrib creates them.
-  gcp:
-    workloadIdentity:
-      enabled: false
-      # The number of the project that holds the pool, such as 123456789012. Required when enabled.
-      projectNumber: ""
-      pool: radius
-      provider: kubernetes
-
   # Configure terraform binary source for pre-downloading terraform binaries
   # This avoids downloading terraform on each recipe execution
   terraform:
@@ -357,12 +344,10 @@ ucp:
     # credential revocation, not by this token. Enforce UCP refuses execution requests that
     # reach activation until it matches the current latch. See the chart README.
     confirmNonEnforceStopped: ""
-  gcp:
-    # The GCP fake's URL, such as http://gcp-fake.radius-system:8080, to deploy GCP resources without a GCP project.
-    # Empty calls Google.
-    endpoint: ""
-    # The bearer token UCP sends to the GCP fake instead of a registered GCP credential's. Never set it with Google.
-    staticToken: ""
+  # Cloud provider plugins UCP serves planes for, each {name, endpoint}, such as
+  # {name: gcp, endpoint: gcp-provider.radius-system:50051}. rad cloud install adds plugins through the
+  # ucp-cloud-providers ConfigMap instead.
+  cloudProviders: []
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

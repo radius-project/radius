@@ -119,9 +119,10 @@ func (w *Service) Run(ctx context.Context) error {
 		}
 	}
 
-	// GCP resource operations, which wait for Google APIs and update the resource records.
-	if w.options.GCPPlane != nil {
-		if err := cloudresource.RegisterWorker(w.Controllers(), w.options.GCPPlane, opts); err != nil {
+	// Resource operations of the clouds cloud provider plugins serve, which wait for the plugin and update the
+	// resource records.
+	for _, plane := range w.options.CloudPlanes {
+		if err := cloudresource.RegisterWorker(w.Controllers(), plane.Plane, opts); err != nil {
 			return err
 		}
 	}

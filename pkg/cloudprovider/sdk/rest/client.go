@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package gcp is UCP's GCP adapter: one handler, driven by each type's schema, that calls GCP's REST APIs as the
-// AIPs describe them, with the per-API differences the schema's api block declares (see pkg/gcp/schemas.API).
-package gcp
+// Package rest is the provider SDK's generic REST handler: one cloudresource.Handler, driven by each type's schema
+// file, that calls a cloud's REST API with the per-API differences the schema's api block declares. It started as
+// UCP's GCP handler and has nothing GCP-specific left: paths take the scope's values by segment type.
+package rest
 
 import (
 	"bytes"
@@ -33,7 +34,18 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
-// Client sends authenticated calls to Google APIs.
+// TokenSource returns the bearer token of a call. Implementations cache tokens.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+}
+
+// TokenSourceFunc adapts a function to TokenSource.
+type TokenSourceFunc func(ctx context.Context) (string, error)
+
+// Token calls f.
+func (f TokenSourceFunc) Token(ctx context.Context) (string, error) { return f(ctx) }
+
+// Client sends authenticated calls to a cloud's REST APIs.
 type Client struct {
 	// HTTP sends the calls. nil means a client with a one-minute timeout.
 	HTTP *http.Client
@@ -41,22 +53,18 @@ type Client struct {
 	// Tokens returns the bearer token of each call.
 	Tokens TokenSource
 
-	// Endpoint, when set, replaces https://{host} of every call, such as http://gcp-fake:8080 for UCP's GCP fake.
-	// The path stays the same, so one endpoint serves every API.
+	// Endpoint, when set, replaces https://{host} of every call, such as http://stackit-fake:8080 for a fake.
 	Endpoint string
+
+	// CloudName names the cloud in errors, such as STACKIT.
+	CloudName string
 }
 
-// APIError is an error a Google API returned, in the shape of google.rpc.Status
-// (https://cloud.google.com/apis/design/errors).
+// APIError is an error status an API returned.
 type APIError struct {
-	// StatusCode is the HTTP status code.
 	StatusCode int
-
-	// Status is the canonical code, such as ALREADY_EXISTS.
-	Status string
-
-	// Message is the API's message.
-	Message string
+	Status     string
+	Message    string
 }
 
 // Error returns the status and the message.
@@ -72,7 +80,6 @@ func (e *APIError) Is(target error) bool {
 	return target == cloudresource.ErrNotFound && e.StatusCode == http.StatusNotFound
 }
 
-// call is one API call.
 type call struct {
 	method string
 	host   string
@@ -81,8 +88,14 @@ type call struct {
 	body   any
 }
 
-// do sends c and decodes a successful response into out, when out is not nil. A response with an error status is an
-// *APIError.
+func (cl *Client) cloud() string {
+	if cl.CloudName == "" {
+		return "the cloud"
+	}
+	return cl.CloudName
+}
+
+// do sends c and decodes a successful response into out, when out is not nil. An error status is an *APIError.
 func (cl *Client) do(ctx context.Context, c call, out any) error {
 	base := cl.Endpoint
 	if base == "" {
@@ -109,11 +122,11 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if cl.Tokens == nil {
-		return errors.New("UCP has no GCP credential to call Google APIs with")
+		return fmt.Errorf("there is no credential to call %s with", cl.cloud())
 	}
 	token, err := cl.Tokens.Token(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get a GCP access token: %w", err)
+		return fmt.Errorf("failed to get an access token for %s: %w", cl.cloud(), err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
@@ -139,30 +152,41 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	return json.Unmarshal(data, out)
 }
 
+// apiError reads an error body: {"error": {"message", "status"}} as Google returns it, {"message"} as most other
+// APIs do, or the raw body.
 func apiError(statusCode int, data []byte) *APIError {
 	parsed := struct {
-		Error struct {
-			Message string `json:"message"`
-			Status  string `json:"status"`
-		} `json:"error"`
+		Message string `json:"message"`
+		Error   any    `json:"error"`
 	}{}
-	if err := json.Unmarshal(data, &parsed); err != nil || parsed.Error.Message == "" {
-		return &APIError{StatusCode: statusCode, Message: strings.TrimSpace(string(data))}
+	if err := json.Unmarshal(data, &parsed); err == nil {
+		if nested, ok := parsed.Error.(map[string]any); ok {
+			message, _ := nested["message"].(string)
+			status, _ := nested["status"].(string)
+			if message != "" {
+				return &APIError{StatusCode: statusCode, Status: status, Message: message}
+			}
+		}
+		if parsed.Message != "" {
+			return &APIError{StatusCode: statusCode, Message: parsed.Message}
+		}
+		if s, ok := parsed.Error.(string); ok && s != "" {
+			return &APIError{StatusCode: statusCode, Message: s}
+		}
 	}
-	return &APIError{StatusCode: statusCode, Status: parsed.Error.Status, Message: parsed.Error.Message}
+	return &APIError{StatusCode: statusCode, Message: strings.TrimSpace(string(data))}
 }
 
-// startFailure returns the cloudresource.Failure of a start call that failed with err, which says how much of it GCP
-// applied: an error status below 500 means GCP rejected the call and changed nothing. A 404 of an update or delete
-// means the resource is gone, and is returned as it is (ErrNotFound). A 404 of a create names something the create
-// refers to, such as a subscription's topic, so it is the request's fault. Errors without a status are returned as
-// they are.
-func startFailure(err error, create bool) error {
+// startFailure returns the cloudresource.Failure of a start call that failed with err: an error status below 500
+// means the cloud rejected the call and changed nothing. A 404 of an update or delete means the resource is gone, and
+// is returned as it is (ErrNotFound). A 404 of a create names something the create refers to, so it is the request's
+// fault. Errors without a status are returned as they are.
+func (cl *Client) startFailure(err error, create bool) error {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || (apiErr.StatusCode == http.StatusNotFound && !create) {
 		return err
 	}
-	failure := &cloudresource.Failure{Message: "GCP returned " + apiErr.Error(), Outcome: cloudresource.OutcomeUnknown}
+	failure := &cloudresource.Failure{Message: cl.cloud() + " returned " + apiErr.Error(), Outcome: cloudresource.OutcomeUnknown}
 	switch {
 	case apiErr.StatusCode == http.StatusTooManyRequests:
 		failure.Throttled, failure.Outcome = true, cloudresource.OutcomeRejected

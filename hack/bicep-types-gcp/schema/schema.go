@@ -17,7 +17,7 @@ limitations under the License.
 // Package schema is the Radius schema of a GCP resource type, as the generator writes it: what UCP needs to create,
 // read, update and delete the type through Google's REST APIs, and what the Bicep types are generated from.
 //
-// The JSON shape is the one UCP loads (pkg/gcp/schemas.Schema in Radius): CloudFormation-like fields, with
+// The JSON shape is the one UCP loads (pkg/cloudprovider/sdk/rest.Schema in Radius): CloudFormation-like fields, with
 // createOnlyProperties, readOnlyProperties, writeOnlyProperties and primaryIdentifier as JSON Pointers rooted at
 // /properties, with * for array items and map values, plus an "api" block. The types here mirror that shape field
 // for field, so the generator doesn't import Radius and can move to its own repository.

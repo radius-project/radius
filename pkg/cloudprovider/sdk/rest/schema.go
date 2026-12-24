@@ -14,16 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package schemas holds the schemas of the GCP resource types Radius deploys, one JSON file per type under types/,
-// and the Go type UCP loads them into. Each file is a cloudresource.Schema plus an "api" block that tells UCP's
-// generic GCP handler how to call the type's REST API.
-package schemas
+package rest
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -32,14 +29,12 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
-//go:embed types/*.json
-var files embed.FS
-
-// Schema is one GCP resource type's schema as UCP loads it.
+// Schema is one type's schema file: a cloudresource.Schema plus an "api" block that says how the generic REST handler
+// calls the type's API.
 type Schema struct {
 	cloudresource.Schema
 
-	// API says how UCP calls the type's REST API.
+	// API says how the handler calls the type's REST API.
 	API API `json:"api"`
 }
 
@@ -47,11 +42,11 @@ type Schema struct {
 type CreateTarget string
 
 const (
-	// CreateOnCollection sends the create to the collection path, as AIP-133 says, such as
-	// POST v1/projects/p/locations/l/repositories?repositoryId=r. It is the default.
+	// CreateOnCollection sends the create to the collection path, such as POST v1/projects/p/repositories?id=r. It is
+	// the default.
 	CreateOnCollection CreateTarget = "collection"
 
-	// CreateOnResource sends the create to the resource's own path, such as Pub/Sub's PUT v1/projects/p/topics/t.
+	// CreateOnResource sends the create to the resource's own path, such as PUT v2/project/p/region/r/bucket/b.
 	CreateOnResource CreateTarget = "resource"
 )
 
@@ -59,14 +54,13 @@ const (
 type MaskLocation string
 
 const (
-	// MaskInQuery sends the mask as the updateMask query parameter, as AIP-134 says. It is the default.
+	// MaskInQuery sends the mask as the updateMask query parameter. It is the default.
 	MaskInQuery MaskLocation = "query"
 
-	// MaskInBody sends the mask in the request body next to the resource, such as Pub/Sub's {topic, updateMask}.
+	// MaskInBody sends the mask in the request body next to the resource.
 	MaskInBody MaskLocation = "body"
 
-	// MaskNone sends no mask: the API patches the fields the body sets, and a field set to null is cleared, such as
-	// Cloud Storage.
+	// MaskNone sends no mask: the body is a JSON merge patch of the changed fields.
 	MaskNone MaskLocation = "none"
 )
 
@@ -74,38 +68,44 @@ const (
 type OperationStyle string
 
 const (
-	// OperationNone means every call finishes before it returns, such as Cloud Storage and Pub/Sub. It is the
-	// default.
+	// OperationNone means every call finishes before it returns. It is the default.
 	OperationNone OperationStyle = "none"
 
-	// OperationLongRunning means a call may return a google.longrunning.Operation, which UCP polls at its name
-	// relative to the API's base path until done (AIP-151). A response that is not an Operation finished already.
+	// OperationLongRunning means a call may return an operation resource, {name, done, error, response}, which the
+	// handler polls at its name relative to the base path (Google's AIP-151).
 	OperationLongRunning OperationStyle = "longrunning"
+
+	// OperationStatus means a call returns at once, and the resource shows its progress in a status field the handler
+	// reads, such as state: CREATING, then CREATE_SUCCEEDED.
+	OperationStatus OperationStyle = "status"
 )
 
-// API says how UCP calls a type's REST API. Paths are templates with {project}, {location}, and {name}: the project
-// and location of the request's scope, and the resource's ID, the value of its name property.
+// API says how the handler calls a type's REST API. Paths are templates with the scope's values by singular segment
+// type, such as {project} and {region}, and {name}, the resource's identifier.
 type API struct {
-	// Host is the API's host, such as pubsub.googleapis.com, or {location}-aiplatform.googleapis.com for a regional
-	// host. UCP sends every call to https://{host}/{basePath}/..., or to its configured endpoint override.
+	// Host is the API's host, such as object-storage.api.stackit.cloud. Calls go to https://{host}/{basePath}/..., or
+	// to the provider's endpoint override.
 	Host string `json:"host"`
 
-	// BasePath is the path prefix of every call, such as v1 or storage/v1.
-	BasePath string `json:"basePath"`
+	// BasePath is the path prefix of every call, such as v1.
+	BasePath string `json:"basePath,omitempty"`
 
-	// ResourcePath is the path of one resource relative to BasePath, such as projects/{project}/topics/{name} or
-	// b/{name}. Read, update, and delete use it.
+	// ResourcePath is the path of one resource relative to BasePath. Read, update, and delete use it.
 	ResourcePath string `json:"resourcePath"`
 
-	// CollectionPath is the path of the type's collection relative to BasePath, such as
-	// projects/{project}/locations/{location}/repositories or b. A create on the collection and List use it.
+	// CollectionPath is the path of the collection relative to BasePath. A create on the collection and List use it.
 	CollectionPath string `json:"collectionPath,omitempty"`
 
-	// FullName is true when the API's name field holds the full resource path, ResourcePath with its values, such as
-	// projects/p/topics/t. UCP then shows the resource's ID in properties.name and the full path in properties.id,
-	// which other resources reference, such as a Pub/Sub subscription's topic. When false, the name field holds the
-	// ID itself, such as a bucket's name.
+	// FullName is true when the API's name field holds the full resource path, such as projects/p/topics/t. The
+	// handler then shows the identifier in properties.name and the full path in properties.id.
 	FullName bool `json:"fullName,omitempty"`
+
+	// NameField is the field of the API's resource that holds the identifier. Default name.
+	NameField string `json:"nameField,omitempty"`
+
+	// ResponseField, when set, is the field of a read response that holds the resource, such as bucket for
+	// {"bucket": {...}, "project": "p"}.
+	ResponseField string `json:"responseField,omitempty"`
 
 	// Create says how a create is sent.
 	Create CreateAPI `json:"create,omitempty"`
@@ -116,31 +116,32 @@ type API struct {
 	// Operation is how the API reports a call that takes time. Empty means OperationNone.
 	Operation OperationStyle `json:"operation,omitempty"`
 
-	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, for an eventually consistent
-	// API such as Pub/Sub, as a Go duration such as 60s. UCP's worker keeps reading until the resource shows or the
-	// time passes. Empty means the API shows a create as soon as it returns.
+	// Status configures OperationStatus.
+	Status *StatusAPI `json:"status,omitempty"`
+
+	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration.
 	WaitAfterCreate string `json:"waitAfterCreate,omitempty"`
 
-	// ListField is the field of a list response that holds the resources, such as items or topics. Empty means the
-	// type can't be listed.
+	// ListField is the field of a list response that holds the resources. Empty means the type can't be listed.
 	ListField string `json:"listField,omitempty"`
 }
 
 // CreateAPI says how a create is sent.
 type CreateAPI struct {
-	// Method is the HTTP method, POST or PUT. Empty means POST on the collection, and PUT on the resource.
+	// Method is the HTTP method. Empty means POST on the collection, and PUT on the resource.
 	Method string `json:"method,omitempty"`
 
 	// Target is where the create goes. Empty means CreateOnCollection.
 	Target CreateTarget `json:"target,omitempty"`
 
-	// IDParam is the query parameter that carries the resource's ID on a create on the collection, such as
-	// repositoryId. Empty means the ID goes in the body's name field, such as Cloud Storage's
-	// POST storage/v1/b?project=p with {"name": "b"}.
+	// IDParam is the query parameter that carries the identifier on a create on the collection. Empty means the
+	// identifier goes in the body's name field.
 	IDParam string `json:"idParam,omitempty"`
 
-	// Query are more query parameters of the create and of List, with templates as in paths, such as
-	// {"project": "{project}"}.
+	// NoBody is true when the create sends no body, such as a STACKIT bucket, whose path names it.
+	NoBody bool `json:"noBody,omitempty"`
+
+	// Query are more query parameters of the create and of List, with templates as in paths.
 	Query map[string]string `json:"query,omitempty"`
 }
 
@@ -152,15 +153,37 @@ type UpdateAPI struct {
 	// Mask is where the update sends its field mask. Empty means MaskInQuery.
 	Mask MaskLocation `json:"mask,omitempty"`
 
-	// BodyField, when set, wraps the resource in the request body under this field, such as topic for Pub/Sub's
-	// {"topic": {...}, "updateMask": "labels"}.
+	// BodyField, when set, wraps the resource in the request body under this field.
 	BodyField string `json:"bodyField,omitempty"`
+}
+
+// StatusAPI says where a resource shows the progress of an operation.
+type StatusAPI struct {
+	// Field is the resource's status field, such as state.
+	Field string `json:"field"`
+
+	// Succeeded are the values that mean the last operation succeeded, such as CREATE_SUCCEEDED.
+	Succeeded []string `json:"succeeded"`
+
+	// Failed are the values that mean it failed, such as CREATE_FAILED.
+	Failed []string `json:"failed,omitempty"`
+
+	// ErrorField, when set, is the field with the reason of a failure.
+	ErrorField string `json:"errorField,omitempty"`
 }
 
 // CreateWait returns WaitAfterCreate as a duration, or zero.
 func (a API) CreateWait() time.Duration {
 	d, _ := time.ParseDuration(a.WaitAfterCreate)
 	return d
+}
+
+// nameField returns the field that holds the identifier.
+func (a API) nameField() string {
+	if a.NameField == "" {
+		return "name"
+	}
+	return a.NameField
 }
 
 // Validate checks the schema and its api block.
@@ -191,6 +214,10 @@ func (s *Schema) Validate() error {
 	}
 	switch a.Operation {
 	case "", OperationNone, OperationLongRunning:
+	case OperationStatus:
+		if a.Status == nil || a.Status.Field == "" || len(a.Status.Succeeded) == 0 {
+			return fmt.Errorf("the api block of %s needs status.field and status.succeeded for the status operation style", s.TypeName)
+		}
 	default:
 		return fmt.Errorf("the api block of %s has the unknown operation style %q", s.TypeName, a.Operation)
 	}
@@ -202,9 +229,9 @@ func (s *Schema) Validate() error {
 	return nil
 }
 
-// Load reads the schemas built into Radius, keyed by type name in lower case.
-func Load() (map[string]*Schema, error) {
-	return LoadFS(files, "types")
+// LoadDir reads every *.json file in dir as a Schema.
+func LoadDir(dir string) (map[string]*Schema, error) {
+	return LoadFS(os.DirFS(dir), ".")
 }
 
 // LoadFS reads every *.json file in dir of fsys as a Schema, keyed by type name in lower case.
@@ -229,14 +256,14 @@ func LoadFS(fsys fs.FS, dir string) (map[string]*Schema, error) {
 		}
 		s := &Schema{}
 		if err := json.Unmarshal(data, s); err != nil {
-			return nil, fmt.Errorf("failed to read the GCP schema %s: %w", name, err)
+			return nil, fmt.Errorf("failed to read the schema %s: %w", name, err)
 		}
 		if err := s.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid GCP schema %s: %w", name, err)
+			return nil, fmt.Errorf("invalid schema %s: %w", name, err)
 		}
 		key := strings.ToLower(s.TypeName)
 		if _, ok := out[key]; ok {
-			return nil, fmt.Errorf("the GCP type %s has more than one schema", s.TypeName)
+			return nil, fmt.Errorf("the type %s has more than one schema", s.TypeName)
 		}
 		out[key] = s
 	}

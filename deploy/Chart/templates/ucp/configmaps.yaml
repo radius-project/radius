@@ -134,22 +134,13 @@ data:
     executionModeFence:
       confirmNonEnforceStopped: {{ . | quote }}
     {{- end }}
-    {{- $gcpEndpoint := dig "gcp" "endpoint" "" .Values.ucp }}
-    {{- $gcpWorkloadIdentity := include "radius.gcp.workloadIdentity.enabled" . }}
-    {{- if or $gcpEndpoint $gcpWorkloadIdentity }}
 
-    gcp:
-      {{- with $gcpEndpoint }}
-      {{- /* Points the GCP plane at the GCP fake (cmd/gcp-fake) instead of Google, for tests and demos. */}}
-      endpoint: {{ . | quote }}
-      {{- with dig "gcp" "staticToken" "" $.Values.ucp }}
-      staticToken: {{ . | quote }}
+    cloudProviders:
+      directory: "/etc/radius/cloud-providers"
+      {{- with dig "cloudProviders" (list) .Values.ucp }}
+      providers:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- end }}
-      {{- if $gcpWorkloadIdentity }}
-      credentialFile: "{{ include "radius.gcp.workloadIdentity.mountPath" . }}/credential.json"
-      {{- end }}
-    {{- end }}
 
     ucp:
       kind: kubernetes
