@@ -124,6 +124,7 @@ func TestProviderConfig_Clouds(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &parsed))
 	require.Equal(t, config, parsed)
 
+	config.AWS = &AWS{Type: ProviderTypeAWS}
 	config.Clouds = map[string]*Cloud{"aws": {Type: "aws"}}
 	_, err = json.Marshal(config)
 	require.ErrorContains(t, err, "built-in provider")

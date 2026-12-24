@@ -111,6 +111,7 @@ func Test_CloudPlugin_Lifecycle(t *testing.T) {
 		require.NoError(t, os.WriteFile(keyPath, bytes.Repeat([]byte{1}, cloudresource.MinFingerprintKeyLength), 0o600))
 		o.Config.AWS.FingerprintKeyFile = keyPath
 		o.Config.CloudProviders.Providers = []ucp.CloudProviderConfig{{Name: "example", Endpoint: listener.Addr().String()}}
+		o.Config.Server.PathBase = "/apis/api.ucp.dev/v1alpha3"
 	}))
 
 	send := func(method, url string, body any) (int, http.Header, map[string]any) {
@@ -175,6 +176,11 @@ func Test_CloudPlugin_Lifecycle(t *testing.T) {
 	// A credential of a kind the plugin doesn't accept is refused.
 	status, _, _ = send(http.MethodPut, "/planes/example/example/providers/System.Cloud/credentials/default", map[string]any{"properties": map[string]any{"kind": "password"}})
 	require.Equal(t, http.StatusBadRequest, status)
+
+	// The plane shows what its plugin described.
+	status, _, body = send(http.MethodGet, "/planes/example/example", nil)
+	require.Equal(t, http.StatusOK, status, body)
+	require.Equal(t, []any{"projects", "regions"}, body["properties"].(map[string]any)["scopeSegments"])
 
 	// A plane type no plugin serves is an invalid plane type.
 	status, _, _ = send(http.MethodGet, "/planes/stackit/stackit/projects/p/regions/eu01/providers/STACKIT.ObjectStorage/Bucket/b", nil)

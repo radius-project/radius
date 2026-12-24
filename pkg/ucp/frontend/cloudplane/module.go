@@ -48,6 +48,9 @@ const (
 
 	// CredentialResourceType is the type of a cloud plane's credentials.
 	CredentialResourceType = "System.Cloud/credentials"
+
+	// PlaneResourceType is the type of a cloud plane.
+	PlaneResourceType = "System.Cloud/planes"
 )
 
 // NewModules returns a module for each cloud plane in options.
@@ -152,6 +155,15 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		credential(v1.OperationGet),
 		credential(v1.OperationPut),
 		credential(v1.OperationDelete),
+		{
+			ParentRouter:  server.NewSubrouter(baseRouter, "/planes/"+plane.Type+"/{planeName}"),
+			Method:        v1.OperationGet,
+			OperationType: &v1.OperationType{Type: PlaneResourceType, Method: v1.OperationGet},
+			ResourceType:  PlaneResourceType,
+			ControllerFactory: func(opts controller.Options) (controller.Controller, error) {
+				return &planeController{plane: m.plane}, nil
+			},
+		},
 	}
 
 	databaseClient, err := m.options.DatabaseProvider.GetClient(ctx)

@@ -127,3 +127,9 @@ func parseDuration(s string) time.Duration {
 	d, _ := time.ParseDuration(s)
 	return d
 }
+
+// CredentialID returns the UCP ID of a plane's credential, such as
+// /planes/stackit/stackit/providers/System.Cloud/credentials/default.
+func CredentialID(planeType, planeName, name string) resources.ID {
+	return resources.MustParse("/planes/" + planeType + "/" + planeName + "/providers/System.Cloud/credentials/" + name)
+}

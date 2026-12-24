@@ -1,5 +1,8 @@
 # GCP demo on kind
 
+> UCP now serves GCP through the GCP cloud provider plugin, so this demo's `ucp.gcp.*` chart values are gone. Use
+> [the cloud provider plugin demo](../cloud-plugin-demo/README.md), which runs GCP the same way against the GCP fake.
+
 Runs Radius with UCP's GCP plane on a local kind cluster. By default it runs against the GCP fake (`cmd/gcp-fake`),
 so the whole flow works without a GCP project or credits, and nothing calls Google. [Real GCP](#real-gcp) runs the
 same steps against a project.

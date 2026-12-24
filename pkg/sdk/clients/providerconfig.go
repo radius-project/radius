@@ -19,7 +19,6 @@ package clients
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 )
 
 const (
@@ -131,7 +130,8 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for name, cloud := range p.Clouds {
-		if slices.Contains(builtInProviders, name) {
+		// A cloud may share a built-in provider's name, such as gcp served by a plugin, when that provider isn't set.
+		if _, ok := out[name]; ok {
 			return nil, fmt.Errorf("the cloud %s has the name of a built-in provider", name)
 		}
 		out[name] = cloud

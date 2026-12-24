@@ -19,6 +19,7 @@ package ucp
 import (
 	"context"
 	"fmt"
+	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
 
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -211,4 +212,7 @@ type CloudPlane struct {
 
 	// ConsoleURL is the plugin's template of a link to a resource in the cloud's console.
 	ConsoleURL string
+
+	// Describe is everything the plugin described about its plane.
+	Describe protocol.Plane
 }

@@ -35,7 +35,6 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials"
-	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -160,13 +159,9 @@ func NewPlane(ctx context.Context, options *ucp.Options, name string, server pro
 	if err != nil {
 		return nil, err
 	}
-	return &ucp.CloudPlane{Plane: plane, CredentialKinds: plugin.Describe.Plane.CredentialKinds, ConsoleURL: plugin.Describe.Plane.ConsoleURL}, nil
+	return &ucp.CloudPlane{Plane: plane, CredentialKinds: plugin.Describe.Plane.CredentialKinds, ConsoleURL: plugin.Describe.Plane.ConsoleURL, Describe: plugin.Describe.Plane}, nil
 }
 
-// CredentialID returns the ID of a plane's credential.
-func CredentialID(planeType, planeName, name string) resources.ID {
-	return resources.MustParse(fmt.Sprintf("/planes/%s/%s/providers/System.Cloud/credentials/%s", planeType, planeName, name))
-}
 
 // credentialLoader returns a function that reads the default credential of a call's plane from the secret store,
 // caching it for a short time. A plane with no credential sends none, and the plugin uses its ambient identity.
@@ -178,7 +173,7 @@ func credentialLoader(planeType string, secretClient secret.Client) adapter.Cred
 	var mu sync.Mutex
 	cache := map[string]cached{}
 	return func(ctx context.Context, scope cloudresource.Scope) (*protocol.Credential, error) {
-		id := CredentialID(planeType, scope.PlaneName, DefaultCredentialName)
+		id := protocol.CredentialID(planeType, scope.PlaneName, DefaultCredentialName)
 		mu.Lock()
 		c, ok := cache[id.String()]
 		mu.Unlock()

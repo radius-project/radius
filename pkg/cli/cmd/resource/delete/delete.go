@@ -139,6 +139,12 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
 			return err
 		}
+	} else if mayBeCloudType(r.FullyQualifiedResourceTypeName) {
+		// The environment's clouds decide whether the type is a cloud's; without an environment it isn't.
+		r.EnvironmentNameOrID, _ = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace)
+		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
+			return err
+		}
 	}
 
 	format, err := cli.RequireOutput(cmd)
@@ -168,8 +174,10 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // Run checks if the user has confirmed the deletion of the resource, and if so, attempts to delete the resource and
 // logs the result. If an error occurs, it is returned.
 func (r *Runner) Run(ctx context.Context) error {
-	if isGCPType(r.FullyQualifiedResourceTypeName) {
-		return r.deleteGCPResource(ctx)
+	if r.EnvironmentNameOrID != "" && (isGCPType(r.FullyQualifiedResourceTypeName) || mayBeCloudType(r.FullyQualifiedResourceTypeName)) {
+		if handled, err := r.deleteCloudResource(ctx); handled || err != nil {
+			return err
+		}
 	}
 
 	client, err := r.ConnectionFactory.CreateApplicationsManagementClient(ctx, *r.Workspace)

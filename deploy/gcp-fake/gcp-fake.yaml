@@ -1,5 +1,7 @@
-# Runs the GCP fake in radius-system, so UCP can deploy GCP resources without a GCP project. Point UCP at it with:
-#   rad install kubernetes --set ucp.gcp.endpoint=http://gcp-fake.radius-system:8080,ucp.gcp.staticToken=fake-token
+# Runs the GCP fake in radius-system, so UCP can deploy GCP resources without a GCP project. Point the GCP cloud
+# provider at it with:
+#   rad cloud install <radius-cloud-gcp> --image <image> --env RADIUS_CLOUD_ENDPOINT=http://gcp-fake.radius-system:8080 \
+#     --env RADIUS_CLOUD_STATIC_TOKEN=fake-token
 apiVersion: apps/v1
 kind: Deployment
 metadata:

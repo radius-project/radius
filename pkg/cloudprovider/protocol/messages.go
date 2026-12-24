@@ -67,6 +67,22 @@ type Plane struct {
 	// ConsoleURL is a template of the link to a resource in the cloud's console, with {type}, {identifier}, and the
 	// scope's values by singular segment type, such as {project}.
 	ConsoleURL string `json:"consoleURL,omitempty"`
+
+	// Terraform is how a Terraform Recipe configures the cloud's Terraform provider, or nil.
+	Terraform *Terraform `json:"terraform,omitempty"`
+}
+
+// Terraform maps an environment's scope and the plane's credential to the cloud's Terraform provider block.
+type Terraform struct {
+	// Source is the provider's registry source, such as stackitcloud/stackit. Its last segment is the provider's
+	// name in a Recipe's required_providers.
+	Source string `json:"source"`
+
+	// Version is the provider's version constraint.
+	Version string `json:"version,omitempty"`
+
+	// Config is the provider block, with values as templates of {scope.<segment>} and {credential.<field>}.
+	Config map[string]string `json:"config"`
 }
 
 // TypeInfo is one resource type a plugin serves.

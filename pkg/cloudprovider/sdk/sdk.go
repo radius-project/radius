@@ -192,6 +192,9 @@ func (p *Provider) Describe(ctx context.Context, request *protocol.DescribeReque
 			ConsoleURL:      p.manifest.ConsoleURL,
 		},
 	}
+	if tf := p.manifest.Terraform; tf != nil && tf.Source != "" {
+		response.Plane.Terraform = &protocol.Terraform{Source: tf.Source, Version: tf.Version, Config: tf.Config}
+	}
 	for _, key := range p.names {
 		t := p.types[key]
 		schema, err := json.Marshal(t.Schema)

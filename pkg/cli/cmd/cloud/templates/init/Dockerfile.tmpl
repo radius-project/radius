@@ -5,5 +5,5 @@ RUN CGO_ENABLED=0 go build -o /out/provider ./cmd/provider && CGO_ENABLED=0 go b
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/provider /out/fake /
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/provider"]

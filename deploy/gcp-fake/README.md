@@ -25,11 +25,13 @@ GOOS=linux GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -o deploy/gcp-fake/gcp
 docker build -t gcp-fake:dev deploy/gcp-fake
 kind load docker-image gcp-fake:dev
 kubectl apply -f deploy/gcp-fake/gcp-fake.yaml
-rad install kubernetes --set ucp.gcp.endpoint=http://gcp-fake.radius-system:8080,ucp.gcp.staticToken=fake-token
+rad cloud install <radius-cloud-gcp> --image <gcp-provider image> \
+  --env RADIUS_CLOUD_ENDPOINT=http://gcp-fake.radius-system:8080 --env RADIUS_CLOUD_STATIC_TOKEN=fake-token
 ```
 
-With `staticToken` set, UCP sends that token instead of one from a registered GCP credential, so no
-`rad credential register gcp` is needed. Never set it when UCP calls Google.
+With `RADIUS_CLOUD_STATIC_TOKEN` set, the GCP cloud provider sends that token when no GCP credential is registered.
+Never set it when the provider calls Google. [The cloud provider plugin demo](../../hack/cloud-plugin-demo/README.md)
+runs these steps.
 
 ## Flags
 

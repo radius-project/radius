@@ -46,6 +46,7 @@ func GetUCPConfiguredTerraformProviders(ucpConn sdk.Connection, secretProvider *
 		AWSProviderName:        NewAWSProvider(ucpConn, secretProvider),
 		AzureProviderName:      NewAzureProvider(ucpConn, secretProvider),
 		KubernetesProviderName: newKubernetesProvider(clusteraccess.NewResolver()),
+		CloudProvidersKey:      NewCloudProviders(ucpConn, secretProvider),
 	}
 }
 
