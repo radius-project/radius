@@ -35,8 +35,8 @@ type PodBinding struct {
 }
 
 // VerifyPodBound verifies token like Verify and also requires the
-// kubernetes.io.pod claim of a pod-bound projected token. Routes that need the
-// caller's current pod use it; Verify's behavior is unchanged for all others.
+// kubernetes.io.pod claim of a pod-bound projected token and returns that pod.
+// Routes that need the caller's current pod use it.
 func (v *Verifier) VerifyPodBound(ctx context.Context, token string) (authz.Identity, PodBinding, error) {
 	claims, err := v.verifiedClaims(ctx, token)
 	if err != nil {
@@ -49,6 +49,11 @@ func (v *Verifier) VerifyPodBound(ctx context.Context, token string) (authz.Iden
 	pod, err := podBinding(claims.Kubernetes.Pod)
 	if err != nil {
 		return authz.Identity{}, PodBinding{}, err
+	}
+	if v.pods != nil {
+		if err := v.checkPod(ctx, pod); err != nil {
+			return authz.Identity{}, PodBinding{}, err
+		}
 	}
 	return id, pod, nil
 }
