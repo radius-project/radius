@@ -375,6 +375,7 @@ func (r *Runtime) recipeRequest(req *http.Request, parent *model.Record, op *mod
 	}
 	approval := inheritScope(parent)
 	approval.Environment, approval.Environments = environment, nil
+	approval.PlannedAzureEnvironments = model.PlannedWithin(approval.PlannedAzureEnvironments, approval.EnvironmentIDs())
 	approval.Application, approval.Applications = application, nil
 	approval.KubernetesNamespaces = namespaces
 	approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest
@@ -825,7 +826,8 @@ func inheritScope(parent *model.Record) model.Approval {
 	return model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Provenance: p.Provenance, Application: p.Application, Environment: p.Environment,
 		Applications: slices.Clone(p.Applications), Environments: slices.Clone(p.Environments), CloudEnvironment: p.CloudEnvironment,
-		KubernetesNamespaces: slices.Clone(p.KubernetesNamespaces), QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
+		PlannedAzureEnvironments: slices.Clone(p.PlannedAzureEnvironments),
+		KubernetesNamespaces:     slices.Clone(p.KubernetesNamespaces), QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 	}
 }
 

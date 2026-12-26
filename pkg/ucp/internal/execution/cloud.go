@@ -62,8 +62,7 @@ func isCloudPair(check authorization.Check) bool {
 // isCredentialUse reports whether permission is credential use on a cloud
 // plane.
 func isCredentialUse(permission string) bool {
-	return strings.EqualFold(permission, "System.AWS/credentials/use/action") ||
-		strings.EqualFold(permission, "System.Azure/credentials/use/action")
+	return model.IsCredentialUse(permission)
 }
 
 // armToUCP returns an Azure Resource Manager ID under the Azure plane and
@@ -356,6 +355,13 @@ func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan
 		return "", nil
 	}
 	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	if len(environments) <= 1 && !slices.ContainsFunc(checks, isCloudPair) {
+		// The CLI sends the workspace environment's Azure scope with every
+		// deployment, even one into an environment without Azure. With no
+		// cloud route the engine only reads that scope's subscription and
+		// resource group, as preflight does, so no environment must declare it.
+		return "", nil
+	}
 	if len(environments) == 0 {
 		return "", denial(v1.CodeGrantScopeExceeded, req, errors.New("cloud routes require a deployment that names an environment"))
 	}
@@ -397,6 +403,25 @@ func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan
 	default:
 		return "", denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("cloud routes match the providers of several of the deployment's environments %v: set providerConfig to the cloud scope of one", matched))
 	}
+}
+
+// plannedAzureEnvironments returns, sorted, the plan's environments whose own
+// write in the expansion declares an Azure provider. The broker issues the
+// Azure credential for one of them before that write is saved.
+func plannedAzureEnvironments(plan DeploymentPlan) []string {
+	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	var planned []string
+	for _, environment := range environments {
+		scope, ok := plan.EnvironmentScopes[strings.ToLower(environment)]
+		if !ok && len(environments) == 1 && plan.EnvironmentScope != nil {
+			scope, ok = *plan.EnvironmentScope, true
+		}
+		if ok && scope.Azure != "" {
+			planned = append(planned, environment)
+		}
+	}
+	slices.Sort(planned)
+	return planned
 }
 
 // cloudScope returns the cloud scope environment declares: the one the

@@ -41,6 +41,21 @@ func AuthzInstallMode() (authz.Mode, error) {
 	return authz.ParseMode(os.Getenv(AuthzExpectedModeEnv))
 }
 
+// AzureRMUnavailableInEnforce explains why tests that need azurerm credentials skip in enforce: the
+// credential broker issues only Azure Resource Manager access tokens, which the azurerm provider and
+// backend cannot use, and enforce reads no registered or workload identity credentials.
+const AzureRMUnavailableInEnforce = "azurerm Terraform credentials are not available in authorization mode enforce (docs/architecture/credentials.md)"
+
+// SkipInEnforce skips t when the functional job installed Radius in enforce.
+func SkipInEnforce(t testing.TB, reason string) {
+	t.Helper()
+	mode, err := AuthzInstallMode()
+	require.NoError(t, err)
+	if mode == authz.ModeEnforce {
+		t.Skip(reason)
+	}
+}
+
 // RadiusInstallArgs returns the rad or Helm --set arguments that install the Radius images from
 // registry and tag in mode. With authorization off they pin each Radius image. DryRun and enforce
 // refuse participant image overrides, so they select the build through global.imageRegistry and

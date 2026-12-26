@@ -4,10 +4,43 @@ location:
     "http://localhost:5017"
 types:
   deployments:
+    # Every dated version the deployment engine accepts; a Bicep module keeps the version its author declares.
     apiVersions:
+      "2017-04-01":
+        schema: {}
+      "2019-06-01":
+        schema: {}
+      "2019-10-01":
+        schema: {}
+      "2020-04-01":
+        schema: {}
+      "2020-05-01":
+        schema: {}
+      "2020-06-01":
+        schema: {}
       "2020-10-01":
+        schema: {}
+      "2021-02-01-preview":
+        schema: {}
+      "2021-04-01":
         schema: {}
       "2022-09-01":
         schema: {}
+      "2023-01-01":
+        schema: {}
+      "2023-07-01":
+        schema: {}
+      "2023-10-01-preview":
+        schema: {}
+      "2024-03-01":
+        schema: {}
+      "2024-07-01":
+        schema: {}
+      "2024-11-01":
+        schema: {}
+      "2025-03-01":
+        schema: {}
       "2025-04-01":
-        schema: {}     
+        schema: {}
+      "2025-08-01-preview":
+        schema: {}

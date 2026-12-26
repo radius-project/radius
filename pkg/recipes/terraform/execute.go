@@ -222,6 +222,16 @@ func (e *executor) Deploy(ctx context.Context, options Options) (*tfjson.State, 
 func (e *executor) Delete(ctx context.Context, options Options) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 
+	// A recipe whose deploy failed before apply, for example because enforce has no azurerm credentials, has no
+	// Kubernetes state. Nothing can be destroyed, so skip before configuring providers, which could fail the same way
+	// and leave the resource undeletable.
+	if noState, err := e.kubernetesStateAbsent(ctx, options); err != nil {
+		logger.Info(fmt.Sprintf("Error checking for Terraform state before delete: %s", err.Error()))
+	} else if noState {
+		logger.Info("Skipping deletion of recipe resources: Terraform state file backend does not exist.")
+		return nil
+	}
+
 	// Install Terraform
 	i := install.NewInstaller()
 	tf, err := Install(ctx, i, InstallOptions{RootDir: options.RootDir, LogLevel: options.LogLevel})
@@ -318,6 +328,32 @@ func (e *executor) Delete(ctx context.Context, options Options) error {
 	}
 
 	return nil
+}
+
+// kubernetesStateAbsent reports whether the resource uses the Kubernetes backend and neither its current nor its
+// legacy state Secret exists. Errors other than not found are returned so the caller keeps the full delete flow.
+func (e *executor) kubernetesStateAbsent(ctx context.Context, options Options) (bool, error) {
+	if options.EnvConfig != nil && options.EnvConfig.TerraformBackend != nil {
+		return false, nil
+	}
+	current, legacy, err := backends.SecretSuffixes(options.ResourceRecipe)
+	if err != nil {
+		return false, err
+	}
+	kubernetesClient, err := e.kubernetesClients.ClientGoClient()
+	if err != nil {
+		return false, err
+	}
+	kubernetesBackend := backends.NewKubernetesBackend(kubernetesClient)
+	// The SHA-256 migration publishes the current name before it deletes the legacy one, so checking the legacy name
+	// first cannot miss a state that moves between the two lookups.
+	for _, suffix := range []string{legacy, current} {
+		exists, err := kubernetesBackend.ValidateBackendExists(ctx, backends.KubernetesBackendNamePrefix+suffix)
+		if err != nil || exists {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // movedKubernetesState returns the name of the Kubernetes Secret that stores the state of the resource under the name

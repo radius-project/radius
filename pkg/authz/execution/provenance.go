@@ -251,7 +251,7 @@ func ValidateDirect(a Approval) error {
 		a.Application != "" || a.Environment != "" || a.TemplateDigest != "" || a.ExpansionDigest != "" ||
 		len(a.PropertyReferences) != 0 || len(a.Bodies) != 0 || a.Recipe != nil || a.ParentRecordID != "" ||
 		a.Provenance != nil || a.DeleteOnly || a.NestedDeployment != "" || a.RootInputHash != "" ||
-		len(a.KubernetesNamespaces) != 0 || a.ProviderRequest != nil {
+		len(a.KubernetesNamespaces) != 0 || len(a.PlannedAzureEnvironments) != 0 || a.ProviderRequest != nil {
 		return &database.ErrInvalid{Message: "execution direct record is malformed"}
 	}
 	return nil
@@ -265,6 +265,13 @@ func sameProvenance(a, b *Provenance) bool { return reflect.DeepEqual(a, b) }
 var credentialPlanes = map[string]string{
 	"system.aws/credentials/use/action":   "/planes/aws/aws",
 	"system.azure/credentials/use/action": "/planes/azure/azure",
+}
+
+// IsCredentialUse reports whether action is credential use on a cloud plane, a
+// catalog permission rather than work on a cloud resource.
+func IsCredentialUse(action string) bool {
+	_, ok := credentialPlanes[strings.ToLower(action)]
+	return ok
 }
 
 // ValidateDeleteOnly checks the stored shape of a delete-only record: source

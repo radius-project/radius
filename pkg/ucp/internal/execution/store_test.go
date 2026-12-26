@@ -285,6 +285,13 @@ func TestInvalidCreation(t *testing.T) {
 			}
 		},
 		func(a *model.Approval) { a.ParentRecordID = "../escape" },
+		func(a *model.Approval) { a.PlannedAzureEnvironments = []string{"/other"} },
+		func(a *model.Approval) {
+			a.Environment, a.Environments, a.PlannedAzureEnvironments = "", []string{"/e", "/f"}, []string{"/f", "/e"}
+		},
+		func(a *model.Approval) {
+			a.Environment, a.Environments, a.PlannedAzureEnvironments = "", []string{"/e", "/f"}, []string{"/e", "/e"}
+		},
 		func(a *model.Approval) { a.KubernetesNamespaces = []string{"b", "a"} },
 		func(a *model.Approval) { a.KubernetesNamespaces = []string{"a", "a"} },
 		func(a *model.Approval) { a.KubernetesNamespaces = []string{"Dev"} },
@@ -319,6 +326,10 @@ func TestInvalidCreation(t *testing.T) {
 	multiple.CloudEnvironment = "/f"
 	_, _, err = s.CreateRecord(t.Context(), multiple, time.Time{})
 	require.NoError(t, err, "raw cloud work of several environments uses the one its providerConfig selected")
+
+	multiple.PlannedAzureEnvironments = []string{"/e", "/f"}
+	_, _, err = s.CreateRecord(t.Context(), multiple, time.Time{})
+	require.NoError(t, err, "a deployment may write several environments that declare Azure")
 
 	unscoped := approval()
 	unscoped.Application, unscoped.Environment = "", ""

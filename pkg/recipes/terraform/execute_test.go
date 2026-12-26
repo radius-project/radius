@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/kubernetesclient/kubernetesclientprovider"
 	dm "github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes"
@@ -417,7 +418,14 @@ func TestKubernetesBackendStateIdentity(t *testing.T) {
 				}
 			}
 			var expectedReads []string
-			for range 3 {
+			for i := range 3 {
+				if i == 2 {
+					// Before it configures providers, the delete checks that a state exists, legacy name first.
+					expectedReads = append(expectedReads, legacyName)
+					if !tt.legacy {
+						expectedReads = append(expectedReads, currentName)
+					}
+				}
 				expectedReads = append(expectedReads, currentName)
 				if !tt.current {
 					expectedReads = append(expectedReads, legacyName)
@@ -454,6 +462,66 @@ func TestKubernetesBackendStateIdentity(t *testing.T) {
 // TestDeleteUsesMovedState covers a delete that resolves the legacy state name just before the SHA-256 migration moves
 // the state to its current name. The delete must destroy the resources recorded in the moved state rather than treat
 // the state as missing and orphan them.
+// TestDeleteWithoutStateSkipsProviderConfiguration covers deleting a resource whose recipe never created Terraform
+// state, such as one whose deploy failed because enforce has no azurerm credentials. Nothing can be destroyed, so the
+// delete must succeed without configuring providers; a resource with state still fails closed.
+func TestDeleteWithoutStateSkipsProviderConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withState bool
+	}{
+		{name: "no state", withState: false},
+		{name: "state exists", withState: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installBackendTestTerraform(t)
+			commandLog := filepath.Join(t.TempDir(), "terraform-commands.log")
+			t.Setenv(terraformCommandLog, commandLog)
+			t.Setenv("RADIUS_TERRAFORM_REQUIRED_PROVIDER", "azurerm")
+			t.Setenv("KUBERNETES_SERVICE_HOST", "")
+			t.Setenv("KUBERNETES_SERVICE_PORT", "")
+
+			resourceRecipe := &recipes.ResourceMetadata{
+				Name:          "widget",
+				ResourceID:    "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/extenders/widget",
+				EnvironmentID: "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/environments/env",
+			}
+			kube := fake.NewClientset()
+			if tc.withState {
+				current, _, err := backends.SecretSuffixes(resourceRecipe)
+				require.NoError(t, err)
+				_, err = kube.CoreV1().Secrets(backends.RadiusNamespace).Create(t.Context(), &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: backends.KubernetesBackendNamePrefix + current, Namespace: backends.RadiusNamespace},
+					Data:       map[string][]byte{"tfstate": []byte("existing-state")},
+				}, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			provider := kubernetesclientprovider.KubernetesClientProvider{}
+			provider.SetClientGoClient(kube)
+			e := (&executor{kubernetesClients: provider}).WithCloudCredentials(CloudCredentials{Mode: authz.ModeEnforce})
+
+			err := e.Delete(t.Context(), Options{
+				RootDir:        t.TempDir(),
+				EnvConfig:      &recipes.Configuration{},
+				EnvRecipe:      &recipes.EnvironmentDefinition{Name: "test-recipe", TemplatePath: "test/module/source"},
+				ResourceRecipe: resourceRecipe,
+			})
+
+			commands, readErr := os.ReadFile(commandLog)
+			if readErr != nil {
+				require.ErrorIs(t, readErr, os.ErrNotExist)
+			}
+			require.NotContains(t, string(commands), "destroy\n")
+			if tc.withState {
+				require.ErrorContains(t, err, "azurerm provider credentials are not available in authorization mode enforce")
+				return
+			}
+			require.NoError(t, err)
+			require.NotContains(t, string(commands), "get\n", "no module is fetched when there is no state to destroy")
+		})
+	}
+}
+
 func TestDeleteUsesMovedState(t *testing.T) {
 	const currentSuffix = "09ed17eb3264f9613cc5cdee1a9c01e3765da963"
 	const legacySuffix = "3e4dc89bbe6e3ad3b17e413b3f776184a6d3c75f"

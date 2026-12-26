@@ -284,7 +284,10 @@ jobs:
     if: always() && needs.setup.result == 'success' && needs.changes.result == 'success' && needs.changes.outputs.only_changed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # Required to check out the workflow test selector
+    outputs:
+      TEST_MATRIX: ${{ steps.select-tests.outputs.matrix }}
     env:
       UNIQUE_ID: ${{ needs.setup.outputs.UNIQUE_ID }}
       PR_NUMBER: ${{ needs.setup.outputs.PR_NUMBER }}
@@ -295,6 +298,35 @@ jobs:
       DAPR_VER: 1.14.4
       ACTION_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Checkout workflow test selector
+        # The selector comes from the trusted base commit, never the pull request.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.setup.outputs.TRUSTED_SHA }}
+          path: .cloud-test-tools
+          sparse-checkout: .github/scripts/functional-test-matrix.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Select functional test matrix
+        id: select-tests
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          AUTHZ_CHANGED: ${{ needs.changes.outputs.authz_changed }}
+        with:
+          script: |
+            const { selectCloudTests } = await import(`${process.env.GITHUB_WORKSPACE}/.cloud-test-tools/.github/scripts/functional-test-matrix.mjs`);
+            // Non-default authorization mode legs run on PR-profile runs only when authorization-related paths change.
+            const authzChanged = process.env.AUTHZ_CHANGED !== 'false';
+            const { profile, matrix } = selectCloudTests({ eventName: context.eventName, payload: context.payload, authzChanged });
+            core.setOutput('matrix', matrix);
+            core.info(`Functional test profile: ${profile} (${matrix.include.length} jobs, authorization changes: ${authzChanged})`);
+            await core.summary
+              .addHeading('Cloud functional test selection')
+              .addRaw(`Profile: **${profile}** (${matrix.include.length} jobs)\n`)
+              .write();
+
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -717,9 +749,9 @@ jobs:
             {"summary":"Skipped functional tests"}
 
   tests:
-    name: Run ${{ matrix.name }} functional tests
-    needs: [setup, build, upload-ghcr, upload-test-types]
-    if: always() && needs.setup.result == 'success' && needs.build.result == 'success' && needs.upload-ghcr.result == 'success' && needs.upload-test-types.result == 'success'
+    name: Run ${{ matrix.name }}${{ matrix.authzMode == 'dryRun' && ' (authz dry run)' || matrix.authzMode == 'enforce' && ' (authz enforce)' || '' }} functional tests
+    needs: [setup, announce, build, upload-ghcr, upload-test-types]
+    if: always() && needs.setup.result == 'success' && needs.announce.result == 'success' && needs.build.result == 'success' && needs.upload-ghcr.result == 'success' && needs.upload-test-types.result == 'success'
     # Approval gate (via environment protection) ensures external contributors are approved before reaching here
     strategy:
       # Keep matrix legs independent. With fail-fast: true, a single failing
@@ -728,9 +760,9 @@ jobs:
       # cancelled siblings can stay stale on the PR and the checks never fully
       # update to green even after a successful re-run.
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-        name: [corerp-cloud, ucp-cloud]
+      # Selected by functional-test-matrix.mjs: every suite runs with authorization off, and in
+      # enforce (and on full runs dryRun) on its own cluster.
+      matrix: ${{ fromJSON(needs.announce.outputs.TEST_MATRIX) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -753,7 +785,9 @@ jobs:
       # the previous attempt's deletion is still in progress, failing with
       # "ResourceGroupBeingDeleted". The radtest- prefix is preserved so the
       # purge workflow still cleans up any orphaned groups.
-      AZURE_TEST_RESOURCE_GROUP: radtest-${{ needs.setup.outputs.UNIQUE_ID }}-${{ matrix.name }}-${{ github.run_attempt }}
+      AZURE_TEST_RESOURCE_GROUP: radtest-${{ needs.setup.outputs.UNIQUE_ID }}-${{ matrix.authzMode == 'off' && matrix.name || format('{0}-authz-{1}', matrix.name, matrix.authzMode == 'dryRun' && 'dryrun' || 'enforce') }}-${{ github.run_attempt }}
+      # Names this leg's artifacts and diagnostics; legs of one suite differ by authorization mode.
+      LEG_NAME: ${{ matrix.authzMode == 'off' && matrix.name || format('{0}-authz-{1}', matrix.name, matrix.authzMode == 'dryRun' && 'dryrun' || 'enforce') }}
       RAD_CLI_ARTIFACT_NAME: ${{ needs.setup.outputs.RAD_CLI_ARTIFACT_NAME }}
       BICEP_RECIPE_TAG_VERSION: ${{ needs.build.outputs.REL_VERSION }}
       DE_IMAGE: ${{ needs.setup.outputs.DE_IMAGE }}
@@ -966,6 +1000,24 @@ jobs:
         # Required to select the test environment in the workspace config.
         run: make install-yq
 
+      - name: Select the authorization mode
+        # Both modes enable deployment engine internal authentication: dryRun accepts unanchored
+        # callbacks because it creates no execution records; enforce requires UCP-approved
+        # executions. Dynamic RP must own the user-defined resource type the corerp suite
+        # registers in enforce.
+        if: matrix.authzMode != 'off'
+        run: |
+          case "${AUTHZ_MODE}" in
+            dryRun) args="--set global.rbac.dryRun=true" ;;
+            enforce) args="--set global.rbac.enabled=true --set global.rbac.dryRun=false" ;;
+            *) echo "::error::Unsupported authorization mode: ${AUTHZ_MODE}"; exit 1 ;;
+          esac
+          args+=" --set de.internalAuth.enabled=true"
+          args+=" --set dynamicrp.ownedResourceTypes={Test.CloudBackend/stateResource}"
+          echo "AUTHZ_INSTALL_ARGS=${args}" >> "${GITHUB_ENV}"
+        env:
+          AUTHZ_MODE: ${{ matrix.authzMode }}
+
       - name: Install Radius
         env:
           PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
@@ -978,20 +1030,35 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
           which rad || { echo "cannot find rad"; exit 1; }
 
+          if [ -n "${AUTHZ_INSTALL_ARGS:-}" ]; then
+            # DryRun and enforce refuse participant image overrides; DE and dashboard are not built here.
+            image_args=(
+              --set "global.imageRegistry=${CONTAINER_REGISTRY},global.imageTag=${REL_VERSION}"
+              --set "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge"
+            )
+          else
+            image_args=(
+              --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}"
+              --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}"
+              --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}"
+              --set "ucp.image=${CONTAINER_REGISTRY}/ucpd,ucp.tag=${REL_VERSION}"
+            )
+          fi
+
           echo "*** Installing Radius to Kubernetes ***"
+          # AUTHZ_INSTALL_ARGS holds separate --set arguments and must split.
+          # shellcheck disable=SC2086
           rad install kubernetes \
             --chart "${RADIUS_CHART_LOCATION}" \
             --set "ucp.profilerEnabled=${PROFILING}" \
             --set "rp.profilerEnabled=${PROFILING}" \
             --set "dynamicrp.profilerEnabled=${PROFILING}" \
-            --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}" \
-            --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}" \
-            --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}" \
-            --set "ucp.image=${CONTAINER_REGISTRY}/ucpd,ucp.tag=${REL_VERSION}" \
+            "${image_args[@]}" \
             --set "de.image=${DE_IMAGE},de.tag=${DE_TAG}" \
             --set "bicep.image=${CONTAINER_REGISTRY}/bicep,bicep.tag=${REL_VERSION}" \
             --set global.azureWorkloadIdentity.enabled=true \
-            --set global.aws.irsa.enabled=true
+            --set global.aws.irsa.enabled=true \
+            ${AUTHZ_INSTALL_ARGS:-}
 
           echo "*** Verify manifests are registered ***"
           rm -f registermanifest_logs.txt
@@ -1176,6 +1243,7 @@ jobs:
           # group is force-deleted afterward.
           RADIUS_TEST_FAST_CLEANUP: true
           MATRIX_NAME: ${{ matrix.name }}
+          AUTHZ_EXPECTED_MODE: ${{ matrix.authzMode }}
           FUNCTEST_PREPROVISIONED_RESOURCE_JSON: ${{ secrets.FUNCTEST_PREPROVISIONED_RESOURCE_JSON }}
           # Let tests mint a fresh federated assertion per token acquisition. The assertion cached
           # by `azure/login` expires within minutes, so a scope that was not cached at login - the
@@ -1188,8 +1256,8 @@ jobs:
         uses: ./.github/actions/process-test-results
         if: always() && github.repository == vars.RADIUS_REPOSITORY
         with:
-          test_group_name: Functional Tests - ${{ matrix.name }}
-          artifact_name: functional_test_results_${{ matrix.name }}
+          test_group_name: Functional Tests - ${{ env.LEG_NAME }}
+          artifact_name: functional_test_results_${{ env.LEG_NAME }}
           result_directory: dist/functional_test/
           comment_mode: failures
 
@@ -1203,7 +1271,7 @@ jobs:
         continue-on-error: true
         env:
           RADIUS_CONTAINER_LOG_PATH: ${{ github.workspace }}/${{ env.RADIUS_CONTAINER_LOG_BASE }}
-          DIAGNOSTICS_NAME: ${{ matrix.name }}
+          DIAGNOSTICS_NAME: ${{ env.LEG_NAME }}
           # kube-apiserver/etcd/kubelet logs are only worth the artifact size when
           # something went wrong. An empty name skips the export.
           KIND_CLUSTER_NAME: ${{ job.status != 'success' && 'radius' || '' }}
@@ -1214,7 +1282,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.name }}_container_logs
+          name: ${{ env.LEG_NAME }}_container_logs
           path: ./${{ env.RADIUS_CONTAINER_LOG_BASE }}
 
       - name: Get Terraform recipe publishing logs
@@ -1237,7 +1305,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ${{ matrix.name }}_recipes-pod-logs
+          name: ${{ env.LEG_NAME }}_recipes-pod-logs
           path: recipes/pod-logs
           if-no-files-found: error
 
