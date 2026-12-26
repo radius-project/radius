@@ -1,0 +1,48 @@
+suite: test resource provider seccomp profiles
+templates:
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - dynamic-rp/buildkit-config.yaml
+tests:
+  - it: sets no pod security context by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+        template: rp/deployment.yaml
+      - notExists:
+          path: spec.template.spec.securityContext
+        template: dynamic-rp/deployment.yaml
+
+  - it: renders the configured profile on each resource provider pod
+    set:
+      rp.seccompProfile:
+        type: Localhost
+        localhostProfile: profiles/rp.json
+      dynamicrp.seccompProfile:
+        type: RuntimeDefault
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile
+          value:
+            type: Localhost
+            localhostProfile: profiles/rp.json
+        template: rp/deployment.yaml
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile
+          value:
+            type: RuntimeDefault
+        template: dynamic-rp/deployment.yaml
+
+  - it: keeps the BuildKit sidecar Unconfined when a pod profile is set
+    template: dynamic-rp/deployment.yaml
+    set:
+      dynamicrp.buildkit.enabled: true
+      dynamicrp.seccompProfile:
+        type: RuntimeDefault
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[?(@.name=='buildkitd')].securityContext.seccompProfile.type
+          value: Unconfined

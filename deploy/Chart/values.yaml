@@ -384,6 +384,10 @@ dynamicrp:
   # Radius.Compute, Radius.Data, Radius.Messaging, Radius.Security and Radius.Storage are always
   # owned. Wildcards and namespaces are not accepted. See the chart README.
   ownedResourceTypes: []
+  # Optional pod-level seccomp profile, for example {type: RuntimeDefault} or
+  # {type: Localhost, localhostProfile: profiles/example.json}. Empty sets none.
+  # Does not apply to the BuildKit sidecar, which stays Unconfined. See the chart README.
+  seccompProfile: {}
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.
@@ -439,6 +443,10 @@ rp:
     # such as "2s". Empty keeps the 200ms default. See the chart README.
     dequeueInterval: ""
   publicEndpointOverride: ""
+  # Optional pod-level seccomp profile, for example {type: RuntimeDefault} or
+  # {type: Localhost, localhostProfile: profiles/example.json}. Empty sets none.
+  # See the chart README.
+  seccompProfile: {}
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.
