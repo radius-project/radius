@@ -1,0 +1,49 @@
+{{- if eq (include "radius.de.persistence.mode" .) "Kubernetes" }}
+{{- $stateSecret := include "radius.de.persistence.stateSecretName" . }}
+{{- $keySecret := include "radius.de.persistence.encryptionKeySecretName" . }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $stateSecret }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/name: bicep-de
+    app.kubernetes.io/part-of: radius
+type: Opaque
+---
+# This Role documents the persistence API minimum. The existing bicep-de
+# cluster-admin binding remains for current provider behavior, so Kubernetes
+# persistence is not isolated to these permissions yet.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bicep-de-persistence
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bicep-de
+    app.kubernetes.io/part-of: radius
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: [{{ $stateSecret | quote }}]
+  verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bicep-de-persistence
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bicep-de
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bicep-de-persistence
+subjects:
+- kind: ServiceAccount
+  name: bicep-de
+  namespace: {{ .Release.Namespace }}
+{{- end }}
