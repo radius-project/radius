@@ -311,13 +311,43 @@ func enhanceOCIError(target string, err error) error {
 	// All OCI validation errors from oras-go (invalid repository, invalid tag,
 	// invalid registry, missing registry or repository) wrap errdef.ErrInvalidReference.
 	if errors.Is(err, oraserr.ErrInvalidReference) {
-		return clierrors.MessageWithCause(err,
-			"Invalid OCI reference in target %q.\n\n"+helpMessage,
-			displayTarget)
+		message := "Invalid OCI reference in target %q.\n\n"
+		// ORAS validates the registry before the repository, so only add the
+		// lowercase hint when the repository itself was rejected.
+		if strings.HasPrefix(err.Error(), "invalid reference: invalid repository") && repositoryPathHasUppercase(ociRepositoryPath(target)) {
+			message += "The OCI repository path must be all lowercase. The local Bicep file name may contain uppercase characters.\n\n"
+		}
+		message += helpMessage
+		return clierrors.MessageWithCause(err, message, displayTarget)
 	}
 
 	// Return the original error if we don't recognize it
 	return err
+}
+
+// ociRepositoryPath returns the repository path from an OCI target without the
+// "br:" prefix. The tag or digest is split at the first ':' or '@' after the
+// registry host, matching ORAS reference parsing.
+func ociRepositoryPath(target string) string {
+	slash := strings.IndexByte(target, '/')
+	if slash < 0 || slash == len(target)-1 {
+		return ""
+	}
+
+	repository := target[slash+1:]
+	if i := strings.IndexAny(repository, ":@"); i >= 0 {
+		repository = repository[:i]
+	}
+	return repository
+}
+
+func repositoryPathHasUppercase(repository string) bool {
+	for i := 0; i < len(repository); i++ {
+		if repository[i] >= 'A' && repository[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
 }
 
 // extractDestination extracts the host, repo, tag, and name from the target

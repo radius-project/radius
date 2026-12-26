@@ -117,11 +117,15 @@ func TestRunner_extractDestination(t *testing.T) {
 }
 
 func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
+	lowercaseHint := "The OCI repository path must be all lowercase."
+	filenameHint := "The local Bicep file name may contain uppercase characters."
+
 	tests := []struct {
-		name                string
-		target              string
-		wantErr             bool
-		expectedErrContains []string
+		name                   string
+		target                 string
+		wantErr                bool
+		expectedErrContains    []string
+		expectedErrNotContains []string
 	}{
 		{
 			name:    "uppercase in repository name",
@@ -130,6 +134,11 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 			expectedErrContains: []string{
 				"Invalid OCI reference",
 				"br:",
+				lowercaseHint,
+				filenameHint,
+			},
+			expectedErrNotContains: []string{
+				"Bicep templates must be all lower case",
 			},
 		},
 		{
@@ -139,6 +148,89 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 			expectedErrContains: []string{
 				"Invalid OCI reference",
 				"br:",
+				lowercaseHint,
+				filenameHint,
+			},
+			expectedErrNotContains: []string{
+				"Bicep templates must be all lower case",
+			},
+		},
+		{
+			name:    "original issue uppercase repository path",
+			target:  "ghcr.io/zachcasper/tutorial/webServices:latest",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				`br:ghcr.io/zachcasper/tutorial/webServices:latest`,
+				lowercaseHint,
+				filenameHint,
+			},
+			expectedErrNotContains: []string{
+				"Bicep templates must be all lower case",
+			},
+		},
+		{
+			name:    "uppercase repository with digest",
+			target:  "ghcr.io/team/Recipe@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				lowercaseHint,
+				filenameHint,
+			},
+			expectedErrNotContains: []string{
+				"Bicep templates must be all lower case",
+			},
+		},
+		{
+			name:    "invalid registry with uppercase repository path",
+			target:  "invalid host!/Team/repo:latest",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				"br:",
+				"invalid registry",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
+			},
+		},
+		{
+			name:    "invalid registry whose host contains the repository error prefix",
+			target:  "foo: invalid repository/Team/repo:latest",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				"br:",
+				"invalid registry",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
+			},
+		},
+		{
+			name:    "invalid registry whose host is the phrase invalid repository",
+			target:  "invalid repository/Team/repo:latest",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				"br:",
+				"invalid registry",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
+			},
+		},
+		{
+			name:    "empty registry with uppercase repository path",
+			target:  "/webServices:latest",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				"br:",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
 			},
 		},
 		{
@@ -149,6 +241,21 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 				"Invalid OCI reference",
 				"br:",
 			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
+			},
+		},
+		{
+			name:    "invalid tag with uppercase letters",
+			target:  "ghcr.io/team/recipe:feature/AddCache",
+			wantErr: true,
+			expectedErrContains: []string{
+				"Invalid OCI reference",
+				"br:",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
+			},
 		},
 		{
 			name:    "missing repository",
@@ -157,6 +264,9 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 			expectedErrContains: []string{
 				"Invalid OCI reference",
 				"br:",
+			},
+			expectedErrNotContains: []string{
+				lowercaseHint,
 			},
 		},
 		{
@@ -167,6 +277,11 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 		{
 			name:    "valid with hyphens and underscores",
 			target:  "localhost:5000/my-registry/my_data:v1.0.0",
+			wantErr: false,
+		},
+		{
+			name:    "valid uppercase tag",
+			target:  "ghcr.io/team/recipe:Latest",
 			wantErr: false,
 		},
 	}
@@ -188,6 +303,63 @@ func TestRunner_extractDestination_EnhancedErrors(t *testing.T) {
 						t.Errorf("Runner.extractDestination() error = %q, expected to contain %q", errStr, expectedStr)
 					}
 				}
+				for _, unexpectedStr := range tt.expectedErrNotContains {
+					if strings.Contains(errStr, unexpectedStr) {
+						t.Errorf("Runner.extractDestination() error = %q, did not expect to contain %q", errStr, unexpectedStr)
+					}
+				}
+			}
+		})
+	}
+}
+
+func Test_ociRepositoryPath(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{
+			name:   "host and tag",
+			target: "ghcr.io/zachcasper/tutorial/webServices:latest",
+			want:   "zachcasper/tutorial/webServices",
+		},
+		{
+			name:   "registry port",
+			target: "localhost:5000/MyRegistry/data:latest",
+			want:   "MyRegistry/data",
+		},
+		{
+			name:   "ipv6 registry port",
+			target: "[::1]:5000/Team/repo:latest",
+			want:   "Team/repo",
+		},
+		{
+			name:   "digest",
+			target: "ghcr.io/team/Recipe@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			want:   "team/Recipe",
+		},
+		{
+			name:   "tag and digest",
+			target: "ghcr.io/team/Recipe:latest@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			want:   "team/Recipe",
+		},
+		{
+			name:   "uppercase letters only in tag",
+			target: "ghcr.io/team/recipe:feature/AddCache",
+			want:   "team/recipe",
+		},
+		{
+			name:   "hostless reference",
+			target: "webServices:latest",
+			want:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ociRepositoryPath(tt.target); got != tt.want {
+				t.Errorf("ociRepositoryPath(%q) = %q, want %q", tt.target, got, tt.want)
 			}
 		})
 	}
