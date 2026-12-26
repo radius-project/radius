@@ -10,19 +10,19 @@ importers:
     dependencies:
       '@azure-tools/typespec-autorest':
         specifier: ^0.75.0
-        version: 0.75.0(c928bac2a722a14fe97bf3049c2565c0)
+        version: 0.75.0(752560d7594dc3dffb6c9463e34951d2)
       '@azure-tools/typespec-azure-core':
-        specifier: ^0.75.0
-        version: 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
-      '@azure-tools/typespec-azure-resource-manager':
-        specifier: ^0.75.0
-        version: 0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
-      '@azure-tools/typespec-client-generator-core':
         specifier: ^0.75.1
-        version: 0.75.1(22864c984a53d5fa2c1b5d804f776c24)
+        version: 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      '@azure-tools/typespec-azure-resource-manager':
+        specifier: ^0.75.1
+        version: 0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
+      '@azure-tools/typespec-client-generator-core':
+        specifier: ^0.75.2
+        version: 0.75.2(8a0d413fa129936ca0dd0db4cd30e9c7)
       '@azure-tools/typespec-go':
         specifier: ^0.20.0
-        version: 0.20.0(ce5a2c2459fe4e9478713e3b627aa31e)
+        version: 0.20.0(0ae23360bdf118b02a17fc3892c5f814)
       '@typespec/compiler':
         specifier: ^1.19.0
         version: 1.19.0
@@ -58,8 +58,8 @@ packages:
       '@typespec/xml':
         optional: true
 
-  '@azure-tools/typespec-azure-core@0.75.0':
-    resolution: {integrity: sha512-J9xbklA6m96MmWJ4BkG2KrrIL52ZiYFg/4c42PGt6G3YuFieYG4wBha0sDWH6iJVPPN69et2BNiCsuyP2FEJXg==}
+  '@azure-tools/typespec-azure-core@0.75.1':
+    resolution: {integrity: sha512-Tp/w7WNu85k/JbIQYYJ9Sgini628r2sONynvf1wp/NUeEHDhuGgCGWlFspNoG5sGoT4PBxwTF1d+Nkzlv/+bRQ==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@typespec/compiler': ^1.19.0
@@ -76,11 +76,21 @@ packages:
       '@typespec/compiler':
         optional: true
 
-  '@azure-tools/typespec-azure-resource-manager@0.75.0':
-    resolution: {integrity: sha512-2uvCTsUrnjuaRzBTElyLfjGadFQx2Carxj5vPU5W7tXmfXOxPjXi0m/PnaLzAYKDeZ4R9CjAgEaJpmHz3sN/pw==}
+  '@azure-tools/typespec-azure-examples@0.3.1':
+    resolution: {integrity: sha512-7pk7k2e7R22xX67OVEwztZj1qGVqjXfL/1JNOZYE8GFd5niSfg9BQOoVa//xrr6O0p4yzwx2LBaed8CNaJurFQ==}
+    engines: {node: '>=22.0.0'}
+    hasBin: true
+    peerDependencies:
+      '@typespec/compiler': ^1.19.0
+    peerDependenciesMeta:
+      '@typespec/compiler':
+        optional: true
+
+  '@azure-tools/typespec-azure-resource-manager@0.75.1':
+    resolution: {integrity: sha512-S5J464XX+zrzEckm9Dc1u1SY/qrtmwQRcjyiBoKmaGFgQdM+KHtgnpl0cOfbaWUAvfDk8J8++4rOJTaSVjxT2w==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@azure-tools/typespec-azure-core': ^0.75.0
+      '@azure-tools/typespec-azure-core': ^0.75.1
       '@typespec/compiler': ^1.19.0
       '@typespec/http': ^1.19.0
       '@typespec/openapi': ^1.19.0
@@ -96,12 +106,12 @@ packages:
       '@azure-tools/typespec-client-generator-core': ^0.75.0
       '@typespec/compiler': ^1.19.0
 
-  '@azure-tools/typespec-client-generator-core@0.75.1':
-    resolution: {integrity: sha512-7nvhenMgRYx7A3y+Bz9J32y2Nov49U99xzboP3gBhIcJ+AaCm2zQGcb4flXTdnMjNRpRD4cueYIiKFvkh8GW3w==}
+  '@azure-tools/typespec-client-generator-core@0.75.2':
+    resolution: {integrity: sha512-T6Cn3nGalZaVXrcuHvGMhEmeB6PWd4UKw29fAQ+E1/Vkoo7+FuekzF3MpKV91rtePa1gGSHIGPhvY4a9cacF8g==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@azure-tools/typespec-azure-core': ^0.75.0
-      '@azure-tools/typespec-azure-resource-manager': ^0.75.0
+      '@azure-tools/typespec-azure-core': ^0.75.1
+      '@azure-tools/typespec-azure-resource-manager': ^0.75.1
       '@typespec/compiler': ^1.19.0
       '@typespec/events': ^0.89.0
       '@typespec/http': ^1.19.0
@@ -439,12 +449,12 @@ packages:
 
 snapshots:
 
-  '@azure-tools/typespec-autorest@0.75.0(c928bac2a722a14fe97bf3049c2565c0)':
+  '@azure-tools/typespec-autorest@0.75.0(752560d7594dc3dffb6c9463e34951d2)':
     dependencies:
-      '@azure-tools/typespec-azure-core': 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      '@azure-tools/typespec-azure-core': 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
       '@azure-tools/typespec-azure-examples': 0.3.0(@typespec/compiler@1.19.0)
-      '@azure-tools/typespec-azure-resource-manager': 0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
-      '@azure-tools/typespec-client-generator-core': 0.75.1(22864c984a53d5fa2c1b5d804f776c24)
+      '@azure-tools/typespec-azure-resource-manager': 0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
+      '@azure-tools/typespec-client-generator-core': 0.75.2(8a0d413fa129936ca0dd0db4cd30e9c7)
       '@typespec/compiler': 1.19.0
       '@typespec/http': 1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))
       '@typespec/openapi': 1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))
@@ -454,7 +464,7 @@ snapshots:
     optionalDependencies:
       '@typespec/xml': 0.89.0(@typespec/compiler@1.19.0)
 
-  '@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))':
+  '@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))':
     dependencies:
       '@typespec/compiler': 1.19.0
       '@typespec/http': 1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))
@@ -470,9 +480,19 @@ snapshots:
     optionalDependencies:
       '@typespec/compiler': 1.19.0
 
-  '@azure-tools/typespec-azure-resource-manager@0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))':
+  '@azure-tools/typespec-azure-examples@0.3.1(@typespec/compiler@1.19.0)':
     dependencies:
-      '@azure-tools/typespec-azure-core': 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      ajv: 8.20.0
+      ajv-formats: 3.0.1
+      picocolors: 1.1.1
+      yaml: 2.9.1
+      yargs: 18.2.0
+    optionalDependencies:
+      '@typespec/compiler': 1.19.0
+
+  '@azure-tools/typespec-azure-resource-manager@0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))':
+    dependencies:
+      '@azure-tools/typespec-azure-core': 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
       '@typespec/compiler': 1.19.0
       '@typespec/http': 1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))
       '@typespec/openapi': 1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))
@@ -481,18 +501,18 @@ snapshots:
       change-case: 5.4.4
       pluralize: 8.0.0
 
-  '@azure-tools/typespec-azure-rulesets@0.75.0(49d752a892bb2106fe108a0f4a6b79d0)':
+  '@azure-tools/typespec-azure-rulesets@0.75.0(82c356102f88c13d587b89317875d95e)':
     dependencies:
-      '@azure-tools/typespec-azure-core': 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
-      '@azure-tools/typespec-azure-resource-manager': 0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
-      '@azure-tools/typespec-client-generator-core': 0.75.1(22864c984a53d5fa2c1b5d804f776c24)
+      '@azure-tools/typespec-azure-core': 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      '@azure-tools/typespec-azure-resource-manager': 0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
+      '@azure-tools/typespec-client-generator-core': 0.75.2(8a0d413fa129936ca0dd0db4cd30e9c7)
       '@typespec/compiler': 1.19.0
 
-  '@azure-tools/typespec-client-generator-core@0.75.1(22864c984a53d5fa2c1b5d804f776c24)':
+  '@azure-tools/typespec-client-generator-core@0.75.2(8a0d413fa129936ca0dd0db4cd30e9c7)':
     dependencies:
-      '@azure-tools/typespec-azure-core': 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
-      '@azure-tools/typespec-azure-examples': 0.3.0(@typespec/compiler@1.19.0)
-      '@azure-tools/typespec-azure-resource-manager': 0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
+      '@azure-tools/typespec-azure-core': 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      '@azure-tools/typespec-azure-examples': 0.3.1(@typespec/compiler@1.19.0)
+      '@azure-tools/typespec-azure-resource-manager': 0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
       '@typespec/compiler': 1.19.0
       '@typespec/events': 0.89.0(@typespec/compiler@1.19.0)
       '@typespec/http': 1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))
@@ -506,13 +526,13 @@ snapshots:
       pluralize: 8.0.0
       yaml: 2.9.1
 
-  '@azure-tools/typespec-go@0.20.0(ce5a2c2459fe4e9478713e3b627aa31e)':
+  '@azure-tools/typespec-go@0.20.0(0ae23360bdf118b02a17fc3892c5f814)':
     dependencies:
-      '@azure-tools/typespec-autorest': 0.75.0(c928bac2a722a14fe97bf3049c2565c0)
-      '@azure-tools/typespec-azure-core': 0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
-      '@azure-tools/typespec-azure-resource-manager': 0.75.0(@azure-tools/typespec-azure-core@0.75.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
-      '@azure-tools/typespec-azure-rulesets': 0.75.0(49d752a892bb2106fe108a0f4a6b79d0)
-      '@azure-tools/typespec-client-generator-core': 0.75.1(22864c984a53d5fa2c1b5d804f776c24)
+      '@azure-tools/typespec-autorest': 0.75.0(752560d7594dc3dffb6c9463e34951d2)
+      '@azure-tools/typespec-azure-core': 0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))
+      '@azure-tools/typespec-azure-resource-manager': 0.75.1(@azure-tools/typespec-azure-core@0.75.1(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))))(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0)))(@typespec/openapi@1.19.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/rest@0.89.0(@typespec/compiler@1.19.0)(@typespec/http@1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))))(@typespec/versioning@0.89.0(@typespec/compiler@1.19.0))
+      '@azure-tools/typespec-azure-rulesets': 0.75.0(82c356102f88c13d587b89317875d95e)
+      '@azure-tools/typespec-client-generator-core': 0.75.2(8a0d413fa129936ca0dd0db4cd30e9c7)
       '@typespec/compiler': 1.19.0
       '@typespec/events': 0.89.0(@typespec/compiler@1.19.0)
       '@typespec/http': 1.19.0(@typespec/compiler@1.19.0)(@typespec/streams@0.89.0(@typespec/compiler@1.19.0))
