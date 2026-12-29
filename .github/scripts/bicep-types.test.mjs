@@ -341,12 +341,17 @@ test("preparation rejects executable content, foreign URLs, and substituted sour
 
 test("stale initial work skips but a stale retry never hides previous writes", async () => {
   const receipt = { source, publicationAttempt: 1 };
-  await publishGHCR(receipt, "/layout", "b".repeat(40), async () =>
+  await publishGHCR({}, receipt, "/layout", "b".repeat(40), async () =>
     assert.fail("No writes")
   );
   assert.equal(receipt.status, "superseded");
   await assert.rejects(
-    publishGHCR({ source, publicationAttempt: 2 }, "/layout", "b".repeat(40)),
+    publishGHCR(
+      {},
+      { source, publicationAttempt: 2 },
+      "/layout",
+      "b".repeat(40)
+    ),
     /prior publication may be partial/
   );
 });
@@ -443,6 +448,7 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
         }
       };
       const core = {
+        info: () => {},
         setOutput: (name, value) => {
           outputs[name] = value;
         },
@@ -455,6 +461,7 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
           })
         }
       };
+      const sleep = async () => {};
       const uploads = [];
       const run = async (args) => {
         assert.ok(args.at(-1).startsWith("ghcr.io/"), "No ACR requests");
@@ -486,7 +493,7 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
         return "uploaded manifest";
       };
       if (["public", "stale"].includes(outcome)) {
-        await publish({ github, core }, source, directory, run);
+        await publish({ github, core, sleep }, source, directory, run);
         assert.equal(
           outputs.status,
           outcome === "stale" ? "superseded" : "published"
@@ -502,15 +509,28 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
             "anonymous edge"
           ]);
       } else {
-        await assert.rejects(publish({ github, core }, source, directory, run));
+        await assert.rejects(
+          publish({ github, core, sleep }, source, directory, run),
+          (
+            [
+              "digest failure",
+              "edge moved",
+              "anonymous digest failure"
+            ].includes(outcome)
+          ) ?
+            /Digest mismatch/
+          : /./
+        );
         assert.equal(outputs.status, undefined);
         const partial = JSON.parse(
           await readFile(join(directory, "receipt.json"))
         );
         if (["edge moved", "edge removed"].includes(outcome)) {
-          assert.deepEqual(calls.slice(-2), [
+          // A tag that keeps other bytes is re-read until the bounded wait ends.
+          const edgeReads = outcome === "edge moved" ? 5 : 1;
+          assert.deepEqual(calls.slice(-1 - edgeReads), [
             "anonymous digest",
-            "anonymous edge"
+            ...Array(edgeReads).fill("anonymous edge")
           ]);
           assert.equal(partial.ghcr.digest, receiptFixture().manifestDigest);
         }
@@ -526,7 +546,7 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
           JSON.stringify({ ...partial, publicationAttempt: 2 })
         );
         await publish(
-          { github, core },
+          { github, core, sleep },
           { ...source, generationAttempt: 2 },
           directory,
           run
@@ -541,5 +561,219 @@ test("GHCR-only publication requires uploaded digest, public visibility and anon
       assert.equal(receipt.acr, undefined);
       assert.equal(receipt.mirror, undefined);
       assert.equal(outputs.client_payload, undefined);
+    });
+});
+
+test("GHCR read-after-write 404s are re-read without another upload; other failures fail at once", async (t) => {
+  const digest = receiptFixture().manifestDigest;
+  const digestReference = `${targets.ghcr.split(":")[0]}@${digest}`;
+  const orasError = (stderr, fields = {}) =>
+    Object.assign(new Error("Command failed"), {
+      code: 1,
+      stderr: `${stderr}\n`,
+      ...fields
+    });
+  const missing = (reference, fields) =>
+    orasError(
+      `Error response from registry: failed to fetch the content of "${reference}": ${reference}: not found`,
+      fields
+    );
+  const postCopy = orasError(
+    `Error response from registry: ${digest}: not found`
+  );
+  for (const scenario of [
+    { name: "post-copy read", cp: [postCopy] },
+    {
+      name: "tag read-back",
+      edge: [missing(targets.ghcr), missing(targets.ghcr)],
+      sleeps: [1000, 2000]
+    },
+    {
+      name: "post-copy read then tag read-back",
+      cp: [postCopy],
+      edge: [missing(targets.ghcr)],
+      sleeps: [1000]
+    },
+    {
+      name: "anonymous reads",
+      anonymousDigest: [missing(digestReference)],
+      anonymousEdge: [missing(targets.ghcr)],
+      sleeps: [1000, 1000]
+    },
+    {
+      name: "never visible",
+      edge: Array(5).fill(missing(targets.ghcr)),
+      sleeps: [1000, 2000, 4000, 8000],
+      error: /was not visible after the bounded re-reads/,
+      reads: { edge: 5 }
+    },
+    {
+      name: "another digest after copy",
+      cp: [
+        orasError(`Error response from registry: ${hash("other")}: not found`)
+      ],
+      error: /Command failed/,
+      reads: { edge: 0 }
+    },
+    {
+      name: "manifest write rejected",
+      cp: [
+        orasError(
+          `Error from destination registry for "${targets.ghcr}": manifest blob unknown: blob unknown to registry`
+        )
+      ],
+      error: /Command failed/,
+      reads: { edge: 0 }
+    },
+    {
+      name: "read-back denied",
+      edge: [orasError("Error response from registry: denied: denied")],
+      error: /Command failed/,
+      reads: { edge: 1 }
+    },
+    {
+      name: "read-back timed out",
+      edge: [missing(targets.ghcr, { code: null, killed: true })],
+      error: /Command failed/,
+      reads: { edge: 1 }
+    },
+    {
+      name: "tag serves its previous manifest",
+      edge: ["previous manifest", "previous manifest"],
+      sleeps: [1000, 2000]
+    },
+    {
+      name: "tag keeps other bytes",
+      edge: Array(5).fill("previous manifest"),
+      sleeps: [1000, 2000, 4000, 8000],
+      error: /Digest mismatch/,
+      reads: { edge: 5 }
+    },
+    {
+      name: "tag serves its previous manifest, then read is denied",
+      edge: [
+        "previous manifest",
+        orasError("Error response from registry: denied: denied")
+      ],
+      sleeps: [1000],
+      error: /Command failed/,
+      reads: { edge: 2 }
+    },
+    {
+      name: "tag serves its previous manifest, then the wait fails",
+      edge: ["previous manifest"],
+      sleepError: true,
+      sleeps: [1000],
+      error: /^Error: sleep interrupted$/,
+      reads: { edge: 1 }
+    },
+    {
+      name: "tag serves its previous manifest, then stays missing",
+      edge: ["previous manifest", ...Array(4).fill(missing(targets.ghcr))],
+      sleeps: [1000, 2000, 4000, 8000],
+      error: /was not visible after the bounded re-reads/,
+      reads: { edge: 5 }
+    },
+    {
+      name: "digest read returns other bytes",
+      anonymousDigest: ["other manifest"],
+      error: /Digest mismatch/,
+      status: "uploaded",
+      reads: { anonymousDigest: 1, anonymousEdge: 0 }
+    },
+    {
+      name: "source digest missing from layout",
+      cp: [
+        orasError(
+          `Error from source oci-layout for "/layout@${digest}": not found`
+        )
+      ],
+      error: /Command failed/,
+      reads: { edge: 0 }
+    }
+  ])
+    await t.test(scenario.name, async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "bicep-lag-"));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      await writeFile(
+        join(directory, "receipt.json"),
+        JSON.stringify(receiptFixture())
+      );
+      const responses = {
+        cp: [...(scenario.cp ?? [])],
+        edge: [...(scenario.edge ?? [])],
+        anonymousDigest: [...(scenario.anonymousDigest ?? [])],
+        anonymousEdge: [...(scenario.anonymousEdge ?? [])]
+      };
+      const reads = {};
+      const uploads = [],
+        sleeps = [],
+        logs = [],
+        outputs = {};
+      const run = async (args) => {
+        const anonymous = args.includes("--registry-config");
+        const key =
+          args[1] === "cp" ? "cp"
+          : !anonymous ? "edge"
+          : args.at(-1) === targets.ghcr ? "anonymousEdge"
+          : "anonymousDigest";
+        if (key === "cp") uploads.push(args);
+        reads[key] = (reads[key] ?? 0) + 1;
+        const next = responses[key].shift();
+        if (next instanceof Error) throw next;
+        return next ?? (key === "cp" ? "" : "uploaded manifest");
+      };
+      const github = {
+        rest: {
+          repos: {
+            getBranch: async () => ({
+              data: { protected: true, commit: { sha: source.commit } }
+            })
+          },
+          packages: {
+            getPackageForOrganization: async () => ({
+              data: { visibility: "public" }
+            })
+          }
+        }
+      };
+      const core = {
+        info: (message) => logs.push(message),
+        setOutput: (name, value) => {
+          outputs[name] = value;
+        },
+        summary: { addCodeBlock: () => ({ write: async () => {} }) }
+      };
+      const sleep = async (ms) => {
+        sleeps.push(ms);
+        if (scenario.sleepError) throw new Error("sleep interrupted");
+      };
+      const publishing = publish(
+        { github, core, sleep },
+        source,
+        directory,
+        run
+      );
+      if (scenario.error) {
+        await assert.rejects(publishing, scenario.error);
+        const receipt = JSON.parse(
+          await readFile(join(directory, "receipt.json"))
+        );
+        assert.equal(receipt.status, scenario.status ?? "partial");
+        assert.equal(outputs.status, undefined);
+      } else {
+        await publishing;
+        assert.equal(outputs.status, "published");
+      }
+      assert.equal(uploads.length, 1, "Never upload again");
+      for (const [key, count] of Object.entries(scenario.reads ?? {}))
+        assert.equal(reads[key] ?? 0, count, `${key} reads`);
+      assert.deepEqual(sleeps, scenario.sleeps ?? []);
+      assert.equal(
+        logs.some((line) => line.includes("without another upload")),
+        scenario.cp?.[0] === postCopy
+      );
+      for (const pending of Object.values(responses))
+        assert.deepEqual(pending, []);
     });
 });
