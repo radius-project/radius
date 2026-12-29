@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // ControlPlaneIssuer issues TokenRequest tokens for the deployment identities in
@@ -29,10 +30,12 @@ var _ KubernetesIssuer = (*ControlPlaneIssuer)(nil)
 
 // NewControlPlaneIssuer returns an issuer that uses client, UCP's own in-cluster
 // identity, for the recipe service account in namespace, the namespace Radius is
-// installed in, and for template service accounts in templateNamespace.
-func NewControlPlaneIssuer(client kubernetes.Interface, namespace, templateNamespace string) (*ControlPlaneIssuer, error) {
-	if client == nil {
-		return nil, errors.New("the control-plane Kubernetes issuer requires a client")
+// installed in, and for template service accounts in templateNamespace. config is
+// client's configuration; the issuer reaches the same API server with an issued
+// template token to check that token's access.
+func NewControlPlaneIssuer(client kubernetes.Interface, config *rest.Config, namespace, templateNamespace string) (*ControlPlaneIssuer, error) {
+	if client == nil || config == nil {
+		return nil, errors.New("the control-plane Kubernetes issuer requires a client and its configuration")
 	}
 	if namespace == "" || templateNamespace == "" {
 		return nil, errors.New("the control-plane Kubernetes issuer requires the Radius and template namespaces")
@@ -42,22 +45,24 @@ func NewControlPlaneIssuer(client kubernetes.Interface, namespace, templateNames
 	}
 	return &ControlPlaneIssuer{
 		client: client, namespace: namespace,
-		templates: templateIdentities{client: client, namespace: templateNamespace},
+		templates: templateIdentities{client: client, namespace: templateNamespace, tokenClient: tokenClientFor(config)},
 	}, nil
 }
 
 // IssueKubernetes returns a token for request's identity. For the template
-// identity it first readies the environment's service account and bindings.
+// identity it first readies the environment's service account and bindings, and
+// returns the token once the API server enforces those bindings; see awaitAccess.
 func (i *ControlPlaneIssuer) IssueKubernetes(ctx context.Context, request KubernetesIssueRequest) (KubernetesIssuedToken, error) {
 	if request.Duration < minKubernetesDuration {
 		return KubernetesIssuedToken{}, fmt.Errorf("Kubernetes token lifetime %s is below the %s minimum", request.Duration, minKubernetesDuration)
 	}
 	namespace, serviceAccount := i.namespace, RecipeServiceAccount
+	var bound []string
 	switch request.Identity {
 	case KubernetesTemplateIdentity:
 		var err error
 		namespace = i.templates.namespace
-		serviceAccount, err = i.templates.prepare(ctx, request, i.protectedNamespace)
+		serviceAccount, bound, err = i.templates.prepare(ctx, request, i.protectedNamespace)
 		if err != nil {
 			return KubernetesIssuedToken{}, err
 		}
@@ -72,6 +77,9 @@ func (i *ControlPlaneIssuer) IssueKubernetes(ctx context.Context, request Kubern
 	}
 	if response.Status.Token == "" || response.Status.ExpirationTimestamp.IsZero() {
 		return KubernetesIssuedToken{}, fmt.Errorf("the token request for service account %s/%s returned no token", namespace, serviceAccount)
+	}
+	if err := i.templates.awaitAccess(ctx, response.Status.Token, bound); err != nil {
+		return KubernetesIssuedToken{}, err
 	}
 	return KubernetesIssuedToken{
 		Token:               response.Status.Token,

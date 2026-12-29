@@ -75,6 +75,7 @@ spec:
         - '--config-file'
         - '/etc/config/controller-config.yaml'
         env:
+        {{- include "radius.internalIdentity.podEnv" . | nindent 8 }}
         - name: BICEP
           value: '/usr/local/bin/bicep'
         {{- if .Values.global.rootCA.cert }}

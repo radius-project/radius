@@ -119,6 +119,7 @@ func New(options hostoptions.HostOptions) (*RecipeControllerConfig, error) {
 					DeleteRetryCount:        bicepDeleteRetryCount,
 					DeleteRetryDelaySeconds: bicepDeleteRetryDeleteSeconds,
 					ClusterAccessResolver:   clusterAccess,
+					AuthorizationMode:       cloudCredentials.Mode,
 				},
 			),
 			recipes.TemplateKindTerraform: terraform.NewTerraformDriver(options.UCPConnection, secretprovider.NewSecretProvider(options.Config.SecretProvider),

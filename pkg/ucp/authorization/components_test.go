@@ -270,8 +270,56 @@ func withComponent(request *http.Request, component string) *http.Request {
 
 func serveAllowList(mode authz.Mode, request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ComponentAllowList(mode, allowListPathBase)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ComponentAllowList(mode, allowListPathBase, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})).ServeHTTP(response, request)
 	return response
+}
+
+func Test_ComponentAllowList_PreviewedRequest(t *testing.T) {
+	t.Parallel()
+	const group = "/planes/radius/local/resourceGroups/rg"
+	tests := []struct {
+		name      string
+		mode      authz.Mode
+		covered   bool
+		status    int
+		wouldDeny bool
+		denied    bool
+	}{
+		{name: "dryrun covered", mode: authz.ModeDryRun, covered: true, status: http.StatusTeapot},
+		{name: "dryrun uncovered", mode: authz.ModeDryRun, status: http.StatusTeapot, wouldDeny: true},
+		{name: "enforce ignores coverage", mode: authz.ModeEnforce, covered: true, status: http.StatusForbidden, denied: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			core, logs := observer.New(zap.DebugLevel)
+			request := httptest.NewRequest(http.MethodPut, allowListPathBase+group, nil)
+			request = withComponent(request.WithContext(logr.NewContext(request.Context(), zapr.NewLogger(zap.New(core)))), "controller")
+			var asked []string
+			previewed := func(component string, req *http.Request, path string) bool {
+				asked = append(asked, component+" "+req.Method+" "+path)
+				return tt.covered
+			}
+			response := httptest.NewRecorder()
+			ComponentAllowList(tt.mode, allowListPathBase, previewed)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTeapot)
+			})).ServeHTTP(response, request)
+			require.Equal(t, tt.status, response.Code)
+			var wouldDeny, denied bool
+			for _, entry := range logs.All() {
+				fields := entry.ContextMap()
+				wouldDeny = wouldDeny || fields[authz.LogFieldWouldDeny] == true
+				denied = denied || fields[authz.LogFieldDenied] == true
+			}
+			require.Equal(t, tt.wouldDeny, wouldDeny)
+			require.Equal(t, tt.denied, denied)
+			if tt.mode == authz.ModeDryRun {
+				require.Equal(t, []string{"controller PUT " + group}, asked)
+			} else {
+				require.Empty(t, asked)
+			}
+		})
+	}
 }

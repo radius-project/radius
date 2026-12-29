@@ -192,13 +192,19 @@ func (s *Store) writeEnd(ctx context.Context, r *model.Record, etag string, stat
 // can fail after persistence; a detected record end triggers conditional
 // cancellation, and a committed reference is returned for recovery.
 func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, string, error) {
-	return s.createOperation(ctx, recordID, etag, approval, "")
+	return s.createOperation(ctx, recordID, etag, approval, nil, "")
+}
+
+// CreateBoundOperation is CreateOperation that also stores fields, the
+// diagnostic field digests of the bound input (see model.Input.FieldDigests).
+func (s *Store) CreateBoundOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, fields model.InputFieldDigests) (*model.Operation, string, error) {
+	return s.createOperation(ctx, recordID, etag, approval, fields, "")
 }
 
 // createOperation also records parentOperationID, the lineage of provider child
 // work. ProviderAuthority verifies the parent's holder before calling it.
-func (s *Store) createOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, parentOperationID string) (*model.Operation, string, error) {
-	op, etag, err := s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, parentOperationID, "", "")
+func (s *Store) createOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, fields model.InputFieldDigests, parentOperationID string) (*model.Operation, string, error) {
+	op, etag, err := s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, fields, parentOperationID, "", "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -262,14 +268,14 @@ func (s *Store) nextCallbackOperation(ctx context.Context, recordID string, bind
 // contend for one create-only key: the first creates the operation and the
 // others find it open and get ErrCallbackInProgress. Once it is final, the
 // next callback is checked against the route's history again.
-func (s *Store) reserveCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, digest, parentOperationID, nestedRecordID string) (*model.Operation, error) {
+func (s *Store) reserveCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, fields model.InputFieldDigests, digest, parentOperationID, nestedRecordID string) (*model.Operation, error) {
 	for {
 		n, err := s.nextCallbackOperation(ctx, recordID, binding, digest)
 		if err != nil {
 			return nil, err
 		}
 		id := callbackOperationID(recordID, binding, n)
-		op, _, err := s.insertOperation(ctx, recordID, etag, id, binding, parentOperationID, nestedRecordID, digest)
+		op, _, err := s.insertOperation(ctx, recordID, etag, id, binding, fields, parentOperationID, nestedRecordID, digest)
 		if err == nil {
 			return op, nil
 		}
@@ -360,12 +366,12 @@ var errChildConflict = errors.New("stored operation conflicts with the requested
 // the existing child when an identical request already created it. An existing
 // operation is returned only if its record, parent and binding all match. The
 // record is checked against etag on both paths.
-func (s *Store) createChildOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, parentOperationID string) (*model.Operation, error) {
+func (s *Store) createChildOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, fields model.InputFieldDigests, parentOperationID string) (*model.Operation, error) {
 	if parentOperationID == "" {
 		return nil, invalid("child operations require a parent operation ID")
 	}
 	id := childOperationID(parentOperationID, approval.InputHash)
-	op, _, err := s.insertOperation(ctx, recordID, etag, id, approval, parentOperationID, "", "")
+	op, _, err := s.insertOperation(ctx, recordID, etag, id, approval, fields, parentOperationID, "", "")
 	if !errors.Is(err, &database.ErrConcurrency{}) {
 		if err != nil {
 			return nil, err
@@ -409,7 +415,7 @@ func sourceRootOperationID(recordID string) string {
 // createSourceRoot creates a source record's deployment operation under its
 // derived ID with a create-only write, so a second PUT under the record fails
 // even when the first one's operation has finished.
-func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, error) {
+func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, approval model.OperationApproval, fields model.InputFieldDigests) (*model.Operation, error) {
 	key, err := model.OperationKey(sourceRootOperationID(recordID))
 	if err != nil {
 		return nil, err
@@ -419,7 +425,7 @@ func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, app
 	} else if !errors.Is(err, &database.ErrNotFound{}) {
 		return nil, fmt.Errorf("read execution operation: %w", err)
 	}
-	op, _, err := s.insertOperation(ctx, recordID, etag, sourceRootOperationID(recordID), approval, "", "", "")
+	op, _, err := s.insertOperation(ctx, recordID, etag, sourceRootOperationID(recordID), approval, fields, "", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +444,7 @@ func childOperationID(parentOperationID, inputHash string) string {
 // insertOperation returns the candidate on a write or post-write validation
 // failure so callback admission can reconcile an ambiguous create. A candidate
 // returned with an error is never approved for dispatch.
-func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, approval model.OperationApproval, parentOperationID, nestedRecordID, bodyDigest string) (*model.Operation, string, error) {
+func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, approval model.OperationApproval, fields model.InputFieldDigests, parentOperationID, nestedRecordID, bodyDigest string) (*model.Operation, string, error) {
 	if etag == "" {
 		return nil, "", invalid("execution mutation requires an ETag")
 	}
@@ -478,7 +484,7 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 	}
 	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID, NestedRecordID: nestedRecordID,
 		AsyncOperationID: uuid.NewString(), Approval: approval, Origin: origin, CreatedAt: s.now().UTC(), Status: model.OperationQueued,
-		BodyDigest: bodyDigest}
+		BodyDigest: bodyDigest, InputFields: fields}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {
 		return nil, "", err
@@ -826,4 +832,18 @@ func validateQueueWaitLimit(limit *time.Duration) error {
 // provider revocation gate must wrap it so it runs only after revocation.
 func (s *Store) ActivateEnforce(ctx context.Context) (uint64, error) {
 	return model.ActivateEnforce(ctx, s.db, s.confirmation)
+}
+
+// bindInput binds in like model.BindInput and also returns its diagnostic
+// field digests, which UCP stores with the operation so a mismatched claim or
+// receipt can name the fields that differ.
+func bindInput(resourceID, action, component string, in model.Input) (model.OperationApproval, model.InputFieldDigests, error) {
+	binding, err := model.BindInput(resourceID, action, component, in)
+	if err != nil {
+		return model.OperationApproval{}, nil, err
+	}
+	// FieldDigests validates exactly what Hash does, so it cannot fail here;
+	// the digests are diagnostic, so a failure only omits them.
+	fields, _ := in.FieldDigests()
+	return binding, fields, nil
 }

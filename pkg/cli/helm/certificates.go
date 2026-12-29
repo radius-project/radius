@@ -60,6 +60,8 @@ type CertificateOptions struct {
 	CABundle      string
 	RotationPhase string
 	RotateCA      bool
+	// caBundlePEM replays a recorded public bundle in place of the --ca-bundle file.
+	caBundlePEM []byte
 }
 
 // AddFlags registers the certificate options shared by install and upgrade.
@@ -69,8 +71,8 @@ func (o *CertificateOptions) AddFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&o.CASecret, "ca-secret", "", "Existing operator-owned TLS signing Secret in radius-system; never adopted or overwritten")
 	flags.StringVar(&o.CertIssuer, "cert-issuer", "", "Existing cert-manager.io Issuer/name or ClusterIssuer/name; requires dedicated public --ca-bundle on fresh install; connected checks establish issuer readiness only")
 	flags.StringVar(&o.CABundle, "ca-bundle", "", "Path to exactly one public dedicated signing CA PEM for --cert-issuer; never a private key or parent chain")
-	flags.StringVar(&o.RotationPhase, "ca-rotation-phase", "", "CA rotation phase (blocked pending authenticated consumer observation; CA recovery is unsupported)")
-	flags.BoolVar(&o.RotateCA, "rotate-ca", false, "Replace both Radius-owned CAs (aggregation only with external TLS); currently blocked pending authenticated consumer observation")
+	flags.StringVar(&o.RotationPhase, "ca-rotation-phase", "", "CA rotation phase: publish, adopt, issue, retire, or recover (before issuance only; forward-only afterwards); each barrier waits for observed loaded trust")
+	flags.BoolVar(&o.RotateCA, "rotate-ca", false, "Replace both Radius-owned CAs (aggregation only with external TLS); internal CA changes stay blocked until every component, including the deployment engine, reports its loaded trust")
 }
 
 // Validate checks flag combinations before contacting the cluster.
@@ -515,7 +517,9 @@ func (i *Impl) prepareCertificateSelection(ctx context.Context, options ClusterO
 		settings["mode"] = "issuerRef"
 		delete(settings, "caSecret")
 		settings["issuerRef"] = map[string]any{"group": issuer.Group, "kind": issuer.Kind, "name": issuer.Name}
-		if o.CABundle != "" {
+		if o.caBundlePEM != nil {
+			settings["caBundle"] = string(o.caBundlePEM)
+		} else if o.CABundle != "" {
 			publicPEM, err := os.ReadFile(o.CABundle)
 			if err != nil {
 				return nil, fmt.Errorf("cannot read --ca-bundle file")
@@ -670,24 +674,24 @@ func (i *Impl) prepareIssuerCertificates(settings, current, deployed map[string]
 	return nil
 }
 
-func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options ClusterOptions, selected *chart.Chart, source *helm.Configuration, current map[string]any, kubeContext string, installed bool) (*certificateTarget, *certificatePlan, error) {
-	target, plan, history, err := i.selectActionCertificates(ctx, &options, selected, source, current, kubeContext, installed)
+func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options *ClusterOptions, selected *chart.Chart, source *helm.Configuration, current map[string]any, kubeContext string, installed bool) (*certificateTarget, *certificatePlan, []*releasev1.Release, error) {
+	target, plan, history, err := i.selectActionCertificates(ctx, options, selected, source, current, kubeContext, installed)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if target.mode == authz.ModeOff {
 		if target.Mode != "selfSigned" {
 			if _, err := checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
-		return target, plan, nil
+		return target, plan, history, nil
 	}
 	// Apply the transition policy of the upgrade, without the writes it makes for a target with authorization off.
-	if err := i.checkCertificateTransition(ctx, options, kubeContext, history, target); err != nil {
-		return nil, nil, err
+	if err := i.checkCertificateTransition(ctx, *options, kubeContext, history, target); err != nil {
+		return nil, nil, nil, err
 	}
-	return target, plan, nil
+	return target, plan, history, nil
 }
 
 func (i *Impl) selectActionCertificates(ctx context.Context, options *ClusterOptions, selected *chart.Chart, source *helm.Configuration, current map[string]any, kubeContext string, installed bool) (*certificateTarget, *certificatePlan, []*releasev1.Release, error) {
@@ -722,12 +726,25 @@ func (i *Impl) selectActionCertificates(ctx context.Context, options *ClusterOpt
 		options.RadiusInstalled = true
 		deployed = resolveEffectiveChartValues(baseline.Chart.Values, nil, baseline.Config)
 	}
-	if _, _, err := i.prepareTLSProvider(*options, selected, current, prior); err != nil {
+	_, settings, err := i.prepareTLSProvider(*options, selected, current, prior)
+	if err != nil {
 		return nil, nil, nil, err
+	}
+	options.TLS.transition = nil
+	if prior != nil && (prior.provider != settings.provider || options.TLS.ConfirmOutage) {
+		options.TLS.transition = &providerTransitionRequest{Source: prior.provider, Target: settings.provider,
+			Mode: settings.mode, BaselineRevision: deployedVersion, ConfirmOutage: options.TLS.ConfirmOutage}
 	}
 	target, plan, err := i.prepareSelectedCertificates(ctx, *options, selected, current, kubeContext, deployed)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if transition := options.TLS.transition; transition != nil {
+		// The effective certificate mode is final only here; refuse before any staging write.
+		transition.CertificateMode = target.Mode
+		if err := checkProviderTransitionRequest(*transition); transition.Source != transition.Target && err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	var recheckBootstrap func() error
 	// Off installs never publish a bootstrap journal. The bootstrap preparation
@@ -935,6 +952,9 @@ func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptio
 	if options.Certificates.RotationPhase != "" || options.Certificates.RotateCA {
 		return i.runCertificateRotation(ctx, options, kubeContext, true)
 	}
+	if options.TLS.ConfirmOutage {
+		ctx = withProviderTransitionConsent(ctx)
+	}
 	if err := i.guardCertificateRotation(ctx, kubeContext, options.Radius.Namespace, "upgrade preflight", nil); err != nil {
 		return err
 	}
@@ -942,9 +962,12 @@ func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptio
 	if err != nil {
 		return err
 	}
-	target, _, err := i.prepareOrdinaryCertificates(ctx, options, chart, configuration, current, kubeContext, true)
+	target, _, history, err := i.prepareOrdinaryCertificates(ctx, &options, chart, configuration, current, kubeContext, true)
 	if err != nil {
 		return err
+	}
+	if transition := options.TLS.transition; transition != nil {
+		return i.checkProviderTransitionPreflight(ctx, options, kubeContext, chart, history, target, *transition)
 	}
 	if target.Mode == "issuerRef" {
 		if err := i.checkInstalledCertManagerReady(ctx, kubeContext, options.Radius.Namespace); err != nil {
@@ -967,6 +990,32 @@ func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptio
 		return i.prepareCertManager(ctx, options, kubeContext, certManagerUpgradePreflight, nil)
 	}
 	return nil
+}
+
+// checkProviderTransitionPreflight is the read-only form of UpgradeRadius for a
+// consented TLS provider transition. The chart renders a provider change only while
+// its journal is applying, so this runs the executor's admission, which refuses what
+// the transition would refuse before its first write, instead of a source-state render.
+func (i *Impl) checkProviderTransitionPreflight(ctx context.Context, options ClusterOptions, kubeContext string, selected *chart.Chart, history []*releasev1.Release, target *certificateTarget, transition providerTransitionRequest) error {
+	if err := i.guardCertificateRotation(ctx, kubeContext, options.Radius.Namespace, "upgrade preflight", selected); err != nil {
+		return err
+	}
+	if err := i.checkProviderBeforeChange(ctx, kubeContext, options, "upgrade preflight", selected, history, target.Values, nil); err != nil {
+		return err
+	}
+	executor, err := i.providerTransitionExecutor(kubeContext, options)
+	if err != nil {
+		return err
+	}
+	executor.selected, executor.values = selected, target.Values
+	if err := executor.preflight(ctx, transition); err != nil {
+		return err
+	}
+	// The request check refuses Off, so the target always needs a usable cert-manager.
+	if target.Mode == "issuerRef" {
+		return i.checkInstalledCertManagerReady(ctx, kubeContext, options.Radius.Namespace)
+	}
+	return i.prepareCertManager(ctx, options, kubeContext, certManagerUpgradePreflight, nil)
 }
 
 func (t *certificateTarget) checkActionRender(ctx context.Context, render renderRadiusManifest) error {

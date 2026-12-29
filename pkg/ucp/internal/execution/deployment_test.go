@@ -543,6 +543,16 @@ func TestPreviewPersistsNothing(t *testing.T) {
 	f.workErr = &UnusablePlaneError{Plane: "local"}
 	_, code = a.Preview(ctx, authorityRequest().WithContext(ctx))
 	require.Equal(t, CodeExecutionAdapterUnavailable, code)
+
+	f.workErr, f.mode, f.plan.Requests, f.plan.Reads = nil, api.UserAuthorizationModeDisabled, nil, nil
+	logged, logs := observedContext(ctx)
+	_, code = a.Preview(logged, authorityRequest().WithContext(ctx))
+	require.Equal(t, v1.CodeGrantScopeExceeded, code)
+	previews := logs.FilterMessage("Execution approval preview").All()
+	require.Len(t, previews, 1)
+	require.Equal(t, ReasonPlanEmpty, previews[0].ContextMap()[authz.LogFieldReason])
+	require.Equal(t, callerForLog(ctx), previews[0].ContextMap()[authz.LogFieldCaller])
+	require.Contains(t, callerForLog(ctx), "alice")
 	require.Empty(t, storedRecords(t, f.store))
 }
 

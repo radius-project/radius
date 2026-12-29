@@ -133,12 +133,12 @@ func TestChildOperationInheritsOrigin(t *testing.T) {
 			require.NoError(t, err)
 			parent, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 			require.NoError(t, err)
-			child, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), parent.ID)
+			child, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), nil, parent.ID)
 			require.NoError(t, err)
 			require.Equal(t, parent.Origin, child.Origin)
 			require.Equal(t, model.OriginFor(a), child.Origin)
 			// The idempotent retry returns the same child with its origin.
-			again, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), parent.ID)
+			again, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), nil, parent.ID)
 			require.NoError(t, err)
 			require.Equal(t, child, again)
 		})
@@ -154,7 +154,7 @@ func TestChildOperationRejectsOriginMismatch(t *testing.T) {
 		require.NoError(t, err)
 		parent.Origin = model.OperationOrigin{Kind: model.OriginTemplate}
 		overwriteOperation(t, s, parent)
-		_, err = s.createChildOperation(t.Context(), r.ID, etag, operation(), parent.ID)
+		_, err = s.createChildOperation(t.Context(), r.ID, etag, operation(), nil, parent.ID)
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 		_, err = s.GetOperation(t.Context(), r.ID, childOperationID(parent.ID, operation().InputHash))
 		require.ErrorIs(t, err, &database.ErrNotFound{}, "no child was stored")
@@ -168,7 +168,7 @@ func TestChildOperationRejectsOriginMismatch(t *testing.T) {
 		require.NoError(t, err)
 		recipe, recipeETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 		require.NoError(t, err)
-		_, err = s.createChildOperation(t.Context(), recipe.ID, recipeETag, operation(), parent.ID)
+		_, err = s.createChildOperation(t.Context(), recipe.ID, recipeETag, operation(), nil, parent.ID)
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 	})
 
@@ -178,11 +178,11 @@ func TestChildOperationRejectsOriginMismatch(t *testing.T) {
 		require.NoError(t, err)
 		parent, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 		require.NoError(t, err)
-		child, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), parent.ID)
+		child, err := s.createChildOperation(t.Context(), r.ID, etag, operation(), nil, parent.ID)
 		require.NoError(t, err)
 		child.Origin = model.OperationOrigin{Kind: model.OriginTemplate}
 		overwriteOperation(t, s, child)
-		_, err = s.createChildOperation(t.Context(), r.ID, etag, operation(), parent.ID)
+		_, err = s.createChildOperation(t.Context(), r.ID, etag, operation(), nil, parent.ID)
 		require.ErrorIs(t, err, errChildConflict)
 	})
 }

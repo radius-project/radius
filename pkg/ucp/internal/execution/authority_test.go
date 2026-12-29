@@ -455,9 +455,17 @@ func TestAuthorityIssuanceFailsClosed(t *testing.T) {
 			record, err := a.Issue(t.Context(), authorityRequest())
 			require.Nil(t, record)
 			requireAuthorityCode(t, err, tc.code)
+			require.Equal(t, issuanceReasons[tc.name], reasonOf(err))
 			require.Zero(t, probe.creates)
 		})
 	}
+}
+
+// issuanceReasons are the denial reasons of the issuance cases that name one.
+var issuanceReasons = map[string]string{
+	"missing expansion":   ReasonPlanEmpty,
+	"missing bounds":      ReasonBoundsInvalid,
+	"inconsistent bounds": ReasonBoundsInvalid,
 }
 
 func TestAuthorityPrincipalPreservesUTF8(t *testing.T) {
@@ -1062,10 +1070,23 @@ func TestAuthorityIssueNestedDenials(t *testing.T) {
 			tc.change(t, f, parent)
 			_, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
 			requireAuthorityCode(t, err, tc.code)
+			if reason, ok := nestedReasons[tc.name]; ok {
+				require.Equal(t, reason, reasonOf(err))
+			}
 			*f.now = parent.ExpiresAt.Add(-time.Minute)
 			requireNoActiveChild(t, f.store, parent.ID)
 		})
 	}
+}
+
+// nestedReasons are the reasons of the GrantScopeExceeded nested denials.
+var nestedReasons = map[string]string{
+	"route outside parent":       ReasonRouteNotPlanned,
+	"action outside parent":      ReasonRouteNotPlanned,
+	"extra check outside parent": ReasonCheckNotApproved,
+	"different template":         ReasonBoundsMismatch,
+	"different recipe":           ReasonBoundsMismatch,
+	"no requests":                ReasonPlanEmpty,
 }
 
 func TestAuthorityIssueNestedParentLookup(t *testing.T) {

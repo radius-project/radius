@@ -71,8 +71,9 @@ func newEmptyTestIssuer(t *testing.T, objects ...runtime.Object) (*ControlPlaneI
 		}
 		return true, request, nil
 	})
-	issuer, err := NewControlPlaneIssuer(client, releaseNamespace, DefaultTemplateNamespace)
+	issuer, err := NewControlPlaneIssuer(client, testRESTConfig, releaseNamespace, DefaultTemplateNamespace)
 	require.NoError(t, err)
+	issuer.templates.tokenClient = (&tokenAccess{}).client
 	return issuer, client, &requests
 }
 
@@ -84,13 +85,15 @@ func requireNoRoleBindings(t *testing.T, client *fake.Clientset, namespace strin
 }
 
 func TestNewControlPlaneIssuerRejectsMissingDependencies(t *testing.T) {
-	_, err := NewControlPlaneIssuer(nil, releaseNamespace, DefaultTemplateNamespace)
+	_, err := NewControlPlaneIssuer(nil, testRESTConfig, releaseNamespace, DefaultTemplateNamespace)
 	require.Error(t, err)
-	_, err = NewControlPlaneIssuer(fake.NewClientset(), "", DefaultTemplateNamespace)
+	_, err = NewControlPlaneIssuer(fake.NewClientset(), nil, releaseNamespace, DefaultTemplateNamespace)
 	require.Error(t, err)
-	_, err = NewControlPlaneIssuer(fake.NewClientset(), releaseNamespace, "")
+	_, err = NewControlPlaneIssuer(fake.NewClientset(), testRESTConfig, "", DefaultTemplateNamespace)
 	require.Error(t, err)
-	_, err = NewControlPlaneIssuer(fake.NewClientset(), releaseNamespace, releaseNamespace)
+	_, err = NewControlPlaneIssuer(fake.NewClientset(), testRESTConfig, releaseNamespace, "")
+	require.Error(t, err)
+	_, err = NewControlPlaneIssuer(fake.NewClientset(), testRESTConfig, releaseNamespace, releaseNamespace)
 	require.Error(t, err)
 }
 

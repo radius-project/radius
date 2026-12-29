@@ -66,6 +66,8 @@ func (s *Service) Enqueue(ctx context.Context, request wire.Enqueue) error {
 	operationType := (v1.OperationType{Type: resource.Type(), Method: v1.OperationMethod(method)}).String()
 	message := &ctrl.Request{OperationID: asyncID, ResourceID: request.Work.ResourceID, APIVersion: request.Work.Input.APIVersion,
 		OperationType: operationType, OperationTimeout: &request.Timeout,
+		// Force comes only from the verified work, whose input hash binds it.
+		Force:     request.Work.Input.Force,
 		Execution: &wire.ClaimRequest{Envelope: request.Envelope, Work: request.Work}}
 	// Encode once before publication. A failure may have committed; no replay or status deletion.
 	if err := client.Enqueue(ctx, queue.NewMessage(message)); err != nil {

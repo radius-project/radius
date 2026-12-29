@@ -35,6 +35,7 @@ import (
 	"github.com/go-logr/logr"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/aws/arnproperties"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
@@ -92,6 +93,10 @@ type BicepOptions struct {
 	// ClusterAccessResolver reaches the recipe's target cluster to delete Kubernetes outputs and
 	// read registry Secrets. Nil uses clusteraccess.NewResolver, which is correct only outside enforce mode.
 	ClusterAccessResolver clusteraccess.ClusterAccessResolver
+	// AuthorizationMode selects the registry authentication types available. Enforce rejects types
+	// that need the pod's workload identity, which resource provider pods do not have in that mode.
+	// It must be the effective mode: the zero value fails registry authentication closed.
+	AuthorizationMode authz.Mode
 }
 
 type bicepDriver struct {
@@ -119,7 +124,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -794,7 +799,7 @@ func (d *bicepDriver) GetRecipeMetadata(ctx context.Context, opts driver.BaseOpt
 	registryClient := d.RegistryClient
 	// Get ORAS authentication client if secrets are found for the registry.
 	if !reflect.DeepEqual(secrets, recipes.SecretData{}) {
-		authClient, err := getRegistryAuthClient(ctx, secrets, opts.Definition.TemplatePath)
+		authClient, err := getRegistryAuthClient(ctx, d.options.AuthorizationMode, secrets, opts.Definition.TemplatePath)
 		if err != nil {
 			return nil, err
 		}
@@ -1199,8 +1204,8 @@ func (d *bicepDriver) FindSecretIDs(ctx context.Context, envConfig recipes.Confi
 	return secretStoreIDResourceKeys, nil
 }
 
-func getRegistryAuthClient(ctx context.Context, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
-	newRegistryClient, err := authclient.GetNewRegistryAuthClient(secrets)
+func getRegistryAuthClient(ctx context.Context, mode authz.Mode, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
+	newRegistryClient, err := authclient.GetNewRegistryAuthClientForMode(mode, secrets)
 	if err != nil {
 		return nil, err
 	}

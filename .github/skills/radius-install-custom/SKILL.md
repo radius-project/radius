@@ -103,7 +103,7 @@ rad install kubernetes \
   --set-string 'global.imagePullSecrets[0].name=regcred'
 ```
 
-To target a different cluster without changing the active kubeconfig context, add `--kubecontext <context-name>`.
+To target a different cluster without changing the active kubeconfig context, add `--context <context-name>`. The deprecated `--kubecontext` alias remains supported.
 
 > **Why pin `de.image`/`de.tag` and `dashboard.image`/`dashboard.tag`?** The `deployment-engine` and `dashboard` images are not built in this repository — they come from `ghcr.io/radius-project/`. Setting `global.imageRegistry` would otherwise redirect those pulls to your registry where they don't exist.
 

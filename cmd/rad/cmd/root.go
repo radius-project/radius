@@ -19,12 +19,16 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"runtime/debug"
 	"strings"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/charmbracelet/x/ansi"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/azure/clientv2"
 	"github.com/radius-project/radius/pkg/cli"
 	"github.com/radius-project/radius/pkg/cli/aws"
@@ -145,6 +149,26 @@ func prettyPrintRPError(err error) string {
 	return err.Error()
 }
 
+// authorizationUnavailableHint explains a 503 AuthorizationUnavailable, which
+// UCP returns when it could not read the caller's permissions or the execution
+// record and refused rather than guessed.
+const authorizationUnavailableHint = "Hint: Radius could not confirm authorization for this request (HTTP 503 AuthorizationUnavailable) and refused it rather than guess. " +
+	"This is usually temporary while UCP loads or refreshes authorization state; retry shortly. If it persists, check the UCP logs in the radius-system namespace of the workspace's Kubernetes context, for example " +
+	"`kubectl --context <workspace context> logs -n radius-system -l app.kubernetes.io/name=ucp`."
+
+// errorHint returns a troubleshooting hint for err, or "" when there is none.
+// Only authorization errors get a hint; other 503s keep their own message.
+func errorHint(err error) string {
+	responseErr, ok := errors.AsType[*azcore.ResponseError](err)
+	if !ok {
+		return ""
+	}
+	if responseErr.StatusCode == http.StatusServiceUnavailable && responseErr.ErrorCode == v1.CodeAuthorizationUnavailable {
+		return authorizationUnavailableHint
+	}
+	return ""
+}
+
 func prettyPrintJSON(o any) (string, error) {
 	b, err := json.MarshalIndent(o, "", "  ")
 	if err != nil {
@@ -191,6 +215,9 @@ func Execute() error {
 	err = RootCmd.ExecuteContext(ctx)
 	if clierrors.IsFriendlyError(err) {
 		fmt.Fprintln(RootCmd.ErrOrStderr(), err.Error())
+		if hint := errorHint(err); hint != "" {
+			fmt.Fprintln(RootCmd.ErrOrStderr(), "\n"+hint)
+		}
 		fmt.Fprintln(RootCmd.ErrOrStderr(), "") // Output an extra blank line for readability
 		return err
 	} else if err != nil {
@@ -202,6 +229,9 @@ func Execute() error {
 		errText = ansi.Strip(errText)
 
 		fmt.Fprintln(RootCmd.ErrOrStderr(), "Error:", errText)
+		if hint := errorHint(err); hint != "" {
+			fmt.Fprintln(RootCmd.ErrOrStderr(), "\n"+hint)
+		}
 		fmt.Fprintln(RootCmd.ErrOrStderr(), "\nTraceId: ", span.SpanContext().TraceID().String())
 		fmt.Fprintln(RootCmd.ErrOrStderr(), "") // Output an extra blank line for readability
 		return err

@@ -45,12 +45,13 @@ type workRequest struct {
 	Body             json.RawMessage        `json:"body,omitempty"`
 	Recipe           *model.RecipeReference `json:"recipe,omitempty"`
 	RecipeParameters json.RawMessage        `json:"recipeParameters,omitempty"`
+	Force            bool                   `json:"force,omitempty"`
 }
 
 func (w workRequest) input() model.Input {
 	in := model.Input{Method: w.Method, Path: w.Path, APIVersion: w.APIVersion,
 		IfMatch: w.IfMatch, IfNoneMatch: w.IfNoneMatch, ContentType: w.ContentType, SystemData: w.SystemData,
-		Body: bytes.Clone(w.Body), RecipeParameters: bytes.Clone(w.RecipeParameters)}
+		Body: bytes.Clone(w.Body), RecipeParameters: bytes.Clone(w.RecipeParameters), Force: w.Force}
 	if w.Recipe != nil {
 		recipe := *w.Recipe
 		in.Recipe = &recipe

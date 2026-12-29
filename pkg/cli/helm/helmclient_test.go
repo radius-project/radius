@@ -744,8 +744,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 		failed   map[string]any
 		setArgs  []string
 		want     string
+		// reenable marks a retry over a failed Off upgrade. It turns authorization on through the guarded re-enable
+		// path, which refuses because this release retains no selfSigned bootstrap journal.
+		reenable bool
 	}{
-		{name: "deployed dry run with failed off", deployed: dryRun, failed: map[string]any{}, want: "dryRun"},
+		{name: "deployed dry run with failed off", deployed: dryRun, failed: map[string]any{}, want: "dryRun", reenable: true},
 		{name: "deployed off with failed dry run", deployed: map[string]any{}, failed: dryRun, want: "off"},
 		{name: "--set global.rbac=false clears stored dry run", deployed: dryRun, setArgs: []string{"global.rbac=false"}, want: "off"},
 		{name: "--set global.rbac=0 clears stored dry run", deployed: dryRun, setArgs: []string{"global.rbac=0"}, want: "off"},
@@ -798,7 +801,10 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 					})
 				client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
 					DoAndReturn(func(string) (*chart.Chart, error) { return loadChart(t), nil })
-				expectControllerStrategyMigration(client, true)
+				if !tt.reenable {
+					// The guarded re-enable path refuses before rad migrates the controller strategy.
+					expectControllerStrategyMigration(client, true)
+				}
 				if tt.want == "off" {
 					client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
 						DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
@@ -845,7 +851,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 					// The deployed active baseline still requires cert-manager. Only the
 					// post-migration render reveals the omitted aggregation trust.
 					require.ErrorIs(t, err, errCertificateObserverUnavailable)
-					require.Positive(t, detectCalls)
+					if tt.reenable {
+						require.ErrorIs(t, err, errAuthorizationOnFromOff)
+					} else {
+						require.Positive(t, detectCalls)
+					}
 					history, historyErr := helmClient.RunHelmHistory(configuration, "radius")
 					require.NoError(t, historyErr)
 					revisions := 1

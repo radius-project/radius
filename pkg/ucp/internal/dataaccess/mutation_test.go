@@ -4,6 +4,8 @@
 package dataaccess
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -78,6 +80,26 @@ func TestCheckMutation(t *testing.T) {
 			require.Equal(t, tt.target, denialCode(t, err, v1.CodeGrantScopeExceeded))
 		})
 	}
+}
+
+type failingRegistrations struct{}
+
+func (failingRegistrations) RegisteredType(context.Context, string) (string, error) {
+	return "", errors.New("database unavailable")
+}
+
+func TestCheckMutationRegistrationLookupFailureIsUnavailable(t *testing.T) {
+	base, err := authorization.NewCatalog(nil)
+	require.NoError(t, err)
+	catalog := base.WithRegisteredTypes(failingRegistrations{})
+	id := strings.Replace(resourceID, "Contoso.Test", "Contoso.Runtime", 1)
+	approval := execution.OperationApproval{
+		ResourceID: id, Action: "Contoso.Runtime/widgets/write",
+		AssignedComponent: "dynamic-rp.radius-system.svc",
+		InputHash:         execution.InputHashPrefix + strings.Repeat("a", 64),
+	}
+	err = CheckMutation(catalog, approval, id, SaveResource)
+	require.Equal(t, id, denialCode(t, err, v1.CodeAuthorizationUnavailable))
 }
 
 func TestCheckMutationRejectsIncompleteDependenciesAndBinding(t *testing.T) {

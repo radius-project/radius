@@ -195,12 +195,13 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 		return nil, err
 	}
 
-	provider, err := sdk_cred.NewAzureCredentialProvider(options.SecretProvider, options.UCP, &aztoken.AnonymousCredential{})
-	if err != nil {
-		return nil, err
-	}
-
-	armConfig, err := armauth.NewArmConfig(&armauth.Options{CredentialProvider: provider})
+	armConfig, err := armauth.NewArmConfigForAuthorization(&options.Config.UCP, options.Config.Authorization, func() (*armauth.Options, error) {
+		provider, err := sdk_cred.NewAzureCredentialProvider(options.SecretProvider, options.UCP, &aztoken.AnonymousCredential{})
+		if err != nil {
+			return nil, err
+		}
+		return &armauth.Options{CredentialProvider: provider}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +235,7 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 			DeleteRetryCount:        bicepDeleteRetryCount,
 			DeleteRetryDelaySeconds: bicepDeleteRetryDeleteSeconds,
 			ClusterAccessResolver:   clusterAccess,
+			AuthorizationMode:       credentials.Mode,
 		}), nil
 }
 
