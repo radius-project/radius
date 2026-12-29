@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package cloudplane is UCP's one module for every cloud a cloud provider plugin serves. It routes
-// /planes/{cloud}/{planeName}/{scope}/providers/{type}/{alias} to the cloud-neutral core (pkg/ucp/cloudresource),
-// whose handlers call the plugin (pkg/cloudprovider/adapter), and serves the plane's credentials. Adding a cloud adds
-// a plugin and changes nothing here.
+// Package cloudplane serves the clouds installed from cloud definitions (pkg/cloud/definition), in process. For each
+// cloud it routes /planes/{cloud}/{planeName}/{scope}/providers/{type}/{alias} to the cloud-neutral core
+// (pkg/ucp/cloudresource), whose handlers call the cloud's REST API as the definition says (pkg/cloud/rest), and
+// serves the plane's credentials. Adding a cloud installs a definition and changes nothing here.
 package cloudplane
 
 import (
@@ -53,18 +53,9 @@ const (
 	PlaneResourceType = "System.Cloud/planes"
 )
 
-// NewModules returns a module for each cloud plane in options.
-func NewModules(options *ucp.Options) []modules.Initializer {
-	out := []modules.Initializer{}
-	for _, plane := range options.CloudPlanes {
-		out = append(out, NewModule(options, plane))
-	}
-	return out
-}
-
-// NewModule creates the module of one cloud plane.
-func NewModule(options *ucp.Options, plane *ucp.CloudPlane) *Module {
-	m := Module{options: options, plane: plane, router: chi.NewRouter()}
+// NewModule creates the module of one installed cloud.
+func NewModule(options *ucp.Options, c *cloud) *Module {
+	m := Module{options: options, plane: c, router: chi.NewRouter()}
 	m.router.NotFound(validator.APINotFoundHandler())
 	m.router.MethodNotAllowed(validator.APIMethodNotAllowedHandler())
 	return &m
@@ -75,17 +66,17 @@ var _ modules.Initializer = &Module{}
 // Module serves one cloud plane.
 type Module struct {
 	options *ucp.Options
-	plane   *ucp.CloudPlane
+	plane   *cloud
 	router  chi.Router
 }
 
-// PlaneType returns the plane type, such as stackit.
+// PlaneType returns the plane type, such as gcp.
 func (m *Module) PlaneType() string {
 	return m.plane.Plane.Type
 }
 
 // scopePath returns the route of the plane's scope, such as
-// /planes/stackit/{planeName}/projects/{scope0}/regions/{scope1}.
+// /planes/gcp/{planeName}/projects/{scope0}/locations/{scope1}.
 func scopePath(plane *cloudresource.Plane) string {
 	path := "/planes/" + plane.Type + "/{planeName}"
 	for i, segment := range plane.ScopeSegments {
@@ -192,7 +183,7 @@ func enforceGuard(mode authz.Mode, cloud string) func(http.Handler) http.Handler
 		if mode != authz.ModeEnforce {
 			return next
 		}
-		message := errors.New(cloud + " resources aren't supported yet when component authorization is enforced: UCP's credential broker has no issuer for cloud provider plugins").Error()
+		message := errors.New(cloud + " resources aren't supported yet when component authorization is enforced: UCP's credential broker has no issuer for clouds installed from cloud definitions").Error()
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -201,10 +192,10 @@ func enforceGuard(mode authz.Mode, cloud string) func(http.Handler) http.Handler
 	}
 }
 
-// kindAllowed reports whether the plane accepts the credential kind.
-func kindAllowed(plane *ucp.CloudPlane, kind string) bool {
-	for _, k := range plane.CredentialKinds {
-		if strings.EqualFold(k, kind) {
+// kindAllowed reports whether the cloud accepts the credential kind.
+func kindAllowed(c *cloud, kind string) bool {
+	for _, k := range c.def.Credentials {
+		if strings.EqualFold(k.Kind, kind) {
 			return true
 		}
 	}

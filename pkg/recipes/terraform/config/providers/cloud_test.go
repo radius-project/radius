@@ -21,24 +21,25 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
+	"github.com/radius-project/radius/pkg/cloud/auth"
+	"github.com/radius-project/radius/pkg/cloud/definition"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 func TestRenderTerraform(t *testing.T) {
-	tf := &protocol.Terraform{Source: "stackitcloud/stackit", Config: map[string]string{
-		"default_region":      "{scope.region}",
-		"project":             "{scope.projects}",
-		"service_account_key": "{credential.key}",
+	tf := &definition.Terraform{Source: "hashicorp/google", Config: map[string]string{
+		"region":      "{scope.location}",
+		"project":     "{scope.projects}",
+		"credentials": "{credential.key}",
 	}}
-	scope, err := resources.ParseScope("/planes/stackit/stackit/projects/p1/regions/eu01")
+	scope, err := resources.ParseScope("/planes/gcp/gcp/projects/p1/locations/us-central1")
 	require.NoError(t, err)
-	credential := &protocol.Credential{Kind: "serviceAccountKey", Data: map[string]string{"key": "{...}"}}
+	credential := &auth.Stored{Kind: "serviceAccountKey", Data: map[string]string{"key": "{...}"}}
 
 	config, err := RenderTerraform(tf, scope, credential)
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{"default_region": "eu01", "project": "p1", "service_account_key": "{...}"}, config)
-	require.Equal(t, "stackit", TerraformName(tf.Source))
+	require.Equal(t, map[string]any{"region": "us-central1", "project": "p1", "credentials": "{...}"}, config)
+	require.Equal(t, "google", TerraformName(tf.Source))
 
 	_, err = RenderTerraform(tf, scope, nil)
 	require.ErrorContains(t, err, "no registered credential has the field key")

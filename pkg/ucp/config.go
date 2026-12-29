@@ -43,8 +43,8 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
-	// CloudProviders are the cloud provider plugins UCP serves planes for, such as GCP and STACKIT.
-	CloudProviders CloudProvidersConfig `yaml:"cloudProviders"`
+	// Clouds configures the clouds installed from cloud definitions.
+	Clouds CloudsConfig `yaml:"clouds"`
 
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
@@ -216,23 +216,20 @@ type AWSConfig struct {
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
 }
 
-// CloudProvidersConfig lists the cloud provider plugins UCP serves planes for.
-type CloudProvidersConfig struct {
-	// Providers are plugins listed in the config.
-	Providers []CloudProviderConfig `yaml:"providers"`
-
-	// Directory, when set, holds one YAML file per plugin, each a CloudProviderConfig. rad cloud install writes them
-	// to a ConfigMap the Helm chart mounts here.
-	Directory string `yaml:"directory"`
+// CloudsConfig configures the clouds installed from cloud definitions.
+type CloudsConfig struct {
+	// Endpoints send a cloud's calls somewhere else, by the cloud's name, such as gcp to a fake. They are for tests
+	// and demos.
+	Endpoints map[string]CloudEndpoint `yaml:"endpoints"`
 }
 
-// CloudProviderConfig is one cloud provider plugin.
-type CloudProviderConfig struct {
-	// Name is the plane type the plugin serves, such as stackit.
-	Name string `yaml:"name" json:"name"`
+// CloudEndpoint sends a cloud's calls to a fake.
+type CloudEndpoint struct {
+	// URL replaces https://{host} of every call, such as http://gcp-fake.radius-system:8080.
+	URL string `yaml:"url"`
 
-	// Endpoint is the plugin's gRPC address, such as stackit-provider.radius-system:50051.
-	Endpoint string `yaml:"endpoint" json:"endpoint"`
+	// StaticToken is the bearer token of a call when no credential is registered. Never set it for a real cloud.
+	StaticToken string `yaml:"staticToken"`
 }
 
 // ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.

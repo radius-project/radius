@@ -119,10 +119,10 @@ func (w *Service) Run(ctx context.Context) error {
 		}
 	}
 
-	// Resource operations of the clouds cloud provider plugins serve, which wait for the plugin and update the
+	// Resource operations of the clouds installed from cloud definitions, which wait for the cloud and update the
 	// resource records.
-	for _, plane := range w.options.CloudPlanes {
-		if err := cloudresource.RegisterWorker(w.Controllers(), plane.Plane, opts); err != nil {
+	if clouds := w.options.Clouds; clouds != nil {
+		if err := cloudresource.RegisterWorker(w.Controllers(), clouds.Plane, opts); err != nil {
 			return err
 		}
 	}

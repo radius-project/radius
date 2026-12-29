@@ -26,9 +26,8 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
+	"github.com/radius-project/radius/pkg/cloud/auth"
 	"github.com/radius-project/radius/pkg/components/secret"
-	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials"
 )
 
@@ -38,7 +37,7 @@ import (
 //	PUT /planes/{cloud}/{planeName}/providers/System.Cloud/credentials/{name}
 //	{"properties": {"kind": "serviceAccountKey", "data": {"key": "..."}}}
 type credentialController struct {
-	plane        *ucp.CloudPlane
+	plane        *cloud
 	secretClient secret.Client
 	method       v1.OperationMethod
 }
@@ -69,7 +68,7 @@ func (c *credentialController) Run(ctx context.Context, w http.ResponseWriter, r
 
 	switch c.method {
 	case v1.OperationGet:
-		stored, err := secret.GetSecret[protocol.Credential](ctx, c.secretClient, secretName)
+		stored, err := secret.GetSecret[auth.Stored](ctx, c.secretClient, secretName)
 		if errors.Is(err, &secret.ErrNotFound{}) {
 			return armrpc_rest.NewNotFoundResponse(id), nil
 		} else if err != nil {
@@ -93,10 +92,14 @@ func (c *credentialController) Run(ctx context.Context, w http.ResponseWriter, r
 			return armrpc_rest.NewBadRequestResponse("the credential is not JSON: " + err.Error()), nil
 		}
 		if !kindAllowed(c.plane, body.Properties.Kind) {
-			return armrpc_rest.NewBadRequestResponse("the credential kind " + body.Properties.Kind + " is not one the " + c.plane.Plane.DisplayName +
-				" provider accepts: " + strings.Join(c.plane.CredentialKinds, ", ")), nil
+			kinds := []string{}
+			for _, k := range c.plane.def.Credentials {
+				kinds = append(kinds, k.Kind)
+			}
+			return armrpc_rest.NewBadRequestResponse("the credential kind " + body.Properties.Kind + " is not one the " + c.plane.def.DisplayName +
+				" cloud accepts: " + strings.Join(kinds, ", ")), nil
 		}
-		if err := secret.SaveSecret(ctx, c.secretClient, secretName, protocol.Credential{Kind: body.Properties.Kind, Data: body.Properties.Data}); err != nil {
+		if err := secret.SaveSecret(ctx, c.secretClient, secretName, auth.Stored{Kind: body.Properties.Kind, Data: body.Properties.Data}); err != nil {
 			return nil, err
 		}
 		return response(body.Properties.Kind), nil

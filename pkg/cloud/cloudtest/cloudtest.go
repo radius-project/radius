@@ -1,0 +1,453 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package cloudtest runs a cloud definition's tests: it builds the types from the folder, installs them in a UCP that
+// runs in process with its real engine and worker, and deploys and deletes through UCP's API while the replay fake
+// answers each call with the test's example replies. A call the test doesn't expect fails the test.
+package cloudtest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/cloud/replay"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
+	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
+	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
+	"github.com/radius-project/radius/pkg/sdk"
+	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/ucp"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/frontend/cloudplane"
+	"github.com/radius-project/radius/pkg/ucp/server"
+)
+
+const (
+	apiVersion = "2023-10-01-preview"
+	owner      = "deploy;/planes/radius/local/resourceGroups/test;;"
+	fakeToken  = "fake-token"
+)
+
+// Result is the result of one step of one test.
+type Result struct {
+	Type  string
+	Test  string
+	Step  string
+	Error error
+}
+
+// Report is the result of a run.
+type Report struct {
+	Results []Result
+
+	// Untested are the types with no test. rad cloud install leaves them out.
+	Untested []string
+}
+
+// Failed returns how many steps failed.
+func (r *Report) Failed() int {
+	n := 0
+	for _, result := range r.Results {
+		if result.Error != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// Options configure a run.
+type Options struct {
+	// Timeout is how long a step may take. Default one minute.
+	Timeout time.Duration
+}
+
+// Run runs the folder's tests.
+func Run(ctx context.Context, folder *definition.Folder, options Options) (*Report, error) {
+	if options.Timeout == 0 {
+		options.Timeout = time.Minute
+	}
+	def, err := folder.Build()
+	if err != nil {
+		return nil, err
+	}
+	tests, err := folder.Tests()
+	if err != nil {
+		return nil, err
+	}
+	tested, untested := def.WithoutUntested(tests)
+	report := &Report{Untested: untested}
+	if len(tested.Types) == 0 {
+		return report, nil
+	}
+
+	fake := &swappable{}
+	fakeURL, stopFake, err := serve(fake)
+	if err != nil {
+		return nil, err
+	}
+	defer stopFake()
+
+	host, err := start(ctx, def.Name, fakeURL)
+	if err != nil {
+		return nil, err
+	}
+	defer host.stop()
+	if err := host.install(ctx, tested); err != nil {
+		return nil, fmt.Errorf("UCP refused the definition: %w", err)
+	}
+
+	for _, t := range tested.Types {
+		for _, file := range tests[strings.ToLower(t.TypeName)] {
+			s, err := replay.Load(file)
+			if err != nil {
+				report.Results = append(report.Results, Result{Type: t.TypeName, Test: filepath.Base(file), Step: "read", Error: err})
+				continue
+			}
+			report.Results = append(report.Results, host.run(ctx, def, s, fake, options)...)
+		}
+	}
+	return report, nil
+}
+
+// run runs one test's steps, and stops at the first that fails.
+func (h *host) run(ctx context.Context, def *definition.Definition, s *replay.Scenario, fake *swappable, options Options) []Result {
+	f := replay.New(s)
+	vars := s.RunVars()
+	f.Bind(s, vars)
+	fake.set(f)
+	id := "/planes/" + def.Name + "/" + def.Name
+	for _, segment := range def.Scope {
+		value := s.Scope[segment]
+		if value == "" {
+			return []Result{{Type: s.Type, Test: filepath.Base(s.File), Step: "scope", Error: fmt.Errorf("the test sets no scope value for %s", segment)}}
+		}
+		id += "/" + segment + "/" + value
+	}
+	id += "/providers/" + s.Type + "/" + s.Alias
+
+	results := []Result{}
+	for i, step := range s.Steps {
+		name := fmt.Sprintf("step %d: deploy", i+1)
+		if step.Delete {
+			name = fmt.Sprintf("step %d: delete", i+1)
+		}
+		f.Step(s, i)
+		stepCtx, cancel := context.WithTimeout(ctx, options.Timeout)
+		var err error
+		if step.Delete {
+			err = h.delete(stepCtx, id)
+		} else {
+			err = h.deploy(stepCtx, id, replay.Substitute(step.Deploy, vars).(map[string]any))
+		}
+		cancel()
+		problems := []string{}
+		switch {
+		case step.Fails != "" && err == nil:
+			problems = append(problems, fmt.Sprintf("the step succeeded, but the test expects it to fail with %q", step.Fails))
+		case step.Fails != "" && !strings.Contains(err.Error(), step.Fails):
+			problems = append(problems, fmt.Sprintf("the step failed with %q, which doesn't contain %q", err.Error(), step.Fails))
+		case step.Fails == "" && err != nil:
+			problems = append(problems, err.Error())
+		}
+		problems = append(problems, f.Failures()...)
+		if unused := f.Unused(s, i); len(unused) > 0 {
+			problems = append(problems, "Radius didn't make the calls "+strings.Join(unused, ", "))
+		}
+		if len(problems) == 0 && step.Want != nil {
+			if err := h.want(ctx, id, replay.Substitute(step.Want, vars).(map[string]any)); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
+		result := Result{Type: s.Type, Test: filepath.Base(s.File), Step: name}
+		if len(problems) > 0 {
+			result.Error = fmt.Errorf("%s", strings.Join(problems, "; "))
+		}
+		results = append(results, result)
+		if result.Error != nil {
+			break
+		}
+	}
+	return results
+}
+
+// swappable serves the fake of the test that runs now.
+type swappable struct {
+	mu   sync.Mutex
+	fake *replay.Fake
+}
+
+func (s *swappable) set(f *replay.Fake) {
+	s.mu.Lock()
+	s.fake = f
+	s.mu.Unlock()
+}
+
+func (s *swappable) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	f := s.fake
+	s.mu.Unlock()
+	if f == nil {
+		http.Error(w, "no test is running", http.StatusServiceUnavailable)
+		return
+	}
+	f.ServeHTTP(w, r)
+}
+
+func serve(handler http.Handler) (string, func(), error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(listener) }()
+	return "http://" + listener.Addr().String(), func() { _ = srv.Close() }, nil
+}
+
+// host is a UCP running in process.
+type host struct {
+	baseURL string
+	client  *http.Client
+	stop    func()
+}
+
+// start runs UCP in process with in-memory stores, sending the cloud's calls to the fake.
+func start(ctx context.Context, cloud string, fakeURL string) (*host, error) {
+	cloudresource.PollInterval = 20 * time.Millisecond
+	dir, err := os.MkdirTemp("", "rad-cloud-test-*")
+	if err != nil {
+		return nil, err
+	}
+	keyFile := filepath.Join(dir, "fingerprint-key")
+	if err := os.WriteFile(keyFile, bytes.Repeat([]byte{7}, cloudresource.MinFingerprintKeyLength), 0o600); err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	baseURL := fmt.Sprintf("http://localhost:%d", port)
+
+	cfg := &ucp.Config{
+		Database:    databaseprovider.Options{Provider: databaseprovider.TypeInMemory},
+		Environment: hostoptions.EnvironmentOptions{Name: "test", RoleLocation: v1.LocationGlobal},
+		Queue:       queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: "ucp"},
+		Secrets:     secretprovider.SecretProviderOptions{Provider: secretprovider.TypeInMemorySecret},
+		Server:      hostoptions.ServerOptions{Host: "localhost", Port: port},
+		UCP:         config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{Endpoint: baseURL}},
+		Clouds:      ucp.CloudsConfig{Endpoints: map[string]ucp.CloudEndpoint{cloud: {URL: fakeURL, StaticToken: fakeToken}}},
+	}
+	cfg.AWS.FingerprintKeyFile = keyFile
+	cfg.SHA256Migration.Disabled = true
+	options, err := ucp.NewOptions(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if options.UCP, err = sdk.NewDirectConnection(baseURL); err != nil {
+		return nil, err
+	}
+	srv, err := server.NewServer(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	errs, messages := srv.RunAsync(runCtx)
+	go func() {
+		for range messages {
+		}
+	}()
+	h := &host{baseURL: baseURL, client: &http.Client{Timeout: 30 * time.Second}, stop: func() {
+		cancel()
+		<-errs
+		_ = os.RemoveAll(dir)
+	}}
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+		if err == nil {
+			_ = conn.Close()
+			return h, nil
+		}
+		if time.Now().After(deadline) {
+			h.stop()
+			return nil, fmt.Errorf("UCP didn't start: %w", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+type response struct {
+	status  int
+	headers http.Header
+	body    map[string]any
+	raw     string
+}
+
+func (h *host) send(ctx context.Context, method, path string, body any) (response, error) {
+	var content io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return response{}, err
+		}
+		content = bytes.NewReader(data)
+	}
+	url := path
+	if strings.HasPrefix(path, "/") {
+		url = h.baseURL + path
+		if !strings.Contains(url, "api-version=") {
+			url += "?api-version=" + apiVersion
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, content)
+	if err != nil {
+		return response{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(sdkclients.AWSResourceOwnerHeader, owner)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return response{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := response{status: resp.StatusCode, headers: resp.Header, raw: strings.TrimSpace(string(raw)), body: map[string]any{}}
+	_ = json.Unmarshal(raw, &out.body)
+	return out, nil
+}
+
+func (h *host) install(ctx context.Context, def *definition.Definition) error {
+	resp, err := h.send(ctx, http.MethodPut, cloudplane.CloudID(def.Name), cloudplane.CloudResource{Properties: cloudplane.CloudProperties{Definition: def}})
+	if err != nil {
+		return err
+	}
+	if resp.status >= 300 {
+		return fmt.Errorf("%d %s", resp.status, resp.raw)
+	}
+	return nil
+}
+
+func (h *host) deploy(ctx context.Context, id string, properties map[string]any) error {
+	resp, err := h.send(ctx, http.MethodPut, id, map[string]any{"properties": properties})
+	if err != nil {
+		return err
+	}
+	return h.finish(ctx, resp)
+}
+
+func (h *host) delete(ctx context.Context, id string) error {
+	resp, err := h.send(ctx, http.MethodDelete, id, nil)
+	if err != nil {
+		return err
+	}
+	return h.finish(ctx, resp)
+}
+
+// finish waits for an accepted operation, as the Deployment Engine does, and returns its error.
+func (h *host) finish(ctx context.Context, resp response) error {
+	switch resp.status {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusCreated, http.StatusAccepted:
+	default:
+		return fmt.Errorf("UCP answered %d: %s", resp.status, message(resp))
+	}
+	statusURL := resp.headers.Get("Azure-AsyncOperation")
+	if statusURL == "" {
+		return nil
+	}
+	for {
+		status, err := h.send(ctx, http.MethodGet, statusURL, nil)
+		if err != nil {
+			return err
+		}
+		state, _ := status.body["status"].(string)
+		switch v1.ProvisioningState(state) {
+		case v1.ProvisioningStateSucceeded:
+			return nil
+		case v1.ProvisioningStateFailed, v1.ProvisioningStateCanceled:
+			return fmt.Errorf("the operation %s: %s", strings.ToLower(state), message(status))
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the operation didn't finish: %w", ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (h *host) want(ctx context.Context, id string, want map[string]any) error {
+	resp, err := h.send(ctx, http.MethodGet, id, nil)
+	if err != nil {
+		return err
+	}
+	if resp.status != http.StatusOK {
+		return fmt.Errorf("reading the resource after the step: %d %s", resp.status, message(resp))
+	}
+	got, _ := resp.body["properties"].(map[string]any)
+	return subset("", want, got)
+}
+
+func message(resp response) string {
+	if e, ok := resp.body["error"].(map[string]any); ok {
+		if m, ok := e["message"].(string); ok {
+			return m
+		}
+	}
+	return resp.raw
+}
+
+func subset(path string, want any, got any) error {
+	switch w := want.(type) {
+	case map[string]any:
+		g, _ := got.(map[string]any)
+		for k, v := range w {
+			if err := subset(path+"/"+k, v, g[k]); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			return fmt.Errorf("%s: want %v, got %v", path, want, got)
+		}
+		for i := range w {
+			if err := subset(fmt.Sprintf("%s/%d", path, i), w[i], g[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if fmt.Sprint(want) != fmt.Sprint(got) {
+		return fmt.Errorf("the resource's %s is %v, and the test wants %v", strings.TrimPrefix(path, "/"), got, want)
+	}
+	return nil
+}

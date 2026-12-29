@@ -1,0 +1,491 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package replay is the one fake cloud in Radius: it answers each call with an example reply from a cloud
+// definition's tests/, in the order the test lists them, and fails any call the test doesn't expect. The examples
+// come from the cloud's documentation, so a test checks the definition against what the cloud says it does, rather
+// than against itself.
+//
+// A test file is a scenario of steps, each a deploy or a delete through Radius, with the calls Radius must make:
+//
+//	type: GCP.Storage/Bucket
+//	sources: [https://cloud.google.com/storage/docs/json_api/v1/buckets/insert]
+//	scope: {projects: my-project, locations: us-central1}
+//	steps:
+//	  - deploy: {name: my-bucket, location: US}
+//	    calls:
+//	      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
+//	        reply: {status: 404, body: {error: {code: 404, message: Not Found}}}
+//	      - ...
+//
+// ${name} in a request matches any value and binds it, and a reply uses the bound value, so one example serves any
+// name. A request that repeats the last one, such as a poll, gets the same reply again.
+package replay
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/radius-project/radius/pkg/cloud/rest"
+)
+
+// Scenario is a test file.
+type Scenario struct {
+	// Type is the type the test is for, such as GCP.Storage/Bucket.
+	Type string `json:"type"`
+
+	// Sources link to the documentation the examples come from.
+	Sources []string `json:"sources"`
+
+	// Scope are the scope's values by segment, such as projects: my-project.
+	Scope map[string]string `json:"scope"`
+
+	// Alias is the alias the steps deploy under. Default: the file's name.
+	Alias string `json:"alias,omitempty"`
+
+	// Vars are the values rad cloud test gives the test's variables, such as bucket: my-bucket. Scope values are
+	// variables too, by singular segment, such as project. When the fake serves without a test runner, variables
+	// match any value.
+	Vars map[string]string `json:"vars,omitempty"`
+
+	Steps []Step `json:"steps"`
+
+	// File is the file the scenario was read from.
+	File string `json:"-"`
+}
+
+// Step is a deploy or a delete through Radius, and the calls Radius must make for it.
+type Step struct {
+	// Deploy are the properties to deploy.
+	Deploy map[string]any `json:"deploy,omitempty"`
+
+	// Delete deletes the resource.
+	Delete bool `json:"delete,omitempty"`
+
+	// Fails, when set, is text the step's error must contain. The step must fail.
+	Fails string `json:"fails,omitempty"`
+
+	// Want are properties the resource must have after a deploy, at least.
+	Want map[string]any `json:"want,omitempty"`
+
+	Calls []Call `json:"calls"`
+}
+
+// Call is one example request and its reply.
+type Call struct {
+	Request Request `json:"request"`
+	Reply   Reply   `json:"reply"`
+}
+
+// Request is an example request. URL is the full URL, such as https://storage.googleapis.com/storage/v1/b?project=p,
+// and Body the fields the request body must have, at least.
+type Request struct {
+	Method string         `json:"method"`
+	URL    string         `json:"url"`
+	Body   map[string]any `json:"body,omitempty"`
+}
+
+// Reply is an example reply.
+type Reply struct {
+	Status int `json:"status"`
+	Body   any `json:"body,omitempty"`
+}
+
+// Load reads a test file.
+func Load(path string) (*Scenario, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Scenario{}
+	if err := yaml.UnmarshalStrict(data, s); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	s.File = path
+	if s.Alias == "" {
+		s.Alias = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	if s.Type == "" || len(s.Steps) == 0 {
+		return nil, fmt.Errorf("%s: a test needs a type and steps", path)
+	}
+	if len(s.Sources) == 0 {
+		return nil, fmt.Errorf("%s: a test needs sources, links to the documentation its examples come from", path)
+	}
+	for i, step := range s.Steps {
+		if (step.Deploy == nil) == !step.Delete {
+			return nil, fmt.Errorf("%s: step %d must deploy or delete", path, i+1)
+		}
+		for j, c := range step.Calls {
+			if c.Request.Method == "" || c.Request.URL == "" || c.Reply.Status == 0 {
+				return nil, fmt.Errorf("%s: step %d, call %d needs a request method and url, and a reply status", path, i+1, j+1)
+			}
+		}
+	}
+	return s, nil
+}
+
+// Seen is a call the fake got.
+type Seen struct {
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	Status int    `json:"status"`
+	Test   string `json:"test,omitempty"`
+}
+
+// Fake answers calls from scenarios. Each scenario is a track: the fake answers a call with the next example of the
+// first track whose next example matches it.
+type Fake struct {
+	mu       sync.Mutex
+	tracks   []*track
+	failures []string
+	seen     []Seen
+}
+
+type track struct {
+	scenario *Scenario
+	calls    []Call
+	ends     []int // the index after each step's last call
+	next     int
+	last     int
+	vars     map[string]string
+
+	// limit, when not -1, is the index after the last example the track may use, so a step can't use the next
+	// step's examples.
+	limit int
+}
+
+// New returns a fake that answers from the scenarios.
+func New(scenarios ...*Scenario) *Fake {
+	f := &Fake{}
+	for _, s := range scenarios {
+		t := &track{scenario: s, last: -1, vars: map[string]string{}, limit: -1}
+		for _, step := range s.Steps {
+			t.calls = append(t.calls, step.Calls...)
+			t.ends = append(t.ends, len(t.calls))
+		}
+		f.tracks = append(f.tracks, t)
+	}
+	return f
+}
+
+// Bind sets variables of a scenario before it runs, such as its scope's values.
+func (f *Fake) Bind(s *Scenario, vars map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tracks {
+		if t.scenario == s {
+			for k, v := range vars {
+				t.vars[k] = v
+			}
+		}
+	}
+}
+
+// Step lets a scenario's track use only the examples up to the end of step, as a test runs it one step at a time.
+func (f *Fake) Step(s *Scenario, step int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tracks {
+		if t.scenario == s {
+			t.limit = t.ends[step]
+		}
+	}
+}
+
+// Failures returns the calls the fake didn't expect, and clears them.
+func (f *Fake) Failures() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.failures
+	f.failures = nil
+	return out
+}
+
+// Seen returns the calls the fake got.
+func (f *Fake) Seen() []Seen {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Seen{}, f.seen...)
+}
+
+// Unused returns the examples of a scenario's step that no call used, as METHOD URL.
+func (f *Fake) Unused(s *Scenario, step int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []string{}
+	for _, t := range f.tracks {
+		if t.scenario != s {
+			continue
+		}
+		for i := t.next; i < t.ends[step]; i++ {
+			out = append(out, t.calls[i].Request.Method+" "+substitute(t.calls[i].Request.URL, t.vars))
+		}
+	}
+	return out
+}
+
+// ServeHTTP answers a call. /_fake/calls returns the calls the fake got.
+func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/healthz" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.URL.Path == "/_fake/calls" {
+		reply(w, http.StatusOK, f.seen)
+		return
+	}
+	data, _ := io.ReadAll(r.Body)
+	body := map[string]any{}
+	_ = json.Unmarshal(data, &body)
+	host := r.Header.Get(rest.HostHeader)
+	actual := r.URL.RequestURI()
+
+	for _, t := range f.tracks {
+		if t.next < len(t.calls) && (t.limit < 0 || t.next < t.limit) {
+			if vars, ok := match(t.calls[t.next].Request, r.Method, host, r.URL, body, t.vars); ok {
+				t.vars = vars
+				t.last = t.next
+				t.next++
+				f.answer(w, r, t, t.calls[t.last])
+				return
+			}
+		}
+	}
+	for _, t := range f.tracks {
+		if t.last >= 0 {
+			if _, ok := match(t.calls[t.last].Request, r.Method, host, r.URL, body, t.vars); ok {
+				f.answer(w, r, t, t.calls[t.last])
+				return
+			}
+		}
+	}
+	expected := []string{}
+	for _, t := range f.tracks {
+		if t.next < len(t.calls) {
+			c := t.calls[t.next].Request
+			expected = append(expected, fmt.Sprintf("%s %s (%s)", c.Method, substitute(c.URL, t.vars), filepath.Base(t.scenario.File)))
+		}
+	}
+	message := fmt.Sprintf("unexpected call %s %s", r.Method, actual)
+	if len(expected) > 0 {
+		message += "; the next examples are " + strings.Join(expected, ", ")
+	} else {
+		message += "; every example has been used"
+	}
+	f.failures = append(f.failures, message)
+	f.seen = append(f.seen, Seen{Method: r.Method, URL: actual, Status: http.StatusNotImplemented})
+	reply(w, http.StatusNotImplemented, map[string]any{"error": map[string]any{"code": 501, "message": message, "status": "UNIMPLEMENTED"}})
+}
+
+func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call) {
+	f.seen = append(f.seen, Seen{Method: r.Method, URL: r.URL.RequestURI(), Status: c.Reply.Status, Test: filepath.Base(t.scenario.File)})
+	if c.Reply.Body == nil {
+		w.WriteHeader(c.Reply.Status)
+		return
+	}
+	reply(w, c.Reply.Status, substituteAll(c.Reply.Body, t.vars))
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+var varPattern = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+
+// match reports whether a call matches an example, and returns the variables with the ones it binds.
+func match(example Request, method, host string, actual *url.URL, body map[string]any, vars map[string]string) (map[string]string, bool) {
+	if !strings.EqualFold(example.Method, method) {
+		return nil, false
+	}
+	bound := map[string]string{}
+	for k, v := range vars {
+		bound[k] = v
+	}
+	want, err := url.Parse(example.URL)
+	if err != nil {
+		return nil, false
+	}
+	if host != "" && want.Host != "" && !matchString(want.Host, host, bound) {
+		return nil, false
+	}
+	// Each side's path is compared unescaped, so an example can write a name as the docs show it.
+	wantPath := want.Path
+	if p, err := url.PathUnescape(want.EscapedPath()); err == nil {
+		wantPath = p
+	}
+	if !matchString(wantPath, actual.Path, bound) {
+		return nil, false
+	}
+	wantQuery := want.Query()
+	gotQuery := actual.Query()
+	if len(wantQuery) != len(gotQuery) {
+		return nil, false
+	}
+	for k := range wantQuery {
+		if !matchString(wantQuery.Get(k), gotQuery.Get(k), bound) {
+			return nil, false
+		}
+	}
+	if !subset(example.Body, body, bound) {
+		return nil, false
+	}
+	return bound, true
+}
+
+// matchString matches a value against an example that may hold ${var}, binding each unbound variable.
+func matchString(pattern, actual string, vars map[string]string) bool {
+	expr := "^"
+	names := []string{}
+	last := 0
+	for _, m := range varPattern.FindAllStringSubmatchIndex(pattern, -1) {
+		expr += regexp.QuoteMeta(pattern[last:m[0]])
+		name := pattern[m[2]:m[3]]
+		if v, ok := vars[name]; ok {
+			expr += regexp.QuoteMeta(v)
+		} else {
+			expr += "(.+?)"
+			names = append(names, name)
+		}
+		last = m[1]
+	}
+	expr += regexp.QuoteMeta(pattern[last:]) + "$"
+	found := regexp.MustCompile(expr).FindStringSubmatch(actual)
+	if found == nil {
+		return false
+	}
+	for i, name := range names {
+		if v, ok := vars[name]; ok && v != found[i+1] {
+			return false
+		}
+		vars[name] = found[i+1]
+	}
+	return true
+}
+
+// subset reports whether every value of want is in got: objects key by key, arrays item by item, strings with
+// variables, and numbers as numbers.
+func subset(want any, got any, vars map[string]string) bool {
+	switch w := want.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return len(w) == 0
+		}
+		for k, v := range w {
+			gv, present := g[k]
+			if v == nil {
+				if present && gv != nil {
+					return false
+				}
+				continue
+			}
+			if !present || !subset(v, gv, vars) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for i := range w {
+			if !subset(w[i], g[i], vars) {
+				return false
+			}
+		}
+		return true
+	case string:
+		g, ok := got.(string)
+		return ok && matchString(w, g, vars)
+	case float64, int, int64:
+		return fmt.Sprint(toFloat(w)) == fmt.Sprint(toFloat(got))
+	}
+	return fmt.Sprint(want) == fmt.Sprint(got)
+}
+
+func toFloat(v any) any {
+	switch n := v.(type) {
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	}
+	return v
+}
+
+func substitute(s string, vars map[string]string) string {
+	return varPattern.ReplaceAllStringFunc(s, func(m string) string {
+		if v, ok := vars[varPattern.FindStringSubmatch(m)[1]]; ok {
+			return v
+		}
+		return m
+	})
+}
+
+func substituteAll(v any, vars map[string]string) any {
+	switch x := v.(type) {
+	case string:
+		return substitute(x, vars)
+	case map[string]any:
+		out := map[string]any{}
+		for k, val := range x {
+			out[k] = substituteAll(val, vars)
+		}
+		return out
+	case []any:
+		out := []any{}
+		for _, val := range x {
+			out = append(out, substituteAll(val, vars))
+		}
+		return out
+	}
+	return v
+}
+
+// Substitute returns v with the variables replaced by their values, in every string.
+func Substitute(v any, vars map[string]string) any {
+	return substituteAll(v, vars)
+}
+
+// RunVars returns the values rad cloud test gives a scenario's variables: its vars, and its scope's values by
+// singular segment, such as project.
+func (s *Scenario) RunVars() map[string]string {
+	out := map[string]string{}
+	for segment, value := range s.Scope {
+		out[strings.TrimSuffix(segment, "s")] = value
+	}
+	for k, v := range s.Vars {
+		out[k] = v
+	}
+	return out
+}

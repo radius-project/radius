@@ -14,14 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package cloud is rad cloud: the commands a contributor uses to add a cloud to Radius without changing Radius, and
-// an operator uses to install it.
+// Package cloud is rad cloud: the commands that add a cloud to Radius from a cloud definition, a folder of files,
+// without changing Radius.
 //
-//	rad cloud init stackit       # scaffold a provider repository
-//	rad cloud generate           # build types/ and bicep/ from OpenAPI
-//	rad cloud test               # run the conformance suite against the fake
-//	rad cloud install . --image  # deploy the provider and register its plane
-//	rad cloud credential register stackit --kind serviceAccountKey --file key=sa.json
+//	rad cloud init gcp --spec <url>   # fill in the folder from the cloud's API specs
+//	rad cloud test --dir gcp          # test it against a fake that replays the folder's examples
+//	rad cloud install ./gcp           # add it to Radius, and create its Bicep extension
 package cloud
 
 import (
@@ -34,20 +32,14 @@ import (
 func NewCommand(factory framework.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cloud",
-		Short: "Add a cloud to Radius with a cloud provider plugin",
-		Long: `Add a cloud to Radius with a cloud provider plugin.
-
-A cloud provider is a separate process that translates Radius's calls to one cloud's API. Radius keeps the state and
-safety rules: records, ownership, recovery, and comparison. A provider is a manifest (cloud.yaml), type schemas generated
-from the cloud's OpenAPI documents, and hooks for the few types the generic REST handler can't serve alone.`,
+		Short: "Add a cloud to Radius from a folder of files",
+		Long: `Add a cloud to Radius from a cloud definition: a folder with the cloud's API specs, the field rules they leave
+out, and example requests and replies from the cloud's documentation. Radius reads the folder and calls the cloud's
+REST API itself; the folder holds no code.`,
 	}
 	initCmd, _ := NewInitCommand(factory)
-	generateCmd, _ := NewGenerateCommand(factory)
 	testCmd, _ := NewTestCommand(factory)
 	installCmd, _ := NewInstallCommand(factory)
-	credentialCmd := &cobra.Command{Use: "credential", Short: "Manage the credentials of a cloud provider's plane"}
-	registerCmd, _ := NewCredentialRegisterCommand(factory)
-	credentialCmd.AddCommand(registerCmd)
-	cmd.AddCommand(initCmd, generateCmd, testCmd, installCmd, credentialCmd)
+	cmd.AddCommand(initCmd, testCmd, installCmd)
 	return cmd
 }

@@ -18,13 +18,6 @@ package cloud
 
 import (
 	"context"
-	"fmt"
-	"net"
-	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,12 +25,8 @@ import (
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
-	"github.com/radius-project/radius/pkg/cloudprovider/adapter"
-	"github.com/radius-project/radius/pkg/cloudprovider/conformance"
-	"github.com/radius-project/radius/pkg/cloudprovider/manifest"
-	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
-	"github.com/radius-project/radius/pkg/cloudprovider/sdk"
-	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/cloud/cloudtest"
+	"github.com/radius-project/radius/pkg/cloud/definition"
 )
 
 // NewTestCommand creates rad cloud test.
@@ -45,215 +34,73 @@ func NewTestCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 	runner := &TestRunner{Output: factory.GetOutput()}
 	cmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run the conformance suite against a cloud provider and its fake",
-		Long: `Run the conformance suite against a cloud provider and its fake. rad cloud test builds the provider and the
-fake, starts both, connects to the provider over the Cloud Provider Protocol the way UCP does, and runs every case in
-conformance/*.yaml: create, read, a duplicate create, list, update, delete, and the errors UCP relies on. Nothing
-calls the cloud, so it costs nothing.`,
+		Short: "Test a cloud definition against a fake that replays its examples",
+		Long: `Test a cloud definition against a fake that replays its examples.
+
+rad cloud test builds the types from the folder, runs Radius's real engine in process, and deploys and deletes each
+tested type through it. A fake answers each call with the next example reply from tests/, and a call the test doesn't
+list fails it. Nothing calls the cloud, so it costs nothing.`,
 		Example: `
-# Test the provider in the current directory against its fake
-rad cloud test`,
+# Test the GCP definition in ./gcp
+rad cloud test --dir gcp`,
 		Args: cobra.ExactArgs(0),
 		RunE: framework.RunCommand(runner),
 	}
-	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The provider repository.")
-	cmd.Flags().StringVar(&runner.Endpoint, "endpoint", "", "Test against this endpoint instead of the fake, such as the cloud itself.")
-	cmd.Flags().DurationVar(&runner.Timeout, "timeout", 2*time.Minute, "How long to wait for each operation.")
+	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The folder of the cloud definition.")
+	cmd.Flags().DurationVar(&runner.Timeout, "timeout", time.Minute, "How long each step may take.")
 	return cmd, runner
 }
 
 // TestRunner runs rad cloud test.
 type TestRunner struct {
-	Output output.Interface
-
-	Dir      string
-	Endpoint string
-	Timeout  time.Duration
-	manifest *manifest.Manifest
+	Output  output.Interface
+	Dir     string
+	Timeout time.Duration
+	folder  *definition.Folder
 }
 
-// Validate reads the manifest.
+// Validate reads the folder.
 func (r *TestRunner) Validate(cmd *cobra.Command, args []string) error {
-	m, err := manifest.Load(r.Dir)
+	folder, err := definition.Load(r.Dir)
 	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to read the cloud provider's manifest")
+		return clierrors.MessageWithCause(err, "Failed to read the cloud definition")
 	}
-	r.manifest = m
+	r.folder = folder
 	return nil
 }
 
-// Run builds and starts the fake and the provider, and runs the suites.
+// Run runs the tests.
 func (r *TestRunner) Run(ctx context.Context) error {
-	dir := r.manifest.Dir()
-	bin, err := os.MkdirTemp("", "rad-cloud-test-*")
+	report, err := cloudtest.Run(ctx, r.folder, cloudtest.Options{Timeout: r.Timeout})
 	if err != nil {
-		return err
+		return clierrors.MessageWithCause(err, "Failed to test the %s definition", r.folder.Cloud.DisplayName)
 	}
-	defer os.RemoveAll(bin)
-
-	r.Output.LogInfo("Building the %s provider and its fake...", r.manifest.DisplayName)
-	if err := goBuild(ctx, dir, r.manifest.Provider.Main, filepath.Join(bin, "provider")); err != nil {
-		return err
+	printReport(r.Output, report)
+	if report.Failed() > 0 {
+		return clierrors.Message("%d of %d steps failed.", report.Failed(), len(report.Results))
 	}
-	endpoint := r.Endpoint
-	env := []string{}
-	if endpoint == "" {
-		if err := goBuild(ctx, dir, r.manifest.Provider.Fake, filepath.Join(bin, "fake")); err != nil {
-			return err
-		}
-		port, err := freePort()
-		if err != nil {
-			return err
-		}
-		endpoint = "http://127.0.0.1:" + strconv.Itoa(port)
-		stop, err := start(ctx, filepath.Join(bin, "fake"), dir, []string{"PORT=" + strconv.Itoa(port)})
-		if err != nil {
-			return err
-		}
-		defer stop()
-		if err := waitHTTP(ctx, endpoint); err != nil {
-			return clierrors.MessageWithCause(err, "The fake didn't start")
-		}
-		env = append(env, sdk.EnvTokenURL+"="+endpoint+"/token", sdk.EnvStaticToken+"=fake-token")
+	if len(report.Results) == 0 {
+		return clierrors.Message("No type has a test. Add examples from the cloud's documentation to tests/.")
 	}
-	providerPort, err := freePort()
-	if err != nil {
-		return err
-	}
-	env = append(env, sdk.EnvEndpoint+"="+endpoint, sdk.EnvPort+"="+strconv.Itoa(providerPort))
-	stop, err := start(ctx, filepath.Join(bin, "provider"), dir, env)
-	if err != nil {
-		return err
-	}
-	defer stop()
-
-	client, err := protocol.Dial("127.0.0.1:" + strconv.Itoa(providerPort))
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	var plugin *adapter.Plugin
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		plugin, err = adapter.Connect(callCtx, client)
-		cancel()
-		if err == nil || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if err != nil {
-		return clierrors.MessageWithCause(err, "The provider didn't answer Describe")
-	}
-
-	suites, err := filepath.Glob(filepath.Join(dir, "conformance", "*.yaml"))
-	if err != nil {
-		return err
-	}
-	failed, total := 0, 0
-	for _, path := range suites {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		suite, err := conformance.ParseSuite(data)
-		if err != nil {
-			return clierrors.MessageWithCause(err, "Failed to read %s", path)
-		}
-		credential, err := suiteCredential(dir, suite.Credential)
-		if err != nil {
-			return err
-		}
-		plane, err := plugin.Plane(func(context.Context, cloudresource.Scope) (*protocol.Credential, error) { return credential, nil }, nil)
-		if err != nil {
-			return err
-		}
-		for _, result := range conformance.Run(ctx, plane, suite.Cases, conformance.Options{Timeout: r.Timeout}) {
-			total++
-			mark := "PASS"
-			if result.Err != nil {
-				failed++
-				mark = "FAIL"
-			}
-			r.Output.LogInfo("%s  %s: %s", mark, result.Case, result.Check)
-			if result.Err != nil {
-				r.Output.LogInfo("      %v", result.Err)
-			}
-		}
-	}
-	if total == 0 {
-		return clierrors.Message("conformance/ has no cases")
-	}
-	if failed > 0 {
-		return clierrors.Message("%d of %d conformance checks failed", failed, total)
-	}
-	r.Output.LogInfo("All %d conformance checks passed against %s.", total, endpoint)
+	r.Output.LogInfo("All %d steps passed.", len(report.Results))
 	return nil
 }
 
-func suiteCredential(dir string, c *conformance.Credential) (*protocol.Credential, error) {
-	if c == nil {
-		return nil, nil
-	}
-	credential := &protocol.Credential{Kind: c.Kind, Data: map[string]string{}}
-	for k, v := range c.Data {
-		credential.Data[k] = v
-	}
-	for k, path := range c.Files {
-		data, err := os.ReadFile(filepath.Join(dir, path))
-		if err != nil {
-			return nil, err
+func printReport(out output.Interface, report *cloudtest.Report) {
+	for _, result := range report.Results {
+		mark := "PASS"
+		if result.Error != nil {
+			mark = "FAIL"
 		}
-		credential.Data[k] = string(data)
-	}
-	return credential, nil
-}
-
-func goBuild(ctx context.Context, dir, pkg, out string) error {
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
-	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return clierrors.MessageWithCause(err, "Failed to build %s", pkg)
-	}
-	return nil
-}
-
-// start runs a binary until stop is called. Its logs go to stderr.
-func start(ctx context.Context, binary, dir string, env []string) (func(), error) {
-	cmd := exec.CommandContext(ctx, binary)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return func() {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-	}, nil
-}
-
-func freePort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
-}
-
-func waitHTTP(ctx context.Context, endpoint string) error {
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		resp, err := http.Get(endpoint + "/")
-		if err == nil {
-			resp.Body.Close()
-			return nil
+		out.LogInfo("%s  %s  %s: %s", mark, result.Type, result.Test, result.Step)
+		if result.Error != nil {
+			out.LogInfo("      %v", result.Error)
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return fmt.Errorf("nothing listens on %s: %w", endpoint, err)
+	}
+	if len(report.Untested) > 0 {
+		out.LogInfo("No test (rad cloud install leaves these out): %d types", len(report.Untested))
+		for _, t := range report.Untested {
+			out.LogInfo("  %s", t)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }

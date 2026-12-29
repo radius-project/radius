@@ -52,21 +52,24 @@ const maxSaveAttempts = 3
 // queued operation is delivered again and the worker polls the same cloud operation.
 type Worker struct {
 	ctrl.BaseController
-	plane  *Plane
+	planes PlaneLookup
 	method v1.OperationMethod
 }
 
-// NewWorker creates a Worker for the plane's PUT or DELETE operations.
-func NewWorker(opts ctrl.Options, plane *Plane, method v1.OperationMethod) *Worker {
-	return &Worker{BaseController: ctrl.NewBaseAsyncController(opts), plane: plane, method: method}
+// PlaneLookup returns the plane of a plane type, such as gcp, or nil.
+type PlaneLookup func(ctx context.Context, planeType string) *Plane
+
+// NewWorker creates a Worker for PUT or DELETE operations of the planes lookup finds.
+func NewWorker(opts ctrl.Options, planes PlaneLookup, method v1.OperationMethod) *Worker {
+	return &Worker{BaseController: ctrl.NewBaseAsyncController(opts), planes: planes, method: method}
 }
 
-// RegisterWorker registers a Worker for PUT and DELETE under the plane's operation type.
-func RegisterWorker(registry *worker.ControllerRegistry, plane *Plane, opts ctrl.Options) error {
+// RegisterWorker registers a Worker for PUT and DELETE under OperationType.
+func RegisterWorker(registry *worker.ControllerRegistry, planes PlaneLookup, opts ctrl.Options) error {
 	var err error
 	for _, method := range []v1.OperationMethod{v1.OperationPut, v1.OperationDelete} {
-		err = errors.Join(err, registry.Register(plane.OperationType(), method, func(opts ctrl.Options) (ctrl.Controller, error) {
-			return NewWorker(opts, plane, method), nil
+		err = errors.Join(err, registry.Register(OperationType, method, func(opts ctrl.Options) (ctrl.Controller, error) {
+			return NewWorker(opts, planes, method), nil
 		}, opts))
 	}
 	return err
@@ -111,11 +114,20 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 	if rec.Properties.OperationID != request.OperationID.String() {
 		return superseded(id), nil
 	}
-	typ := w.plane.Registry.Get(id.Type())
-	if typ == nil {
-		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalid, Message: fmt.Sprintf("UCP doesn't support the %s resource type %s.", w.plane.DisplayName, id.Type())}), nil
+	segments := id.ScopeSegments()
+	var plane *Plane
+	if len(segments) > 0 {
+		plane = w.planes(ctx, segments[0].Type)
 	}
-	scope, err := ScopeOf(id, w.plane.Type, w.plane.ScopeSegments)
+	if plane == nil {
+		// The cloud isn't installed now, so the operation waits for it to be installed again.
+		return requeue(ctx, fmt.Errorf("no installed cloud serves %s", id.String())), nil
+	}
+	typ := plane.Registry.Get(id.Type())
+	if typ == nil {
+		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalid, Message: fmt.Sprintf("UCP doesn't support the %s resource type %s.", plane.DisplayName, id.Type())}), nil
+	}
+	scope, err := ScopeOf(id, plane.Type, plane.ScopeSegments)
 	if err != nil {
 		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalid, Message: err.Error()}), nil
 	}

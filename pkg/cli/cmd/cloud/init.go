@@ -19,49 +19,63 @@ package cloud
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"embed"
 	"encoding/json"
-	"encoding/pem"
-	"io/fs"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
-	"text/template"
+	"time"
 
 	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
 
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
-	"github.com/radius-project/radius/pkg/cloudprovider/manifest"
+	"github.com/radius-project/radius/pkg/cloud/auth"
+	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/cloud/spec"
 )
-
-//go:embed all:templates/init
-var initTemplates embed.FS
 
 // NewInitCommand creates rad cloud init.
 func NewInitCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 	runner := &InitRunner{Output: factory.GetOutput()}
 	cmd := &cobra.Command{
 		Use:   "init <name>",
-		Short: "Scaffold a cloud provider repository",
-		Long: `Scaffold a cloud provider repository: the manifest, the provider's main package, a fake to fill in, the
-conformance cases, and a Dockerfile.`,
+		Short: "Fill in a cloud definition from the cloud's API specs",
+		Long: `Fill in a cloud definition from the cloud's API specs.
+
+rad cloud init downloads each spec into spec/, finds the resource types in it with their fields and API calls, and
+lists them in cloud.yaml. It reads Google's Discovery format and OpenAPI 3. A type that doesn't fit the pattern Radius
+supports is left out, and init says why.
+
+Run it again to download the specs again and refresh the list of types. It keeps cloud.yaml's other settings, and
+never changes fixes/ or tests/.
+
+What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
+leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
+out a type that has no test.`,
 		Example: `
-# Scaffold the STACKIT provider in ./radius-cloud-stackit
-rad cloud init stackit --display-name STACKIT --scope projects,regions --module github.com/radius-project/radius-cloud-stackit`,
+# Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
+rad cloud init gcp \
+  --spec 'https://storage.googleapis.com/$discovery/rest?version=v1' \
+  --spec 'https://pubsub.googleapis.com/$discovery/rest?version=v1' \
+  --spec 'https://run.googleapis.com/$discovery/rest?version=v2'
+
+# Download the specs again, and refresh the types
+rad cloud init gcp`,
 		Args: cobra.ExactArgs(1),
 		RunE: framework.RunCommand(runner),
 	}
-	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The directory to create. Default ./radius-cloud-<name>.")
-	cmd.Flags().StringVar(&runner.DisplayName, "display-name", "", "How messages name the cloud. Default the name in upper case.")
-	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The type namespace. Default the display name.")
-	cmd.Flags().StringSliceVar(&runner.Scope, "scope", []string{"projects", "regions"}, "The scope segment types after the plane, in order.")
-	cmd.Flags().StringVar(&runner.Module, "module", "", "The Go module path. Default github.com/radius-project/radius-cloud-<name>.")
-	cmd.Flags().StringVar(&runner.RadiusSource, "radius-source", "", "A Radius checkout to build against with a replace directive.")
+	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The folder of the cloud definition. Default ./<name>.")
+	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more.")
+	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
+	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
 	return cmd, runner
 }
 
@@ -69,124 +83,335 @@ rad cloud init stackit --display-name STACKIT --scope projects,regions --module 
 type InitRunner struct {
 	Output output.Interface
 
-	Name         string
-	Dir          string
-	DisplayName  string
-	Namespace    string
-	Scope        []string
-	Module       string
-	RadiusSource string
+	Name      string
+	Dir       string
+	Specs     []string
+	Namespace string
+	Scope     []string
 }
 
-// Validate checks the name and fills the defaults.
+// Validate fills the defaults.
 func (r *InitRunner) Validate(cmd *cobra.Command, args []string) error {
 	r.Name = args[0]
 	if r.Dir == "" {
-		r.Dir = "radius-cloud-" + r.Name
-	}
-	if r.DisplayName == "" {
-		r.DisplayName = strings.ToUpper(r.Name)
-	}
-	if r.Namespace == "" {
-		r.Namespace = r.DisplayName
-	}
-	if r.Module == "" {
-		r.Module = "github.com/radius-project/radius-cloud-" + r.Name
-	}
-	if r.RadiusSource != "" {
-		abs, err := filepath.Abs(r.RadiusSource)
-		if err != nil {
-			return err
-		}
-		r.RadiusSource = abs
-	}
-	// The manifest's own checks decide what a name and scope may be.
-	m := &manifest.Manifest{Name: r.Name, Scope: r.Scope}
-	if err := m.Validate(); err != nil {
-		return clierrors.Message("%s", err.Error())
-	}
-	if _, err := os.Stat(r.Dir); err == nil {
-		return clierrors.Message("%s already exists", r.Dir)
+		r.Dir = r.Name
 	}
 	return nil
 }
 
-// Run writes the repository.
+// leftOut is a type init leaves out.
+type leftOut struct {
+	Type, Resource, Reason string
+}
+
+// Run fills in the folder.
 func (r *InitRunner) Run(ctx context.Context) error {
-	singulars := []string{}
-	for _, s := range r.Scope {
-		singulars = append(singulars, manifest.Singular(s))
+	c := &definition.Cloud{
+		Name:        r.Name,
+		DisplayName: strings.ToUpper(r.Name),
+		Namespace:   strings.ToUpper(r.Name),
+		Credentials: []auth.Credential{{
+			Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
+		}},
 	}
-	data := map[string]any{
-		"Name": r.Name, "DisplayName": r.DisplayName, "Namespace": r.Namespace, "Scope": r.Scope, "Singulars": singulars,
-		"Module": r.Module, "RadiusSource": r.RadiusSource,
+	if existing, err := definition.Load(r.Dir); err == nil {
+		c = existing.Cloud
 	}
-	root := "templates/init"
-	err := fs.WalkDir(initTemplates, root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	if r.Namespace != "" {
+		c.Namespace = r.Namespace
+	}
+	sources := []definition.Spec{}
+	for _, s := range c.Specs {
+		sources = append(sources, s)
+	}
+	for _, s := range r.Specs {
+		if !slices.ContainsFunc(sources, func(e definition.Spec) bool { return e.URL == s }) {
+			sources = append(sources, definition.Spec{URL: s})
 		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(path, root+"/"), ".tmpl")
-		if rel == "gitignore" {
-			rel = ".gitignore"
-		}
-		content, err := fs.ReadFile(initTemplates, path)
-		if err != nil {
-			return err
-		}
-		t, err := template.New(rel).Parse(string(content))
-		if err != nil {
-			return err
-		}
-		var out bytes.Buffer
-		if err := t.Execute(&out, data); err != nil {
-			return err
-		}
-		target := filepath.Join(r.Dir, rel)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(target, out.Bytes(), 0o644)
-	})
-	if err != nil {
+	}
+	if len(sources) == 0 {
+		return clierrors.Message("Give at least one API spec with --spec.")
+	}
+	if err := os.MkdirAll(filepath.Join(r.Dir, "spec"), 0o755); err != nil {
 		return err
 	}
-	for _, dir := range []string{"types", "bicep"} {
+
+	docs := []*spec.Document{}
+	c.Specs = nil
+	for _, s := range sources {
+		data, err := fetch(ctx, s.URL, r.Dir, s.File)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to download %s", s.URL)
+		}
+		doc, err := spec.Read(data, s.Service)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to read %s", s.URL)
+		}
+		if s.File == "" {
+			s.File = "spec/" + specFileName(data, doc)
+		}
+		if err := os.WriteFile(filepath.Join(r.Dir, s.File), data, 0o644); err != nil {
+			return err
+		}
+		r.Output.LogInfo("Read %s (%s, %s): %d resources", s.File, doc.Title, doc.Format, len(doc.Candidates))
+		c.Specs = append(c.Specs, s)
+		docs = append(docs, doc)
+	}
+	if len(r.Scope) > 0 {
+		c.Scope = r.Scope
+	} else if len(c.Scope) == 0 {
+		c.Scope = spec.InferScope(docs)
+	}
+	if len(c.Scope) == 0 {
+		return clierrors.Message("No resource in the specs has a scope, such as projects. Set one with --scope.")
+	}
+
+	c.Types = nil
+	left := []leftOut{}
+	seen := map[string]bool{}
+	r.Output.LogInfo("\nScope: /planes/%s/{planeName}/%s", c.Name, scopePattern(c.Scope))
+	r.Output.LogInfo("\nTypes:")
+	for i, doc := range docs {
+		for _, candidate := range doc.Candidates {
+			typeName := doc.Type(c.Namespace, candidate)
+			s, err := doc.Build(c.Namespace, candidate, c.Scope)
+			if err == nil && seen[strings.ToLower(typeName)] {
+				err = fmt.Errorf("another resource in the specs has the same type name")
+			}
+			if err == nil {
+				err = definition.Supported(c.Namespace, s)
+			}
+			if err != nil {
+				left = append(left, leftOut{Type: typeName, Resource: candidate.Resource, Reason: err.Error()})
+				continue
+			}
+			seen[strings.ToLower(typeName)] = true
+			c.Types = append(c.Types, definition.TypeRef{Type: typeName, Spec: c.Specs[i].File, Resource: candidate.Resource})
+			r.Output.LogInfo("  %-34s %s", typeName, describeCalls(s))
+		}
+	}
+	if len(left) > 0 {
+		r.Output.LogInfo("\nLeft out:")
+		for _, l := range left {
+			r.Output.LogInfo("  %-34s %s (%s)", l.Type, l.Reason, l.Resource)
+		}
+	}
+
+	if err := writeCloudYAML(filepath.Join(r.Dir, definition.FileName), c, left); err != nil {
+		return err
+	}
+	for dir, readme := range map[string]string{"fixes": fixesReadme, "tests": testsReadme} {
 		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o755); err != nil {
 			return err
 		}
+		path := filepath.Join(r.Dir, dir, "README.md")
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			if err := os.WriteFile(path, []byte(readme), 0o644); err != nil {
+				return err
+			}
+		}
 	}
-	if err := writeFakeKey(filepath.Join(r.Dir, "testdata", "fake-key.json")); err != nil {
+	if err := writeSkill(r.Dir); err != nil {
 		return err
 	}
-	r.Output.LogInfo("Created the %s cloud provider in %s. Next:", r.DisplayName, r.Dir)
-	r.Output.LogInfo("  1. Add OpenAPI documents to spec/ and types to cloud.yaml, then run: rad cloud generate --dir %s", r.Dir)
-	r.Output.LogInfo("  2. Write the fake in cmd/fake and cases in conformance/, then run: rad cloud test --dir %s", r.Dir)
-	r.Output.LogInfo("  3. Build the image, then run: rad cloud install %s --image <image>", r.Dir)
+
+	folder, err := definition.Load(r.Dir)
+	if err != nil {
+		return err
+	}
+	tests, err := folder.Tests()
+	if err != nil {
+		return err
+	}
+	untested := 0
+	for _, t := range c.Types {
+		if len(tests[strings.ToLower(t.Type)]) == 0 {
+			untested++
+		}
+	}
+	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, definition.FileName), len(c.Types), len(left), untested)
+	r.Output.LogInfo("Next: choose how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
 	return nil
 }
 
-// writeFakeKey writes a service account key for the fake: a new RSA key in the scaffold's key format. It is for
-// the fake only, and grants nothing in any cloud.
-func writeFakeKey(path string) error {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return err
+// describeCalls summarizes a type's calls, such as POST b, GET/PATCH/DELETE b/{name}.
+func describeCalls(s *rest.Schema) string {
+	a := s.API
+	create := a.ResourcePath
+	if a.Create.Target == rest.CreateOnCollection {
+		create = a.CollectionPath
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return err
+	methods := "GET"
+	if a.Update.Method != "" {
+		methods += "/" + a.Update.Method
 	}
-	document, err := json.MarshalIndent(map[string]string{
-		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-		"private_key_id": "fake-key",
-		"client_email":   "fake@example.com",
-	}, "", "  ")
-	if err != nil {
-		return err
+	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, a.ResourcePath)
+	if a.Operation == rest.OperationLongRunning {
+		out += ", long-running"
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(document, '\n'), 0o600)
+	return out
 }
+
+func scopePattern(scope []string) string {
+	parts := []string{}
+	for _, s := range scope {
+		parts = append(parts, s+"/{"+strings.TrimSuffix(s, "s")+"}")
+	}
+	return strings.Join(parts, "/")
+}
+
+// fetch reads a spec from a URL or a file. With no URL, it reads the file already in the folder.
+func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
+	switch {
+	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
+		}
+		return io.ReadAll(resp.Body)
+	case source != "":
+		return os.ReadFile(source)
+	default:
+		return os.ReadFile(filepath.Join(dir, file))
+	}
+}
+
+var nonName = regexp.MustCompile(`[^a-z0-9]+`)
+
+// specFileName names a spec's file, such as storage-v1.json for a Discovery document.
+func specFileName(data []byte, doc *spec.Document) string {
+	head := struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}{}
+	_ = json.Unmarshal(data, &head)
+	ext := ".json"
+	if !json.Valid(data) {
+		ext = ".yaml"
+	}
+	if head.Name != "" && head.Version != "" && doc.Format == "discovery" {
+		return nonName.ReplaceAllString(strings.ToLower(head.Name+"-"+head.Version), "-") + ext
+	}
+	return strings.Trim(nonName.ReplaceAllString(strings.ToLower(doc.Service), "-"), "-") + ext
+}
+
+// writeCloudYAML writes cloud.yaml with its sections in order, and the types left out as comments.
+func writeCloudYAML(path string, c *definition.Cloud, left []leftOut) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "# The %s cloud definition. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
+	b.WriteString("# again to refresh them. It keeps the other settings.\n\n")
+	section := func(comment string, key string, value any) error {
+		if comment != "" {
+			b.WriteString(comment)
+		}
+		data, err := yaml.Marshal(map[string]any{key: value})
+		if err != nil {
+			return err
+		}
+		b.Write(data)
+		return nil
+	}
+	steps := []struct {
+		comment string
+		key     string
+		value   any
+		skip    bool
+	}{
+		{"", "name", c.Name, false},
+		{"", "displayName", c.DisplayName, false},
+		{"# Every type's name starts with it, such as " + c.Namespace + ".Storage/Bucket.\n", "namespace", c.Namespace, false},
+		{"# The scope segments after /planes/" + c.Name + "/{planeName}, in order.\n", "scope", c.Scope, false},
+		{"", "consoleURL", c.ConsoleURL, c.ConsoleURL == ""},
+		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into a bearer token:\n# jwtBearer (a service account key, RFC 7523) or staticToken.\n", "credentials", c.Credentials, false},
+		{"\n# How a Terraform Recipe configures the cloud's Terraform provider, with {scope.<segment>} and {credential.<field>}.\n", "terraform", c.Terraform, c.Terraform == nil},
+		{"\n", "specs", c.Specs, false},
+	}
+	for _, s := range steps {
+		if s.skip {
+			continue
+		}
+		if err := section(s.comment, s.key, s.value); err != nil {
+			return err
+		}
+	}
+	b.WriteString("\n# The types to include. Delete a line to leave a type out.\ntypes:\n")
+	for _, t := range c.Types {
+		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, t.Resource)
+	}
+	if len(left) > 0 {
+		b.WriteString("\n# Left out, because Radius doesn't support them yet:\n")
+		for _, l := range left {
+			fmt.Fprintf(&b, "#   %s (%s): %s\n", l.Type, l.Resource, l.Reason)
+		}
+	}
+	return os.WriteFile(path, b.Bytes(), 0o644)
+}
+
+const fixesReadme = `# Fixes
+
+One file per type, named after the type, such as gcp-storage-bucket.yaml. Each says what the specs leave out or get
+wrong, with a link to the documentation that says so:
+
+` + "```yaml" + `
+readOnlyProperties:
+  - path: /properties/etag
+    source: https://cloud.google.com/storage/docs/json_api/v1/buckets#resource
+createOnlyProperties:
+  - path: /properties/location
+    source: https://cloud.google.com/storage/docs/locations
+propertyTransform:
+  /properties/location: $uppercase(location)
+metadata:
+  identityScope: project
+api:
+  waitAfterCreate: 60s
+` + "```" + `
+
+Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnlyProperties, and removeRequired take
+entries away. Every other field replaces the spec's.
+`
+
+const testsReadme = `# Tests
+
+Example requests and replies, copied from the cloud's documentation, one scenario per file. rad cloud test deploys
+and deletes through Radius, and a fake answers each call with the next example reply. A call the test doesn't list
+fails it. rad cloud install leaves out a type with no test.
+
+Never write an example from this folder's own files: a test then checks the definition against itself.
+
+` + "```yaml" + `
+type: GCP.Storage/Bucket
+sources:
+  - https://cloud.google.com/storage/docs/json_api/v1/buckets/insert
+scope: {projects: my-project, locations: us-central1}
+steps:
+  - deploy: {name: my-bucket, location: US}
+    calls:
+      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
+        reply: {status: 404, body: {error: {code: 404, message: The specified bucket does not exist.}}}
+      - request:
+          method: POST
+          url: https://storage.googleapis.com/storage/v1/b?project=my-project
+          body: {name: my-bucket, location: US}
+        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
+      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
+        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
+  - delete: true
+    calls:
+      - ...
+` + "```" + `
+
+` + "`${name}`" + ` in a request matches any value, and a reply uses the value it matched. A request that repeats the
+last one, such as a poll, gets the same reply. A step with ` + "`fails: <text>`" + ` must fail with that text, and
+` + "`want:`" + ` lists properties the resource must have after a deploy.
+`

@@ -147,7 +147,7 @@ func TestWorker_SurvivesRestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error)
 	go func() {
-		_, err := NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(ctx, request)
+		_, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(ctx, request)
 		result <- err
 	}()
 	require.Eventually(t, func() bool { return h.polls.Load() > 3 }, 5*time.Second, time.Millisecond)
@@ -164,7 +164,7 @@ func TestWorker_SurvivesRestart(t *testing.T) {
 
 	// After the restart, the operation is delivered again, and the cloud operation finished meanwhile.
 	h.done.Store(true)
-	res, err := NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(t.Context(), request)
+	res, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(t.Context(), request)
 	require.NoError(t, err)
 	require.Nil(t, res.Error)
 	rec, _, err = NewStore(db).Get(t.Context(), id)
@@ -176,7 +176,7 @@ func TestWorker_SurvivesRestart(t *testing.T) {
 
 	// A redelivery of the finished operation reports its result without polling.
 	polls := h.polls.Load()
-	res, err = NewWorker(ctrl.Options{DatabaseClient: db}, plane, v1.OperationPut).Run(t.Context(), request)
+	res, err = NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(t.Context(), request)
 	require.NoError(t, err)
 	require.Nil(t, res.Error)
 	require.Equal(t, polls, h.polls.Load())

@@ -180,11 +180,23 @@ func Register(ctx context.Context, router chi.Router, planeModules []modules.Ini
 		execution.MountControllerPrune(router, options.Config.Server.PathBase, runtime, options.Controller)
 	}
 
+	if options.Clouds != nil {
+		if err := options.Clouds.Register(ctx, router); err != nil {
+			return err
+		}
+	}
+
 	// Register a catch-all route to handle requests that get dispatched to a specific plane.
 	unknownPlaneRouter := server.NewSubrouter(router, options.Config.Server.PathBase+planeTypeCollectionPath)
 	unknownPlaneRouter.HandleFunc(server.CatchAllPath, func(w http.ResponseWriter, r *http.Request) {
 		planeType := chi.URLParam(r, "planeType")
 		handler, ok := moduleHandlers[planeType]
+		if !ok && options.Clouds != nil {
+			// A cloud installed from a cloud definition.
+			if h := options.Clouds.Handler(r.Context(), planeType); h != nil {
+				handler, ok = h, true
+			}
+		}
 		if ok {
 			logger := ucplog.FromContextOrDiscard(r.Context())
 			logger.Info("Forwarding request to plane", "plane", planeType, "path", r.URL.Path, "method", r.Method)

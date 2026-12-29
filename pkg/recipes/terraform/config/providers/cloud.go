@@ -28,7 +28,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
+	"github.com/radius-project/radius/pkg/cloud/auth"
+	"github.com/radius-project/radius/pkg/cloud/definition"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/recipes"
@@ -38,15 +39,15 @@ import (
 )
 
 // CloudProvidersKey is the key, in the map GetUCPConfiguredTerraformProviders returns, of the builder for the
-// clouds cloud provider plugins serve. A Recipe's required provider that no other builder serves goes to it.
+// clouds installed from cloud definitions. A Recipe's required provider that no other builder serves goes to it.
 const CloudProvidersKey = "*clouds"
 
-// CloudProviders builds the Terraform provider config of a cloud a cloud provider plugin serves.
+// CloudProviders builds the Terraform provider config of a cloud installed from a cloud definition.
 type CloudProviders interface {
 	Provider
 
-	// BuildConfigFor returns the config of the Terraform provider named name, such as stackit, from the
-	// environment's cloud whose plugin maps to it, or nil when none does.
+	// BuildConfigFor returns the config of the Terraform provider named name, such as google, from the
+	// environment's cloud whose definition maps to it, or nil when none does.
 	BuildConfigFor(ctx context.Context, name string, envConfig *recipes.Configuration) (map[string]any, error)
 }
 
@@ -88,8 +89,8 @@ func (p *cloudProviders) BuildConfigFor(ctx context.Context, name string, envCon
 		if err != nil {
 			return nil, err
 		}
-		var credential *protocol.Credential
-		stored, err := secret.GetSecret[protocol.Credential](ctx, secretClient, credentials.GetSecretName(protocol.CredentialID(cloud, planeName, "default")))
+		var credential *auth.Stored
+		stored, err := secret.GetSecret[auth.Stored](ctx, secretClient, credentials.GetSecretName(resources.MustParse("/planes/"+cloud+"/"+planeName+"/providers/System.Cloud/credentials/default")))
 		if err == nil {
 			credential = &stored
 		} else if !errors.Is(err, &secret.ErrNotFound{}) {
@@ -100,8 +101,8 @@ func (p *cloudProviders) BuildConfigFor(ctx context.Context, name string, envCon
 	return nil, nil
 }
 
-// plane reads what a cloud's plugin described about its plane from UCP.
-func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*protocol.Plane, error) {
+// plane reads what a cloud's definition says about its plane from UCP.
+func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*definition.Info, error) {
 	url := fmt.Sprintf("%s/planes/%s/%s?api-version=2023-10-01-preview", strings.TrimSuffix(p.ucpConn.Endpoint(), "/"), cloud, planeName)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -117,7 +118,7 @@ func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*p
 		return nil, fmt.Errorf("UCP has no plane for %s: %d %s", cloud, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 	plane := struct {
-		Properties protocol.Plane `json:"properties"`
+		Properties definition.Info `json:"properties"`
 	}{}
 	if err := json.Unmarshal(data, &plane); err != nil {
 		return nil, err
@@ -125,8 +126,8 @@ func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*p
 	return &plane.Properties, nil
 }
 
-// TerraformName returns a provider's name in required_providers from its source, such as stackit for
-// stackitcloud/stackit.
+// TerraformName returns a provider's name in required_providers from its source, such as google for
+// hashicorp/google.
 func TerraformName(source string) string {
 	return source[strings.LastIndex(source, "/")+1:]
 }
@@ -136,7 +137,7 @@ var terraformPlaceholder = regexp.MustCompile(`\{(scope|credential)\.([A-Za-z0-9
 // RenderTerraform fills a cloud's Terraform provider block: {scope.<segment>} with the scope's value of the segment,
 // singular or plural, such as {scope.region}, and {credential.<field>} with the credential's field. A value that
 // names something the scope or the credential doesn't have is an error, so a Recipe never runs half configured.
-func RenderTerraform(tf *protocol.Terraform, scope resources.ID, credential *protocol.Credential) (map[string]any, error) {
+func RenderTerraform(tf *definition.Terraform, scope resources.ID, credential *auth.Stored) (map[string]any, error) {
 	config := map[string]any{}
 	for key, template := range tf.Config {
 		var missing error

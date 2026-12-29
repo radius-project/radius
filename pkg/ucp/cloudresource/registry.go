@@ -79,8 +79,11 @@ type Plane struct {
 	FingerprintKey func() (*FingerprintKey, error)
 }
 
-// OperationType is the async operation type the plane's resource operations are queued under, such as GCPRESOURCE.
-// The frontend queues PUT and DELETE operations under it, and the worker is registered under it.
+// OperationType is the async operation type every cloud plane's resource operations are queued under. One worker
+// serves them all, and finds the plane by the resource ID, so a cloud installed while UCP runs needs no new worker.
+const OperationType = "CLOUDRESOURCE"
+
+// OperationType returns the async operation type the plane's resource operations are queued under.
 func (p *Plane) OperationType() string {
-	return strings.ToUpper(p.Type) + "RESOURCE"
+	return OperationType
 }

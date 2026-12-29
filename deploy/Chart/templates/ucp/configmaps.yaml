@@ -135,12 +135,12 @@ data:
       confirmNonEnforceStopped: {{ . | quote }}
     {{- end }}
 
-    cloudProviders:
-      directory: "/etc/radius/cloud-providers"
-      {{- with dig "cloudProviders" (list) .Values.ucp }}
-      providers:
+    {{- with dig "cloudEndpoints" (dict) .Values.ucp }}
+    {{- /* Sends installed clouds' calls to fakes, for tests and demos. */}}
+    clouds:
+      endpoints:
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+    {{- end }}
 
     ucp:
       kind: kubernetes

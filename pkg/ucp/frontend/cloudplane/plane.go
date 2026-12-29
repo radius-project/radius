@@ -22,26 +22,25 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	"github.com/radius-project/radius/pkg/cloudprovider/protocol"
-	"github.com/radius-project/radius/pkg/ucp"
+	"github.com/radius-project/radius/pkg/cloud/definition"
 )
 
-// PlaneResource is GET /planes/{cloud}/{planeName}: what the plane's plugin described, such as how a Terraform
-// Recipe configures the cloud's Terraform provider.
+// PlaneResource is GET /planes/{cloud}/{planeName}: what the cloud's definition says about the plane, such as how a
+// Terraform Recipe configures the cloud's Terraform provider.
 type PlaneResource struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Type       string         `json:"type"`
-	Properties protocol.Plane `json:"properties"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Type       string          `json:"type"`
+	Properties definition.Info `json:"properties"`
 }
 
-// planeController serves GET of a cloud plane. Every plane name of the plane type is served by the same plugin.
+// planeController serves GET of a cloud plane. Every plane name of the plane type is served by the same definition.
 type planeController struct {
-	plane *ucp.CloudPlane
+	plane *cloud
 }
 
 // Run returns the plane.
 func (c *planeController) Run(ctx context.Context, w http.ResponseWriter, req *http.Request) (armrpc_rest.Response, error) {
 	id := v1.ARMRequestContextFromContext(ctx).ResourceID
-	return armrpc_rest.NewOKResponse(PlaneResource{ID: id.String(), Name: id.Name(), Type: PlaneResourceType, Properties: c.plane.Describe}), nil
+	return armrpc_rest.NewOKResponse(PlaneResource{ID: id.String(), Name: id.Name(), Type: PlaneResourceType, Properties: c.plane.def.Info()}), nil
 }

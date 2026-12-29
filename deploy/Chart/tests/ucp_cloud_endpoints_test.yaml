@@ -1,0 +1,30 @@
+suite: UCP cloud endpoints
+templates:
+  - ucp/configmaps.yaml
+  - ucp/deployment.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: sends no cloud's calls elsewhere by default
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^clouds:'
+        template: ucp/configmaps.yaml
+
+  - it: sends a cloud's calls to a fake and rolls UCP when that changes
+    set:
+      ucp.cloudEndpoints:
+        gcp:
+          url: http://gcp-fake.radius-system:8080
+          staticToken: fake-token
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^clouds:\n  endpoints:\n    gcp:\n      staticToken: fake-token\n      url: http://gcp-fake.radius-system:8080$'
+        template: ucp/configmaps.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/cloud-endpoints"]
+          value: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+        template: ucp/deployment.yaml

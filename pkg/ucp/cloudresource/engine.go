@@ -713,8 +713,14 @@ func (e *Engine) startDelete(ctx context.Context, r *request, rec *Record, etag 
 	}
 	logger.Info("Deleting cloud resource", "alias", r.alias(), "identifier", identifier)
 	var started Started
-	if resetter, ok := r.handler().(Resetter); ok && onDelete == OnDeleteReset {
-		started, err = resetter.Reset(ctx, r.scope, identifier)
+	if onDelete == OnDeleteReset {
+		resetter, ok := r.handler().(Resetter)
+		if !ok {
+			// A type that resets on delete must never delete: the resource is a setting the cloud always has.
+			err = &Failure{Message: fmt.Sprintf("The type %s resets on delete, but UCP has no way to reset it, so %q was left unchanged.", r.id.Type(), r.alias()), ClientError: true, Outcome: OutcomeRejected}
+		} else {
+			started, err = resetter.Reset(ctx, r.scope, identifier)
+		}
 	} else {
 		started, err = r.handler().Delete(ctx, r.scope, identifier)
 	}
