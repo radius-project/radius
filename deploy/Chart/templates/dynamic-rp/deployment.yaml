@@ -20,7 +20,7 @@ spec:
         control-plane: dynamic-rp
         app.kubernetes.io/name: dynamic-rp
         app.kubernetes.io/part-of: radius
-        {{- if eq .Values.global.azureWorkloadIdentity.enabled true }}
+        {{- if and (eq .Values.global.azureWorkloadIdentity.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
@@ -59,7 +59,7 @@ spec:
       # run regardless of whether Terraform or BuildKit are enabled --
       # otherwise the runtime trust store is empty and TLS breaks.
       - name: append-root-ca
-        image: "{{ .Values.rp.image }}:{{ .Values.rp.tag | default $appversion }}"
+        image: "{{ include "radius.image" (dict "image" .Values.rp.image "tag" (.Values.rp.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}"
         command:
         - sh
         - -c
@@ -260,7 +260,7 @@ spec:
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- if eq .Values.global.aws.irsa.enabled true }}
+        {{- if and (eq .Values.global.aws.irsa.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         - name: aws-iam-token
           mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
         {{- end }}
@@ -374,7 +374,7 @@ spec:
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "dynamic-rp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- if eq .Values.global.aws.irsa.enabled true }}
+        {{- if and (eq .Values.global.aws.irsa.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         - name: aws-iam-token
           projected:
             sources:

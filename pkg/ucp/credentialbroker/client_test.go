@@ -53,6 +53,14 @@ func TestGrantRoundTrip(t *testing.T) {
 	got, err := decoded.RoutedWork().Input.Hash()
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+
+	forced := execution.RoutedWork{ResourceID: "/target", Action: "Contoso.Test/widgets/delete",
+		Input: execution.Input{Method: "DELETE", Path: "/target", APIVersion: "2023-10-01-preview", Force: true}}
+	data, err = json.Marshal(NewGrant(grant.Envelope, grant.Attempt, forced))
+	require.NoError(t, err)
+	decoded = Grant{}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Equal(t, forced, decoded.RoutedWork(), "a forced delete's grant keeps force")
 }
 
 // externalOptions returns external token transport options with the receiver

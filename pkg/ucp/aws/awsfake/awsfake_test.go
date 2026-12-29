@@ -187,7 +187,7 @@ func Test_InvalidDocuments(t *testing.T) {
 		`[{"op":"replace","path":"/List/5","value":"x"}]`,
 		`[{"op":"replace","path":"/List/x/y","value":"x"}]`,
 		`[{"op":"replace","path":"/List/5/Name","value":"x"}]`,
-		`[{"op":"remove","path":"/List/0"}]`,
+		`[{"op":"remove","path":"/List/5"}]`,
 	} {
 		_, err = c.UpdateResource(ctx, &cloudcontrol.UpdateResourceInput{TypeName: aws.String(vpc), Identifier: aws.String("id"), PatchDocument: aws.String(patch)})
 		require.Error(t, err, patch)

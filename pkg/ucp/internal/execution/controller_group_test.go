@@ -142,6 +142,13 @@ func (g *recordingGroups) Ensure(ctx context.Context, scope string, authorize fu
 	return controllerGroups{db: g.store.db}.Ensure(ctx, scope, authorize)
 }
 
+func (g *recordingGroups) Preview(ctx context.Context, scope string, authorize func(context.Context, string) error) error {
+	if g.err != nil {
+		return g.err
+	}
+	return controllerGroups{db: g.store.db}.Preview(ctx, scope, authorize)
+}
+
 // groupAuthority is a controller authority whose namespace mapping is
 // published through C3's mapping state, with a recording group ensurer.
 type groupAuthority struct {
@@ -262,6 +269,51 @@ func TestControllerAuthorityEnsuresMappedGroup(t *testing.T) {
 		requireAuthorityCode(t, g.a.authorizeGroupCreate(controllerCtx(t.Context()), "/not-a-resource"), v1.CodeGrantScopeExceeded)
 		requireAuthorityCode(t, g.a.authorizeGroupCreate(t.Context(), authorityScope), v1.CodeInvalidAuthenticationInfo)
 	})
+}
+
+// A preview makes issuance's group-create check for a missing group without
+// creating it, and covers nothing when that check fails.
+func TestControllerAuthorityPreviewChecksGroupCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policy   groupPolicy
+		groupErr error
+		existing bool
+		code     string
+	}{
+		{name: "allowed"},
+		{name: "group creation denied", policy: groupPolicy{deny: true}, code: v1.CodeAuthorizationFailed},
+		{name: "group creation policy unavailable", policy: groupPolicy{err: errors.New("stale")}, code: v1.CodeAuthorizationUnavailable},
+		{name: "group read fails", groupErr: errors.New("database unavailable"), code: v1.CodeAuthorizationUnavailable},
+		{name: "existing group needs no create permission", policy: groupPolicy{deny: true}, existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGroupAuthority(t, authorityScope)
+			g.groups.err = tc.groupErr
+			tc.policy.inner = g.f
+			g.a.authority.options.Policy = &tc.policy
+			g.a.coverage = NewPreviewCoverage(nil)
+			if tc.existing {
+				require.NoError(t, controllerGroups{db: g.f.store.db}.Ensure(t.Context(), authorityScope, allowGroup))
+			}
+			ctx := controllerCtx(t.Context())
+			req := deploymentRequest(ctx, deploymentTarget, string(g.body))
+			policy, err := authz.NewNamespacePolicy(g.mappings)
+			require.NoError(t, err)
+			err = g.a.PreviewSource(ctx, req, g.sources.prov.Source, policy)
+
+			_, getErr := g.f.store.db.Get(t.Context(), authorityScope)
+			require.Equal(t, tc.existing, getErr == nil, "a preview never creates the group")
+			if tc.code == "" {
+				require.NoError(t, err)
+				require.Len(t, g.a.coverage.entries, 1)
+				require.Equal(t, !tc.existing && tc.groupErr == nil, tc.policy.group > 0, "only a missing group needs create permission")
+				return
+			}
+			requireAuthorityCode(t, err, tc.code)
+			require.Empty(t, g.a.coverage.entries, "a failed preview covers nothing")
+		})
+	}
 }
 
 // A replica whose published mapping no longer matches C3's persisted state,

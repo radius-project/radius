@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/middleware"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -157,6 +160,10 @@ type RuntimeOptions struct {
 	// would derive the wrong broker identity for them and reject their bounds.
 	// Nil leaves provider requests ungated, as outside a Kubernetes cluster.
 	ReleaseGate hashmigration.Gate
+	// Coverage records the work successful dryRun previews approved, so dryRun
+	// reports only requests enforce would reject. The controller host shares
+	// it; nil gives the runtime its own.
+	Coverage *PreviewCoverage
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -174,6 +181,9 @@ func NewRuntime(options RuntimeOptions) *Runtime {
 	}
 	if options.LeaseDuration <= 0 {
 		options.LeaseDuration = DefaultLeaseDuration
+	}
+	if options.Coverage == nil {
+		options.Coverage = NewPreviewCoverage(options.Now)
 	}
 	return &Runtime{options: options, pending: &pendingOutcomes{interval: pendingRetryInterval}}
 }
@@ -259,6 +269,23 @@ func (r *Runtime) Status() Status {
 	return status
 }
 
+// CoversPreview reports, in dryRun only, whether a verified component's
+// request without an execution record is work a successful dryRun preview
+// approved (see PreviewCoverage). escapedPath is req's escaped path without
+// UCP's path base. It runs before UCP's router, so the path is first
+// normalized as the router would. It is false in every other mode.
+func (r *Runtime) CoversPreview(component string, req *http.Request, escapedPath string) bool {
+	if r.Mode() != authz.ModeDryRun || r.options.Controller == nil || component != "controller" {
+		return false
+	}
+	// Previewed paths carry no escapes; an escaped request is never covered.
+	if path, err := url.PathUnescape(escapedPath); err != nil || path != escapedPath {
+		return false
+	}
+	path := middleware.NormalizeRoutingPath(escapedPath)
+	return r.coversController(req, path, path)
+}
+
 func (r *Runtime) authority() (*Authority, error) {
 	return NewAuthority(r.authorityOptions())
 }
@@ -308,7 +335,8 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // previewed and forwarded unbound; any other request, and
 // every request outside enforce and dryRun, is returned unbound.
 // Verified submitter mutations without any callback header are denied before
-// root or callback dispatch in enforce, and reported in dryRun.
+// root or callback dispatch in enforce. DryRun creates no records, so its
+// authenticated engine callbacks are expected to arrive without an anchor.
 //
 // req must be the outgoing request, with UCP's path base already removed.
 // escapedPath is the caller's escaped path with the same base removed. A named
@@ -329,18 +357,19 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 	recipeValues := headerValues(req.Header, model.RecipeHeader)
 	removeHeader(req.Header, model.RecipeHeader)
 	model.RemoveEnvelopeHeader(req.Header)
-	if !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
+	mode := r.Mode()
+	if mode == authz.ModeEnforce && !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		caller, verified := (model.ContextIdentity{}).VerifiedComponent(req.Context())
 		if verified && caller == r.options.Submitter {
-			err := authz.Apply(req.Context(), r.Mode(), authz.Decision{
+			err := authz.Apply(req.Context(), mode, authz.Decision{
 				Code: v1.CodeExecutionRecordNotActive, Action: req.Method, Target: req.URL.Path,
+				Caller: caller, Reason: ReasonCallbackHeaderMissing,
 			})
 			if err != nil {
 				return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 			}
 		}
 	}
-	mode := r.Mode()
 	if mode == authz.ModeDryRun && !named && deploymentCandidate(req, escapedPath) {
 		r.previewDeployment(req, escapedPath)
 		return req, nil
@@ -589,7 +618,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if component == record.Approval.Submitter || component == r.options.Submitter {
 		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, nil)
 	}
-	binding, err := model.BindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
+	binding, fields, err := bindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
 	if err != nil {
 		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -607,7 +636,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 			return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
 		}
 	}
-	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, "", method, target)
+	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchor.Envelope.OperationID, "", method, target)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -621,8 +650,8 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 // operation is final, which UCP records from the provider's response. A step
 // that succeeded, or that later work on the route followed, is not forwarded
 // again.
-func (r *Runtime) createCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, digest, anchorID, nestedRecordID, method, target string) (*model.Operation, error) {
-	op, err := r.options.Store.reserveCallbackOperation(ctx, recordID, etag, binding, digest, anchorID, nestedRecordID)
+func (r *Runtime) createCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, fields model.InputFieldDigests, digest, anchorID, nestedRecordID, method, target string) (*model.Operation, error) {
+	op, err := r.options.Store.reserveCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchorID, nestedRecordID)
 	switch {
 	case err == nil:
 		return op, nil
@@ -705,7 +734,7 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	if err != nil || component != executor {
 		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, component, input)
 	if err != nil {
 		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -748,13 +777,13 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	}
 	// Like a root record, the nested record must plan its own deployment.
 	if _, ok := plannedRoute(r.options.Catalog, nested.Approval, check); !ok {
-		return cleanup(deny(v1.CodeGrantScopeExceeded, method, target, nil))
+		return cleanup(denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil))
 	}
 	_, etag, err := r.options.Store.GetRecord(ctx, recordID)
 	if err != nil {
 		return cleanup(deny(recordReadCode(err), method, target, err))
 	}
-	if parentOp, err = r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, nested.ID, method, target); err != nil {
+	if parentOp, err = r.createCallbackOperation(ctx, recordID, etag, binding, fields, digest, anchor.Envelope.OperationID, nested.ID, method, target); err != nil {
 		return cleanup(err)
 	}
 	_, nestedETag, err := r.options.Store.GetRecord(ctx, nested.ID)
@@ -765,9 +794,9 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	// source root, so the deployment engine can anchor its callbacks.
 	var op *model.Operation
 	if executor != record.Approval.Submitter {
-		op, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding)
+		op, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding, fields)
 	} else {
-		op, _, err = r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+		op, _, err = r.options.Store.CreateBoundOperation(ctx, nested.ID, nestedETag, binding, fields)
 	}
 	if err != nil {
 		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
@@ -824,8 +853,13 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
 		return invalid.response()
 	}
+	if blocked, ok := errors.AsType[*RecipeCleanupBlockedError](err); ok {
+		return errorResponse(http.StatusConflict, recipes.RecipeCleanupInventoryUnavailable, blocked.Error(), target)
+	}
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {
+		denied = withDenialDetail(denied, err)
+		logDenial(ctx, denied, err)
 		if response, rerr := denied.Response(); rerr == nil {
 			if slot, ok := errors.AsType[*slotEvidenceError](err); ok {
 				if r, ok := response.(*authz.DeniedResponse); ok && r.Body.Error != nil {
@@ -848,9 +882,13 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	for _, mapping := range leaseCodes {
 		if errors.Is(err, mapping.err) {
 			if mapping.code == v1.CodeConflict {
+				values := []any{"action", method, "target", target, authz.LogFieldCaller, callerForLog(ctx)}
+				ucplog.FromContextOrDiscard(ctx).Info("Execution API request conflicted", append(values, causeLogFields(err)...)...)
 				return errorResponse(http.StatusConflict, v1.CodeConflict, mapping.err.Error(), target)
 			}
-			response, _ := (&authz.DeniedError{Code: mapping.code, Action: method, Target: target}).Response()
+			denied := withDenialDetail(&authz.DeniedError{Code: mapping.code, Action: method, Target: target}, err)
+			logDenial(ctx, denied, err)
+			response, _ := denied.Response()
 			return response
 		}
 	}

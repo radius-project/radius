@@ -28,6 +28,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -762,5 +763,55 @@ func Test_AdoptLegacySendTime(t *testing.T) {
 		change(rec)
 		AdoptLegacySendTime(rec)
 		require.Nil(t, rec.Properties.CreateSentAt, name)
+	}
+}
+
+func Test_FailCreate(t *testing.T) {
+	failure := &v1.ErrorDetails{Code: v1.CodeInternal, Message: "failed"}
+	assigned := func() *datamodel.AWSResource {
+		rec := &datamodel.AWSResource{}
+		rec.Properties.ClientToken = "token"
+		rec.Properties.RequestToken = "request"
+		rec.Properties.PendingLastApplied = map[string]any{"A": "1"}
+		return rec
+	}
+	named := func() *datamodel.AWSResource {
+		rec := assigned()
+		rec.Properties.AWSIdentifier = "app-bucket"
+		return rec
+	}
+	for _, tt := range []struct {
+		name        string
+		rec         *datamodel.AWSResource
+		status      *ucp_aws.RequestStatus
+		keep        bool
+		remove      bool
+		identifier  string
+		unconfirmed bool
+	}{
+		{"an AWS-assigned create that reported its identifier", assigned(), &ucp_aws.RequestStatus{Code: "InternalFailure", Identifier: "id-1"}, false, false, "id-1", false},
+		{"an AWS-assigned create that found the identifier taken", assigned(), &ucp_aws.RequestStatus{Code: "AlreadyExists", Identifier: "id-1"}, false, true, "", false},
+		{"an AWS-assigned create AWS rejected", assigned(), &ucp_aws.RequestStatus{Code: "InvalidRequest"}, false, true, "", false},
+		{"an AWS-assigned create AWS failed on its side", assigned(), &ucp_aws.RequestStatus{Code: "NetworkFailure"}, false, false, "", true},
+		{"an AWS-assigned create with a code UCP can't classify", assigned(), &ucp_aws.RequestStatus{Code: "SomeNewCode"}, false, false, "", true},
+		{"a named create AWS failed on its side", named(), &ucp_aws.RequestStatus{Code: "NetworkFailure", Identifier: "app-bucket"}, false, true, "", false},
+		{"a named create sent again", named(), &ucp_aws.RequestStatus{Code: "NetworkFailure", Identifier: "app-bucket"}, true, false, "app-bucket", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := tt.rec
+			require.Equal(t, tt.remove, FailCreate(rec, "request", tt.status, failure, tt.keep))
+			if tt.remove {
+				return
+			}
+			require.Equal(t, tt.identifier, rec.Properties.AWSIdentifier)
+			require.Empty(t, rec.Properties.ClientToken)
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+			require.Equal(t, failure, rec.Properties.LastRequestError)
+			if tt.unconfirmed {
+				require.Equal(t, &datamodel.AWSUnconfirmedCreate{RequestToken: "request", Code: tt.status.Code}, rec.Properties.UnconfirmedCreate)
+			} else {
+				require.Nil(t, rec.Properties.UnconfirmedCreate)
+			}
+		})
 	}
 }

@@ -36,9 +36,6 @@ const fluxAction = "controller/gitops"
 
 func (r *FluxController) fluxDecision(ctx context.Context, repository *sourcev1.GitRepository, code, message string) error {
 	decision := authz.Decision{Code: code, Action: fluxAction, Target: client.ObjectKeyFromObject(repository).String()}
-	if code == v1.CodeAdmissionPolicyDenied {
-		decision.Rule = authz.RuleControlPlaneNamespace
-	}
 	return r.fluxDeny(ctx, repository, decision, message)
 }
 
@@ -188,7 +185,15 @@ func (r *FluxController) preflightFluxConfig(ctx context.Context, repository *so
 	for _, entry := range config {
 		namespace, group := fluxTargets(entry)
 		if err := r.Authorization.Options.AdmitNamespace(ctx, fluxAction, namespace, namespace); err != nil {
-			return r.fluxDecision(ctx, repository, v1.CodeAdmissionPolicyDenied, err.Error())
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			if !ok {
+				return err
+			}
+			// Report the rule that AdmitNamespace applied, such as control-plane-namespace or
+			// system-namespace.
+			return r.fluxDeny(ctx, repository, authz.Decision{
+				Code: denied.Code, Action: fluxAction, Target: client.ObjectKeyFromObject(repository).String(), Rule: denied.Rule,
+			}, err.Error())
 		}
 		if grant != nil {
 			if decision := grant.CheckDestination(fluxAction, namespace); !decision.Allowed {

@@ -70,6 +70,7 @@ type startFixture struct {
 
 func newStartFixture(t *testing.T, op string) *startFixture {
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond
 	id, err := resources.ParseResource(startID)
 	require.NoError(t, err)
 	db := inmemory.NewClient()
@@ -678,8 +679,9 @@ func Test_Run_FailedCreateRedelivered(t *testing.T) {
 }
 
 // Test_Run_WaitingStartThrottled checks that a create the worker sends once AWS takes it settles as the request's does
-// (awsapi.StartError): AWS throttling every attempt fails it as Throttled and keeps nothing of it, and a throttle or a
-// client fault after the SDK retried the create, whose earlier attempt may have reached AWS, keeps the create.
+// (awsapi.StartError), except a throttle AWS took nothing of: the worker waits and sends it again until ReadyTimeout,
+// and AWS throttling every attempt then fails it as Throttled and keeps nothing of it. A throttle or a client fault
+// after the SDK retried the create, whose earlier attempt may have reached AWS, keeps the create.
 func Test_Run_WaitingStartThrottled(t *testing.T) {
 	// retried returns err as the SDK returns it after it used up its attempts at the call.
 	retried := func(err error) error {
@@ -698,9 +700,24 @@ func Test_Run_WaitingStartThrottled(t *testing.T) {
 		{"AWS throttles a retry", retried(throttle), v1.CodeThrottled, true},
 		{"AWS rejects a retry", retried(nativefake.ClientError("AlreadyExistsException", "it exists")), v1.CodeInternal, true},
 	}
+	t.Run("AWS throttles once", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		f.fake.Errors["Create"] = throttle
+		creates := 0
+		f.fake.OnStart = func() {
+			if creates++; creates == 2 {
+				delete(f.fake.Errors, "Create")
+			}
+		}
+		result := f.run(v1.OperationPut, f.db)
+		require.Nil(t, result.Error)
+		require.Equal(t, 2, creates, "the throttled create is sent again")
+	})
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStartFixture(t, records.OperationCreate)
+			f.fake.Opts.ReadyTimeout = 50 * time.Millisecond
 			f.fake.Errors["Create"] = tc.err
 			result := f.run(v1.OperationPut, f.db)
 			require.NotNil(t, result.Error)

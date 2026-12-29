@@ -56,7 +56,8 @@ import (
 //     state, or the delete token. While it sends, it renews the claim every records.ClaimRenewInterval, and it stops
 //     the call once records.ClaimLease passes since the start of its last renewal that saved, or after
 //     records.MaxSend.
-//  3. When the handler reports NotReady again, saves that it waits (records.StartWaiting) and tries again later.
+//  3. When the handler reports NotReady again, or AWS throttled the call and took nothing, saves that it waits
+//     (records.StartWaiting) and tries again later.
 //
 // Once AWS took the call, the record no longer waits. Any other error settles the record as a start call that failed
 // at the request does (records.StartFailed). When the timeout passes, nothing reached AWS, so the operation fails and
@@ -104,9 +105,14 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				reason = current.Properties.StartReason
 			}
 			message := fmt.Sprintf("UCP waited %s for AWS to take the %s of the AWS resource %q, because %s. Nothing was sent to AWS. Deploy again.", timeout, strings.ToLower(op), id.Name(), reason)
-			// Nothing failed in UCP or AWS, so the operation fails as a conflict, as the request does when it doesn't wait.
+			// Nothing failed in UCP or AWS, so the operation fails as a conflict, as the request does when it doesn't
+			// wait, or as throttled when AWS kept limiting the rate of calls.
+			code := v1.CodeConflict
+			if reason == throttledReason {
+				code = v1.CodeThrottled
+			}
 			var result ctrl.Result
-			if result, claimed = endWaiting(ctx, store, id, request, v1.ErrorDetails{Code: v1.CodeConflict, Message: message}); claimed == nil {
+			if result, claimed = endWaiting(ctx, store, id, request, v1.ErrorDetails{Code: code, Message: message}); claimed == nil {
 				return nil, result, nil
 			}
 		default:
@@ -190,16 +196,16 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			}
 			return nil, supersededOrFinished(ctx, store, id, request), nil
 		}
-		var notReady *native.NotReady
+		reason, waits := waitReason(err)
 		switch {
 		case claim == claimLost:
 			// Another worker took the claim, so it settles the operation.
 			return nil, supersededOrFinished(ctx, store, id, request), nil
-		case err != nil && !errors.As(err, &notReady) && ctx.Err() != nil:
+		case err != nil && !waits && ctx.Err() != nil:
 			// The worker stopped, and the call may have reached AWS. The record still shows the claim, so another
 			// delivery waits for it to stop changing, and then fails the operation with an unknown outcome.
 			return nil, ctrl.Result{}, fmt.Errorf("stopped sending the %s of the AWS resource %q: %w", strings.ToLower(op), id.Name(), ctx.Err())
-		case err != nil && !errors.As(err, &notReady) && claim == claimEnded:
+		case err != nil && !waits && claim == claimEnded:
 			message := fmt.Sprintf("UCP stopped sending the %s of the AWS resource %q, because it couldn't keep its claim on the call, so it can't tell whether AWS took it. Deploy again to continue.", strings.ToLower(op), id.Name())
 			if result, changed := endClaim(ctx, store, id, request, op, mine, native.OutcomeUnknown, created, v1.ErrorDetails{Code: v1.CodeInternal, Message: message}); !changed {
 				return nil, result, nil
@@ -222,8 +228,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				return nil, requeue(ctx, err), nil
 			}
 			return rec, ctrl.Result{}, nil
-		case errors.As(err, &notReady):
-			reason := notReady.Reason
+		case waits:
 			_, err = saveStart(ctx, store, id, request.OperationID, mine, func(rec *datamodel.AWSResource) {
 				// Keep what the call sends, such as an update's patch, for the next attempt.
 				rec.Properties.StartState = records.StartWaiting
@@ -521,4 +526,22 @@ func endWaiting(ctx context.Context, store *records.Store, id resources.ID, requ
 func isGone(err error) bool {
 	var other *native.OtherProductError
 	return errors.Is(err, native.ErrNotFound) || errors.As(err, &other)
+}
+
+// throttledReason is why the worker waits to send a start call again that AWS throttled.
+const throttledReason = "AWS limited the rate of calls"
+
+// waitReason returns why the worker waits and sends a start call again after it failed with err, and true, when AWS
+// took nothing of it: the handler reported NotReady, or AWS limited the rate of calls and rejected the call. Otherwise
+// it returns false.
+func waitReason(err error) (string, bool) {
+	var notReady *native.NotReady
+	if errors.As(err, &notReady) {
+		return notReady.Reason, true
+	}
+	var failure *native.Failure
+	if err != nil && errors.As(awsapi.StartError(err), &failure) && failure.Throttled && failure.Outcome == native.OutcomeRejected {
+		return throttledReason, true
+	}
+	return "", false
 }

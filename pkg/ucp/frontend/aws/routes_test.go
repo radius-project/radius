@@ -27,6 +27,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
@@ -48,6 +50,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization/routetest"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
@@ -174,6 +177,43 @@ func Test_InitializeClients(t *testing.T) {
 
 		_, err := NewModule(newTestOptions(t)).Initialize(t.Context())
 		require.Error(t, err)
+	})
+
+	// The worker sends a Cloud Control call again after AWS only throttled it, but not one whose outcome is unknown, so
+	// the client must keep each attempt of a failed call (see awsapi.Retried).
+	t.Run("the Cloud Control client keeps each attempt", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			status  int
+			fault   string
+			retried bool
+		}{
+			{"every attempt throttled", http.StatusBadRequest, "ThrottlingException", false},
+			{"every attempt failed in AWS", http.StatusInternalServerError, "InternalFailure", true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				calls := 0
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(`{"__type":"` + tt.fault + `","message":"the call failed"}`))
+				}))
+				defer server.Close()
+				t.Setenv("AWS_REGION", "us-west-2")
+				t.Setenv("AWS_ACCESS_KEY_ID", "test")
+				t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+				t.Setenv("AWS_ENDPOINT_URL_CLOUDCONTROL", server.URL)
+				t.Setenv("AWS_MAX_ATTEMPTS", "2")
+				options := &ucp.Options{Config: &ucp.Config{}}
+				require.NoError(t, InitializeClients(t.Context(), options))
+
+				_, err := options.AWSClients.CloudControl.GetResource(t.Context(), &cloudcontrol.GetResourceInput{TypeName: aws.String("AWS::EC2::VPC"), Identifier: aws.String("id-1")})
+				require.Error(t, err)
+				require.Equal(t, 2, calls)
+				require.Equal(t, tt.retried, awsapi.Retried(err))
+			})
+		}
 	})
 
 	t.Run("uses the UCP credential API", func(t *testing.T) {

@@ -74,6 +74,7 @@ func TestDeploymentResourceSchemaUpgrade(t *testing.T) {
 		SubmittedHash: "submitted-template-hash",
 		Message:       "request outcome is unknown",
 		RetryAfter:    &metav1.Time{Time: time.Date(2026, 11, 9, 23, 0, 0, 0, time.UTC)},
+		Attempts:      3,
 	}
 	template.Status.Coordinator = coordinator.DeepCopy()
 	template.Status.Operation = &radappiov1alpha3.ResourceOperation{ResumeToken: "existing-resume-token"}
@@ -112,6 +113,40 @@ func TestDeploymentResourceSchemaUpgrade(t *testing.T) {
 	require.Contains(t, crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties, "operation", "preserve unrelated schema")
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(child), child))
 	require.Equal(t, child.Spec.Id, child.Status.ProvisionedResourceID)
+}
+
+// Releases before the retry count installed a coordinator schema without attempts. The migration must add it, or the
+// API server drops the count on every status write and the retry delay never grows.
+func TestDeploymentCoordinatorAttemptsSchemaUpgrade(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is required for the schema upgrade regression")
+	}
+
+	ctx := t.Context()
+	crd, templateCRD := deploymentStatusCRDs(t)
+	delete(templateCRD.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["coordinator"].Properties, "attempts")
+	env := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{crd, templateCRD}}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, env.Stop()) })
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	require.NoError(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "attempts-upgrade"}}))
+	template := &radappiov1alpha3.DeploymentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: "attempts-upgrade", Name: "retrying"}}
+	require.NoError(t, c.Create(ctx, template))
+	template.Status.Coordinator = &radappiov1alpha3.DeploymentCoordinatorStatus{Phase: "RetryWaiting", Attempts: 3}
+	require.NoError(t, c.Status().Update(ctx, template))
+	require.Zero(t, template.Status.Coordinator.Attempts, "old coordinator schema must reproduce attempts pruning")
+	require.NoError(t, ensureDeploymentResourceSchema(ctx, c))
+	require.Eventually(t, func() bool {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(template), template); err != nil {
+			return false
+		}
+		template.Status.Coordinator.Attempts = 3
+		return c.Status().Update(ctx, template) == nil && template.Status.Coordinator.Attempts == 3
+	}, 10*time.Second, 100*time.Millisecond, "migrated schema must preserve the retry count")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(template), template))
+	require.EqualValues(t, 3, template.Status.Coordinator.Attempts)
 }
 
 func TestSecretReferenceCRDUpgrade(t *testing.T) {

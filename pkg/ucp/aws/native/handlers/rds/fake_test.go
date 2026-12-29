@@ -379,7 +379,7 @@ func (f *fakeAPI) StopActivityStream(ctx context.Context, in *rds.StopActivitySt
 // instanceAvailable reports whether the instance takes changes: it is available, or optimizing its storage, which RDS
 // documents as leaving it available.
 func instanceAvailable(instance map[string]any) bool {
-	return slices.Contains(availableInstanceStates, awsapi.String(instance, "Status"))
+	return slices.Contains(instanceBusyStates.Available, awsapi.String(instance, "Status"))
 }
 
 // backUp sets the instance of a tenant database that changed to backing-up, until the next DescribeDBInstances.
@@ -561,6 +561,7 @@ func (f *fakeAPI) CreateTenantDatabase(ctx context.Context, in *rds.CreateTenant
 		"TenantDatabaseARN":        arnPrefix + "db:" + instanceID + ":" + strings.ToLower(name),
 		"TenantDatabaseResourceId": "tdb-" + resourceID(key),
 		"DbiResourceId":            awsapi.String(instance, "DbiResourceId"),
+		"ManageMasterUserPassword": aws.ToBool(in.ManageMasterUserPassword),
 	}
 	if in.CharacterSetName != nil {
 		t["CharacterSetName"] = *in.CharacterSetName
@@ -677,9 +678,11 @@ func (f *fakeAPI) ModifyTenantDatabase(ctx context.Context, in *rds.ModifyTenant
 	switch {
 	case turningOn:
 		changed["MasterUserSecret"] = secret(key, aws.ToString(in.MasterUserSecretKmsKeyId))
+		changed["ManageMasterUserPassword"] = true
 		delete(changed, "MasterUserPassword")
 	case turningOff:
 		delete(changed, "MasterUserSecret")
+		changed["ManageMasterUserPassword"] = false
 	}
 	err = f.change(func() error {
 		f.store.Put(tenantDatabaseType, key, changed)

@@ -407,6 +407,12 @@ func removeTags(arn string) apiCall {
 
 const tenantArn = arnPrefix + "db:app-cdb:pdb1"
 
+// busyRecorded is what Test_Replay_BusyTenantDatabase recorded about an instance while RDS changes one of its tenant
+// databases.
+const busyRecorded = "Test_Replay_BusyTenantDatabase records RDS answering InvalidDBInstanceState to a create sent " +
+	"while another tenant database is creating, with the instance still reading as available for a few seconds after " +
+	"that create, and then as creating-tenant-database; the handler then waits (see busyAfter)."
+
 // tenantDatabaseAPI records the RDS calls TenantDatabase makes.
 var tenantDatabaseAPI = map[string]nativetest.Call{
 	"CreateTenantDatabase": {
@@ -488,7 +494,7 @@ var tenantDatabaseAPI = map[string]nativetest.Call{
 			return createTenant(func(in *rds.CreateTenantDatabaseInput) { in.Tags = tags })
 		})...),
 		Unclear: codesUnclear + " The page lists InvalidDBInstanceState without saying which states cause it; the " +
-			"fake returns it for an instance that isn't available. It doesn't say what AWS does when neither " +
+			"fake returns it for an instance that isn't available. " + busyRecorded + " It doesn't say what AWS does when neither " +
 			"MasterUserPassword nor ManageMasterUserPassword is set, or for an instance without the multi-tenant " +
 			"configuration; the fake accepts the first and has only multi-tenant instances. DBName's rules give no " +
 			"character set for an Oracle name; the fake checks only the length and null. Both pages forbid a reserved " +
@@ -643,7 +649,7 @@ var tenantDatabaseAPI = map[string]nativetest.Call{
 			return then(readyTenant(nil), modifyTenant(func(in *rds.ModifyTenantDatabaseInput) { in.MasterUserPassword = aws.String(password) }))
 		})...),
 		Unclear: codesUnclear + " The page lists InvalidDBInstanceState without saying which states cause it; the " +
-			"fake returns it for an instance that isn't available, or a tenant database that is changing. The handler " +
+			"fake returns it for an instance that isn't available, or a tenant database that is changing. " + busyRecorded + " The handler " +
 			"doesn't rename tenant databases or rotate the secret, so the fake doesn't take NewTenantDBName or " +
 			"RotateMasterUserPassword.",
 	},

@@ -54,8 +54,8 @@ func forward(t *testing.T, config *Config) []string {
 	return <-received
 }
 
+// Not parallel, like TestDownstreamTransportForwardsTrailerValues: see the comment there.
 func TestDownstreamTransportEnvelopeHeader(t *testing.T) {
-	t.Parallel()
 	off, err := LoadConfig([]byte("logging:\n  level: info\n"))
 	require.NoError(t, err)
 	require.Equal(t, []string{spoofedEnvelope}, forward(t, off), "off mode forwards headers unchanged")
@@ -125,8 +125,12 @@ func forwardTrailer(t *testing.T, config *Config) string {
 // execution.NewEnvelopeTransport, which calls Request.Clone and so deep-copies
 // the announced trailer while its values are still empty; the mtls transports
 // below it copy with WithContext and keep the live map.
+//
+// Not parallel: these requests go through http.DefaultTransport, and httptest.Server.Close closes
+// that transport's idle connections. For a response with no body the transport pools the
+// connection just before handing the response back, so another test's Close can drop a request
+// that is still in flight.
 func TestDownstreamTransportForwardsTrailerValues(t *testing.T) {
-	t.Parallel()
 	off, err := LoadConfig([]byte("logging:\n  level: info\n"))
 	require.NoError(t, err)
 	require.Equal(t, "v1", forwardTrailer(t, off), "off mode forwards the trailer value")

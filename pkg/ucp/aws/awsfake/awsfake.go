@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,11 @@ type request struct {
 	typeName   string
 	identifier string
 	failure    *cctypes.ProgressEvent
+	made       bool
+	// hidden is true when a failed create that made the resource reports no identifier.
+	hidden bool
+	// named is true when the create's properties give the identifier, so a failed create reports it.
+	named bool
 }
 
 // CloudControl is an in-memory Cloud Control. Resources are keyed by type and identifier.
@@ -111,8 +117,18 @@ type CloudControl struct {
 	PendingReads int
 
 	// FailNext, when set, makes the next accepted create, update, or delete fail with this error code when its status
-	// is read. AWS changes nothing for a failed request.
+	// is read. AWS changes nothing for a failed request. A failed create reports the identifier only when its
+	// properties give it, as AWS does for a create that made nothing.
 	FailNext cctypes.HandlerErrorCode
+
+	// FailNextMade, with FailNext, makes the failed request apply its change, as a resource handler that fails after
+	// it changed the resource does: a create makes the resource and reports its identifier, an update applies its
+	// patch, and a delete deletes the resource.
+	FailNextMade bool
+
+	// FailNextHidesIdentifier, with FailNextMade, makes the failed create report no identifier, though it made the
+	// resource. Cloud Control's ProgressEvent.Identifier is optional.
+	FailNextHidesIdentifier bool
 }
 
 // NewCloudControl returns an empty CloudControl.
@@ -294,7 +310,8 @@ func (c *CloudControl) accept(op cctypes.Operation, typeName string, identifier 
 	req := &request{operation: op, typeName: typeName, identifier: identifier}
 	if c.FailNext != "" {
 		req.failure = &cctypes.ProgressEvent{ErrorCode: c.FailNext, StatusMessage: aws.String("the request failed")}
-		c.FailNext = ""
+		req.made, req.hidden = c.FailNextMade, c.FailNextHidesIdentifier
+		c.FailNext, c.FailNextMade, c.FailNextHidesIdentifier = "", false, false
 	}
 	c.requests[token] = req
 	return token
@@ -355,17 +372,22 @@ func (c *CloudControl) CreateResource(ctx context.Context, params *cloudcontrol.
 	if err := json.Unmarshal([]byte(aws.ToString(params.DesiredState)), &props); err != nil {
 		return nil, err
 	}
+	named := c.identifierOf(typeName, props) != ""
 	identifier, props := c.name(typeName, props)
 	token := c.accept(cctypes.OperationCreate, typeName, identifier)
+	c.requests[token].named = named
 	if _, exists := c.resources[key(typeName, identifier)]; exists && c.requests[token].failure == nil {
 		// AWS accepts the create and fails it, as it does for a resource whose identifier is taken.
 		c.requests[token].failure = &cctypes.ProgressEvent{ErrorCode: cctypes.HandlerErrorCodeAlreadyExists, StatusMessage: aws.String("the resource already exists")}
 	}
-	if c.requests[token].failure == nil {
+	if c.requests[token].failure == nil || c.requests[token].made {
 		c.resources[key(typeName, identifier)] = props
 	}
 	if clientToken != "" {
 		c.tokens[clientToken] = clientRequest{requestToken: token, desiredState: aws.ToString(params.DesiredState)}
+	}
+	if err := c.lostResponse("CreateResource"); err != nil {
+		return nil, err
 	}
 	return &cloudcontrol.CreateResourceOutput{ProgressEvent: &cctypes.ProgressEvent{RequestToken: aws.String(token), OperationStatus: cctypes.OperationStatusInProgress}}, nil
 }
@@ -376,7 +398,7 @@ func (c *CloudControl) UpdateResource(ctx context.Context, params *cloudcontrol.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	typeName, identifier := aws.ToString(params.TypeName), aws.ToString(params.Identifier)
-	if err := c.record(Call{Operation: "UpdateResource", TypeName: typeName, Identifier: identifier, Document: aws.ToString(params.PatchDocument)}); err != nil {
+	if err := c.record(Call{Operation: "UpdateResource", TypeName: typeName, Identifier: identifier, Document: aws.ToString(params.PatchDocument), ClientToken: aws.ToString(params.ClientToken)}); err != nil {
 		return nil, err
 	}
 	props, ok := c.resources[key(typeName, identifier)]
@@ -384,7 +406,7 @@ func (c *CloudControl) UpdateResource(ctx context.Context, params *cloudcontrol.
 		return nil, &cctypes.ResourceNotFoundException{Message: aws.String("not found")}
 	}
 	token := c.accept(cctypes.OperationUpdate, typeName, identifier)
-	if c.requests[token].failure == nil {
+	if c.requests[token].failure == nil || c.requests[token].made {
 		ops := []map[string]any{}
 		if err := json.Unmarshal([]byte(aws.ToString(params.PatchDocument)), &ops); err != nil {
 			return nil, err
@@ -409,15 +431,18 @@ func (c *CloudControl) DeleteResource(ctx context.Context, params *cloudcontrol.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	typeName, identifier := aws.ToString(params.TypeName), aws.ToString(params.Identifier)
-	if err := c.record(Call{Operation: "DeleteResource", TypeName: typeName, Identifier: identifier}); err != nil {
+	if err := c.record(Call{Operation: "DeleteResource", TypeName: typeName, Identifier: identifier, ClientToken: aws.ToString(params.ClientToken)}); err != nil {
 		return nil, err
 	}
 	if _, ok := c.resources[key(typeName, identifier)]; !ok {
 		return nil, &cctypes.ResourceNotFoundException{Message: aws.String("not found")}
 	}
 	token := c.accept(cctypes.OperationDelete, typeName, identifier)
-	if c.requests[token].failure == nil {
+	if c.requests[token].failure == nil || c.requests[token].made {
 		delete(c.resources, key(typeName, identifier))
+	}
+	if err := c.lostResponse("DeleteResource"); err != nil {
+		return nil, err
 	}
 	return &cloudcontrol.DeleteResourceOutput{ProgressEvent: &cctypes.ProgressEvent{RequestToken: aws.String(token), OperationStatus: cctypes.OperationStatusInProgress}}, nil
 }
@@ -453,6 +478,9 @@ func (c *CloudControl) GetResourceRequestStatus(ctx context.Context, params *clo
 		event.OperationStatus = cctypes.OperationStatusFailed
 		event.ErrorCode = req.failure.ErrorCode
 		event.StatusMessage = req.failure.StatusMessage
+		if req.operation == cctypes.OperationCreate && ((!req.made && !req.named) || req.hidden) {
+			event.Identifier = nil
+		}
 	}
 	return &cloudcontrol.GetResourceRequestStatusOutput{ProgressEvent: event}, nil
 }
@@ -560,7 +588,8 @@ func applyOperation(obj map[string]any, op map[string]any) error {
 			return fmt.Errorf("unsupported patch path %q", path)
 		}
 		if op["op"] == "remove" {
-			return fmt.Errorf("unsupported remove of array item %q", path)
+			// Removing an item shifts the ones after it. The array is replaced in its parent.
+			return setAt(obj, segments[:len(segments)-1], append(slices.Clone(p[:i]), p[i+1:]...))
 		}
 		p[i] = op["value"]
 	}

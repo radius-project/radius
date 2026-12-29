@@ -54,12 +54,15 @@ global:
   #
 
   # Configure global.azureWorkloadIdentity.enabled=true to enable Azure Workload Identity.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp,
+  # dynamic-rp and the deployment engine don't get workload identity: they use tokens from UCP's
+  # credential broker, so only the ucp service account needs a federated credential.
   azureWorkloadIdentity:
     enabled: false
 
   # Configure global.aws.irsa.enabled=true to enable AWS IRSA.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp and
+  # dynamic-rp don't get the IRSA token: they use tokens from UCP's credential broker.
   aws:
     irsa:
       enabled: false
@@ -154,6 +157,10 @@ global:
   # application workloads in the namespace Radius is installed in: using a control-plane
   # service account or Secret, or running there at all, is warned and audited (dryRun) or
   # rejected with AdmissionPolicyDenied (enforce). Not rendered when the mode is off.
+  # radius-control-plane-secrets and radius-control-plane-objects likewise keep applications-rp
+  # and dynamic-rp from writing control-plane Secrets, service-account-token Secrets, or anything
+  # other than Secrets, Terraform lock Leases and ucp.dev objects in the control-plane namespaces, and from
+  # writing to global.rbac.admission.protectedNamespaces and the system namespaces.
   # Applications RP also rejects environments and applications in that namespace, and output
   # resources there that reference a control-plane Secret (dryRun: logged; enforce: rejected).
   # In dryRun and enforce, callers send a projected ServiceAccount token to the receiver over TLS;
@@ -179,10 +186,19 @@ global:
     podSecurityLevel: baseline
     admission:
       # Additional usernames whose requests the admission policy checks. The broker-issued
-      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*)
-      # and applications-rp are always checked. Every Pod and Deployment these identities create
-      # or update is checked, whatever its labels.
+      # template identities (system:serviceaccount:<identities.templateNamespace>:radius-template-*),
+      # applications-rp and dynamic-rp are always checked. Every Pod, ReplicationController,
+      # Deployment, StatefulSet, ReplicaSet, DaemonSet, Job and CronJob these identities create or
+      # update is checked, whatever its labels.
       applicationIdentities: []
+      # Namespaces applications-rp and dynamic-rp may not write at all (radius-control-plane-objects
+      # policy), in addition to the template namespace, kube-system, kube-public and
+      # kube-node-lease. List the namespace of every privileged controller a provider could otherwise
+      # run a pod as, such as flux-system. rad install puts cert-manager in cert-manager. Setting
+      # this list replaces the default, so keep cert-manager: [cert-manager, flux-system].
+      # An upgrade with --reuse-values from a release without this key keeps cert-manager.
+      protectedNamespaces:
+        - cert-manager
     # Administrator-owned upper bound on controller (GitOps) execution per source namespace;
     # unlisted namespaces get none. Raise an entry's revision on every change, and withdraw by
     # clearing both lists explicitly. Rendered only when the authorization mode is not off; see
@@ -224,7 +240,8 @@ global:
     # environment's ServiceAccount. A deleted environment's ServiceAccount and bindings are removed
     # by a periodic sweep, not at deletion. radius-recipe deploys approved recipes.
     identities:
-      # Namespace of the per-environment template ServiceAccounts, created by the chart.
+      # Namespace of the per-environment template ServiceAccounts, created by the chart. Must not be
+      # the release namespace, radius-system, default or a kube-* namespace.
       templateNamespace: radius-deployers
       # ClusterRole bound cluster-wide to the radius-recipe identity. A narrower role must still
       # grant "get" on namespaces, which the Kubernetes provider reads before a namespaced save.
@@ -278,9 +295,9 @@ global:
     # the receiver's SPIFFE ID before sending a token. ucp, applications-rp, dynamic-rp, and
     # controller project only ca.crt to /var/run/radius/ca with the radius TLS provider:
     # Secret "radius-ca" in selfSigned mode, ConfigMap "radius-mtls-ca" in either BYO mode.
-    # With de.internalAuth.enabled, bicep-de mounts its ucp-audience token and, for the radius
-    # TLS provider, its serving Secret and the public CA. With the engine gate off, bicep-de
-    # mounts none of these credentials. The external provider mounts neither TLS volume.
+    # In either non-Off mode, bicep-de mounts its ucp-audience token and, for the radius
+    # TLS provider, its serving Secret and the public CA. In Off, bicep-de mounts none
+    # of these credentials. The external provider mounts neither TLS volume.
     spiffe:
       # SPIFFE trust domain of the Radius server certificates: lowercase letters, digits, '.', '-'
       # and '_', at most 255 characters. Rendering fails for any other value when the mode is not off.
@@ -294,18 +311,25 @@ controller:
     requests:
       memory: "60Mi"
     limits:
-      memory: "300Mi"
+      # limit is higher for controller because Flux GitOps reconciliation runs
+      # the Bicep CLI in the controller container. One Bicep process peaks at
+      # about 300Mi on its own, and the controller runs at most one at a time.
+      memory: "512Mi"
 
 de:
   image: deployment-engine
   # Default tag uses Chart AppVersion.
+  # Engine token protocol is present in v0.63.0 source; CI uses edge. See the chart README
+  # for the reviewed revision and the separate full-Enforce compatibility requirements.
+  # Custom or older image overrides must support the internal-auth protocol in non-Off modes.
   # tag: latest
-  # Requires an explicitly selected engine image supporting RADIUS_INTERNAL_AUTH_*.
-  # No compatible published default image is claimed. Requires a non-off global mode.
-  # Uses receiver tokens in both providers; radius also mounts server-only TLS
-  # and public trust. The legacy de.ucpMTLS.enabled=true setting fails migration.
+  # Internal auth follows the global mode automatically, including with the default image.
+  # Custom images must support RADIUS_INTERNAL_AUTH_*. Both non-Off modes use receiver
+  # tokens; radius also mounts server-only TLS and public trust. Off mounts no credentials.
+  # The deprecated de.internalAuth.enabled override must match the global mode. Remove
+  # stored false values with rad upgrade kubernetes --set de.internalAuth.enabled=null.
+  # Enabled legacy de.ucpMTLS/externalIdentity settings fail migration.
   internalAuth:
-    enabled: false
     # Kubernetes API endpoint the engine reads signing keys from, verified against the
     # in-cluster CA. Override when the API server certificate does not cover
     # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
@@ -353,10 +377,12 @@ dynamicrp:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
     dequeueInterval: ""
-  # Exact custom resource types, such as "Contoso.Example/widgets", that dynamic-rp may persist
-  # through UCP data access when global.rbac.enabled is true. Radius.AI, Radius.Compute, Radius.Dapr,
-  # Radius.Data, Radius.Messaging, Radius.Security and Radius.Storage are always owned. Wildcards and namespaces
-  # are not accepted; a custom type not listed here fails closed. See the chart README.
+  # Optional. Exact custom resource types, such as "Contoso.Example/widgets", that dynamic-rp owns
+  # through UCP data access when global.rbac.enabled is true, whether or not they are registered.
+  # Not needed for types registered through UCP (for example with `rad resource-type create`):
+  # dynamic-rp owns those while they are registered, without a UCP restart. Radius.AI,
+  # Radius.Compute, Radius.Dapr, Radius.Data, Radius.Messaging, Radius.Security and Radius.Storage
+  # are always owned. Wildcards and namespaces are not accepted. See the chart README.
   ownedResourceTypes: []
   resources:
     requests:
@@ -382,7 +408,7 @@ dynamicrp:
     # Default install (this disabled) is PSA-baseline-compatible.
     enabled: false
     # Pinned rootless BuildKit image.
-    image: moby/buildkit:v0.35.1-rootless
+    image: moby/buildkit:v0.35.2-rootless
     # Limit concurrent OCI worker steps across all builds sharing the
     # BuildKit sidecar. Increase only after profiling representative cold
     # builds and sizing the resources below with sufficient headroom.

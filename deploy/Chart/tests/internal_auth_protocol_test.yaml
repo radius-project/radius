@@ -1,0 +1,104 @@
+suite: test internal authentication protocol image pairing
+templates:
+  - ucp/deployment.yaml
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - controller/deployment.yaml
+  - de/deployment.yaml
+release:
+  name: radius
+  namespace: radius-test
+tests:
+  - it: uses the global registry and tag for every root CA init image in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.appendRootCA.cert: test-root-ca
+      global.imageRegistry: radius-registry:5000
+      global.imageTag: pr-1
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=='append-root-ca')].image
+          value: radius-registry:5000/applications-rp:pr-1
+
+  - it: falls back to the chart version for every root CA init image in enforce
+    chart:
+      appVersion: 0.1.0
+    set:
+      global.rbac.enabled: true
+      global.appendRootCA.cert: test-root-ca
+      global.imageRegistry: radius-registry:5000
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=='append-root-ca')].image
+          value: radius-registry:5000/applications-rp:0.1.0
+
+  - it: preserves explicit root CA init image overrides when authorization is off
+    set:
+      global.appendRootCA.cert: test-root-ca
+      global.imageRegistry: ignored.example.com
+      global.imageTag: ignored
+      rp.image: example.com/custom-rp
+      rp.tag: custom
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[?(@.name=='append-root-ca')].image
+          value: example.com/custom-rp:custom
+
+  - it: keeps per-component overrides unchanged when authorization is off
+    set:
+      ucp.image: example.com/radius/ucpd
+      ucp.tag: old
+      rp.tag: old
+      dynamicrp.image: example.com/radius/dynamic-rp
+      controller.tag: old
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: example.com/radius/ucpd:old
+        template: ucp/deployment.yaml
+
+  - it: refuses a ucp image override in dryRun
+    set:
+      global.rbac.dryRun: true
+      ucp.image: example.com/radius/ucpd
+    asserts:
+      - failedTemplate:
+          errorPattern: "ucp.image/ucp.tag override the chart's internal authentication protocol v1 images"
+        template: ucp/deployment.yaml
+
+  - it: refuses an rp tag override in enforce
+    set:
+      global.rbac.enabled: true
+      rp.tag: "0.40.0"
+    asserts:
+      - failedTemplate:
+          errorPattern: "rp.image/rp.tag override"
+        template: ucp/deployment.yaml
+
+  - it: allows the chart's images from a global registry and tag in enforce
+    set:
+      global.rbac.enabled: true
+      global.imageRegistry: radius-registry:5000
+      global.imageTag: pr-1
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: radius-registry:5000/ucpd:pr-1
+        template: ucp/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: radius-registry:5000/applications-rp:pr-1
+        template: rp/deployment.yaml
+
+  - it: allows a deployment engine override in dryRun as an unverified pairing
+    set:
+      global.rbac.dryRun: true
+      global.imageRegistry: radius-registry:5000
+      global.imageTag: pr-1
+      de.image: ghcr.io/radius-project/deployment-engine
+      de.tag: edge
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^ghcr.io/radius-project/deployment-engine:edge$
+        template: de/deployment.yaml

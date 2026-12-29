@@ -93,7 +93,7 @@ func TestInternalServer_DeploymentEngineTokenIdentity(t *testing.T) {
 				if provider == authz.TLSProviderExternal {
 					options.CertificateDirectory = ""
 				}
-				service := NewService(&ucp.Options{
+				service := newIngressTestService(t, &ucp.Options{
 					Config: &ucp.Config{
 						Authorization: options,
 						Environment:   hostoptions.EnvironmentOptions{RoleLocation: "local"},
@@ -109,8 +109,8 @@ func TestInternalServer_DeploymentEngineTokenIdentity(t *testing.T) {
 				})
 				aggregation, err := service.Initialize(t.Context())
 				require.NoError(t, err)
-				routes := aggregation.Handler
-				aggregation.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				routes := service.applicationHandler
+				service.applicationHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if id, ok := authz.IdentityFromContext(r.Context()); ok {
 						w.Header().Set("Test-Component", id.String())
 					}

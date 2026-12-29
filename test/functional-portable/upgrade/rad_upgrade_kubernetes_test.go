@@ -600,6 +600,7 @@ func Test_radUpgradeImageArgs(t *testing.T) {
 			"--set", "global.imageRegistry=radius-registry:5000,global.imageTag=pr-1",
 			"--set", "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge",
 			"--set", "de.image=ghcr.io/radius-project/deployment-engine,de.tag=edge",
+			"--set", "de.internalAuth.enabled=true",
 			"--set", "global.rbac.dryRun=true",
 		}, radUpgradeImageArgs(authz.ModeDryRun, "", "radius-registry:5000", "pr-1", deploymentEngineImage{}, ""))
 	})

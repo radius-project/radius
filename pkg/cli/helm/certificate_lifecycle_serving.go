@@ -38,6 +38,15 @@ func (inventory *servingInventory) pin(kind string, object metav1.Object) error 
 	return nil
 }
 
+// checkLifecycleServingObservable reports whether serving-pod evidence exists for
+// every affected plane; internal serving has no production observer yet.
+func checkLifecycleServingObservable(state certificateLifecycle) error {
+	if state.Planes["internal"].Affected {
+		return errCertificateObserverUnavailable
+	}
+	return nil
+}
+
 func readLifecycleServingInventory(ctx context.Context, kube kubernetes.Interface, state certificateLifecycle, target *certificateTarget) (servingInventory, error) {
 	var inventory servingInventory
 	if err := ctx.Err(); err != nil {
@@ -53,8 +62,8 @@ func readLifecycleServingInventory(ctx context.Context, kube kubernetes.Interfac
 			return inventory, err
 		}
 	}
-	if plane := state.Planes["internal"]; plane.Affected {
-		return inventory, errCertificateObserverUnavailable
+	if err := checkLifecycleServingObservable(state); err != nil {
+		return inventory, err
 	}
 	slices.Sort(inventory.versions)
 	slices.SortFunc(inventory.targets, cmpServingTarget)

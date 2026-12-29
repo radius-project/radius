@@ -19,7 +19,10 @@ package authclient
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/recipes"
 	"oras.land/oras-go/v2/registry/remote"
 )
@@ -32,15 +35,43 @@ type AuthClient interface {
 	GetAuthClient(ctx context.Context, templatePath string) (remote.Client, error)
 }
 
+const (
+	// AWSIRSAType is the registry secret type that authenticates with the pod's AWS IRSA token.
+	AWSIRSAType = "awsIRSA"
+	// AzureWorkloadIdentityType is the registry secret type that authenticates with the pod's Azure workload identity token.
+	AzureWorkloadIdentityType = "azureWorkloadIdentity"
+	// BasicAuthenticationType is the registry secret type that authenticates with a username and password.
+	BasicAuthenticationType = "basicAuthentication"
+)
+
+// GetNewRegistryAuthClientForMode returns GetNewRegistryAuthClient for secrets, except that authorization
+// mode enforce rejects the pod-identity types. In enforce the applications-rp and dynamic-rp pods carry no
+// workload identity or IRSA token, and the credential broker issues no registry tokens. Any mode other
+// than off, dryRun or enforce, including the empty zero value, fails closed: callers pass the effective mode.
+func GetNewRegistryAuthClientForMode(mode authz.Mode, secrets recipes.SecretData) (AuthClient, error) {
+	switch mode {
+	case authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce:
+	default:
+		return nil, fmt.Errorf("registry authentication requires an effective authorization mode, got %q", mode)
+	}
+	if mode == authz.ModeEnforce &&
+		(secrets.Type == AWSIRSAType || secrets.Type == AzureWorkloadIdentityType) {
+		return nil, v1.NewClientErrInvalidRequest(fmt.Sprintf("registry authentication type %q is not available in authorization mode %q: "+
+			"resource provider pods have no workload identity credentials in that mode. Store the registry credentials as type %q "+
+			"(bicepSettings authenticationMethod \"BasicAuth\") instead", secrets.Type, authz.ModeEnforce, BasicAuthenticationType))
+	}
+	return GetNewRegistryAuthClient(secrets)
+}
+
 // GetNewRegistryAuthClient creates and returns an appropriate AuthClient based on the provided secret data type.
 func GetNewRegistryAuthClient(secrets recipes.SecretData) (AuthClient, error) {
 	secretsData := secrets.Data
 	switch secrets.Type {
-	case "awsIRSA":
+	case AWSIRSAType:
 		return NewAwsIRSA(secretsData["roleARN"]), nil
-	case "azureWorkloadIdentity":
+	case AzureWorkloadIdentityType:
 		return NewAzureWorkloadIdentity(secretsData["clientId"], secretsData["tenantId"]), nil
-	case "basicAuthentication":
+	case BasicAuthenticationType:
 		return NewBasicAuthentication(secretsData["username"], secretsData["password"]), nil
 	default:
 		return nil, errors.New("invalid type")

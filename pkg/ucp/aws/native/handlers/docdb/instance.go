@@ -194,7 +194,7 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 		if err := awsapi.Decode(values, input); err != nil {
 			return err
 		}
-		if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+		if status := aws.ToString(instance.DBInstanceStatus); busyStates.Busy(status) {
 			return mark(notReady("instance", request.Identifier, status))
 		}
 		input.DBInstanceIdentifier = aws.String(request.Identifier)
@@ -223,7 +223,7 @@ func (h *Instance) busyInstance(ctx context.Context, region string, identifier s
 	if describeErr != nil {
 		return err
 	}
-	if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+	if status := aws.ToString(instance.DBInstanceStatus); busyStates.Busy(status) {
 		return notReady("instance", identifier, status)
 	}
 	return err
@@ -237,7 +237,7 @@ func (h *Instance) Delete(ctx context.Context, region string, identifier string)
 	if err != nil {
 		return err
 	}
-	if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+	if status := aws.ToString(instance.DBInstanceStatus); busyStates.Busy(status) {
 		return notReady("instance", identifier, status)
 	}
 	_, err = h.api.DeleteDBInstance(ctx, &docdb.DeleteDBInstanceInput{DBInstanceIdentifier: aws.String(identifier)}, inRegion(region))
@@ -253,7 +253,7 @@ func (h *Instance) Delete(ctx context.Context, region string, identifier string)
 		if strings.EqualFold(status, "deleting") {
 			return nil
 		}
-		if busy(status) && !awsapi.Retried(err) {
+		if busyStates.Busy(status) && !awsapi.Retried(err) {
 			return notReady("instance", identifier, status)
 		}
 	}

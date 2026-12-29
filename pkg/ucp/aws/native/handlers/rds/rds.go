@@ -18,6 +18,7 @@ package rds
 
 import (
 	"context"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
@@ -41,6 +42,10 @@ type API interface {
 }
 
 var inRegion = awsapi.InRegion[rds.Options]
+
+// readyTimeout is how long UCP's worker waits for a busy DB cluster or DB instance before it sends a call (see
+// native.NotReady). Backups, maintenance, and engine upgrades can take tens of minutes.
+const readyTimeout = 30 * time.Minute
 
 // retryThrottlesOnly makes the SDK send a call again only when AWS throttled it, which AWS refuses before acting on. A
 // change that takes no idempotency token, such as CreateTenantDatabase, can't be sent again after any other error: when

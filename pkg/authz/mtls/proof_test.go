@@ -365,3 +365,19 @@ func TestTrustProofSchemaAndAnchorBounds(t *testing.T) {
 	_, err = proof.Snapshot()
 	require.Error(t, err, "current selected anchors, not a leaf certificate, bound readiness")
 }
+
+func TestValidFingerprint(t *testing.T) {
+	t.Parallel()
+	valid := strings.Repeat("0123456789abcdef", 4)
+	require.True(t, ValidFingerprint(valid))
+	for name, value := range map[string]string{
+		"empty":     "",
+		"uppercase": strings.ToUpper(valid),
+		"short":     valid[:63],
+		"long":      valid + "0",
+		"non-hex":   valid[:63] + "g",
+		"odd byte":  valid[:63] + "\xff",
+	} {
+		require.False(t, ValidFingerprint(value), name)
+	}
+}

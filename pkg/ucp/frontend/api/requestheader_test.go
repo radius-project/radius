@@ -49,7 +49,7 @@ func TestServiceKubernetesRequestHeader(t *testing.T) {
 					TLSCertificateDirectory: t.TempDir(), PathBase: "/apis/api.ucp.dev/v1alpha3",
 				},
 			}
-			service := NewService(identityTestOptions(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			service := newIngressTestService(t, identityTestOptions(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				identity, ok := authorization.IdentityFromContext(r.Context())
 				require.True(t, ok)
 				require.Equal(t, "alice", *identity.Principal.Subject)

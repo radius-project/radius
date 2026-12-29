@@ -672,6 +672,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err != nil {
 		return nil, err
 	}
+	parsed.addCreateTimeOnly(r.typeName, body.Properties)
 	r.writeOnly = awsoperations.PropertyPaths(parsed.WriteOnlyProperties)
 	fingerprints, resp, err := e.fingerprints(r, parsed, body.Properties)
 	if resp != nil || err != nil {
@@ -698,6 +699,9 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		rec, etag, resp, err = e.checkRecord(ctx, r, rec, etag, owner, v1.OperationPut)
 		if resp != nil || err != nil {
 			return resp, err
+		}
+		if rec != nil && rec.Properties.UnconfirmedCreate != nil {
+			return unconfirmedCreateConflict(r, rec.Properties.UnconfirmedCreate), nil
 		}
 		if rec != nil && name != "" && rec.Properties.AWSIdentifier != "" && name != rec.Properties.AWSIdentifier {
 			return conflict("The alias %q already refers to the AWS resource %q, so it cannot take over %q.", r.id.Name(), rec.Properties.AWSIdentifier, name), nil
@@ -770,6 +774,12 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	return e.create(ctx, r, rec, etag, name, properties, applied, typeInfo, parsed, secrets)
 }
 
+// unconfirmedCreateConflict returns the 409 for a PUT of an alias whose first create may have made a resource UCP can't
+// find (see datamodel.AWSUnconfirmedCreate). Creating it again could make a second resource, so the user decides.
+func unconfirmedCreateConflict(r *request, unconfirmed *datamodel.AWSUnconfirmedCreate) armrpc_rest.Response {
+	return conflict("AWS may have made the AWS resource %q of type %s: the AWS Cloud Control request %s that created it failed with %s, and AWS assigns its identifier, so UCP can't find it. UCP won't create it again, which could make a second resource. Check AWS for the resource. To create it again, delete %q (with rad resource delete, or by removing it from the template), which clears UCP's record without changing AWS, and deploy again. To use a resource AWS made, reference it with existing instead.", r.id.Name(), r.typeName, unconfirmed.RequestToken, unconfirmed.Code, r.id.Name())
+}
+
 // applied is what a successful deploy records: the properties without write-only and secret values, and the
 // fingerprints of the write-only values.
 type applied struct {
@@ -797,6 +807,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if err := json.Unmarshal(currentState, &currentProperties); err != nil {
 		return nil, err
 	}
+	parsed.addCreateTimeOnly(r.typeName, currentProperties)
 
 	if dropped := droppedUnknown(r.unknown, properties, rec.Properties.LastApplied); len(dropped) > 0 {
 		names := strings.Join(dropped, ", ")
@@ -804,30 +815,10 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	}
 
 	schema := []byte(aws.ToString(typeInfo.Schema))
-	removed := []string{}
-	if records.HasApplied(rec) {
-		removed = awsoperations.RemovedPaths(rec.Properties.LastApplied, properties)
-	}
-	createOnly, err := awsoperations.RemovedCreateOnly(currentProperties, schema, removed)
-	if err != nil {
-		return nil, err
-	}
+	patch, createOnly, err := records.UpdatePatch(rec, currentState, properties, schema, equivalentFor(r, rec.Properties.LastApplied != nil, properties), r.native != nil && r.native.Handler.Options().DisruptiveUpdate)
 	if len(createOnly) > 0 {
 		return badRequest(fmt.Sprintf("These create-only properties of the AWS resource %q were removed from the template, but AWS cannot clear them after create: %s. Set them again, or delete the resource and deploy again.", r.id.Name(), strings.Join(createOnly, ", "))), nil
 	}
-
-	desiredState, err := json.Marshal(properties)
-	if err != nil {
-		return nil, err
-	}
-	patch, err := awsoperations.GeneratePatchWithOptions(currentState, desiredState, schema, awsoperations.PatchOptions{
-		Removed:          removed,
-		Equivalent:       equivalentFor(r, rec.Properties.LastApplied != nil, properties),
-		LastApplied:      rec.Properties.LastApplied,
-		Unresolved:       rec.Properties.UnresolvedPaths,
-		LegacyUnresolved: rec.Properties.LegacyUnresolvedPaths,
-		FailUncertain:    r.native != nil && r.native.Handler.Options().DisruptiveUpdate,
-	})
 	var uncertain *awsoperations.UncertainError
 	if errors.As(err, &uncertain) {
 		paths := strings.Join(uncertain.Paths, ", ")
@@ -843,9 +834,14 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		// value the resource has. That stays true after this deploy.
 		applied.fingerprints.Partial = true
 	}
-	patch = withoutUnsentWriteOnly(patch, parsed, immutable, compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints))
+	status := compareFingerprints(rec.Properties.Fingerprints, applied.fingerprints)
+	patch, unsent := withoutUnsentWriteOnly(patch, parsed, immutable, status)
+	markUnsent(applied.fingerprints, immutable, unsent)
 	if len(patch) > 0 {
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
+			return errResponse, nil
+		}
+		if errResponse := createOnlyWriteOnlyChanged(r, parsed, patch); errResponse != nil {
 			return errResponse, nil
 		}
 		if errResponse := createOnlyChanged(r, parsed, patch); errResponse != nil {
@@ -892,6 +888,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
+	rec.Properties.Resend = resendable(r, r.native == nil && !patchTouchesSecret(patch, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -988,6 +985,10 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if r.handler != nil {
 		records.MarkCreateSent(rec)
 	}
+	// A create whose identifier AWS assigns isn't sent again: a failed one may have made a resource without reporting
+	// it, and a second call would make another. Nor is the create or update of a type with a native handler that Cloud
+	// Control serves: the deploy computes its patch with the handler's schema and rules, which the worker doesn't have.
+	rec.Properties.Resend = resendable(r, r.native == nil && known != "" && !setsSecret(properties, secrets))
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -1100,10 +1101,19 @@ func (e *engine) recoverReplay(ctx context.Context, r *request, rec *datamodel.A
 		}
 		return conflict("A create of the AWS resource %q is still running in AWS. Deploy again when it finishes.", r.id.Name()), nil
 	case !status.Succeeded:
-		if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+		// The first create failed, so the record is settled as the worker settles it (see records.FailCreate): it is
+		// removed when the create made nothing, and kept when AWS may have made the resource.
+		failure := failureResponse(r.id, status)
+		if records.FailCreate(rec, requestToken, status, failureDetails(r.id, status), false) {
+			if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+				return saveError(r.id, err)
+			}
+			return failure, nil
+		}
+		if _, err := e.store.Save(ctx, rec, etag); err != nil {
 			return saveError(r.id, err)
 		}
-		return failureResponse(r.id, status), nil
+		return failure, nil
 	}
 
 	rec.Properties.AWSIdentifier = status.Identifier
@@ -1313,6 +1323,7 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if records.IsRunning(rec) {
 		prior = v1.ProvisioningStateFailed
 	}
+	rec.Properties.Resend = resendable(r, true)
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationDelete)
 	if resp != nil || err != nil {
 		return resp, err

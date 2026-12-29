@@ -97,7 +97,7 @@ func selectKubeContext(rules *clientcmd.ClientConfigLoadingRules, kubeContext st
 		return "", fmt.Errorf("failed to resolve kubeconfig context: %w", err)
 	}
 	if config.CurrentContext != "" {
-		return "", fmt.Errorf("the kubeconfig selected no current context when this command started, but now selects %q; rerun the command, and pass --kubecontext to choose the cluster", config.CurrentContext)
+		return "", fmt.Errorf("the kubeconfig selected no current context when this command started, but now selects %q; rerun the command, and pass --context to choose the cluster", config.CurrentContext)
 	}
 	return "", nil
 }

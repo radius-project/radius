@@ -588,7 +588,10 @@ func TestBindProxyRequestUnboundSubmitter(t *testing.T) {
 		{"engine get", authz.ModeEnforce, http.MethodGet, "bicep-de", false, false},
 		{"engine head", authz.ModeEnforce, http.MethodHead, "bicep-de", false, false},
 		{"other component put", authz.ModeEnforce, http.MethodPut, "dynamic-rp", false, false},
-		{"dry run engine put", authz.ModeDryRun, http.MethodPut, "bicep-de", false, true},
+		{"dry run engine put", authz.ModeDryRun, http.MethodPut, "bicep-de", false, false},
+		{"dry run engine patch", authz.ModeDryRun, http.MethodPatch, "bicep-de", false, false},
+		{"dry run engine post", authz.ModeDryRun, http.MethodPost, "bicep-de", false, false},
+		{"dry run engine delete", authz.ModeDryRun, http.MethodDelete, "bicep-de", false, false},
 		{"dry run engine get", authz.ModeDryRun, http.MethodGet, "bicep-de", false, false},
 		{"off engine put", authz.ModeOff, http.MethodPut, "bicep-de", false, false},
 	} {
@@ -612,7 +615,7 @@ func TestBindProxyRequestUnboundSubmitter(t *testing.T) {
 				require.Nil(t, response)
 				require.Same(t, req, out)
 			}
-			require.Equal(t, tc.wantLog, logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true)).Len() == 1)
+			require.Equal(t, tc.wantLog, logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true)).Len() > 0)
 		})
 	}
 }
@@ -726,6 +729,10 @@ func TestWorkRequestPreservesHashInputs(t *testing.T) {
 		"no bound headers":     {wire: prefix + `"body":null,` + recipe + parameters + `}`, want: noHeaders},
 		"no recipe parameters": {wire: prefix + headers + `"body":null,` + recipe + `}`, want: noParameters},
 		"no recipe":            {wire: prefix + headers + `"body":null}`, want: noRecipe},
+		"forced delete": {
+			wire: `{"method":"DELETE","path":"/resource","apiVersion":"` + testAPIVersion + `","force":true}`,
+			want: model.Input{Method: "DELETE", Path: "/resource", APIVersion: testAPIVersion, Force: true},
+		},
 		"present empty recipe": {
 			wire:    prefix + headers + `"body":null,"recipe":{"reference":""}}`,
 			want:    emptyRecipe,

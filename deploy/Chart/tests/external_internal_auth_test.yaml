@@ -189,7 +189,7 @@ tests:
       global.rootCA.volumeName: token-ucp
     asserts:
       - failedTemplate:
-          errorMessage: "global.rootCA.volumeName must not be \"token-ucp\": Radius authorization reserves the pod volume names token-ucp, token-applications-rp, token-dynamic-rp"
+          errorMessage: "global.rootCA.volumeName must not be \"token-ucp\": Radius authorization reserves the pod volume names token-ucp, token-applications-rp, token-dynamic-rp, token-bicep-de"
 
   - it: still rejects projected token mount paths in external mode
     templates:

@@ -17,11 +17,25 @@ limitations under the License.
 package authz
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
 	"go.yaml.in/yaml/v3"
 )
+
+// RequireInternalAuth is the prerequisite for enabling user RBAC. Engine
+// authentication follows the same mode as Radius internal authentication.
+func RequireInternalAuth(mode Mode) error {
+	parsed, err := ParseMode(string(mode))
+	if err != nil {
+		return err
+	}
+	if parsed == ModeOff {
+		return errors.New("user RBAC requires internal authentication for Radius and the deployment engine; set global.rbac.dryRun=true or global.rbac.enabled=true")
+	}
+	return nil
+}
 
 // Mode is the authorization mode of a Radius installation.
 type Mode string

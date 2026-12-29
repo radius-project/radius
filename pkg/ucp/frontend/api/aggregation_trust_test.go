@@ -52,7 +52,7 @@ func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
-			service := NewService(&ucp.Options{
+			service := newIngressTestService(t, &ucp.Options{
 				Config: &ucp.Config{
 					Authorization: authz.Options{Mode: mode},
 					Environment:   hostoptions.EnvironmentOptions{RoleLocation: "local"},
@@ -71,8 +71,7 @@ func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
 			aggregation, err := service.Initialize(t.Context())
 			require.NoError(t, err)
 
-			// Headerless aggregation requests remain unidentified. This does not
-			// bypass the token policy on the separate internal listener.
+			// Unauthenticated aggregation is compatible only outside Enforce.
 			server := httptest.NewUnstartedServer(aggregation.Handler)
 			server.TLS = aggregation.TLSConfig
 			server.StartTLS()
@@ -86,7 +85,11 @@ func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, response.Body.Close())
 				require.NoError(t, err)
-				require.Equal(t, http.StatusOK, response.StatusCode, "%s: %s", path, body)
+				expected := http.StatusOK
+				if mode == authz.ModeEnforce {
+					expected = http.StatusUnauthorized
+				}
+				require.Equal(t, expected, response.StatusCode, "%s: %s", path, body)
 			}
 		})
 	}
@@ -107,7 +110,7 @@ func TestInternalServer_RejectsForwardedIdentity(t *testing.T) {
 				},
 				Server: hostoptions.ServerOptions{TLSCertificateDirectory: t.TempDir(), PathBase: "/apis/api.ucp.dev/v1alpha3"},
 			}
-			service := NewService(identityTestOptions(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			service := newIngressTestService(t, identityTestOptions(t, config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, identified := authorization.IdentityFromContext(r.Context())
 				if identified {
 					w.WriteHeader(http.StatusOK)

@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -73,23 +74,47 @@ func TestDryRunFrontendKeepsDirectWritesWithoutHeldOperation(t *testing.T) {
 	require.Zero(t, client.calls)
 }
 
-func TestProtectedFrontendRejectsForcedHeldDelete(t *testing.T) {
+func TestProtectedFrontendHeldDeleteForceMustMatchAuthorizedInput(t *testing.T) {
 	id, err := resources.ParseResource("/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/test")
 	require.NoError(t, err)
-	ctx := v1.WithARMRequestContext(t.Context(), &v1.ARMRequestContext{ResourceID: id})
-	client := &frontendLifecycle{}
-	op := NewOperation[*v1.BaseResource, v1.BaseResource](Options{
-		Authorization: authz.Options{Mode: authz.ModeEnforce},
-		DataAccess:    &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: client},
-	}, ResourceOptions[v1.BaseResource]{})
-	held := dataaccess.WithOperation(ctx, dataaccess.Operation{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Attempt: execution.Attempt{ID: "attempt", Generation: 1}})
-	etag := "etag"
-	_, err = op.PrepareAsyncDeleteOperation(held, &v1.BaseResource{}, time.Minute, &etag, true)
-	var denied *authz.DeniedError
-	require.ErrorAs(t, err, &denied)
-	require.Equal(t, v1.CodeOperationInputMismatch, denied.Code)
-	require.Zero(t, client.calls)
-	require.Equal(t, "etag", etag)
+	for _, tc := range []struct {
+		name       string
+		authorized bool
+		requested  bool
+		allowed    bool
+	}{
+		{name: "authorized forced delete", authorized: true, requested: true, allowed: true},
+		{name: "unforced delete", allowed: true},
+		{name: "controller adds force", requested: true},
+		{name: "controller drops force", authorized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := v1.WithARMRequestContext(t.Context(), &v1.ARMRequestContext{ResourceID: id})
+			client := &frontendLifecycle{}
+			op := NewOperation[*v1.BaseResource, v1.BaseResource](Options{
+				Authorization: authz.Options{Mode: authz.ModeEnforce},
+				DataAccess:    &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: client},
+			}, ResourceOptions[v1.BaseResource]{})
+			held := dataaccess.WithOperation(ctx, dataaccess.Operation{
+				Envelope: execution.Envelope{RecordID: "record", OperationID: "op"},
+				Attempt:  execution.Attempt{ID: "attempt", Generation: 1},
+				Work:     execution.RoutedWork{Input: execution.Input{Method: http.MethodDelete, Force: tc.authorized}},
+			})
+			etag := "etag"
+			_, err := op.PrepareAsyncDeleteOperation(held, &v1.BaseResource{}, time.Minute, &etag, tc.requested)
+			if tc.allowed {
+				require.NoError(t, err)
+				require.Equal(t, 1, client.calls)
+				require.Equal(t, "saved", etag)
+				return
+			}
+			var denied *authz.DeniedError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, v1.CodeOperationInputMismatch, denied.Code)
+			require.Zero(t, client.calls)
+			require.Equal(t, "etag", etag)
+		})
+	}
 }
 
 func TestSaveResourceCreatesOnlyWhenBoundTargetWasAbsent(t *testing.T) {

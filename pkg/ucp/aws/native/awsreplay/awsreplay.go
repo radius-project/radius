@@ -126,7 +126,7 @@ type Interaction struct {
 
 // Session records or replays the cassette of one test.
 type Session struct {
-	t         *testing.T
+	t         testing.TB
 	file      string
 	recording bool
 
@@ -190,6 +190,16 @@ func New(t *testing.T, file string) *Session {
 		}
 	})
 	return s
+}
+
+// cleanupTimeout bounds a recording's cleanup, including the wait for AWS to finish a delete.
+const cleanupTimeout = 10 * time.Minute
+
+// CleanupContext returns the context for a recording's cleanup, such as deleting what a failed recording made. Go
+// cancels t.Context() before it runs cleanups, so a cleanup can't use it, and this one ends after cleanupTimeout, so a
+// cleanup that hangs fails the test instead of blocking it.
+func CleanupContext(t testing.TB) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(t.Context()), cleanupTimeout)
 }
 
 // Recording reports whether the session calls AWS.
@@ -521,8 +531,10 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	sc, federated := s.scope, s.roleARN == ""
 	s.mu.Unlock()
 	if err := refused(sc, federated, service, op); err != nil {
+		// An error from RoundTrip is a send failure the SDK retries, so a refusal answers as AWS would, with a 403 the
+		// SDK doesn't retry. IAM and STS both use the query protocol, which failed supports.
 		s.t.Error(err)
-		return nil, err
+		return failed(req, http.StatusForbidden)
 	}
 	var request []byte
 	if req.Body != nil {

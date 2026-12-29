@@ -66,7 +66,18 @@ const (
 	rotationReady    rotationPhase = "ready"
 	rotationRetire   rotationPhase = "retire"
 	rotationComplete rotationPhase = "complete"
+
+	// rotationRecover is the operator request that abandons a lifecycle before issuance.
+	rotationRecover rotationPhase = "recover"
+	// rotationRecovering restores old-only trust sources and waits until every consumer
+	// observably dropped the abandoned target CA. It is resumable and never ordered.
+	rotationRecovering rotationPhase = "recovering"
+	// rotationReverted is terminal: every consumer was observed on old-only trust.
+	rotationReverted rotationPhase = "reverted"
 )
+
+// terminal reports whether no further transition is pending for the journal.
+func (p rotationPhase) terminal() bool { return p == rotationComplete || p == rotationReverted }
 
 var rotationPhases = []rotationPhase{rotationPublish, rotationAdopt, rotationIssue, rotationReady, rotationRetire, rotationComplete}
 

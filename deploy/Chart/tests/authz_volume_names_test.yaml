@@ -18,7 +18,7 @@ tests:
       global.rootCA.volumeName: radius-ca
     asserts:
       - failedTemplate:
-          errorMessage: "global.rootCA.volumeName must not be \"radius-ca\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp"
+          errorMessage: "global.rootCA.volumeName must not be \"radius-ca\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp, token-bicep-de"
         template: ucp/deployment.yaml
 
   - it: fails when global.rootCA.volumeName is the Radius CA bundle volume name in enforce
@@ -28,7 +28,7 @@ tests:
       global.rootCA.volumeName: radius-ca
     asserts:
       - failedTemplate:
-          errorMessage: "global.rootCA.volumeName must not be \"radius-ca\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp"
+          errorMessage: "global.rootCA.volumeName must not be \"radius-ca\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp, token-bicep-de"
         template: ucp/deployment.yaml
 
   - it: allows the Radius CA bundle volume name when authorization is off

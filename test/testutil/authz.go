@@ -29,31 +29,8 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 )
 
-const (
-	// AuthzExpectedModeEnv names the authorization mode a functional job installed Radius with.
-	AuthzExpectedModeEnv = "AUTHZ_EXPECTED_MODE"
-
-	// AuthzRunKnownFailuresEnv, when "true", runs enforce known failures instead of skipping
-	// them, for example to check a deployment engine or UCP fix.
-	AuthzRunKnownFailuresEnv = "AUTHZ_RUN_KNOWN_FAILURES"
-
-	// AggregatedIngressPrerequisite names what enforce rejection on UCP's aggregated API listener
-	// waits on: until Stack R's first internal authentication layer authenticates every aggregated
-	// route, UCP serves a caller that sends neither the aggregation proxy's client certificate nor
-	// a UCP token.
-	AggregatedIngressPrerequisite = "until UCP authenticates every aggregated API route with the aggregation proxy certificate " +
-		"or a UCP token (Stack R internal authentication), UCP serves credential-free callers on its aggregated listener. " +
-		"Tracked in https://github.com/radius-project/radius/issues/14047"
-)
-
-// SkipKnownFailureInMode skips t when mode is "enforce", naming the prerequisite the test waits
-// on, unless AuthzRunKnownFailuresEnv is "true".
-func SkipKnownFailureInMode(t testing.TB, mode string, prerequisite string) {
-	t.Helper()
-	if mode == "enforce" && os.Getenv(AuthzRunKnownFailuresEnv) != "true" {
-		t.Skipf("known enforce failure: %s. Set %s=true to run it", prerequisite, AuthzRunKnownFailuresEnv)
-	}
-}
+// AuthzExpectedModeEnv names the authorization mode a functional job installed Radius with.
+const AuthzExpectedModeEnv = "AUTHZ_EXPECTED_MODE"
 
 // AuthzTLSProviderEnv names the internal TLS provider a functional job installed Radius with.
 const AuthzTLSProviderEnv = "AUTHZ_TLS_PROVIDER"
@@ -68,9 +45,8 @@ func AuthzInstallMode() (authz.Mode, error) {
 // registry and tag in mode. With authorization off they pin each Radius image. DryRun and enforce
 // refuse participant image overrides, so they select the build through global.imageRegistry and
 // global.imageTag, take the dashboard and Deployment Engine, which CI does not build, from their
-// public edge images, and turn on the mode. Enforce also turns on deployment engine internal
-// authentication; dryRun leaves it off until dryRun tolerates engine callbacks without an active
-// execution record (#14047). A later de.image/de.tag argument overrides that Deployment Engine
+// public edge images, and turn on the mode and deployment engine internal authentication.
+// A later de.image/de.tag argument overrides that Deployment Engine
 // default. tlsProvider selects the internal TLS provider in those modes; empty keeps the chart
 // default.
 func RadiusInstallArgs(mode authz.Mode, tlsProvider, registry, tag string) []string {
@@ -92,11 +68,12 @@ func RadiusInstallArgs(mode authz.Mode, tlsProvider, registry, tag string) []str
 		"--set", fmt.Sprintf("global.imageRegistry=%s,global.imageTag=%s", registry, tag),
 		"--set", "dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge",
 		"--set", "de.image=ghcr.io/radius-project/deployment-engine,de.tag=edge",
+		"--set", "de.internalAuth.enabled=true",
 	}
 	if mode == authz.ModeDryRun {
 		args = append(args, "--set", "global.rbac.dryRun=true")
 	} else {
-		args = append(args, "--set", "de.internalAuth.enabled=true", "--set", "global.rbac.enabled=true,global.rbac.dryRun=false")
+		args = append(args, "--set", "global.rbac.enabled=true,global.rbac.dryRun=false")
 	}
 	if tlsProvider != "" {
 		args = append(args, "--set", "global.rbac.tls.provider="+tlsProvider)

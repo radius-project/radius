@@ -329,7 +329,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 // A steady BYO retry must apply the public trust and issuer that the history check validated, whatever chart renders it.
 func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer", "apiservice-port-443", "apiservice-port-6443", "omitted-leaf-namespace", "changed-leaf-namespace", "changed-trust-namespace", "omitted-component-ca", "changed-component-ca-namespace", "external-provider", "foreign-ucp-cert-secret", "foreign-signer-certificate", "omitted-receiver-certificate", "external-provider-omitted-receiver-certificate", "engine-disabled", "engine-enabled-omitted-certificate", "omitted-managed-issuer"} {
+		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer", "apiservice-port-443", "apiservice-port-6443", "omitted-leaf-namespace", "changed-leaf-namespace", "changed-trust-namespace", "omitted-component-ca", "changed-component-ca-namespace", "external-provider", "foreign-ucp-cert-secret", "foreign-signer-certificate", "omitted-receiver-certificate", "external-provider-omitted-receiver-certificate", "engine-override-omitted", "engine-enabled-omitted-certificate", "omitted-managed-issuer"} {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				t.Parallel()
 				f := newCertificateChartFixture(t)
@@ -351,7 +351,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					annotations["radius.io/tls-provider"] = "external"
 					config.SetAnnotations(annotations)
 				}
-				if variant == "engine-disabled" {
+				if variant == "engine-override-omitted" {
 					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
 				}
 				files, err := f.renderChart(t)
@@ -363,6 +363,12 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					}
 				}
 				manifest := strings.Join(documents, "\n---\n")
+				currentManifest := manifest
+				if strings.HasPrefix(variant, "engine-enabled") {
+					// The prior chart did not manage the engine leaf; the current chart adopts it automatically.
+					manifest = removeRenderedObject(manifest, "Certificate", "bicep-de-spiffe")
+					require.NotEqual(t, currentManifest, manifest)
+				}
 				switch variant {
 				case "foreign-ucp-cert-secret":
 					// Another namespace's legacy Secret ucp-cert precedes the local Certificate in both revisions.
@@ -400,18 +406,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 						})
 					}
 				case "engine-enabled", "engine-enabled-different-issuer", "engine-enabled-omitted-certificate":
-					// The stock chart adds the bicep-de receiver leaf when the engine gate is turned on.
-					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
-					files, err := f.renderChart(t)
-					require.NoError(t, err)
-					documents = nil
-					for name, content := range files {
-						if strings.HasSuffix(name, ".yaml") {
-							documents = append(documents, content)
-						}
-					}
-					target = strings.Join(documents, "\n---\n")
-					require.NotContains(t, manifest, "bicep-de-spiffe")
+					target = currentManifest
 					if variant == "engine-enabled-omitted-certificate" {
 						// The target mounts Secret bicep-de-spiffe in the new engine Deployment but never declares its Certificate.
 						enabled := target
@@ -462,8 +457,8 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					// Certificate that renews it.
 					target = removeRenderedObject(manifest, "Certificate", "applications-rp-spiffe")
 					require.Equal(t, variant == "omitted-receiver-certificate", target != manifest)
-				case "engine-disabled":
-					// Turning the engine off removes both the bicep-de leaf and the workload that mounts it.
+				case "engine-override-omitted":
+					// Removing a deprecated true override must retain the mode-derived engine leaf.
 					delete(f.values, "de")
 					files, err := f.renderChart(t)
 					require.NoError(t, err)
@@ -475,7 +470,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					}
 					target = strings.Join(documents, "\n---\n")
 					require.Contains(t, manifest, "bicep-de-spiffe")
-					require.NotContains(t, target, "bicep-de-spiffe")
+					require.Contains(t, target, "bicep-de-spiffe")
 				case "omitted-managed-issuer":
 					// The target keeps UCP's Certificate and its reference to the chart's aggregation Issuer, which
 					// Helm would delete. issuerRef renders no managed Issuer, so its target is unchanged.
@@ -494,7 +489,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 						return target, true, nil
 					})
 				if variant == "same" || variant == "equivalent-pem" || variant == "engine-enabled" || variant == "apiservice-port-443" || variant == "omitted-leaf-namespace" || variant == "external-provider" ||
-					variant == "foreign-ucp-cert-secret" || variant == "foreign-signer-certificate" || variant == "external-provider-omitted-receiver-certificate" || variant == "engine-disabled" ||
+					variant == "foreign-ucp-cert-secret" || variant == "foreign-signer-certificate" || variant == "external-provider-omitted-receiver-certificate" || variant == "engine-override-omitted" ||
 					(variant == "omitted-managed-issuer" && mode == "issuerRef") {
 					require.NoError(t, err)
 					return

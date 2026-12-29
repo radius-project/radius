@@ -55,6 +55,7 @@ excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
     Test_BicepRecipe_ResourceCreationFailure
+    Test_AWSNativeTypeRedeployAndDelete
     Test_AuthzMode_LoggedByEveryComponent
 )
 included=(
@@ -68,6 +69,7 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_AWSNativeTypeRedeployAndDelete_Other
     Test_BicepRecipe_ContextParameter
     Test_TerraformCloudBackend_S3
     Test_TerraformCloudBackend_AzureRM
@@ -275,8 +277,8 @@ make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_AuthzMode_LoggedByE
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
 
-# The authz install args: every dryRun and enforce leg lists Dynamic RP's owned types; the enforce
-# legs and the authz legs enable engine internal auth; the authz legs add the boundary mapping; the kubernetes legs map the
+# The authz install args: every dryRun and enforce leg enables engine internal auth and lists no
+# Dynamic RP owned types, which it owns through registration; the authz legs add the boundary mapping; the kubernetes legs map the
 # DeploymentTemplate and Flux namespaces and register the Flux GitRepositories.
 yq -e -r '.jobs[].steps[] | select(.name == "Select the authorization mode") | .run' \
     "${FRESH_WORKFLOW}" >"${WORK_DIR}/authz-args.sh"
@@ -289,15 +291,12 @@ authz_install_args() {
 }
 dry_run_args=("--set global.rbac.dryRun=true")
 enforce_args=("--set global.rbac.enabled=true --set global.rbac.dryRun=false")
-internal_auth_args=("--set de.internalAuth.enabled=true")
-common_args=(
-    "'dynamicrp.ownedResourceTypes={MyCompany.Resources/testResources,Test.Resources/externalResource,"
-    "Test.Resources/userTypeAlpha}'"
-)
+common_args=("--set de.internalAuth.enabled=true")
 authz_only_args=("global.rbac.namespaceMappings.authz-boundary-mapped.revision=1")
 template_args=(
     "--set global.rbac.namespaceMappings.dt-env-ns.revision=1"
     "'global.rbac.namespaceMappings.dt-recipe-ns.resourceGroups[0]=/planes/radius/local/resourceGroups/dt-recipe'"
+    "'global.rbac.namespaceMappings.dt-pack-ns.environments[0]=/planes/radius/local/resourceGroups/dt-pack/providers/Radius.Core/environments/dt-pack-env'"
     "'global.rbac.namespaceMappings.flux-complex.resourceGroups[0]=/planes/radius/local/resourceGroups/flux-complex'"
     "'global.rbac.namespaceMappings.dt-env-ns.environments[0]=/planes/radius/local/resourceGroups/dt-env/providers/Applications.Core/environments/dt-env-env'"
     "'global.rbac.namespaceMappings.flux-basic.environments[0]=/planes/radius/local/resourceGroups/flux-basic/providers/Applications.Core/environments/flux-basic-env'"
@@ -321,8 +320,7 @@ for leg in authz-noncloud:dryRun:radius kubernetes-noncloud:enforce:radius corer
         done
     }
     expect_args true "${common_args[@]}"
-    expect_args "$([[ "${mode}" == enforce || "${matrix}" == authz-noncloud ]] && echo true || echo false)" \
-        "${internal_auth_args[@]}"
+    expect_args false "dynamicrp.ownedResourceTypes"
     expect_args "$([[ "${mode}" == dryRun ]] && echo true || echo false)" "${dry_run_args[@]}"
     expect_args "$([[ "${mode}" == enforce ]] && echo true || echo false)" "${enforce_args[@]}"
     expect_args "$([[ "${matrix}" == authz-noncloud ]] && echo true || echo false)" "${authz_only_args[@]}"

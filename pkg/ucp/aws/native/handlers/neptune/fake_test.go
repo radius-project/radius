@@ -81,9 +81,6 @@ type fakeAPI struct {
 	// lastCreate is the input of the last CreateDBClusterEndpoint call.
 	lastCreate *neptune.CreateDBClusterEndpointInput
 
-	// busy are the instances that aren't available, by identifier.
-	busy map[string]bool
-
 	// clusterStatus is the status of each cluster that isn't available, by identifier.
 	clusterStatus map[string]string
 
@@ -101,7 +98,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, busy: map[string]bool{}, clusterStatus: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, status: map[string]string{}, clusterStatus: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -170,10 +167,12 @@ func (f *fakeAPI) clusterOf(id string) map[string]any {
 	return f.store.Resource(clusterType, strings.ToLower(id))
 }
 
-// clusterBusy reports whether the cluster with the identifier isn't available. Neptune's pages don't say which states
-// reject a change, so every one but available does.
+// clusterBusy reports whether the cluster with the identifier is in a state that rejects an endpoint call. Neptune's
+// pages don't say which states do. A run against AWS showed it takes them while the cluster is backing-up or modifying
+// (Test_Replay_ClusterBusy), so every other state but available rejects them.
 func (f *fakeAPI) clusterBusy(id string) bool {
-	return f.clusterStatus[strings.ToLower(id)] != ""
+	status := f.clusterStatus[strings.ToLower(id)]
+	return status != "" && !slices.Contains(takenClusterStates, status)
 }
 
 // endpointStatus returns the status of the endpoint with the identifier that isn't available, or "".
@@ -239,13 +238,12 @@ func (f *fakeAPI) change(apply func() error) error {
 }
 
 // members checks the static and excluded members of an endpoint of cluster: one list or the other, of the cluster's
-// available instances.
+// instances, whatever their state (see memberStates).
 func (f *fakeAPI) members(r *rules, cluster string, static []string, excluded []string) {
 	r.check(len(static) == 0 || len(excluded) == 0, "InvalidParameterCombination")
 	for _, m := range slices.Concat(static, excluded) {
 		// Neptune answered a member in another case, or of no instance of the cluster, with InvalidParameterValue.
 		r.check(slices.Contains(instances[strings.ToLower(cluster)], m), "InvalidParameterValue")
-		r.check(!f.busy[m], "InvalidDBInstanceState")
 	}
 }
 

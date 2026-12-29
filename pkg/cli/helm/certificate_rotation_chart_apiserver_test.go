@@ -24,10 +24,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v4/pkg/chart/common"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
@@ -218,6 +220,47 @@ func TestLifecycleShippingSnapshot(t *testing.T) {
 		require.NoError(t, unstructured.SetNestedField(selected.Values, retained.Execution.ServingSecret, "global", "rootCA", "secretName"))
 		_, err := render()
 		require.ErrorContains(t, err, "global.rootCA.secretName")
+	})
+	t.Run("provider transition rewrite", func(t *testing.T) {
+		external := *selected
+		external.Templates = slices.DeleteFunc(slices.Clone(selected.Templates), func(file *common.File) bool {
+			return file.Name == "templates/internal-volume.yaml"
+		})
+		external.Values = copyValues(selected.Values)
+		require.NoError(t, unstructured.SetNestedField(external.Values, "external", "global", "rbac", "tls", "provider"))
+		renderExternal := func() (map[string]map[string]any, error) {
+			output, renderErr := renderer.RenderWithContext(t.Context(), &external, common.Values{"Values": external.Values, "Chart": external.Metadata,
+				"Release": map[string]any{"Name": state.Release, "Namespace": state.Namespace}})
+			if renderErr != nil {
+				return nil, renderErr
+			}
+			var snapshot map[string]map[string]any
+			return snapshot, json.Unmarshal([]byte(output[external.Name()+"/templates/snapshot.json"]), &snapshot)
+		}
+		_, err := renderExternal()
+		require.ErrorContains(t, err, "mode/provider does not match", "a journal that was not rewritten keeps the radius provider")
+		rewritten, err := state.rewriteForExternalProvider(uuid.NewString(), time.Now())
+		require.NoError(t, err)
+		writeJournal(rewritten)
+		defer writeJournal(state)
+		snapshot, err := renderExternal()
+		require.NoError(t, err)
+		require.Len(t, snapshot, 1)
+		require.Equal(t, string(state.Planes["aggregation"].NewCA), snapshot["aggregation"]["bundle"])
+		require.Equal(t, string(journal.UID), snapshot["aggregation"]["journalUID"])
+		_, err = render()
+		require.ErrorContains(t, err, "mode/provider does not match", "the radius chart cannot reuse a rewritten journal")
+		forged := rewritten
+		history := *rewritten.ProviderHistory
+		history.PriorProvider = "external"
+		forged.ProviderHistory = &history
+		data, err := json.Marshal(forged)
+		require.NoError(t, err)
+		journal.Data = map[string]string{rotationJournalKey: string(data)}
+		journal, err = kube.CoreV1().ConfigMaps(state.Namespace).Update(t.Context(), journal, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		_, err = renderExternal()
+		require.ErrorContains(t, err, "provider history")
 	})
 	for _, metadataUpdate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("metadataUpdate=%t", metadataUpdate), func(t *testing.T) {

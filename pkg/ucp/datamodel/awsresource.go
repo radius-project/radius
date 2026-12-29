@@ -89,7 +89,9 @@ type AWSResourceProperties struct {
 
 	// ClientToken is a UUID that UCP generates before the first create and sends with every attempt to create the
 	// resource, so Cloud Control treats a retry as the same request. It is cleared when the create succeeds, so a
-	// record that has one has a first create that has not finished. A failed create removes the record.
+	// record that has one has a first create that has not finished. A failed create removes the record, unless AWS
+	// reported the resource's identifier. When UCP's worker sends a create again (see Resend), it saves the new call's
+	// token here first.
 	ClientToken string `json:"clientToken,omitempty"`
 
 	// RequestToken is the token Cloud Control returns when it accepts a create, update, or delete. UCP polls the
@@ -159,6 +161,17 @@ type AWSResourceProperties struct {
 	StartPatch   []map[string]any `json:"startPatch,omitempty"`
 	StartCurrent map[string]any   `json:"startCurrent,omitempty"`
 
+	// Resend is set while a Cloud Control operation runs whose call UCP's worker can send again from the record when
+	// AWS fails it for a temporary reason, such as NetworkFailure (see awsresources). It is nil for a native operation,
+	// for a create or an update that carries a write-only or secret value, which UCP never stores, and for a create
+	// whose identifier AWS assigns, since UCP can't tell whether a failed one made a resource.
+	Resend *AWSResend `json:"resend,omitempty"`
+
+	// UnconfirmedCreate is set when the first create of a resource whose identifier AWS assigns failed for a reason
+	// on AWS's side without reporting an identifier, so AWS may have made a resource UCP can't find. A PUT then fails
+	// with 409 until a DELETE removes the record, so UCP never makes a second resource on its own.
+	UnconfirmedCreate *AWSUnconfirmedCreate `json:"unconfirmedCreate,omitempty"`
+
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
 	// or nil when it succeeded. A redelivered operation that already finished reports this result instead of polling
 	// AWS again.
@@ -169,6 +182,32 @@ type AWSResourceProperties struct {
 	// when that request was not bound to a record. The backend binds the operation to it only while its RequestToken
 	// is still the record's. It grants nothing: the backend checks the record again first.
 	Execution *AWSExecution `json:"execution,omitempty"`
+}
+
+// AWSResend is what UCP's worker needs to send a Cloud Control operation's call again. A create sends
+// PendingLastApplied again. An update sends a patch the worker computes from a fresh read of the resource and
+// PendingLastApplied, never the patch it sent before, which may not be safe to apply twice. A delete sends the AWS
+// identifier.
+type AWSResend struct {
+	// RequestToken is the Cloud Control request of the last call the worker sent again, which the worker polls
+	// instead of the operation's first request, RequestToken of the record. It stays the operation ID.
+	RequestToken string `json:"requestToken,omitempty"`
+
+	// Attempts is how many times the worker sent the call again.
+	Attempts int `json:"attempts,omitempty"`
+
+	// Since is when UCP queued the operation. The worker sends the call again only while the operation's timeout,
+	// counted from then, leaves time for it.
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// AWSUnconfirmedCreate is a failed create that may have made a resource UCP can't find.
+type AWSUnconfirmedCreate struct {
+	// RequestToken is the Cloud Control request of the create.
+	RequestToken string `json:"requestToken"`
+
+	// Code is the error code AWS failed the request with, such as NetworkFailure.
+	Code string `json:"code"`
 }
 
 // AWSExecution is the execution record work a queued AWS operation continues.
@@ -196,6 +235,12 @@ type AWSFingerprints struct {
 	// the record is older than fingerprints. A path with no digest then has an unknown value. Otherwise a path with no
 	// digest was not set by the last deploy.
 	Partial bool `json:"partial,omitempty"`
+
+	// Unknown are the write-only property paths whose value UCP doesn't know and didn't send, such as a value that
+	// can't change after create, which the template set after the key changed. A deploy reads them as unknown, and
+	// doesn't compare their digest, which is the template's value, not AWS's. The digest stays for an older UCP, which
+	// doesn't read Unknown and would otherwise send the value.
+	Unknown []string `json:"unknown,omitempty"`
 }
 
 // ResourceTypeName returns the resource type of the record, such as AWS.EC2/VPC.

@@ -302,7 +302,6 @@ var internalCallers = []internalCaller{
 			requireAggregatedStatus(t, c.options, ucpResourceGroupsPath, http.StatusOK)
 		},
 		negative: func(t *testing.T, c *internalCallerEnv) {
-			testutil.SkipKnownFailureInMode(t, string(c.mode), testutil.AggregatedIngressPrerequisite)
 			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpResourceGroupsPath))
 			require.NoError(t, err)
 			requireRejected(t, c.mode, resp, http.StatusUnauthorized, v1.CodeInvalidAuthenticationInfo)
@@ -319,7 +318,6 @@ var internalCallers = []internalCaller{
 			testutil.RequireDispatchedNotFound(t, body, id)
 		},
 		negative: func(t *testing.T, c *internalCallerEnv) {
-			testutil.SkipKnownFailureInMode(t, string(c.mode), testutil.AggregatedIngressPrerequisite)
 			id := unknownOperationStatusID()
 			resp, err := c.rogue.Do(t.Context(), credentialFreeAggregatedRequest(ucpAggregatedPrefix+id))
 			require.NoError(t, err)
@@ -438,8 +436,10 @@ var componentAPIRoutes = map[string]apiRoute{
 	},
 }
 
-// dynamicRPOperationStatusID is an unknown operation status that dynamic-rp dispatches.
-var dynamicRPOperationStatusID = "/planes/radius/local/providers/Test.Resources/locations/global/operationStatuses/" + uuid.NewString()
+// dynamicRPOperationStatusID is an unknown operation status that dynamic-rp dispatches. Its
+// namespace is one the chart gives dynamic-rp, so UCP's data access lets dynamic-rp read it in
+// enforce without any resource type being registered.
+var dynamicRPOperationStatusID = "/planes/radius/local/providers/Radius.Compute/locations/global/operationStatuses/" + uuid.NewString()
 
 // requireServedToUCP calls pathAndQuery on receiver's API listener with UCP's token, or without
 // credentials when the authorization mode is off, and returns the response.

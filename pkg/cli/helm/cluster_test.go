@@ -876,7 +876,7 @@ func Test_Helm_UpgradeRadius_ResetValues(t *testing.T) {
 			require.NoError(t, err)
 			return "Pulled", nil
 		}).Times(1)
-	mockHelmClient.EXPECT().LoadChart(gomock.Any()).Return(&chart.Chart{}, nil).Times(1)
+	mockHelmClient.EXPECT().LoadChart(gomock.Any()).Return(&chart.Chart{Metadata: protocolMetadata("", "")}, nil).Times(1)
 
 	radiusRelease := newRel(options.Radius.ReleaseName, "0.1.0")
 

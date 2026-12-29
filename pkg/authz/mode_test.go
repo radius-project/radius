@@ -26,6 +26,21 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestRequireInternalAuth(t *testing.T) {
+	for _, mode := range []Mode{"", ModeOff, ModeDryRun, ModeEnforce, "invalid"} {
+		t.Run(string(mode), func(t *testing.T) {
+			err := RequireInternalAuth(mode)
+			if mode == ModeDryRun || mode == ModeEnforce {
+				require.NoError(t, err)
+			} else if mode == "" || mode == ModeOff {
+				require.EqualError(t, err, "user RBAC requires internal authentication for Radius and the deployment engine; set global.rbac.dryRun=true or global.rbac.enabled=true")
+			} else {
+				require.ErrorContains(t, err, "invalid authorization mode")
+			}
+		})
+	}
+}
+
 func Test_ParseMode(t *testing.T) {
 	t.Parallel()
 

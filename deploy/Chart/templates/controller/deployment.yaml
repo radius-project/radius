@@ -53,7 +53,7 @@ spec:
           mountPath: /bicepconfig
       {{- if .Values.global.appendRootCA.cert }}
       - name: append-root-ca
-        image: "{{ .Values.rp.image }}:{{ .Values.rp.tag | default $appversion }}"
+        image: "{{ include "radius.image" (dict "image" .Values.rp.image "tag" (.Values.rp.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}"
         command:
         - sh
         - -c
@@ -75,6 +75,7 @@ spec:
         - '--config-file'
         - '/etc/config/controller-config.yaml'
         env:
+        {{- include "radius.internalIdentity.podEnv" . | nindent 8 }}
         - name: BICEP
           value: '/usr/local/bin/bicep'
         {{- if .Values.global.rootCA.cert }}

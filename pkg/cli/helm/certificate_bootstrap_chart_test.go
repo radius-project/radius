@@ -59,7 +59,7 @@ func TestFailedOffRetryWithoutConfigConnectedRender(t *testing.T) {
 		{name: "dryRun", revision: 2, want: "ucp-config is missing"},
 		{name: "intent", revision: 2, want: "bootstrap intent without its journal"},
 		{name: "journal", revision: 2, want: "journal has invalid ownership"},
-		{name: "provider journal", revision: 2, want: "Provider transition finalization is unavailable"},
+		{name: "provider journal", revision: 2, want: "foreign or incomplete ownership"},
 		{name: "foreign config", revision: 2, want: "foreign ownership"},
 		{name: "provider change", revision: 2, want: "TLS provider transition blocked"},
 	} {
@@ -418,7 +418,7 @@ func TestLegacyBootstrapJournalRejectedBySelectedChart(t *testing.T) {
 				_, err = render()
 				require.ErrorContains(t, err, "Legacy aggregation bootstrap journal")
 				require.NoError(t, unstructured.SetNestedField(values, "lease-uid", "global", "rbac", bootstrapInvocationValue))
-				require.NoError(t, unstructured.SetNestedField(values, "different-image", "ucp", "image"))
+				require.NoError(t, unstructured.SetNestedField(values, "different-tag", "global", "imageTag"))
 				_, err = render()
 				require.ErrorContains(t, err, "Legacy aggregation bootstrap journal")
 			})

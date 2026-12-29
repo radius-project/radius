@@ -52,10 +52,12 @@ func executionService(t *testing.T, mode authz.Mode, configured bool) (*Service,
 		require.NoError(t, err)
 		require.NotNil(t, options.Execution)
 	}
-	service := NewService(options)
-	server, err := service.Initialize(t.Context())
+	service := newIngressTestService(t, options)
+	_, err := service.Initialize(t.Context())
 	require.NoError(t, err)
-	return service, server.Handler
+	// Route-level tests supply authenticated context below the listener gate.
+	// Aggregated transport authentication is exercised in ingress_test.go.
+	return service, service.applicationHandler
 }
 
 func executionRequest(ctx context.Context, method, path, body string) *http.Request {
@@ -108,7 +110,7 @@ func TestExecutionRoutesBehindSharedMiddleware(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			service, handler := executionService(t, mode, true)
 			internal := service.internalServer(&http.Server{Handler: handler})
-			for name, serve := range map[string]http.Handler{"aggregation": handler, "internal": internal.Handler} {
+			for name, serve := range map[string]http.Handler{"application": handler, "internal": internal.Handler} {
 				t.Run(name, func(t *testing.T) {
 					recorder := httptest.NewRecorder()
 					serve.ServeHTTP(recorder, executionRequest(t.Context(), http.MethodGet, "/status", ""))
@@ -134,7 +136,7 @@ func TestExecutionRoutesBehindSharedMiddleware(t *testing.T) {
 				})
 			}
 
-			for name, serve := range map[string]http.Handler{"aggregation": handler, "internal": internal.Handler} {
+			for name, serve := range map[string]http.Handler{"application": handler, "internal": internal.Handler} {
 				recorder := httptest.NewRecorder()
 				request := executionRequest(component(t.Context(), "dynamic-rp"), http.MethodGet, "/status", "")
 				request.Header.Set("X-Remote-User", "admin")
@@ -194,14 +196,15 @@ func TestExecutionRoutesUnavailableInUserEnforce(t *testing.T) {
 		if userEnforce {
 			_, options.UserAuthorization = frontendRequestPolicy(t, db, authapi.UserAuthorizationModeEnforce)
 		}
-		server, err := NewService(options).Initialize(t.Context())
+		service := newIngressTestService(t, options)
+		_, err = service.Initialize(t.Context())
 		require.NoError(t, err)
 		fence := func() string {
 			_, etag, err := model.ReadModeFence(t.Context(), db)
 			require.NoError(t, err)
 			return etag
 		}
-		return server.Handler, fence
+		return service.applicationHandler, fence
 	}
 	ctx := component(t.Context(), "dynamic-rp")
 

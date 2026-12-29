@@ -30,6 +30,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
+	"github.com/radius-project/radius/pkg/recipes"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 )
 
@@ -63,7 +64,8 @@ func issueReason(err error) string {
 	switch {
 	case !ok:
 		return v1.CodeAuthorizationUnavailable
-	case refusal.Code == v1.CodeExecutionRecordNotActive, refusal.Code == v1.CodeSourceDeleting:
+	case refusal.Code == v1.CodeExecutionRecordNotActive, refusal.Code == v1.CodeSourceDeleting,
+		refusal.Code == recipes.RecipeCleanupInventoryUnavailable:
 		return refusal.Code
 	case refusal.Status == http.StatusForbidden || refusal.Status == http.StatusUnauthorized || refusal.Status == http.StatusBadRequest:
 		return v1.CodeAuthorizationFailed

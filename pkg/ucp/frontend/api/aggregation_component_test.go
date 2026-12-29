@@ -165,7 +165,15 @@ func TestAggregationComponentTrustSeparation(t *testing.T) {
 			db, err := options.DatabaseProvider.GetClient(t.Context())
 			require.NoError(t, err)
 			_, options.UserAuthorization = frontendRequestPolicy(t, db, authapi.UserAuthorizationModeDryRun)
-			service := NewService(options)
+			service := newIngressTestService(t, options)
+			if mode != authz.ModeOff {
+				service.aggregationVerifier, err = token.New(token.Config{
+					Namespace: "radius-system", Audience: "ucp",
+					Keys: &token.OIDCKeySource{Client: keys.Client(), BaseURL: keys.URL},
+				})
+				require.NoError(t, err)
+				require.NoError(t, service.aggregationVerifier.Refresh(t.Context()))
+			}
 			aggregation, err := service.Initialize(t.Context())
 			require.NoError(t, err)
 			public := httptest.NewUnstartedServer(aggregation.Handler)
@@ -314,6 +322,45 @@ func TestAggregationComponentTrustSeparation(t *testing.T) {
 				})
 			}
 			require.Zero(t, certificateRequests.Load(), "internal TLS must not request a client certificate")
+
+			for _, caller := range []struct {
+				name     string
+				token    string
+				verified bool
+			}{
+				{name: "component", token: mint("bicep-de", "ucp"), verified: true},
+				{name: "missing"},
+				{name: "invalid", token: "invalid"},
+				{name: "wrong audience", token: mint("bicep-de", "applications-rp")},
+			} {
+				t.Run("aggregated/"+caller.name, func(t *testing.T) {
+					for _, method := range []string{http.MethodGet, http.MethodPut} {
+						request, err := http.NewRequest(method, public.URL+config.Server.PathBase+"/planes/identity/local", nil)
+						require.NoError(t, err)
+						if caller.token != "" {
+							request.Header.Set("Authorization", "Bearer "+caller.token)
+						}
+						response, err := public.Client().Do(request)
+						require.NoError(t, err)
+						body, err := io.ReadAll(response.Body)
+						require.NoError(t, err)
+						require.NoError(t, response.Body.Close())
+						expected := http.StatusNoContent
+						if mode == authz.ModeEnforce {
+							expected = http.StatusUnauthorized
+							if caller.verified {
+								expected = http.StatusForbidden
+							}
+						}
+						require.Equal(t, expected, response.StatusCode, string(body))
+						expectedComponent := ""
+						if mode != authz.ModeOff && caller.verified && expected == http.StatusNoContent {
+							expectedComponent = "bicep-de"
+						}
+						require.Equal(t, expectedComponent, response.Header.Get("X-Component"))
+					}
+				})
+			}
 
 			// A valid component token cannot replace the aggregation proxy certificate.
 			request, err := http.NewRequest(http.MethodGet, public.URL+config.Server.PathBase+"/planes/identity/local", nil)

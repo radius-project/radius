@@ -21,9 +21,9 @@ import (
 )
 
 // B13's execution APIs mount on the shared router, while data access and the credential broker are
-// dispatched only by the internal listener. Outside off mode the execution APIs reach their handler,
-// which rejects an unauthenticated caller; data access and the broker are served only in enforce,
-// and in dryRun the broker paths answer 503 rather than falling through.
+// dispatched only by the internal listener. Enforce authenticates every aggregated request before
+// dispatch. Data access and the broker are served only in enforce, and in dryRun the broker paths
+// answer 503 rather than falling through.
 func TestInternalRoutesCoexist(t *testing.T) {
 	t.Setenv("RADIUS_POD_UID", uuid.NewString())
 	routes := []struct {
@@ -43,7 +43,7 @@ func TestInternalRoutesCoexist(t *testing.T) {
 			require.NoError(t, err)
 			options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil, ucp.ControllerSource{})
 			require.NoError(t, err)
-			s := NewService(options)
+			s := newIngressTestService(t, options)
 			aggregation, err := s.Initialize(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, s.initializeDataAccess(t.Context()))
@@ -56,7 +56,8 @@ func TestInternalRoutesCoexist(t *testing.T) {
 					internalOnly := !route.aggregated && name == "internal"
 					want := http.StatusNotFound
 					switch {
-					case route.aggregated && mode != authz.ModeOff, internalOnly && mode == authz.ModeEnforce:
+					case name == "aggregation" && mode == authz.ModeEnforce,
+						route.aggregated && mode != authz.ModeOff, internalOnly && mode == authz.ModeEnforce:
 						want = http.StatusUnauthorized
 					case internalOnly && mode == authz.ModeDryRun && route.name == "credential broker":
 						want = http.StatusServiceUnavailable

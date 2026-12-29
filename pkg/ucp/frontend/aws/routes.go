@@ -34,6 +34,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	nativehandlers "github.com/radius-project/radius/pkg/ucp/aws/native/handlers"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
@@ -74,7 +75,11 @@ func InitializeClients(ctx context.Context, options *ucp.Options) error {
 		return err
 	}
 	if options.AWSClients.CloudControl == nil {
-		options.AWSClients.CloudControl = cloudcontrol.NewFromConfig(awsConfig)
+		// The client keeps each attempt of a failed call, so UCP can tell a call the SDK only retried after throttles,
+		// which AWS rejected, from one whose outcome is unknown (see awsapi.Retried).
+		options.AWSClients.CloudControl = cloudcontrol.NewFromConfig(awsConfig, func(o *cloudcontrol.Options) {
+			o.APIOptions = append(o.APIOptions, awsapi.RecordAttempts)
+		})
 	}
 	if options.AWSClients.CloudFormation == nil {
 		options.AWSClients.CloudFormation = ucp_aws.NewDescribeTypeCache(cloudformation.NewFromConfig(awsConfig), ucp_aws.DefaultDescribeTypeCacheTTL)

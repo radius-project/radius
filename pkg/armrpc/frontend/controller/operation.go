@@ -190,9 +190,10 @@ func (c *Operation[P, T]) prepareAsyncOperation(ctx context.Context, newResource
 		if c.options.DataAccess == nil {
 			return nil, &authz.DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: held.Work.Action, Target: held.Work.ResourceID}
 		}
-		// Routed input admits only the api-version query, and UCP builds the
-		// queue request, so a forced delete cannot be carried on this path.
-		if force {
+		// UCP binds force into the held work's input hash and copies it into
+		// the queue request, so the controller's view must match what UCP
+		// authorized; it can neither add nor drop force.
+		if force != held.Work.Input.Force {
 			return nil, &authz.DeniedError{Code: v1.CodeOperationInputMismatch, Action: held.Work.Action, Target: held.Work.ResourceID}
 		}
 		lifecycle, ok := c.options.DataAccess.Client.(interface {

@@ -498,14 +498,13 @@ jobs:
       - name: Select the authorization mode
         # When authorization changes, every suite also runs on its own cluster in enforce, and the
         # authz, corerp and multicluster suites also run in dryRun; scheduled and full runs run every suite in
-        # dryRun too (see functional-test-matrix.mjs). Enforce needs deployment engine internal
-        # authentication, so the engine deploys with UCP-issued tokens and UCP approves its
-        # executions; the install step already selects the engine image explicitly, as the chart
-        # requires. Of the dryRun legs only the authz leg enables it, because the authz leg
-        # switches to enforce in place; the other dryRun legs leave it off until dryRun tolerates
-        # engine callbacks without an active execution record (#14047).
-        # Every enabled leg lists the user-defined resource types the ucp, dynamicrp and authz
-        # suites register, which Dynamic RP must own in enforce. The authz legs map the namespace
+        # dryRun too (see functional-test-matrix.mjs). Both modes enable deployment engine internal
+        # authentication: dryRun accepts unanchored callbacks because it creates no execution
+        # records; enforce requires UCP-approved executions. The install step selects the engine
+        # image explicitly.
+        # The user-defined resource types the ucp, dynamicrp and authz suites register are not
+        # listed in dynamicrp.ownedResourceTypes: Dynamic RP owns them in enforce because they are
+        # registered in UCP, which these suites check. The authz legs map the namespace
         # Test_Boundary_ControllerNamespaceMapping uses. The kubernetes legs map the
         # DeploymentTemplate and Flux fixture namespaces to their resource groups and register the
         # Flux fixture GitRepositories, as an administrator would before moving to enforce.
@@ -518,19 +517,10 @@ jobs:
             enforce) args="--set global.rbac.enabled=true --set global.rbac.dryRun=false" ;;
             *) echo "::error::Unsupported authorization mode: ${AUTHZ_MODE}"; exit 1 ;;
           esac
-          if [[ "${AUTHZ_MODE}" == "enforce" || "${MATRIX_NAME}" == "authz-noncloud" ]]; then
-            args+=" --set de.internalAuth.enabled=true"
-          fi
+          args+=" --set de.internalAuth.enabled=true"
           if [[ "${TLS_PROVIDER}" == "external" ]]; then
             args+=" --set global.rbac.tls.provider=external"
           fi
-          types="MyCompany.Resources/testResources"
-          for type in externalResource postgres renamableConfigMaps sensitiveResource sharedAPITestTypeA \
-            sharedAPITestTypeB testResourceSchema testValidPlatformOptionsSchema userTypeAlpha; do
-            types+=",Test.Resources/${type}"
-          done
-          # Bracketed keys are quoted because the install step runs the command through eval.
-          args+=" --set 'dynamicrp.ownedResourceTypes={${types}}'"
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
@@ -538,13 +528,17 @@ jobs:
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" ]]; then
             # Each template namespace maps its resource group and the environment its template
             # creates, <group>-env. A resource-group grant never covers an environment reference.
-            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
+            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe dt-recipe-fail-ns:dt-recipe-fail flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
               group="${mapping#*:}"
               args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${group}'"
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.environments[0]=/planes/radius/local/resourceGroups/${group}/providers/Applications.Core/environments/${group}-env'"
             done
+            # This template deploys to a Radius.Core environment the test creates with rad.
+            args+=" --set global.rbac.namespaceMappings.dt-pack-ns.revision=1"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.resourceGroups[0]=/planes/radius/local/resourceGroups/dt-pack'"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.environments[0]=/planes/radius/local/resourceGroups/dt-pack/providers/Radius.Core/environments/dt-pack-env'"
             index=0
             for source in flux-basic flux-complex; do
               prefix="global.rbac.gitopsSources[${index}]"
@@ -616,17 +610,25 @@ jobs:
             echo "Radius release not found. Proceeding with installation."
           fi
 
+          if [ -n "${AUTHZ_INSTALL_ARGS:-}" ]; then
+            # DryRun and enforce refuse participant image overrides; DE and dashboard are not built here.
+            IMAGE_ARGS="--set global.imageRegistry=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT},global.imageTag=${REL_VERSION} \
+                 --set dashboard.image=ghcr.io/radius-project/dashboard,dashboard.tag=edge"
+          else
+            IMAGE_ARGS="--set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
+                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
+                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
+                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
+                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
+                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION}"
+          fi
+
           RAD_COMMAND="rad install kubernetes \
                  --chart ${RADIUS_CHART_LOCATION} \
                  --set ucp.profilerEnabled=${PROFILING} \
                  --set rp.profilerEnabled=${PROFILING} \
                  --set dynamicrp.profilerEnabled=${PROFILING} \
-                 --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
-                 --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
-                 --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
-                 --set ucp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/ucpd,ucp.tag=${REL_VERSION} \
-                 --set bicep.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/bicep,bicep.tag=${REL_VERSION} \
-                 --set preupgrade.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/pre-upgrade,preupgrade.tag=${REL_VERSION} \
+                 ${IMAGE_ARGS} \
                  --set de.image=${DE_IMAGE},de.tag=${DE_TAG}"
 
           if [ "${USE_CERT_FILE}" = "true" ]; then

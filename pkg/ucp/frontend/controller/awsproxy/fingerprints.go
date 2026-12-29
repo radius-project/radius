@@ -53,8 +53,12 @@ const (
 	// fingerprintUnchanged means the value matches the fingerprint of the last successful deploy.
 	fingerprintUnchanged
 
-	// fingerprintChanged means the value differs from the last successful deploy, or the last deploy did not set it.
+	// fingerprintChanged means the value differs from the last successful deploy.
 	fingerprintChanged
+
+	// fingerprintMissing means the record has fingerprints but none for the value: the last deploy did not set it, or
+	// an older UCP dropped its fingerprint after an update that sent it failed.
+	fingerprintMissing
 )
 
 // fingerprints makes the fingerprints of the write-only values in properties with the current key. It returns nil when
@@ -186,9 +190,9 @@ func valueAt(properties map[string]any, path string) (any, bool) {
 }
 
 // compareFingerprints compares the fingerprints of this deploy with the record's, and returns the status of each
-// path. A path the record has no fingerprint for is changed, because the last deploy did not set it, unless the
-// record's fingerprints are partial or missing: UCP took the resource over, or the record is older than fingerprints.
-// Then, and when a different key made the record's fingerprint, the path is unknown.
+// path. A path the record has no fingerprint for is missing, unless the record's fingerprints are partial or missing:
+// UCP took the resource over, or the record is older than fingerprints. Then, when the record lists the path as
+// unknown (see markUnsent), and when a different key made the record's fingerprint, the path is unknown.
 func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel.AWSFingerprints) map[string]fingerprintStatus {
 	out := map[string]fingerprintStatus{}
 	if current == nil {
@@ -200,10 +204,10 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 			recorded, ok = previous.Digests[path]
 		}
 		switch {
-		case previous == nil || (!ok && previous.Partial):
+		case previous == nil || (!ok && previous.Partial) || slices.Contains(previous.Unknown, path):
 			out[path] = fingerprintUnknown
 		case !ok:
-			out[path] = fingerprintChanged
+			out[path] = fingerprintMissing
 		case previous.KeyID != current.KeyID:
 			out[path] = fingerprintUnknown
 		case hmac.Equal([]byte(recorded), []byte(digest)):
@@ -220,16 +224,25 @@ func compareFingerprints(previous *datamodel.AWSFingerprints, current *datamodel
 //   - a value whose fingerprint matches, because it did not change
 //   - a value with no usable fingerprint that cannot change after create, because UCP cannot tell whether it changed,
 //     and sending it would fail the update. Every value of a create-and-delete-only type cannot change after create.
+//   - a value every resource was created with and that cannot change after create, of a type that can update, with no
+//     fingerprint on a record that has others (see typeSchema.alwaysSet). An older UCP dropped the fingerprint after
+//     an update that sent the value failed, and sending it again would fail every later deploy.
 //
-// A value with no usable fingerprint that can change, such as a password, stays in the patch, so it is sent once.
-// A value in an array item the operation adds is always sent, because AWS does not have that item.
+// A value with no usable fingerprint that can change, such as a password, stays in the patch, so it is sent once. A
+// changed value that cannot change after create stays too, and the deploy fails before calling AWS (see
+// createOnlyWriteOnlyChanged). A value in an array item the operation adds is always sent, because AWS does not have
+// that item.
 //
 // When AWS omits an object because all of its properties are write-only, the patch adds the whole object in one
 // operation. Its values that are not sent are removed from the operation, and the operation is dropped when nothing is
 // left.
-func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) jsondiff.Patch {
+//
+// It also returns the fingerprint paths of the values it left out although their fingerprint didn't match, because
+// the record had none or an unknown one (see markUnsent).
+func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable bool, status map[string]fingerprintStatus) (jsondiff.Patch, []string) {
 	paths := fingerprintPaths(awsoperations.PropertyPaths(schema.WriteOnlyProperties))
 	out := jsondiff.Patch{}
+	unmatched := []string{}
 	for _, op := range patch {
 		if op.Type != jsondiff.OperationAdd && op.Type != jsondiff.OperationReplace {
 			out = append(out, op)
@@ -239,6 +252,10 @@ func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable 
 		for _, leaf := range leafPaths(op.Path, op.Value) {
 			if schema.isUnsent(op.Path, leaf, paths, immutable, status) {
 				unsent[leaf] = true
+				pattern, _ := schema.writeOnlyPattern(leaf)
+				if p := coveringPath(paths, fingerprintPath(pattern)); status[p] != fingerprintUnchanged && !slices.Contains(unmatched, p) {
+					unmatched = append(unmatched, p)
+				}
 			}
 		}
 		if len(unsent) == 0 {
@@ -250,7 +267,7 @@ func withoutUnsentWriteOnly(patch jsondiff.Patch, schema *typeSchema, immutable 
 			out = append(out, op)
 		}
 	}
-	return out
+	return out, unmatched
 }
 
 // isUnsent reports whether the value at the JSON patch path patchPath, inside the operation at opPath, is a write-only
@@ -266,6 +283,10 @@ func (s *typeSchema) isUnsent(opPath string, patchPath string, paths []string, i
 		return true
 	case fingerprintUnknown:
 		return immutable || s.isCreateOnly(pattern)
+	case fingerprintMissing:
+		// The record lost the fingerprint of a value every resource was created with. Any other value is new, so it
+		// is sent like a changed one, and one AWS can't change after create fails the deploy before calling AWS.
+		return !immutable && slices.Contains(s.alwaysSet, pattern)
 	default:
 		return false
 	}

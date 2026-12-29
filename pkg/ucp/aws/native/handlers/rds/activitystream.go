@@ -20,9 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -73,10 +71,6 @@ func (h *ActivityStream) Options() native.Options {
 		ReadyTimeout:       readyTimeout,
 	}
 }
-
-// readyTimeout is how long UCP's worker waits for a busy cluster before it starts or stops the stream (see
-// native.NotReady). Backups, maintenance, and engine upgrades of a cluster can take tens of minutes.
-const readyTimeout = 30 * time.Minute
 
 // Identifier returns ResourceArn in lowercase, as RDS stores a cluster's identifier and ARN. A value that isn't a DB
 // cluster's ARN is a client failure, such as a DB instance's ARN, which StartActivityStream also takes for RDS for
@@ -246,31 +240,21 @@ func (h *ActivityStream) Reset(ctx context.Context, region string, identifier st
 	return awsapi.Rejected(awsapi.NotFound(err, "DBClusterNotFoundFault"))
 }
 
-// availableClusterStates are the statuses of a DB cluster that aren't waited for. The Aurora guide documents a
-// cluster that is storage-optimization as fully operational, and that state can last more than a day, so AWS decides.
-var availableClusterStates = []string{"available", "storage-optimization"}
-
-// settledClusterStates are the statuses of a DB cluster that won't become available without someone acting, such as
-// a stopped cluster, or that end with it gone, so waiting for them can't help. See "Viewing DB cluster status" in the
-// Aurora User Guide.
-var settledClusterStates = []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "upgrade-failed"}
-
-// clusterBusy reports whether a DB cluster with status is changing and will be available again on its own, such as
-// one that is backing-up, modifying, or upgrading. Any status but the available and settled ones counts, so a status
-// RDS adds later is waited for rather than failed. An empty status isn't busy, so AWS decides.
-func clusterBusy(status string) bool {
-	status = strings.ToLower(status)
-	if status == "" || slices.Contains(availableClusterStates, status) || slices.Contains(settledClusterStates, status) {
-		return false
-	}
-	return !strings.HasPrefix(status, "inaccessible-") && !strings.HasPrefix(status, "incompatible-")
+// clusterBusyStates are the statuses of a DB cluster that aren't waited for. The Aurora guide documents a cluster that
+// is storage-optimization as fully operational, and that state can last more than a day, so AWS decides. The settled
+// ones won't become available without someone acting, such as a stopped cluster, or end with it gone, so waiting for
+// them can't help. See "Viewing DB cluster status" in the Aurora User Guide. Any other status is busy, so a status RDS
+// adds later is waited for rather than failed.
+var clusterBusyStates = awsapi.BusyStates{
+	Available: []string{"available", "storage-optimization"},
+	Settled:   []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "upgrade-failed", "inaccessible-", "incompatible-"},
 }
 
 // streamNotReady returns NotReady when RDS can't start (start is true) or stop the cluster's stream yet, because the
 // cluster is busy or the stream is still stopping or starting, or nil.
 func streamNotReady(c *types.DBCluster, start bool) error {
 	name := aws.ToString(c.DBClusterIdentifier)
-	if status := aws.ToString(c.Status); clusterBusy(status) {
+	if status := aws.ToString(c.Status); clusterBusyStates.Busy(status) {
 		return &native.NotReady{Reason: fmt.Sprintf("the Aurora DB cluster %q is %s, and RDS starts or stops its activity stream only while it is available", name, status)}
 	}
 	action, changing := "stops", types.ActivityStreamStatusStarting

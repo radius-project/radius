@@ -29,19 +29,19 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: d085434ab263a3d5c932116df87df8288f674b57260b4d65c77c0d40b0ea6609
+          value: 93cc3a6c7fa74a8aeb83b030a43e4e178036bac0ed6484a82c91070341b5e973
 
   # Gate-off upgrades keep the earlier dryRun checksum above, so pods do not restart.
-  - it: changes the dryRun checksum when the engine gate is enabled
+  - it: preserves the dryRun checksum with an explicit compatible engine setting
     set:
       global.rbac.dryRun: true
       de.internalAuth.enabled: true
       de.image: localhost:5000/deployment-engine
       de.tag: source-test-only
     asserts:
-      - notEqual:
+      - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: d085434ab263a3d5c932116df87df8288f674b57260b4d65c77c0d40b0ea6609
+          value: 93cc3a6c7fa74a8aeb83b030a43e4e178036bac0ed6484a82c91070341b5e973
 
   - it: hashes the enforce mode
     set:
@@ -49,7 +49,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: 7c98b4c227b4366cbb1b5f2d67f823d04814ada1f187c8da1ab463967cd12ae2
+          value: cb58d75b2db2c98bec86bb8c659b0db21ed02088db1ab8f0d957b058a1c2a86a
 
   # Clients fix the receiver's expected SPIFFE ID at startup, so a trust-domain-only
   # upgrade must roll every caller.
@@ -60,7 +60,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: 5b1f04265d208e9302d06cb3c0a9231fd64d981c0f30fd95a08277c4be24c170
+          value: 1e6460c1e06ffe3c3d50d899bb9243e6c30075b5826d78d2e32adcf8bf8e7372
 
   - it: changes the enforce checksum for a trust-domain-only upgrade
     set:
@@ -69,7 +69,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: 9b36d62508a0f4936349ce0eefd76a9869b1aeef66ca248712cac56c1aa91226
+          value: afd2791ea2aa703aa5176b4f19fabe73afc06b5fcad41cd89a1c77f26036f78e
 
   - it: ignores the trust domain when authorization is off
     set:

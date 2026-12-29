@@ -1329,7 +1329,7 @@ func Test_Run_Purge_CertManagerRecheckFailsAfterConfirmation(t *testing.T) {
 	err := runner.Run(ctx)
 	require.ErrorIs(t, err, lookupErr)
 	require.ErrorContains(t, err, "rad has not changed the cluster")
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
+	require.ErrorContains(t, err, `retry the same rad command with --context "test-context"`)
 }
 
 // Another installation can replace the cert-manager release that rad installed while the user confirms the resumed

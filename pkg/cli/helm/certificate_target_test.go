@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -298,7 +297,7 @@ func byoHistory(t *testing.T, values map[string]any) []*releasev1.Release {
 	previous.Templates = append(previous.Templates, &common.File{Name: "templates/serving.yaml", Data: []byte(manifest)})
 	current := cloneChart(previous)
 	previous.Metadata.Version = "1.0.0"
-	current.Metadata = &chart.Metadata{Name: "radius", Version: "1.1.0"}
+	current.Metadata = protocolMetadata("radius", "1.1.0")
 	return []*releasev1.Release{
 		{Version: 1, Chart: previous, Config: values, Manifest: manifest, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 		{Version: 2, Chart: current, Config: values, Manifest: manifest, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
@@ -928,7 +927,6 @@ func runInstalledChartSwitchCommands(t *testing.T, old, selected *chart.Chart, s
 func TestCertificateTargetProfiles(t *testing.T) {
 	for _, tt := range []struct {
 		name, provider, domain string
-		de                     bool
 		edit                   func(*x509.Certificate)
 		fail                   bool
 	}{
@@ -939,7 +937,7 @@ func TestCertificateTargetProfiles(t *testing.T) {
 		{name: "URI wrong domain", provider: "radius", fail: true, edit: func(c *x509.Certificate) { c.PermittedURIDomains = []string{"other.example"} }},
 		{name: "DNS wrong namespace", provider: "radius", fail: true, edit: func(c *x509.Certificate) { c.PermittedDNSDomains = []string{"ucp.other.svc"} }},
 		{name: "external DNS exclusion", provider: "external", fail: true, edit: func(c *x509.Certificate) { c.ExcludedDNSDomains = []string{"ucp.radius-system.svc"} }},
-		{name: "custom domain with DE receiver", provider: "radius", domain: "custom.example", de: true},
+		{name: "custom domain with DE receiver", provider: "radius", domain: "custom.example"},
 		{name: "custom domain incompatible", provider: "radius", domain: "custom.example", fail: true, edit: func(c *x509.Certificate) { c.PermittedURIDomains = []string{"radius.internal"} }},
 		{name: "receiver server usage only", provider: "radius", edit: func(c *x509.Certificate) { c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth} }},
 		{name: "external server usage only", provider: "external", edit: func(c *x509.Certificate) { c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth} }},
@@ -967,7 +965,6 @@ func TestCertificateTargetProfiles(t *testing.T) {
 			rbac := current["global"].(map[string]any)["rbac"].(map[string]any)
 			rbac["tls"] = map[string]any{"provider": tt.provider}
 			rbac["spiffe"] = map[string]any{"trustDomain": domain}
-			current["de"] = map[string]any{"image": "test-engine", "tag": "test", "internalAuth": map[string]any{"enabled": tt.de}}
 			impl := &Impl{newCertificateClient: func(string) (kubernetes.Interface, error) { return client, nil }}
 			target, plan, err := impl.prepareCertificateTarget(t.Context(), options, certificateTestChart(t), current, "context")
 			if tt.fail {
@@ -988,7 +985,7 @@ func TestCertificateTargetProfiles(t *testing.T) {
 					require.Equal(t, "radius-ca-issuer", target.Planes["internal"].Issuer.Name)
 					require.Contains(t, target.Receivers, "ucp")
 					require.NotContains(t, target.Receivers, "controller")
-					require.Equal(t, tt.de, slices.Contains(target.Receivers, "bicep-de"))
+					require.Contains(t, target.Receivers, "bicep-de")
 				}
 				public, err := json.Marshal(target)
 				require.NoError(t, err)

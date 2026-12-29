@@ -18,11 +18,10 @@ package docdb
 
 import (
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 // readyTimeout is how long UCP's worker waits for a busy cluster or instance to be available before it sends an update
@@ -30,21 +29,13 @@ import (
 // and maintenance and engine upgrades can take longer.
 const readyTimeout = 30 * time.Minute
 
-// settledStates are the statuses of a cluster or instance that won't become available without someone acting, such as
-// a stopped cluster, or that end with it gone, so waiting for them can't help. See "Monitoring an Amazon DocumentDB
-// cluster's status" and "Monitoring an Amazon DocumentDB instance's status" in the DocumentDB Developer Guide.
-var settledStates = []string{"deleting", "failed", "migration-failed", "restore-error", "stopped", "stopping", "storage-full"}
-
-// busy reports whether a cluster or instance with status is changing and will be available again on its own, such as a
-// cluster that is backing-up right after its create. DocumentDB modifies or deletes one only while it is available.
-// Any status but available and the settled ones counts, so a status DocumentDB adds later is waited for rather than
-// failed. An empty status isn't busy, so AWS decides.
-func busy(status string) bool {
-	status = strings.ToLower(status)
-	if status == "" || status == "available" || slices.Contains(settledStates, status) {
-		return false
-	}
-	return !strings.HasPrefix(status, "inaccessible-") && !strings.HasPrefix(status, "incompatible-")
+// busyStates are the statuses of a cluster or instance that aren't waited for. DocumentDB modifies or deletes one only
+// while it is available, so any other status is busy unless it won't become available without someone acting, such as
+// a stopped cluster, or ends with it gone, so waiting for it can't help. See "Monitoring an Amazon DocumentDB cluster's
+// status" and "Monitoring an Amazon DocumentDB instance's status" in the DocumentDB Developer Guide.
+var busyStates = awsapi.BusyStates{
+	Available: []string{"available"},
+	Settled:   []string{"deleting", "failed", "migration-failed", "restore-error", "stopped", "stopping", "storage-full", "inaccessible-", "incompatible-"},
 }
 
 // notReady returns that DocumentDB can't change or delete the cluster or instance, kind, with the identifier yet,

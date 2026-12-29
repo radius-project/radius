@@ -239,17 +239,19 @@ func providerRequestChild(p, child Approval) bool {
 // validateProviderRequest checks a provider-request record child against its
 // parent p (see providerRequestChild). It replaces the parent bounds checks
 // of ValidateNarrowing: a recipe may create what its environment's credential
-// allows, which the parent did not plan.
+// allows, which the parent did not plan. Under a controller source's
+// creation record the child keeps the source's provenance, so it is bound to,
+// and rechecked against, the same source as its parent.
 func validateProviderRequest(p, child Approval) error {
 	r := child.ProviderRequest
-	if !providerRequestChild(p, child) || p.Provenance != nil || p.DeleteOnly {
-		return narrowing("a provider request requires a deployment or managed-secret parent without provenance")
+	if !providerRequestChild(p, child) || p.DeleteOnly {
+		return narrowing("a provider request requires a deployment or managed-secret parent that is not delete-only")
 	}
 	if !ValidComponentName(r.Component) || r.OperationID == "" || r.Resource == "" || r.Component == p.Submitter {
 		return narrowing("provider request record must name a provider, its operation and its resource")
 	}
-	if child.Provenance != nil || child.DeleteOnly || child.RootInputHash != "" || child.NestedDeployment != "" {
-		return narrowing("provider request record has no provenance, delete-only restriction, root input or nested deployment")
+	if !sameProvenance(child.Provenance, p.Provenance) || child.DeleteOnly || child.RootInputHash != "" || child.NestedDeployment != "" {
+		return narrowing("provider request record keeps its parent's provenance and has no delete-only restriction, root input or nested deployment")
 	}
 	if !pinnedDigestPattern.MatchString(child.TemplateDigest) {
 		return narrowing("provider request record requires a pinned template digest")

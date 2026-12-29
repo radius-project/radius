@@ -29,9 +29,10 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
-// busyClusterStatuses are statuses of a cluster that become available again on its own, from the RDS family's cluster
-// status list, and one Neptune may add later.
-var busyClusterStatuses = []string{"backing-up", "failing-over", "maintenance", "modifying", "rebooting", "upgrading", "a-status-added-later"}
+// busyClusterStatuses are other statuses of a cluster that become available again on its own, from the RDS family's
+// cluster status list, and one Neptune may add later. The fake rejects endpoint calls in them, because no run showed
+// Neptune taking one.
+var busyClusterStatuses = []string{"failing-over", "maintenance", "rebooting", "upgrading", "a-status-added-later"}
 
 // unwaitedClusterStatuses are statuses of a cluster that don't become available without someone acting, or that can
 // last more than a day while the cluster works, so AWS decides.
@@ -70,14 +71,14 @@ func recordCalls(api *fakeAPI) *[]string {
 	return calls
 }
 
-// busyBefore makes the cluster graph read as backing-up when call reaches AWS, as a backup that starts between the
+// busyBefore makes the cluster graph read as maintenance when call reaches AWS, as maintenance that starts between the
 // handler's read and its call, and records the calls.
 func busyBefore(api *fakeAPI, call string) *[]string {
 	calls := &[]string{}
 	api.before = func(c string) {
 		*calls = append(*calls, c)
 		if c == call {
-			api.clusterStatus["graph"] = "backing-up"
+			api.clusterStatus["graph"] = "maintenance"
 		}
 	}
 	return calls
@@ -106,11 +107,31 @@ func Test_Options_ReadyTimeout(t *testing.T) {
 	require.Equal(t, readyTimeout, NewClusterEndpoint(nil).Options().ReadyTimeout, "a call while the endpoint or its cluster is busy waits")
 }
 
-// Test_BusyCluster checks that a create, update, or delete of an endpoint whose cluster is busy waits (native.NotReady)
-// without a call to AWS, and that a cluster that won't become available on its own keeps AWS's error.
+// Test_BusyCluster checks that the handler sends a create, update, or delete of an endpoint whose cluster is busy, so
+// Neptune decides: it takes them while the cluster is backing-up or modifying, and when it rejects one for the cluster's
+// state, the call waits (native.NotReady). A cluster that won't become available on its own keeps AWS's error.
 func Test_BusyCluster(t *testing.T) {
+	for _, status := range takenClusterStates {
+		t.Run("a cluster that is "+status+" takes the calls", func(t *testing.T) {
+			h, api := newHandler()
+			created(t, h, endpoint)
+			api.clusterStatus["graph"] = status
+			calls := recordCalls(api)
+
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
+			require.NoError(t, err)
+			require.NoError(t, modifyType(t, h, true))
+			for range 2 {
+				_, err = h.Read(t.Context(), region, "reads")
+				require.NoError(t, err)
+			}
+			require.NoError(t, h.Delete(t.Context(), region, "reads"))
+			require.Equal(t, []string{"CreateDBClusterEndpoint", "AddTagsToResource", "RemoveTagsFromResource", "ModifyDBClusterEndpoint", "DeleteDBClusterEndpoint"}, *calls)
+		})
+	}
+
 	for _, status := range busyClusterStatuses {
-		t.Run("a cluster that is "+status+" waits and AWS gets no call", func(t *testing.T) {
+		t.Run("a cluster that is "+status+" waits once Neptune rejects the call", func(t *testing.T) {
 			h, api := newHandler()
 			created(t, h, endpoint)
 			api.clusterStatus["graph"] = status
@@ -119,8 +140,13 @@ func Test_BusyCluster(t *testing.T) {
 			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(endpoint, map[string]any{"DBClusterEndpointIdentifier": "other"})})
 			requireNotReady(t, err, `the Neptune cluster "graph" is `+status)
 			require.Empty(t, id, "AWS made nothing")
-			requireNotReady(t, modifyType(t, h, true), `the Neptune cluster "graph" is `+status)
+			requireNotReady(t, modifyType(t, h, false), `the Neptune cluster "graph" is `+status)
 			requireNotReady(t, h.Delete(t.Context(), region, "reads"), `the Neptune cluster "graph" is `+status)
+			require.Equal(t, []string{"CreateDBClusterEndpoint", "ModifyDBClusterEndpoint", "DeleteDBClusterEndpoint"}, *calls, "Neptune rejected each call")
+
+			// Tags go before the modify, so the update waits before any call.
+			*calls = nil
+			requireNotReady(t, modifyType(t, h, true), `the Neptune cluster "graph" is `+status)
 			require.Empty(t, *calls, "the tags don't change before the modify waits")
 		})
 	}
@@ -141,7 +167,7 @@ func Test_BusyCluster(t *testing.T) {
 	t.Run("a tag-only update of an endpoint whose cluster is busy is sent", func(t *testing.T) {
 		h, api := newHandler()
 		created(t, h, endpoint)
-		api.clusterStatus["graph"] = "backing-up"
+		api.clusterStatus["graph"] = "maintenance"
 		calls := recordCalls(api)
 		require.NoError(t, retag(t, h))
 		require.Equal(t, []string{"AddTagsToResource", "RemoveTagsFromResource"}, *calls)
@@ -189,7 +215,7 @@ func Test_BusyAfterRead(t *testing.T) {
 		h, api := newHandler()
 		calls := busyBefore(api, "CreateDBClusterEndpoint")
 		id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpoint})
-		requireNotReady(t, err, `the Neptune cluster "graph" is backing-up`)
+		requireNotReady(t, err, `the Neptune cluster "graph" is maintenance`)
 		require.Empty(t, id, "AWS made nothing")
 		require.Equal(t, []string{"CreateDBClusterEndpoint"}, *calls, "AWS rejected the create")
 	})
@@ -200,9 +226,9 @@ func Test_BusyAfterRead(t *testing.T) {
 			created(t, h, endpoint)
 			calls := busyBefore(api, call)
 			if call == "ModifyDBClusterEndpoint" {
-				requireNotReady(t, modifyType(t, h, false), "is backing-up")
+				requireNotReady(t, modifyType(t, h, false), "is maintenance")
 			} else {
-				requireNotReady(t, h.Delete(t.Context(), region, "reads"), "is backing-up")
+				requireNotReady(t, h.Delete(t.Context(), region, "reads"), "is maintenance")
 			}
 			require.Equal(t, []string{call}, *calls, "AWS rejected the call")
 		})
@@ -256,7 +282,7 @@ func Test_BusyAfterRead(t *testing.T) {
 		failing := &failingClusterRead{fakeAPI: api}
 		h = NewClusterEndpoint(failing)
 		api.before = func(call string) {
-			api.clusterStatus["graph"] = "backing-up"
+			api.clusterStatus["graph"] = "maintenance"
 			failing.fail = true
 		}
 		requireAWSError(t, modifyType(t, h, false), "InvalidDBClusterStateFault")

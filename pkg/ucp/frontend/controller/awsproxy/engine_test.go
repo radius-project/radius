@@ -83,6 +83,9 @@ const (
 	// overlapType is create-and-delete-only, and its write-only properties overlap: Auth/Token is inside Auth.
 	overlapType = "AWS::Test::Overlap"
 
+	// brokerType is the part of AWS::AmazonMQ::Broker's schema the create-time-only rule of RabbitMQ users needs.
+	brokerType = "AWS::AmazonMQ::Broker"
+
 	providers = "/planes/aws/aws/accounts/1234567/regions/us-west-2/providers/"
 	vpcPath   = providers + "AWS.EC2/VPC/app-vpc"
 	vpc2Path  = providers + "AWS.EC2/VPC/other-vpc"
@@ -95,6 +98,7 @@ const (
 	secretPath    = providers + "AWS.Test/Secret/app-secret"
 	mixedPath     = providers + "AWS.Test/Mixed/app-mixed"
 	overlapPath   = providers + "AWS.Test/Overlap/app-overlap"
+	brokerPath    = providers + "AWS.AmazonMQ/Broker/app-broker"
 
 	otherOwner = "deploy;/planes/radius/local/resourceGroups/other;;"
 	password   = "p@ssw0rd-never-stored"
@@ -130,6 +134,11 @@ var harnessSchemas = map[string]string{
 		"createOnlyProperties": ["/properties/Name", "/properties/Auth/Token"],
 		"writeOnlyProperties": ["/properties/Auth/Password", "/properties/Auth/Token"]
 	}`,
+	brokerType: `{
+		"primaryIdentifier": ["/properties/BrokerName"],
+		"createOnlyProperties": ["/properties/BrokerName", "/properties/EngineType"],
+		"writeOnlyProperties": ["/properties/EngineVersion", "/properties/Users", "/properties/DataReplicationPrimaryBrokerArn"]
+	}`,
 	overlapType: `{
 		"primaryIdentifier": ["/properties/Name"],
 		"createOnlyProperties": ["/properties/Name", "/properties/Auth"],
@@ -161,6 +170,13 @@ type harness struct {
 
 	// headers are added to every request.
 	headers map[string]string
+
+	// redeliveries is how many times finish delivers again an operation the worker requeues, as the queue does.
+	redeliveries int
+
+	// aws, when set, replaces the in-memory Cloud Control and CloudFormation, such as with clients that record or
+	// replay AWS's responses.
+	aws *ucp_aws.Clients
 }
 
 func newHarness(t *testing.T) *harness {
@@ -178,13 +194,19 @@ func newHarness(t *testing.T) *harness {
 	cc.WriteOnly[mixedType] = []string{"Auth"}
 	cc.Identifiers[overlapType] = "Name"
 	cc.WriteOnly[overlapType] = []string{"Auth"}
+	cc.Identifiers[brokerType] = "BrokerName"
+	cc.WriteOnly[brokerType] = []string{"EngineVersion", "Users", "DataReplicationPrimaryBrokerArn"}
 	db := inmemory.NewClient()
 	q := queueinmemory.New(queueinmemory.NewInMemQueue(time.Minute))
 	ucp_aws.MinPollInterval, ucp_aws.MaxPollInterval = time.Millisecond, time.Millisecond
+	ucp_aws.MinResendInterval, ucp_aws.MaxResendInterval = time.Millisecond, time.Millisecond
 	return &harness{t: t, cc: cc, db: db, queue: q, sm: statusmanager.New(db, q, "global"), key: testFingerprintKey}
 }
 
 func (h *harness) clients() ucp_aws.Clients {
+	if h.aws != nil {
+		return *h.aws
+	}
 	provisioningTypes := harnessProvisioningTypes
 	if h.provisioningTypes != nil {
 		provisioningTypes = h.provisioningTypes
@@ -292,6 +314,10 @@ func (h *harness) finish() []ctrl.Result {
 		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error, result.Properties))
 		require.NoError(h.t, h.queue.FinishMessage(h.t.Context(), msg))
 		results = append(results, result)
+		if result.Requeue && h.redeliveries > 0 {
+			h.redeliveries--
+			require.NoError(h.t, h.queue.Enqueue(h.t.Context(), queue.NewMessage(msg.Data)))
+		}
 	}
 }
 
@@ -889,11 +915,11 @@ func Test_Create_FailurePaths(t *testing.T) {
 
 	t.Run("AWS reports the create failed", func(t *testing.T) {
 		h := newHarness(t)
-		h.cc.FailNext = cctypes.HandlerErrorCodeInternalFailure
+		h.cc.FailNext = cctypes.HandlerErrorCodeNotStabilized
 		require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 		results := h.finish()
 		require.Equal(t, v1.CodeInternal, results[0].Error.Code)
-		require.Nil(t, h.record(vpcPath))
+		require.NotNil(t, h.record(vpcPath).Properties.UnconfirmedCreate, "AWS may have made the VPC")
 	})
 
 	t.Run("the create call fails in a way AWS may have accepted it", func(t *testing.T) {
@@ -1953,37 +1979,62 @@ func Test_Put_UncertainCreateWithWriteOnly(t *testing.T) {
 		require.Equal(t, map[string]any{"Size": "large", "Password": password}, h.cc.Resource(credentialType, "id-1"))
 	})
 
-	// Recovering a create that AWS failed answers with the fault AWS reported, and removes the record whichever
-	// fault that is: 429 with Throttled when AWS limited the rate of calls, which isn't the request's fault, 400
-	// when the request caused the failure, and 500 only when AWS itself failed.
+	// Recovering a create that AWS failed answers with the fault AWS reported: 429 with Throttled when AWS limited the
+	// rate of calls, which isn't the request's fault, 400 when the request caused the failure, and 500 only when AWS
+	// itself failed. The record is settled as the worker settles it (see records.FailCreate): AWS assigns the
+	// credential's identifier, so a create AWS rejected made nothing and its record is removed, and one that failed on
+	// AWS's side may have made a credential UCP can't find, so its record stays, marked, and the next deploy fails.
 	for name, tt := range map[string]struct {
-		code    cctypes.HandlerErrorCode
-		status  int
-		armCode string
+		code        cctypes.HandlerErrorCode
+		status      int
+		armCode     string
+		made        bool
+		unconfirmed bool
 	}{
 		"a client error":          {code: cctypes.HandlerErrorCodeInvalidRequest, status: http.StatusBadRequest, armCode: v1.CodeInvalid},
 		"an unauthorized tagging": {code: cctypes.HandlerErrorCodeUnauthorizedTaggingOperation, status: http.StatusBadRequest, armCode: v1.CodeInvalid},
-		"throttling":              {code: cctypes.HandlerErrorCodeThrottling, status: http.StatusTooManyRequests, armCode: v1.CodeThrottled},
-		"a server error":          {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError, armCode: v1.CodeInternal},
+		"throttling":              {code: cctypes.HandlerErrorCodeThrottling, status: http.StatusTooManyRequests, armCode: v1.CodeThrottled, unconfirmed: true},
+		"a server error":          {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError, armCode: v1.CodeInternal, unconfirmed: true},
+		"a server error after AWS made the credential": {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError, armCode: v1.CodeInternal, made: true, unconfirmed: true},
 	} {
-		t.Run("the create failed with "+name+": the failure, and the record is removed", func(t *testing.T) {
+		t.Run("the create failed with "+name, func(t *testing.T) {
 			h := newHarness(t)
-			h.cc.FailNext = tt.code
+			h.cc.FailNext, h.cc.FailNextMade, h.cc.FailNextHidesIdentifier = tt.code, tt.made, tt.made
 			acceptCreate(t, h, original)
-			require.Zero(t, h.cc.Count(credentialType))
+			made := 0
+			if tt.made {
+				made = 1
+			}
+			require.Equal(t, made, h.cc.Count(credentialType))
 
 			resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
 			require.Equal(t, tt.status, resp.status, resp.raw)
 			require.Equal(t, tt.armCode, resp.code())
 			require.Contains(t, resp.message(), "the request failed")
 			require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
-			require.Nil(t, h.record(credentialPath))
+			if !tt.unconfirmed {
+				require.Nil(t, h.record(credentialPath))
 
-			// The next deploy starts over with a new client token.
-			require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
-			records.Now = time.Now
-			h.finish()
-			require.Equal(t, 1, h.cc.Count(credentialType))
+				// The next deploy starts over with a new client token.
+				require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+				records.Now = time.Now
+				h.finish()
+				require.Equal(t, 1, h.cc.Count(credentialType))
+				return
+			}
+			rec := h.record(credentialPath)
+			require.NotNil(t, rec.Properties.UnconfirmedCreate)
+			require.Empty(t, rec.Properties.ClientToken)
+
+			// The next deploy fails without calling AWS, and a delete clears the record without calling AWS.
+			resp = h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
+			require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+			require.Contains(t, resp.message(), "AWS may have made the AWS resource")
+			require.Empty(t, h.cc.Calls())
+			require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, h.delete(credentialPath, testOwner).status)
+			require.Empty(t, h.cc.Calls())
+			require.Nil(t, h.record(credentialPath))
+			require.Equal(t, made, h.cc.Count(credentialType), "AWS keeps any credential it made")
 		})
 	}
 
