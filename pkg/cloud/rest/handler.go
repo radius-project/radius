@@ -203,15 +203,15 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool)
 		return cloudresource.Started{}, h.client.startFailure(err, create)
 	}
 	if h.api().Operation == OperationLongRunning {
-		token, done, failure := longRunningStarted(response)
-		if failure != nil {
+		operation, token, failure := h.longRunningStarted(response)
+		switch {
+		case failure != nil:
 			return cloudresource.Started{}, failure
-		}
-		if !done {
+		case token != "":
 			return cloudresource.Started{Token: token}, nil
-		}
-		if result, ok := response["response"].(map[string]any); ok {
-			response = result
+		case operation:
+			// A finished operation holds the resource in response, if anywhere.
+			response, _ = response["response"].(map[string]any)
 		}
 	}
 	started := cloudresource.Started{}

@@ -21,13 +21,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
-// isOperation reports whether a response is an operation resource: {name, done, metadata, error, response}.
-func isOperation(response map[string]any) bool {
+// isOperation reports whether a response is an operation resource: {name, done, metadata, error, response}, or
+// one with the status field longRunning names.
+func (h *Handler) isOperation(response map[string]any) bool {
+	if lr := h.api().LongRunning; lr != nil {
+		_, ok := response[lr.StatusField].(string)
+		return ok
+	}
 	name, _ := response["name"].(string)
 	_, hasDone := response["done"]
 	_, hasMetadata := response["metadata"]
@@ -45,36 +51,79 @@ func hasResourceFields(response map[string]any) bool {
 	return false
 }
 
-// longRunningStarted reads a start call's response. It returns the operation's token when the response is an
-// operation that hasn't finished, done when the call finished, and the operation's failure when it finished with an
-// error.
-func longRunningStarted(response map[string]any) (string, bool, *cloudresource.Failure) {
-	if !isOperation(response) {
-		return "", true, nil
+// operationDone reports whether an operation finished.
+func (h *Handler) operationDone(operation map[string]any) bool {
+	if lr := h.api().LongRunning; lr != nil {
+		status, _ := operation[lr.StatusField].(string)
+		return status == lr.DoneValue
 	}
-	if done, _ := response["done"].(bool); done {
-		return "", true, operationFailure(response)
+	done, _ := operation["done"].(bool)
+	return done
+}
+
+// operationToken returns what Progress polls: the operation's link, or its name.
+func (h *Handler) operationToken(operation map[string]any) string {
+	if lr := h.api().LongRunning; lr != nil && lr.LinkField != "" {
+		if link, _ := operation[lr.LinkField].(string); link != "" {
+			return link
+		}
 	}
-	name, _ := response["name"].(string)
-	return name, false, nil
+	name, _ := operation["name"].(string)
+	return name
+}
+
+// longRunningStarted reads a start call's response. It returns whether the response is an operation; if so, its
+// token when it hasn't finished, and its failure when it finished with an error.
+func (h *Handler) longRunningStarted(response map[string]any) (operation bool, token string, failure *cloudresource.Failure) {
+	if !h.isOperation(response) {
+		return false, "", nil
+	}
+	if h.operationDone(response) {
+		return true, "", h.operationFailure(response)
+	}
+	return true, h.operationToken(response), nil
+}
+
+// operationCall returns the call that reads the operation a token names. A link must be on the API's host, so the
+// handler never sends its credentials elsewhere.
+func (h *Handler) operationCall(scope cloudresource.Scope, token string) (call, error) {
+	host := h.host(scope)
+	if !strings.HasPrefix(token, "https://") && !strings.HasPrefix(token, "http://") {
+		return call{method: http.MethodGet, host: host, path: strings.Trim(h.api().BasePath, "/") + "/" + strings.TrimPrefix(token, "/")}, nil
+	}
+	link, err := url.Parse(token)
+	if err != nil {
+		return call{}, fmt.Errorf("the operation link %q is not a URL: %w", token, err)
+	}
+	if !strings.EqualFold(link.Host, host) {
+		return call{}, fmt.Errorf("the operation link %q is not on the API's host %s", token, host)
+	}
+	return call{method: http.MethodGet, host: host, path: strings.TrimPrefix(link.Path, "/"), query: link.Query()}, nil
 }
 
 // pollLongRunning reads the operation request.Token names. When the cloud no longer has the operation, such as one
 // it expired, it reads the resource instead: errOperationGone tells Progress to.
 func (h *Handler) pollLongRunning(ctx context.Context, request cloudresource.ProgressRequest) (cloudresource.Progress, error) {
+	c, err := h.operationCall(request.Scope, request.Token)
+	if err != nil {
+		return cloudresource.Progress{}, err
+	}
 	operation := map[string]any{}
-	path := strings.Trim(h.api().BasePath, "/") + "/" + strings.TrimPrefix(request.Token, "/")
-	if err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(request.Scope), path: path}, &operation); err != nil {
+	if err := h.client.do(ctx, c, &operation); err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 			return cloudresource.Progress{}, errOperationGone
 		}
 		return cloudresource.Progress{}, err
 	}
-	if done, _ := operation["done"].(bool); !done {
-		return cloudresource.Progress{State: "running", Waiting: "done"}, nil
+	if !h.operationDone(operation) {
+		state := "running"
+		if lr := h.api().LongRunning; lr != nil {
+			state, _ = operation[lr.StatusField].(string)
+		}
+		return cloudresource.Progress{State: state, Waiting: "done"}, nil
 	}
-	if failure := operationFailure(operation); failure != nil {
+	if failure := h.operationFailure(operation); failure != nil {
 		return cloudresource.Progress{Done: true, Failure: failure}, nil
 	}
 	progress := cloudresource.Progress{Done: true}
@@ -90,14 +139,40 @@ func (h *Handler) pollLongRunning(ctx context.Context, request cloudresource.Pro
 // so it never reads as the resource being gone.
 var errOperationGone = errors.New("the cloud no longer has the operation")
 
-// operationFailure returns the failure of a finished operation, or nil when it succeeded. Its error is a status with
-// a canonical code: INVALID_ARGUMENT (3), PERMISSION_DENIED (7), FAILED_PRECONDITION (9), and OUT_OF_RANGE (11) are
-// the request's fault, and ALREADY_EXISTS (6) and ABORTED (10) a conflict; the cloud changed nothing.
-func operationFailure(operation map[string]any) *cloudresource.Failure {
-	status, ok := operation["error"].(map[string]any)
-	if !ok {
-		return nil
+// operationFailure returns the failure of a finished operation, or nil when it succeeded. The errors are a status
+// {code, message}, or a list of {code, message}.
+func (h *Handler) operationFailure(operation map[string]any) *cloudresource.Failure {
+	field := "error"
+	if lr := h.api().LongRunning; lr != nil && lr.ErrorsField != "" {
+		field = lr.ErrorsField
 	}
+	var value any = operation
+	for _, part := range strings.Split(field, ".") {
+		m, _ := value.(map[string]any)
+		value = m[part]
+	}
+	switch errs := value.(type) {
+	case map[string]any:
+		return statusFailure(errs)
+	case []any:
+		if len(errs) == 0 {
+			return nil
+		}
+		messages := []string{}
+		for _, e := range errs {
+			m, _ := e.(map[string]any)
+			code, message := fmt.Sprint(m["code"]), fmt.Sprint(m["message"])
+			messages = append(messages, code+": "+message)
+		}
+		return &cloudresource.Failure{Message: "the operation failed: " + strings.Join(messages, "; ")}
+	}
+	return nil
+}
+
+// statusFailure returns the failure a status reports. Its code is canonical: INVALID_ARGUMENT (3),
+// PERMISSION_DENIED (7), FAILED_PRECONDITION (9), and OUT_OF_RANGE (11) are the request's fault, and ALREADY_EXISTS
+// (6) and ABORTED (10) a conflict; the cloud changed nothing.
+func statusFailure(status map[string]any) *cloudresource.Failure {
 	code, _ := status["code"].(float64)
 	message, _ := status["message"].(string)
 	failure := &cloudresource.Failure{Message: fmt.Sprintf("the operation failed with code %d: %s", int(code), message)}

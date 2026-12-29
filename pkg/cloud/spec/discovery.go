@@ -141,15 +141,41 @@ func readDiscovery(data []byte, service string) (*Document, error) {
 	return doc, nil
 }
 
-// isOperation reports whether a schema is a long-running operation: {name, done, error, response}.
-func (d *discoveryDocument) isOperation(ref string) bool {
+// operation reports whether a schema is an operation resource Radius can poll: Google's {name, done, error,
+// response}, which needs no settings, or one whose status field ends at DONE, such as Cloud SQL's and Compute
+// Engine's, which longRunning describes.
+func (d *discoveryDocument) operation(ref string) (*rest.LongRunningAPI, bool) {
 	s := d.Schemas[ref]
 	if s == nil {
-		return false
+		return nil, false
 	}
 	_, done := s.Properties["done"]
 	_, name := s.Properties["name"]
-	return done && name
+	if done && name {
+		return nil, true
+	}
+	status := s.Properties["status"]
+	if status == nil || !slices.Contains(status.Enum, "DONE") || !name {
+		return nil, false
+	}
+	lr := &rest.LongRunningAPI{StatusField: "status", DoneValue: "DONE", ErrorsField: "error"}
+	if link := s.Properties["selfLink"]; link != nil && link.Type == "string" {
+		lr.LinkField = "selfLink"
+	}
+	if e := s.Properties["error"]; e != nil {
+		if errs := d.resolve(e).Properties["errors"]; errs != nil && errs.Type == "array" {
+			lr.ErrorsField = "error.errors"
+		}
+	}
+	return lr, true
+}
+
+// resolve follows a $ref.
+func (d *discoveryDocument) resolve(s *discoverySchema) *discoverySchema {
+	if s.Ref != "" && d.Schemas[s.Ref] != nil {
+		return d.Schemas[s.Ref]
+	}
+	return s
 }
 
 // isEmpty reports whether a response carries nothing, such as Empty.
@@ -185,21 +211,28 @@ func (d *discoveryDocument) candidate(full, key string, r *discoveryResource) *C
 	if c.Reason != "" {
 		return c
 	}
+	var longRunning *rest.LongRunningAPI
 	for _, m := range []*discoveryMethod{create, r.Methods["patch"], r.Methods["update"], del} {
 		if m == nil {
 			continue
 		}
-		switch ref := m.response(); {
-		case ref == kind || d.isEmpty(ref):
-		case d.isOperation(ref):
-			style = rest.OperationLongRunning
-		default:
+		ref := m.response()
+		if ref == kind || d.isEmpty(ref) {
+			continue
+		}
+		lr, ok := d.operation(ref)
+		if !ok {
 			c.Reason = fmt.Sprintf("its %s returns a %s, which reports progress in a way Radius doesn't support yet", m.HTTPMethod, ref)
 			return c
 		}
+		style, longRunning = rest.OperationLongRunning, lr
 	}
 	c.build = func(typeName string, scope []string) (*rest.Schema, error) {
-		return d.build(typeName, kind, r, create, del, style, scope)
+		s, err := d.build(typeName, kind, r, create, del, style, scope)
+		if s != nil {
+			s.API.LongRunning = longRunning
+		}
+		return s, err
 	}
 	return c
 }

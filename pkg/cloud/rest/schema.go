@@ -120,6 +120,10 @@ type API struct {
 	// Status configures OperationStatus.
 	Status *StatusAPI `json:"status,omitempty"`
 
+	// LongRunning configures OperationLongRunning for an operation resource that isn't {name, done, error,
+	// response}. Empty means that shape.
+	LongRunning *LongRunningAPI `json:"longRunning,omitempty"`
+
 	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration.
 	WaitAfterCreate string `json:"waitAfterCreate,omitempty"`
 
@@ -177,6 +181,25 @@ type StatusAPI struct {
 	ErrorField string `json:"errorField,omitempty"`
 }
 
+// LongRunningAPI says how to read an operation resource that reports progress in a status field, such as Cloud SQL's
+// and Compute Engine's {name, status: PENDING|RUNNING|DONE, selfLink, error: {errors: [...]}}.
+type LongRunningAPI struct {
+	// StatusField is the operation's field that says how far it got, such as status.
+	StatusField string `json:"statusField"`
+
+	// DoneValue is the StatusField value of a finished operation, such as DONE. A finished operation failed when it
+	// has errors.
+	DoneValue string `json:"doneValue"`
+
+	// LinkField, when set, is the operation's field with its full URL, such as selfLink. The handler polls that URL's
+	// path. Empty means it polls the operation's name relative to the base path.
+	LinkField string `json:"linkField,omitempty"`
+
+	// ErrorsField is the dotted path of a failed operation's errors, such as error.errors: a list of {code,
+	// message}, or one status {code, message}. Default error.
+	ErrorsField string `json:"errorsField,omitempty"`
+}
+
 // CreateWait returns WaitAfterCreate as a duration, or zero.
 func (a API) CreateWait() time.Duration {
 	d, _ := time.ParseDuration(a.WaitAfterCreate)
@@ -216,6 +239,9 @@ func (s *Schema) Validate() error {
 	case "", MaskInQuery, MaskInBody, MaskNone:
 	default:
 		return fmt.Errorf("the api block of %s has the unknown mask location %q", s.TypeName, a.Update.Mask)
+	}
+	if a.LongRunning != nil && (a.Operation != OperationLongRunning || a.LongRunning.StatusField == "" || a.LongRunning.DoneValue == "") {
+		return fmt.Errorf("the api block of %s needs operation longrunning, and longRunning.statusField and longRunning.doneValue", s.TypeName)
 	}
 	switch a.Operation {
 	case "", OperationNone, OperationLongRunning:

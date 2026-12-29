@@ -166,6 +166,11 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		return clierrors.Message("No resource in the specs has a scope, such as projects. Set one with --scope.")
 	}
 
+	// A person may rename a type in cloud.yaml, such as GCP.SQL/DatabaseInstance to GCP.SQL/Instance; keep it.
+	named := map[string]string{}
+	for _, t := range c.Types {
+		named[t.Spec+"#"+t.Resource] = t.Type
+	}
 	c.Types = nil
 	left := []leftOut{}
 	seen := map[string]bool{}
@@ -174,7 +179,13 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	for i, doc := range docs {
 		for _, candidate := range doc.Candidates {
 			typeName := doc.Type(c.Namespace, candidate)
+			if name, ok := named[c.Specs[i].File+"#"+candidate.Resource]; ok {
+				typeName = name
+			}
 			s, err := doc.Build(c.Namespace, candidate, c.Scope)
+			if s != nil {
+				s.TypeName = typeName
+			}
 			if err == nil && seen[strings.ToLower(typeName)] {
 				err = fmt.Errorf("another resource in the specs has the same type name")
 			}
