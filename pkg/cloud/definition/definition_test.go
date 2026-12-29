@@ -80,6 +80,7 @@ func Test_Validate_Refuses(t *testing.T) {
 		{"a name the cloud picks", func(d *Definition) { d.Types[0].ServerAssignedName = true }, "a name the cloud picks"},
 		{"reset on delete", func(d *Definition) { d.Types[0].Metadata.OnDelete = cloudresource.OnDeleteReset }, "resets on delete"},
 		{"a type twice", func(d *Definition) { d.Types = append(d.Types, bucketSchema()) }, "in the definition twice"},
+		{"an identity scope that isn't a scope segment", func(d *Definition) { d.Types[0].Metadata.IdentityScope = "global" }, `must be a scope segment in the singular, such as project, not "global"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

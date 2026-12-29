@@ -26,9 +26,11 @@ A cloud definition is a folder Radius reads to manage a cloud's resources: `clou
    - a field is sent but never returned, such as a password: `writeOnlyProperties`
    - the cloud returns a value in another form than it was sent, such as upper case: `propertyTransform`
    - the cloud doesn't keep a list's order: `unordered`
-   - names are unique beyond the scope, such as globally: `metadata.identityScope`
+   - names are unique beyond the scope, such as across a project's locations or globally: `metadata.identityScope`, set to one of `cloud.yaml`'s scope segments in the singular, the broadest that holds, such as `project`
    - a resource can take a while to read back after create: `api.waitAfterCreate`
    - the spec has a rule wrong: `removeReadOnlyProperties`, `removeCreateOnlyProperties`, or `removeRequired`
+
+   Check nested fields too. When the resource page links another page for a field, such as the resource of each entry of a list, read that page and add its rules under the field's path, such as `/properties/acl/*/etag`.
 
    Write each as `{path: /properties/<field>, source: "<link> (<the words that say so>)"}`. Quote the docs' words. Paths of nested fields go through the field names, such as `/properties/settings/tier`.
 

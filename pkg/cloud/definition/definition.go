@@ -194,6 +194,9 @@ func (d *Definition) Validate() error {
 		if err := Supported(d.Namespace, t); err != nil {
 			return err
 		}
+		if scope := t.Metadata.IdentityScope; scope != cloudresource.IdentityScopeFull && !slices.Contains(d.Scope, scope.SegmentType()) {
+			return fmt.Errorf("the identityScope of %s must be a scope segment in the singular, such as %s, not %q", t.TypeName, strings.TrimSuffix(d.Scope[0], "s"), scope)
+		}
 		key := strings.ToLower(t.TypeName)
 		if seen[key] {
 			return fmt.Errorf("the type %s is in the definition twice", t.TypeName)
