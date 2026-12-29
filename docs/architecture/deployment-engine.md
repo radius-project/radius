@@ -663,6 +663,12 @@ operations endpoint. The `monitorProgress` function in
 recursively monitors nested Bicep modules by spawning additional polling
 goroutines when it detects `Microsoft.Resources/deployments` sub-operations.
 
+### Diagnose Bicep recipe execution
+
+Start with `Submitting Bicep recipe deployment` in the resource provider logs. Use `deploymentId` to find `Bound Bicep recipe deployment to engine operation` in the UCP logs. Resource ID casing can differ between these logs. `Bicep recipe deployment dispatch finished` gives the HTTP status when the engine responded, or distinguishes a request that was not sent from one whose outcome is unknown.
+
+In Enforce mode, use `recordId` and `operationId` from the binding log to find `Deployment engine lease result` in UCP. Compare the claim, release, and completion results by `attemptId` and `generation`. Use `traceId` to match service logs when the services share a trace. These events do not log lease proofs or deployment contents. If UCP granted one claim but the engine reports a second attachment, inspect the engine's execution registry; UCP does not see those in-process attachments.
+
 ### DeploymentProcessor vs. Deployment Engine
 
 These are two different concepts that can be confused:

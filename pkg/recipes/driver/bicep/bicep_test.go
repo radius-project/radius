@@ -271,10 +271,18 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 				}
 			}
 			d := &bicepDriver{DeploymentClient: client, RegistryClient: ts.TestServer.Client()}
-			output, err := d.Execute(t.Context(), driver.ExecuteOptions{
+			const recipeResourceID = "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource"
+			var diagnostic map[string]any
+			ctx := logr.NewContext(t.Context(), funcr.NewJSON(func(line string) {
+				if strings.Contains(line, "Bicep recipe deployment failed") {
+					require.NotContains(t, line, "SubmissionError")
+					require.NoError(t, json.Unmarshal([]byte(line), &diagnostic))
+				}
+			}, funcr.Options{}))
+			output, err := d.Execute(ctx, driver.ExecuteOptions{
 				Recipe: recipes.ResourceMetadata{
 					Name:          "test-resource",
-					ResourceID:    "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource",
+					ResourceID:    recipeResourceID,
 					EnvironmentID: "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/env",
 				},
 				Definition: recipes.EnvironmentDefinition{Name: "test-recipe", TemplatePath: ts.TestImageURL},
@@ -282,6 +290,10 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 			var recipeErr *recipes.RecipeError
 			require.ErrorAs(t, err, &recipeErr)
 			require.Equal(t, recipes.RecipeDeploymentFailed, recipeErr.ErrorDetails.Code)
+			require.Equal(t, client.deploymentID, diagnostic["deploymentId"])
+			require.Equal(t, recipeResourceID, diagnostic["resourceId"])
+			require.Equal(t, "submit", diagnostic["stage"])
+			require.EqualValues(t, tt.status, diagnostic["statusCode"])
 			if tt.rejected {
 				require.Nil(t, output)
 				require.Zero(t, client.getCalls)
