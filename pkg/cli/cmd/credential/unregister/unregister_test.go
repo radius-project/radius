@@ -46,15 +46,6 @@ func Test_Validate(t *testing.T) {
 			},
 		},
 		{
-			Name:          "Valid Delete GCP Command",
-			Input:         []string{"gcp"},
-			ExpectedValid: true,
-			ConfigHolder: framework.ConfigHolder{
-				ConfigFilePath: "",
-				Config:         configWithWorkspace,
-			},
-		},
-		{
 			Name:          "Delete Command with fallback workspace",
 			Input:         []string{"Azure"},
 			ExpectedValid: true,

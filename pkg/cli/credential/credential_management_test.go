@@ -301,20 +301,13 @@ func Test_Credential_List(t *testing.T) {
 		Return(awsList, nil).
 		Times(1)
 
-	gcpMockCredentialClient := NewMockGCPCredentialManagementClientInterface(mockCtrl)
-	gcpMockCredentialClient.EXPECT().
-		List(gomock.Any()).
-		Return([]CloudProviderStatus{{Name: GCPCredential, Enabled: true}}, nil).
-		Times(1)
-
 	cliCredentialClient := UCPCredentialManagementClient{
 		AzClient:  azMockCredentialClient,
 		AWSClient: awsMockCredentialClient,
-		GCPClient: gcpMockCredentialClient,
 	}
 	resp, err := cliCredentialClient.List(ctx)
 	require.NoError(t, err)
-	require.Equal(t, len(resp), 3)
+	require.Equal(t, len(resp), 2)
 }
 
 func Test_Credential_Azure_Show(t *testing.T) {

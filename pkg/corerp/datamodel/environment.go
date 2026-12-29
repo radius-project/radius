@@ -80,16 +80,13 @@ type Providers struct {
 	Azure ProvidersAzure `json:"azure"`
 	// AWS provider information
 	AWS ProvidersAWS `json:"aws"`
-	// GCP provider information. Only Radius.Core environments set it, so it is a pointer to keep the stored
-	// Applications.Core environment unchanged.
-	GCP *ProvidersGCP `json:"gcp,omitempty"`
 	// Clouds are the clouds cloud provider plugins serve, keyed by plane type, such as stackit.
 	Clouds map[string]ProvidersCloud `json:"clouds,omitempty"`
 }
 
 // IsZero reports whether no provider is configured.
 func (p Providers) IsZero() bool {
-	return p.Azure == (ProvidersAzure{}) && p.AWS == (ProvidersAWS{}) && p.GCP == nil && len(p.Clouds) == 0
+	return p.Azure == (ProvidersAzure{}) && p.AWS == (ProvidersAWS{}) && len(p.Clouds) == 0
 }
 
 // ProvidersCloud is a cloud a cloud provider plugin serves.
@@ -110,9 +107,3 @@ type ProvidersAWS struct {
 	Scope string `json:"scope,omitempty"`
 }
 
-// ProvidersGCP represents the Google Cloud provider configs
-type ProvidersGCP struct {
-	// Scope is the target level for deploying the Google Cloud resources, in the form
-	// /planes/gcp/gcp/projects/{projectId}/locations/{region}.
-	Scope string `json:"scope,omitempty"`
-}

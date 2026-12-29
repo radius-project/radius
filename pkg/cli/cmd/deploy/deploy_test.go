@@ -1609,11 +1609,11 @@ func Test_setupEnvironmentID(t *testing.T) {
 
 func Test_setupCloudProviders(t *testing.T) {
 	testcases := []struct {
-		name          string
-		properties    any
-		expectedAWS   *clients.AWSProvider
-		expectedAzure *clients.AzureProvider
-		expectedGCP   *clients.GCPProvider
+		name           string
+		properties     any
+		expectedAWS    *clients.AWSProvider
+		expectedAzure  *clients.AzureProvider
+		expectedClouds map[string]string
 	}{
 		{
 			name:          "Nil properties",
@@ -1662,19 +1662,15 @@ func Test_setupCloudProviders(t *testing.T) {
 			},
 		},
 		{
-			name: "v20250801preview with GCP provider",
+			name: "v20250801preview with a cloud",
 			properties: &v20250801preview.EnvironmentProperties{
 				Providers: &v20250801preview.Providers{
-					Gcp: &v20250801preview.ProvidersGcp{
-						ProjectID:     new("my-project"),
-						ProjectNumber: new("123456789012"),
-						Region:        new("us-central1"),
+					Clouds: map[string]*v20250801preview.ProvidersCloud{
+						"gcp": {Scope: new("/planes/gcp/gcp/projects/my-project/locations/us-central1")},
 					},
 				},
 			},
-			expectedGCP: &clients.GCPProvider{
-				Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1",
-			},
+			expectedClouds: map[string]string{"gcp": "/planes/gcp/gcp/projects/my-project/locations/us-central1"},
 		},
 		{
 			name: "v20250801preview with Azure subscription only (nil ResourceGroupName)",
@@ -1701,7 +1697,7 @@ func Test_setupCloudProviders(t *testing.T) {
 
 			require.Equal(t, tc.expectedAWS, runner.Providers.AWS)
 			require.Equal(t, tc.expectedAzure, runner.Providers.Azure)
-			require.Equal(t, tc.expectedGCP, runner.Providers.GCP)
+			require.Equal(t, tc.expectedClouds, runner.Providers.Clouds)
 		})
 	}
 }

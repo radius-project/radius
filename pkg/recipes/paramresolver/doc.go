@@ -56,11 +56,16 @@ For example, to map a developer-facing size enum onto a module SKU and a typed s
 The supported paths are context.resource.{name,id,type}, context.application.{name,id},
 context.environment.{name,id}, context.runtime.kubernetes.{namespace,environmentNamespace},
 context.azure.resourceGroup.{name,id}, context.azure.subscription.{subscriptionId,id},
-context.azure.resourceNameHash, context.aws.{region,account,resourceNameHash}, context.gcp.{project,region},
+context.azure.resourceNameHash, context.aws.{region,account,resourceNameHash}, context.clouds.<cloud>.<key>,
 context.resource.properties.<path>, and
 context.resource.connections.<name>.{id,name,type,properties.<path>}, where <path> is a property
 name optionally followed by nested object keys, such as properties.config.tier. A top-level property
 whose name is exactly <path>, such as one named "service.name", takes precedence over nested keys.
+
+context.clouds.<cloud>.<key> reads the scope of a cloud in the environment's providers.clouds. <key> is
+"scope" for the full scope, or the singular type of a scope segment after the plane for its value. For
+example, the scope /planes/gcp/gcp/projects/p1/locations/us-central1 gives context.clouds.gcp.project
+and context.clouds.gcp.location.
 
 Resource and connection properties that are not set, including nested keys under a missing or null
 object, evaluate to null, so optional properties can be tested with "== null", "!= null", or as a

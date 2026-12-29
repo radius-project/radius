@@ -60,7 +60,8 @@ rad resource delete Radius.Compute/containers orders
 # Force delete a resource that is stuck in a non-terminal state
 rad resource delete Radius.Compute/containers orders --force
 
-# Delete the GCP resource a template deployed under the alias jobs, in the environment's GCP project
+# Delete the resource of a cloud installed from a cloud definition that a template deployed under the alias jobs,
+# in the environment's scope for the cloud (rad env update --cloud-scope gcp=...)
 rad resource delete GCP.PubSub/Topic jobs --environment my-env`,
 		Args: cobra.ExactArgs(2),
 		RunE: framework.RunCommand(runner),
@@ -91,8 +92,8 @@ type Runner struct {
 	Confirm       bool
 	Force         bool
 
-	// EnvironmentNameOrID and ApplicationName are the environment and application a GCP resource was deployed with,
-	// which give its GCP scope and its owner.
+	// EnvironmentNameOrID and ApplicationName are the environment and application a cloud resource was deployed with,
+	// which give its cloud scope and its owner.
 	EnvironmentNameOrID string
 	ApplicationName     string
 }
@@ -132,14 +133,7 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	r.FullyQualifiedResourceTypeName = resourceProviderName + "/" + resourceTypeName
 	r.ResourceName = resourceName
 
-	if isGCPType(r.FullyQualifiedResourceTypeName) {
-		if r.EnvironmentNameOrID, err = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace); err != nil {
-			return err
-		}
-		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
-			return err
-		}
-	} else if mayBeCloudType(r.FullyQualifiedResourceTypeName) {
+	if mayBeCloudType(r.FullyQualifiedResourceTypeName) {
 		// The environment's clouds decide whether the type is a cloud's; without an environment it isn't.
 		r.EnvironmentNameOrID, _ = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace)
 		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
@@ -174,7 +168,7 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // Run checks if the user has confirmed the deletion of the resource, and if so, attempts to delete the resource and
 // logs the result. If an error occurs, it is returned.
 func (r *Runner) Run(ctx context.Context) error {
-	if r.EnvironmentNameOrID != "" && (isGCPType(r.FullyQualifiedResourceTypeName) || mayBeCloudType(r.FullyQualifiedResourceTypeName)) {
+	if r.EnvironmentNameOrID != "" && mayBeCloudType(r.FullyQualifiedResourceTypeName) {
 		if handled, err := r.deleteCloudResource(ctx); handled || err != nil {
 			return err
 		}

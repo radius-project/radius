@@ -25,39 +25,29 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 
-	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd"
 	corerpv20250801 "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/resources"
-	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 	resources_radius "github.com/radius-project/radius/pkg/ucp/resources/radius"
 	"github.com/radius-project/radius/pkg/version"
 )
 
-// isGCPType reports whether a resource type is a GCP type, such as GCP.PubSub/Topic, which a template deploys by
-// alias through UCP's GCP plane rather than as a Radius resource.
-func isGCPType(resourceType string) bool {
-	return strings.HasPrefix(strings.ToLower(resourceType), "gcp.")
-}
-
-// mayBeCloudType reports whether a resource type may be a type of a cloud a cloud provider plugin serves, such as
-// STACKIT.ObjectStorage/Bucket: its namespace is not a Radius one. The environment's clouds decide.
+// mayBeCloudType reports whether a resource type may be a type of a cloud installed from a cloud definition, such as
+// GCP.Storage/Bucket: its namespace is not a Radius one. The environment's clouds decide.
 func mayBeCloudType(resourceType string) bool {
 	namespace := strings.ToLower(strings.SplitN(resourceType, ".", 2)[0])
 	return namespace != "applications" && namespace != "radius" && namespace != "microsoft"
 }
 
 // cloudScope returns the scope of a cloud type in the environment, and the cloud's name, or "" when the environment
-// has no scope for the type's cloud. The GCP provider's typed fields and the clouds map both give one.
+// has no scope for the type's cloud. The type's namespace, lowercased, names the cloud in providers.clouds, so
+// GCP.Storage/Bucket is the gcp cloud's.
 func cloudScope(providers *corerpv20250801.Providers, resourceType string) (string, string) {
 	if providers == nil {
 		return "", ""
-	}
-	if isGCPType(resourceType) && providers.Gcp != nil {
-		return resources_gcp.Scope(to.String(providers.Gcp.ProjectID), to.String(providers.Gcp.Region)), "GCP"
 	}
 	namespace := strings.ToLower(strings.SplitN(resourceType, ".", 2)[0])
 	if cloud := providers.Clouds[namespace]; cloud != nil && to.String(cloud.Scope) != "" {
@@ -79,20 +69,15 @@ func (r *Runner) deleteCloudResource(ctx context.Context) (handled bool, err err
 		envName, envScope = id.Name(), id.RootScope()
 	}
 	env, err := clientFactory.NewEnvironmentsClient().Get(ctx, envScope, envName, nil)
-	if err != nil && !isGCPType(r.FullyQualifiedResourceTypeName) {
+	if err != nil {
 		// Not a Radius.Core environment, or none: the type is not a cloud's.
 		return false, nil
-	} else if err != nil {
-		return true, clierrors.MessageWithCause(err, "Failed to read the environment %q.", envName)
 	}
 	if env.Properties == nil {
 		return false, nil
 	}
 	scope, cloud := cloudScope(env.Properties.Providers, r.FullyQualifiedResourceTypeName)
 	if scope == "" {
-		if isGCPType(r.FullyQualifiedResourceTypeName) {
-			return true, clierrors.Message("The environment %q has no GCP provider. Set one with rad env update --gcp-project and --gcp-region.", envName)
-		}
 		return false, nil
 	}
 	id := scope + "/providers/" + r.FullyQualifiedResourceTypeName + "/" + url.PathEscape(r.ResourceName)

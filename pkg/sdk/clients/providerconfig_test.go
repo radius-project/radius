@@ -93,20 +93,18 @@ func Test_ProviderConfig_OwnerRoundTrip(t *testing.T) {
 	require.Equal(t, "deploy;/planes/radius/local/resourceGroups/default;;", config.AWS.Value.Owner)
 }
 
-// Test_ProviderConfig_GCPJSON checks the wire format of the gcp entry, which the Deployment Engine reads by the key of
-// the Bicep extension alias.
-func Test_ProviderConfig_GCPJSON(t *testing.T) {
+// Test_ProviderConfig_GCPIsACloud checks that gcp is not a built-in provider, so its entry reads and writes as a cloud.
+func Test_ProviderConfig_GCPIsACloud(t *testing.T) {
 	t.Parallel()
 
-	config := ProviderConfig{
-		GCP: &GCP{
-			Type:  ProviderTypeGCP,
-			Value: Value{Scope: "/planes/gcp/gcp/projects/p/locations/l", Owner: "owner"},
-		},
-	}
+	data := `{"gcp":{"type":"gcp","value":{"scope":"/planes/gcp/gcp/projects/p/locations/l","owner":"owner"}}}`
+	config := ProviderConfig{}
+	require.NoError(t, json.Unmarshal([]byte(data), &config))
+	require.Equal(t, map[string]*Cloud{"gcp": {Type: "gcp", Value: Value{Scope: "/planes/gcp/gcp/projects/p/locations/l", Owner: "owner"}}}, config.Clouds)
+
 	b, err := json.Marshal(config)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"gcp":{"type":"GCP","value":{"scope":"/planes/gcp/gcp/projects/p/locations/l","owner":"owner"}}}`, string(b))
+	require.JSONEq(t, data, string(b))
 }
 
 func TestProviderConfig_Clouds(t *testing.T) {

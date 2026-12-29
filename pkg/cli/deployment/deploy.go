@@ -165,17 +165,6 @@ func (dc *ResourceDeploymentClient) GetProviderConfigs(options clients.Deploymen
 		}
 	}
 
-	if options.Providers.GCP != nil && options.Providers.GCP.Scope != "" {
-		providerConfig.GCP = &sdkclients.GCP{
-			Type: sdkclients.ProviderTypeGCP,
-			Value: sdkclients.Value{
-				Scope: options.Providers.GCP.Scope,
-				// The deploy owner format is cloud-neutral, so GCP reuses it.
-				Owner: sdkclients.AWSDeploymentOwner(dc.RadiusResourceGroup, applicationID, environmentID),
-			},
-		}
-	}
-
 	for name, scope := range options.Providers.Clouds {
 		if providerConfig.Clouds == nil {
 			providerConfig.Clouds = map[string]*sdkclients.Cloud{}

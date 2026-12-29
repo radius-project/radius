@@ -203,18 +203,6 @@ model ProvidersAws {
   region: string;
 }
 
-@doc("The Google Cloud provider definition.")
-model ProvidersGcp {
-  @doc("(Required) ID of the Google Cloud project that resources are deployed into, for example `my-project`.")
-  projectId: string;
-
-  @doc("(Optional) Number of the Google Cloud project that resources are deployed into, for example `123456789012`. Some Google Cloud APIs and IAM bindings identify a project by its number rather than its ID.")
-  projectNumber?: string;
-
-  @doc("(Required) Google Cloud region that resources are deployed into, for example `us-central1`.")
-  region: string;
-}
-
 @doc("A cloud a cloud provider plugin serves, such as STACKIT.")
 model ProvidersCloud {
   @doc("(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`. The scope's segments are the ones the cloud's provider declares.")
@@ -230,9 +218,6 @@ model Providers {
 
   @doc("(Optional) Configuration for deploying resources to AWS.")
   aws?: ProvidersAws;
-
-  @doc("(Optional) Configuration for deploying resources to Google Cloud.")
-  gcp?: ProvidersGcp;
 
   @doc("(Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane type, such as `stackit`.")
   clouds?: Record<ProvidersCloud>;

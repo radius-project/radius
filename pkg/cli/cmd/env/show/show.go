@@ -153,14 +153,6 @@ func (r *Runner) Run(ctx context.Context) error {
 			envProviders = append(envProviders, awsProvider)
 		}
 
-		if resp.EnvironmentResource.Properties.Providers.Gcp != nil {
-			gcpProvider := EnvProvider{
-				Provider:   "gcp",
-				Properties: formatGCPProperties(resp.EnvironmentResource.Properties.Providers.Gcp),
-			}
-			envProviders = append(envProviders, gcpProvider)
-		}
-
 		for _, name := range slices.Sorted(maps.Keys(resp.EnvironmentResource.Properties.Providers.Clouds)) {
 			if cloud := resp.EnvironmentResource.Properties.Providers.Clouds[name]; cloud != nil && cloud.Scope != nil {
 				envProviders = append(envProviders, EnvProvider{Provider: name, Properties: fmt.Sprintf("scope: '%s'", *cloud.Scope)})

@@ -1,15 +1,15 @@
 {
   "operationId": "Environments_CreateOrUpdate",
-  "title": "Create or Update an environment with Google Cloud and Kubernetes providers",
+  "title": "Create or Update an environment with a cloud installed from a cloud definition and Kubernetes providers",
   "parameters": {
     "rootScope": "/planes/radius/local/resourceGroups/testGroup",
-    "environmentName": "my-gcp-env",
+    "environmentName": "my-cloud-env",
     "api-version": "2025-08-01-preview",
     "EnvironmentResource": {
       "location": "West US",
       "properties": {
         "recipePacks": [
-          "/planes/radius/local/providers/Radius.Core/recipePacks/gcp-pack"
+          "/planes/radius/local/providers/Radius.Core/recipePacks/cloud-pack"
         ],
         "recipeParameters": {
           "Radius.Compute/containers": {
@@ -20,10 +20,10 @@
           }
         },
         "providers": {
-          "gcp": {
-            "projectId": "my-project",
-            "projectNumber": "123456789012",
-            "region": "us-central1"
+          "clouds": {
+            "gcp": {
+              "scope": "/planes/gcp/gcp/projects/my-project/locations/us-central1"
+            }
           },
           "kubernetes": {
             "namespace": "default"
@@ -35,13 +35,13 @@
   "responses": {
     "200": {
       "body": {
-        "id": "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Core/environments/my-gcp-env",
-        "name": "my-gcp-env",
+        "id": "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Core/environments/my-cloud-env",
+        "name": "my-cloud-env",
         "type": "Radius.Core/environments",
         "properties": {
           "provisioningState": "Succeeded",
           "recipePacks": [
-            "/planes/radius/local/providers/Radius.Core/recipePacks/gcp-pack"
+            "/planes/radius/local/providers/Radius.Core/recipePacks/cloud-pack"
           ],
           "recipeParameters": {
             "Radius.Compute/containers": {
@@ -52,10 +52,10 @@
             }
           },
           "providers": {
-            "gcp": {
-              "projectId": "my-project",
-              "projectNumber": "123456789012",
-              "region": "us-central1"
+            "clouds": {
+              "gcp": {
+                "scope": "/planes/gcp/gcp/projects/my-project/locations/us-central1"
+              }
             },
             "kubernetes": {
               "namespace": "default"

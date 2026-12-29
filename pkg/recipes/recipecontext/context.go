@@ -26,7 +26,6 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	resources_azure "github.com/radius-project/radius/pkg/ucp/resources/azure"
-	resources_gcp "github.com/radius-project/radius/pkg/ucp/resources/gcp"
 )
 
 var (
@@ -143,16 +142,49 @@ func New(metadata *recipes.ResourceMetadata, config *recipes.Configuration) (*Co
 		}
 	}
 
-	if providers.GCP != nil && providers.GCP.Scope != "" {
-		p, err := resources.ParseScope(providers.GCP.Scope)
+	for name, cloud := range providers.Clouds {
+		if cloud.Scope == "" {
+			continue
+		}
+		values, err := cloudScopeValues(cloud.Scope)
 		if err != nil {
-			return nil, fmt.Errorf(ErrParseFormat, "GCP scope", providers.GCP.Scope, err)
+			return nil, fmt.Errorf(ErrParseFormat, name+" scope", cloud.Scope, err)
 		}
-		recipeContext.GCP = &ProviderGCP{
-			Project: p.FindScope(resources_gcp.ScopeProjects),
-			Region:  p.FindScope(resources_gcp.ScopeLocations),
+		if recipeContext.Clouds == nil {
+			recipeContext.Clouds = map[string]map[string]string{}
 		}
+		recipeContext.Clouds[name] = values
 	}
 
 	return &recipeContext, nil
+}
+
+// cloudScopeValues returns a cloud's scope and, for each scope segment after the plane, the segment type in
+// singular form mapped to its value.
+func cloudScopeValues(scope string) (map[string]string, error) {
+	p, err := resources.ParseScope(scope)
+	if err != nil {
+		return nil, err
+	}
+	segments := p.ScopeSegments()
+	if len(segments) == 0 {
+		return nil, fmt.Errorf("scope has no plane")
+	}
+	values := map[string]string{}
+	for _, segment := range segments[1:] {
+		values[singular(segment.Type)] = segment.Name
+	}
+	values["scope"] = scope
+	return values, nil
+}
+
+// singular returns the singular form of a scope segment type, such as project for projects.
+func singular(segmentType string) string {
+	switch {
+	case strings.HasSuffix(segmentType, "ies"):
+		return strings.TrimSuffix(segmentType, "ies") + "y"
+	case strings.HasSuffix(segmentType, "s"):
+		return strings.TrimSuffix(segmentType, "s")
+	}
+	return segmentType
 }

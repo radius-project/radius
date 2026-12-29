@@ -169,7 +169,7 @@ func (*impl) CreateApplicationsManagementClient(ctx context.Context, workspace w
 // Creates Credential management client to interact with server side credentials.
 //
 
-// CreateCredentialManagementClient establishes a connection to a workspace, tests the connection, creates Azure, AWS, and GCP
+// CreateCredentialManagementClient establishes a connection to a workspace, tests the connection, creates Azure and AWS
 // credential clients, and returns a UCPCredentialManagementClient. An error is returned if any of the steps fail.
 func (*impl) CreateCredentialManagementClient(ctx context.Context, workspace workspaces.Workspace) (cli_credential.CredentialManagementClient, error) {
 	connection, err := workspace.Connect(ctx)
@@ -189,11 +189,6 @@ func (*impl) CreateCredentialManagementClient(ctx context.Context, workspace wor
 		return nil, err
 	}
 
-	gcpCredentialClient, err := v20231001preview.NewGcpCredentialsClient(&aztoken.AnonymousCredential{}, clientOptions)
-	if err != nil {
-		return nil, err
-	}
-
 	azureCMClient := &cli_credential.AzureCredentialManagementClient{
 		AzureCredentialClient: *azureCredentialClient,
 	}
@@ -202,14 +197,9 @@ func (*impl) CreateCredentialManagementClient(ctx context.Context, workspace wor
 		AWSCredentialClient: *awsCredentialClient,
 	}
 
-	gcpCMClient := &cli_credential.GCPCredentialManagementClient{
-		GCPCredentialClient: *gcpCredentialClient,
-	}
-
 	cpClient := &cli_credential.UCPCredentialManagementClient{
 		AzClient:  azureCMClient,
 		AWSClient: awsCMClient,
-		GCPClient: gcpCMClient,
 	}
 
 	return cpClient, nil

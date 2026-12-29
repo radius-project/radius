@@ -169,15 +169,6 @@ func toProvidersDataModel(providers *Providers) *datamodel.Providers_v20250801pr
 		}
 	}
 
-	// Convert GCP provider
-	if providers.Gcp != nil {
-		result.GCP = &datamodel.ProvidersGCP_v20250801preview{
-			ProjectID:     to.String(providers.Gcp.ProjectID),
-			ProjectNumber: to.String(providers.Gcp.ProjectNumber),
-			Region:        to.String(providers.Gcp.Region),
-		}
-	}
-
 	// Convert the clouds cloud provider plugins serve
 	for name, cloud := range providers.Clouds {
 		if cloud == nil {
@@ -229,17 +220,6 @@ func fromProvidersDataModel(providers *datamodel.Providers_v20250801preview) *Pr
 		result.Aws = &ProvidersAws{
 			Region:    new(providers.AWS.Region),
 			AccountID: new(providers.AWS.AccountID),
-		}
-	}
-
-	// Convert GCP provider
-	if providers.GCP != nil {
-		result.Gcp = &ProvidersGcp{
-			ProjectID: new(providers.GCP.ProjectID),
-			Region:    new(providers.GCP.Region),
-		}
-		if providers.GCP.ProjectNumber != "" {
-			result.Gcp.ProjectNumber = new(providers.GCP.ProjectNumber)
 		}
 	}
 

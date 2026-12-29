@@ -69,7 +69,7 @@ type DeploymentProperties struct {
 type Value struct {
 	Scope string `json:"scope,omitempty"`
 
-	// Owner identifies who deploys the cloud resources, for the AWS and GCP providers only. UCP uses it to check that
+	// Owner identifies who deploys the cloud resources, for the AWS provider and clouds only. UCP uses it to check that
 	// only the owner of a resource changes it. See AWSRecipeOwner and AWSDeploymentOwner.
 	Owner string `json:"owner,omitempty"`
 }
@@ -89,11 +89,6 @@ type AWS struct {
 	Value Value  `json:"value"`
 }
 
-type GCP struct {
-	Type  string `json:"type,omitempty"`
-	Value Value  `json:"value"`
-}
-
 type Deployments struct {
 	Type  string `json:"type,omitempty"`
 	Value Value  `json:"value"`
@@ -103,7 +98,6 @@ type ProviderConfig struct {
 	Radius      *Radius      `json:"radius,omitempty"`
 	Az          *Az          `json:"az,omitempty"`
 	AWS         *AWS         `json:"aws,omitempty"`
-	GCP         *GCP         `json:"gcp,omitempty"`
 	Deployments *Deployments `json:"deployments,omitempty"`
 
 	// Clouds are the configs of the clouds cloud provider plugins serve, keyed by the Bicep extension's name, which

@@ -26,8 +26,6 @@ const (
 	ProviderTypeAzure = "AzureResourceManager"
 	// ProviderTypeAWS is used to specify the provider configuration for AWS resources.
 	ProviderTypeAWS = "AWS"
-	// ProviderTypeGCP is used to specify the provider configuration for Google Cloud resources.
-	ProviderTypeGCP = "GCP"
 	// ProviderTypeDeployments is used to specify the provider configuration for Bicep modules.
 	ProviderTypeDeployments = "Microsoft.Resources"
 	// ProviderTypeRadius is used to specify the provider configuration for Radius resources.
@@ -36,7 +34,7 @@ const (
 
 // NewDefaultProviderConfig creates a ProviderConfig instance with two fields, Deployments and Radius, and sets their values
 // based on the resourceGroup parameter. The default config will include configuration for Radius resources, Kubernetes resources,
-// and Bicep modules. AWS, Azure, and GCP resources must be added separately.
+// and Bicep modules. AWS, Azure, and cloud resources must be added separately.
 func NewDefaultProviderConfig(resourceGroup string) ProviderConfig {
 	config := ProviderConfig{
 		Deployments: &Deployments{
@@ -114,7 +112,7 @@ func (p ProviderConfig) String() (string, error) {
 }
 
 // builtInProviders are the providers ProviderConfig has fields for.
-var builtInProviders = []string{"radius", "az", "aws", "gcp", "deployments"}
+var builtInProviders = []string{"radius", "az", "aws", "deployments"}
 
 // providerConfigFields are ProviderConfig's fields without its methods, so marshaling them doesn't recurse.
 type providerConfigFields ProviderConfig
@@ -130,7 +128,6 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for name, cloud := range p.Clouds {
-		// A cloud may share a built-in provider's name, such as gcp served by a plugin, when that provider isn't set.
 		if _, ok := out[name]; ok {
 			return nil, fmt.Errorf("the cloud %s has the name of a built-in provider", name)
 		}

@@ -41,8 +41,12 @@ type Context struct {
 	Azure *ProviderAzure `json:"azure,omitempty"`
 	// AWS represents AWS provider scope.
 	AWS *ProviderAWS `json:"aws,omitempty"`
-	// GCP represents Google Cloud provider scope.
-	GCP *ProviderGCP `json:"gcp,omitempty"`
+	// Clouds holds the scope of each cloud in the environment's providers.clouds, keyed by cloud name. Each
+	// cloud's map has "scope", the full UCP scope, and one key per scope segment after the plane: the segment
+	// type in singular form, mapped to its value. For example, the scope
+	// /planes/gcp/gcp/projects/p1/locations/us-central1 gives {"scope": "<the scope>", "project": "p1",
+	// "location": "us-central1"}, which a recipe reads as context.clouds.gcp.project.
+	Clouds map[string]map[string]string `json:"clouds,omitempty"`
 }
 
 // Resource contains the information needed to deploy a recipe.
@@ -119,12 +123,4 @@ type ProviderAWS struct {
 	// and point at the same AWS resource. A resource deployed without an application contributes an empty
 	// application segment. It is empty when the AWS scope has no account.
 	ResourceNameHash string `json:"resourceNameHash,omitempty"`
-}
-
-// ProviderGCP contains Google Cloud project provider scope for recipe context.
-type ProviderGCP struct {
-	// Project represents the ID of the Google Cloud project.
-	Project string `json:"project"`
-	// Region represents the Google Cloud region.
-	Region string `json:"region"`
 }

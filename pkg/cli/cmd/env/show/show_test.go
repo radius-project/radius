@@ -189,10 +189,8 @@ func Test_Run_TableOutput(t *testing.T) {
 			AccountID: new("test-account-id"),
 			Region:    new("test-region"),
 		},
-		Gcp: &corerpv20250801.ProvidersGcp{
-			ProjectID:     new("test-project"),
-			ProjectNumber: new("123456789012"),
-			Region:        new("us-central1"),
+		Clouds: map[string]*corerpv20250801.ProvidersCloud{
+			"gcp": {Scope: new("/planes/gcp/gcp/projects/test-project/locations/us-central1")},
 		},
 		Kubernetes: &corerpv20250801.ProvidersKubernetes{
 			Namespace: new("test-namespace"),
@@ -248,7 +246,7 @@ func Test_Run_TableOutput(t *testing.T) {
 			require.Contains(t, actual, "aws")
 			require.Contains(t, actual, "accountId: 'test-account-id', region: 'test-region'")
 			require.Contains(t, actual, "gcp")
-			require.Contains(t, actual, "projectId: 'test-project', projectNumber: '123456789012', region: 'us-central1'")
+			require.Contains(t, actual, "scope: '/planes/gcp/gcp/projects/test-project/locations/us-central1'")
 			require.Contains(t, actual, "kubernetes")
 			require.Contains(t, actual, "namespace: 'test-namespace'")
 			if tc.recipePackPattern == "" {

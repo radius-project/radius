@@ -25,17 +25,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/cli/framework"
+	corerpv20250801 "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
+	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/test/radcli"
 )
 
-const gcpTopicID = "/planes/gcp/gcp/projects/p/locations/l/providers/GCP.PubSub/Topic/jobs"
+const cloudTopicID = "/planes/gcp/gcp/projects/p/locations/l/providers/GCP.PubSub/Topic/jobs"
 
-func Test_ValidateGCP(t *testing.T) {
+func Test_ValidateCloud(t *testing.T) {
 	radcli.SharedValidateValidation(t, NewCommand, []radcli.ValidateInput{
 		{
-			Name:          "GCP resource with an environment",
+			Name:          "cloud resource with an environment",
 			Input:         []string{"GCP.PubSub/Topic", "jobs", "-e", "my-env", "-a", "my-app"},
 			ExpectedValid: true,
 			ConfigHolder:  framework.ConfigHolder{Config: radcli.LoadConfigWithWorkspace(t)},
@@ -48,11 +50,27 @@ func Test_ValidateGCP(t *testing.T) {
 	})
 }
 
+func Test_CloudScope(t *testing.T) {
+	providers := &corerpv20250801.Providers{Clouds: map[string]*corerpv20250801.ProvidersCloud{
+		"gcp": {Scope: to.Ptr("/planes/gcp/gcp/projects/p/locations/l")},
+	}}
+
+	scope, cloud := cloudScope(providers, "GCP.PubSub/Topic")
+	require.Equal(t, "/planes/gcp/gcp/projects/p/locations/l", scope)
+	require.Equal(t, "GCP", cloud)
+
+	scope, _ = cloudScope(providers, "STACKIT.ObjectStorage/Bucket")
+	require.Empty(t, scope)
+
+	scope, _ = cloudScope(nil, "GCP.PubSub/Topic")
+	require.Empty(t, scope)
+}
+
 func Test_DeleteWithOwner(t *testing.T) {
 	var polled atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodDelete && r.URL.Path == gcpTopicID:
+		case r.Method == http.MethodDelete && r.URL.Path == cloudTopicID:
 			require.Equal(t, "deploy;rg;;env", r.Header.Get(sdkclients.AWSResourceOwnerHeader))
 			w.Header().Set("Azure-AsyncOperation", "http://"+r.Host+"/status")
 			w.WriteHeader(http.StatusAccepted)
@@ -69,7 +87,7 @@ func Test_DeleteWithOwner(t *testing.T) {
 	connection, err := sdk.NewDirectConnection(server.URL)
 	require.NoError(t, err)
 
-	deleted, err := deleteWithOwner(t.Context(), connection, gcpTopicID, "deploy;rg;;env")
+	deleted, err := deleteWithOwner(t.Context(), connection, cloudTopicID, "deploy;rg;;env")
 	require.NoError(t, err)
 	require.True(t, deleted)
 	require.True(t, polled.Load())

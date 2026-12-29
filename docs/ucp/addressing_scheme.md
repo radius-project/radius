@@ -7,9 +7,9 @@ We define our universal-addressing concept as the UCP ID.
 <br/><br/>
 
 ### Planes
-UCP defines the concept of a plane to support ids that come from different types of systems (Azure vs GCP) or different instances of those systems (Azure Cloud vs Azure Gov Cloud). Planes have both a type and an instance.  
+UCP defines the concept of a plane to support ids that come from different types of systems (Azure vs a cloud installed from a cloud definition, such as GCP) or different instances of those systems (Azure Cloud vs Azure Gov Cloud). Planes have both a type and an instance.  
 
-Plane types are well-known quantities to UCP. In general, the addition of a new plane type will require new code somewhere in the system unless the new plane type is ARM-like or UCP-native already.
+Azure, AWS, and Radius are plane types built into UCP. Other plane types come from cloud definitions: installing a cloud definition with `rad cloud install` adds its plane type, such as "gcp", without new code in UCP.
 
 Every resource resides in a particular plane, where a plane is the entity that is required to process that resource. For example:- 
 
@@ -27,6 +27,7 @@ Every resource will have a plane identifier followed by the resource ID. The pla
 |--|--|--|
 | Azure |/planes/azure/{azure cloud}/subscriptions/{sid}/resourceGroups/{rg}/providers/{provider name}/{resource type}/{resource name}  |  <azure cloud> could be Azure public cloud, Mooncake, Fairfax, etc.|
 |AWS|/planes/aws /{partition-name}/service/{service-name}/region/{region}/account/{account-id}/providers/resourceType/{resource-id}||
+|Cloud definition|/planes/gcp/gcp/projects/{project}/locations/{location}/providers/GCP.Storage/Bucket/{name}|The scope segments after the plane are the ones the cloud definition declares, here projects and locations for GCP.|
 |Radius|/planes/radius/local/resourceGroups/{rg}/providers/Applications.Core/containers/{name}|“local” refers to where Radius is running, in this case localhost, Note that here ”resourceGroups” is a Radius resource and not related to the ARM resourceGroups, Applications.Core refers to the Radius RP and container is an example of a Radius RP top level resource.|
 |Kubernetes|/planes/Kubernetes/local/namespaces/{ns}/providers/apps/deployments/{name}||
 

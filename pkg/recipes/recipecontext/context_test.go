@@ -361,19 +361,19 @@ func TestNewContext_failures(t *testing.T) {
 			err: "failed to parse AWS scope: \"invalid-aws\" while building the recipe context parameter 'invalid-aws' is not a valid resource id",
 		},
 		{
-			name: "invalid gcp scope",
+			name: "invalid cloud scope",
 			metadata: &recipes.ResourceMetadata{
 				ResourceID:    "/planes/radius/local/resourceGroups/testGroup/providers/applications.datastores/mongodatabases/mongo0",
 				EnvironmentID: "/planes/radius/local/resourceGroups/test-group/providers/Applications.Core/environments/env0",
 			},
 			providers: &recipes.Configuration{
 				Providers: coredm.Providers{
-					GCP: &coredm.ProvidersGCP{
-						Scope: "invalid-gcp",
+					Clouds: map[string]coredm.ProvidersCloud{
+						"gcp": {Scope: "invalid-gcp"},
 					},
 				},
 			},
-			err: "failed to parse GCP scope: \"invalid-gcp\" while building the recipe context parameter 'invalid-gcp' is not a valid resource id",
+			err: "failed to parse gcp scope: \"invalid-gcp\" while building the recipe context parameter 'invalid-gcp' is not a valid resource id",
 		},
 	}
 
@@ -681,25 +681,30 @@ func TestNewContext_ResourceNameHash(t *testing.T) {
 	})
 }
 
-func TestNewContext_GCP(t *testing.T) {
+func TestNewContext_Clouds(t *testing.T) {
 	metadata := recipes.ResourceMetadata{
 		ResourceID:    "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Data/mySqlDatabases/db",
 		EnvironmentID: "/planes/radius/local/resourceGroups/testGroup/providers/Radius.Core/environments/env",
 	}
 	config := &recipes.Configuration{
 		Providers: coredm.Providers{
-			GCP: &coredm.ProvidersGCP{Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1"},
+			Clouds: map[string]coredm.ProvidersCloud{
+				"gcp":  {Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1"},
+				"demo": {Scope: "/planes/demo/demo/registries/r1"},
+			},
 		},
 	}
 
 	ctx, err := New(&metadata, config)
 	require.NoError(t, err)
-	require.Equal(t, &ProviderGCP{Project: "my-project", Region: "us-central1"}, ctx.GCP)
 	require.Nil(t, ctx.AWS)
 
-	b, err := json.Marshal(ctx.GCP)
+	b, err := json.Marshal(ctx.Clouds)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"project":"my-project","region":"us-central1"}`, string(b))
+	require.JSONEq(t, `{
+		"gcp": {"scope": "/planes/gcp/gcp/projects/my-project/locations/us-central1", "project": "my-project", "location": "us-central1"},
+		"demo": {"scope": "/planes/demo/demo/registries/r1", "registry": "r1"}
+	}`, string(b))
 }
 
 func TestNewContext_AWSResourceNameHash(t *testing.T) {

@@ -67,8 +67,8 @@ rad env create myenv --azure-subscription-id <subscription-id> --azure-resource-
 ## Create environment with AWS cloud provider
 rad env create myenv --aws-region <region> --aws-account-id <account-id>
 
-## Create environment with GCP cloud provider
-rad env create myenv --gcp-project <project-id> --gcp-region <region>
+## Create environment with the scope of a cloud installed from a cloud definition
+rad env create myenv --cloud-scope gcp=projects/<project>/locations/<location>
 
 ## Create environment with a specific Kubernetes namespace
 rad env create myenv --kubernetes-namespace mynamespace
@@ -91,7 +91,7 @@ rad env create myenv --recipe-packs pack1 --recipe-pack-group other-group
 	commonflags.AddAWSRegionFlag(cmd)
 	commonflags.AddAWSAccountFlag(cmd)
 	cmd.MarkFlagsRequiredTogether(commonflags.AWSRegionFlag, commonflags.AWSAccountIdFlag)
-	commonflags.AddGCPFlags(cmd)
+	commonflags.AddCloudScopeFlag(cmd)
 	commonflags.AddKubernetesNamespaceFlag(cmd)
 	commonflags.AddNamespaceFlag(cmd)
 	commonflags.MarkNamespaceFlagDeprecated(cmd)
@@ -223,19 +223,15 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	gcpFlags, err := commonflags.GetGCPFlags(cmd)
+	cloudScopes, err := commonflags.GetCloudScopes(cmd)
 	if err != nil {
-		return err
+		return clierrors.Message("%s", err.Error())
 	}
-	if gcpFlags.IsSet() {
-		if gcpFlags.ProjectID == nil || gcpFlags.Region == nil {
-			return clierrors.Message("--%s and --%s are required to configure the GCP provider.", commonflags.GCPProjectFlag, commonflags.GCPRegionFlag)
+	for name, scope := range cloudScopes {
+		if r.providers.Clouds == nil {
+			r.providers.Clouds = map[string]*corerpv20250801.ProvidersCloud{}
 		}
-		r.providers.Gcp = &corerpv20250801.ProvidersGcp{
-			ProjectID:     gcpFlags.ProjectID,
-			ProjectNumber: gcpFlags.ProjectNumber,
-			Region:        gcpFlags.Region,
-		}
+		r.providers.Clouds[name] = &corerpv20250801.ProvidersCloud{Scope: new(scope)}
 	}
 
 	// Kubernetes namespace: accept either --kubernetes-namespace or the legacy
@@ -248,7 +244,7 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	shouldSetK8sNamespace := set
-	if !set && r.providers.Azure == nil && r.providers.Aws == nil && r.providers.Gcp == nil {
+	if !set && r.providers.Azure == nil && r.providers.Aws == nil && len(r.providers.Clouds) == 0 {
 		k8sNamespace = defaultKubernetesNamespace
 		shouldSetK8sNamespace = true
 	}
@@ -320,9 +316,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	if r.providers != nil {
 		hasAzure := r.providers.Azure != nil && (r.providers.Azure.SubscriptionID != nil || r.providers.Azure.ResourceGroupName != nil)
 		hasAws := r.providers.Aws != nil && (r.providers.Aws.AccountID != nil || r.providers.Aws.Region != nil)
-		hasGcp := r.providers.Gcp != nil
+		hasClouds := len(r.providers.Clouds) > 0
 		hasK8s := r.providers.Kubernetes != nil && r.providers.Kubernetes.Namespace != nil
-		if hasAzure || hasAws || hasGcp || hasK8s {
+		if hasAzure || hasAws || hasClouds || hasK8s {
 			properties.Providers = &corerpv20250801.Providers{}
 			if hasAzure {
 				properties.Providers.Azure = r.providers.Azure
@@ -330,8 +326,8 @@ func (r *Runner) Run(ctx context.Context) error {
 			if hasAws {
 				properties.Providers.Aws = r.providers.Aws
 			}
-			if hasGcp {
-				properties.Providers.Gcp = r.providers.Gcp
+			if hasClouds {
+				properties.Providers.Clouds = r.providers.Clouds
 			}
 			if hasK8s {
 				properties.Providers.Kubernetes = r.providers.Kubernetes

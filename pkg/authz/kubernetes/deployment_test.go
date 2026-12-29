@@ -172,7 +172,7 @@ func TestDeploymentNamespaceTargetsRequireDecodedInputs(t *testing.T) {
 		}}}},
 		{Scope: deploymentScope, Deployment: sdkclients.Deployment{Properties: &sdkclients.DeploymentProperties{ProviderConfig: sdkclients.ProviderConfig{
 			Deployments: &sdkclients.Deployments{Type: sdkclients.ProviderTypeDeployments, Value: sdkclients.Value{Scope: deploymentScope}},
-			GCP:         &sdkclients.GCP{Value: sdkclients.Value{Scope: "/planes/gcp/gcp/projects/p/locations/l"}},
+			Clouds:      map[string]*sdkclients.Cloud{"gcp": {Type: "gcp", Value: sdkclients.Value{Scope: "/planes/gcp/gcp/projects/p/locations/l"}}},
 		}}}},
 	} {
 		targets, err := input.NamespaceTargets()

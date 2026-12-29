@@ -595,9 +595,6 @@ type Providers struct {
 	// type, such as `stackit`.
 	Clouds map[string]*ProvidersCloud
 
-	// (Optional) Configuration for deploying resources to Google Cloud.
-	Gcp *ProvidersGcp
-
 	// (Optional) Configuration for deploying resources to Kubernetes.
 	Kubernetes *ProvidersKubernetes
 }
@@ -629,19 +626,6 @@ type ProvidersCloud struct {
 	// REQUIRED; (Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`.
 	// The scope's segments are the ones the cloud's provider declares.
 	Scope *string
-}
-
-// ProvidersGcp - The Google Cloud provider definition.
-type ProvidersGcp struct {
-	// REQUIRED; (Required) ID of the Google Cloud project that resources are deployed into, for example `my-project`.
-	ProjectID *string
-
-	// REQUIRED; (Required) Google Cloud region that resources are deployed into, for example `us-central1`.
-	Region *string
-
-	// (Optional) Number of the Google Cloud project that resources are deployed into, for example `123456789012`. Some Google
-	// Cloud APIs and IAM bindings identify a project by its number rather than its ID.
-	ProjectNumber *string
 }
 
 type ProvidersKubernetes struct {

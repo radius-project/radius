@@ -517,14 +517,12 @@ func TestGetConfigurationV20250801(t *testing.T) {
 			},
 		},
 		{
-			name: "gcp provider with env resource v20250801",
+			name: "cloud with env resource v20250801",
 			envResource: &modelv20250801.EnvironmentResource{
 				Properties: &modelv20250801.EnvironmentProperties{
 					Providers: &modelv20250801.Providers{
-						Gcp: &modelv20250801.ProvidersGcp{
-							ProjectID:     new("my-project"),
-							ProjectNumber: new("123456789012"),
-							Region:        new("us-central1"),
+						Clouds: map[string]*modelv20250801.ProvidersCloud{
+							"gcp": {Scope: new("/planes/gcp/gcp/projects/my-project/locations/us-central1")},
 						},
 						Kubernetes: &modelv20250801.ProvidersKubernetes{
 							Namespace: new(envNamespace),
@@ -542,8 +540,8 @@ func TestGetConfigurationV20250801(t *testing.T) {
 					},
 				},
 				Providers: datamodel.Providers{
-					GCP: &datamodel.ProvidersGCP{
-						Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1",
+					Clouds: map[string]datamodel.ProvidersCloud{
+						"gcp": {Scope: "/planes/gcp/gcp/projects/my-project/locations/us-central1"},
 					},
 				},
 				Simulated: false,

@@ -244,8 +244,8 @@ func Test_Validate(t *testing.T) {
 			},
 		},
 		{
-			Name:          "Create command with GCP provider flags does not default the Kubernetes namespace",
-			Input:         []string{"testingenv", "--gcp-project", "my-project", "--gcp-region", "us-central1", "--gcp-project-number", "123456789012"},
+			Name:          "Create command with --cloud-scope does not default the Kubernetes namespace",
+			Input:         []string{"testingenv", "--cloud-scope", "gcp=projects/my-project/locations/us-central1"},
 			ExpectedValid: true,
 			ConfigHolder: framework.ConfigHolder{
 				Config: configWithWorkspace,
@@ -255,17 +255,15 @@ func Test_Validate(t *testing.T) {
 			},
 			ValidateCallback: func(t *testing.T, runner framework.Runner) {
 				r := runner.(*Runner)
-				require.Equal(t, &v20250801preview.ProvidersGcp{
-					ProjectID:     to.Ptr("my-project"),
-					ProjectNumber: to.Ptr("123456789012"),
-					Region:        to.Ptr("us-central1"),
-				}, r.providers.Gcp)
-				require.Nil(t, r.providers.Kubernetes, "should not default Kubernetes namespace when GCP provider is configured")
+				require.Equal(t, map[string]*v20250801preview.ProvidersCloud{
+					"gcp": {Scope: to.Ptr("/planes/gcp/gcp/projects/my-project/locations/us-central1")},
+				}, r.providers.Clouds)
+				require.Nil(t, r.providers.Kubernetes, "should not default Kubernetes namespace when a cloud is configured")
 			},
 		},
 		{
-			Name:          "Create command with only --gcp-project-number",
-			Input:         []string{"testingenv", "--gcp-project-number", "123456789012"},
+			Name:          "Create command with a malformed --cloud-scope",
+			Input:         []string{"testingenv", "--cloud-scope", "gcp"},
 			ExpectedValid: false,
 			ConfigHolder: framework.ConfigHolder{
 				Config: configWithWorkspace,
@@ -906,12 +904,6 @@ func Test_FlagGroups(t *testing.T) {
 	t.Run("--aws-region requires --aws-account-id", func(t *testing.T) {
 		cmd, _ := NewCommand(&framework.Impl{})
 		require.NoError(t, cmd.ParseFlags([]string{"--aws-region", "us-west-2"}))
-		require.Error(t, cmd.ValidateFlagGroups())
-	})
-
-	t.Run("--gcp-project requires --gcp-region", func(t *testing.T) {
-		cmd, _ := NewCommand(&framework.Impl{})
-		require.NoError(t, cmd.ParseFlags([]string{"--gcp-project", "my-project"}))
 		require.Error(t, cmd.ValidateFlagGroups())
 	})
 }

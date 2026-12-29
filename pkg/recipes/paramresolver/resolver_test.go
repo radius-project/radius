@@ -84,9 +84,8 @@ func testContext() *recipecontext.Context {
 			// An arbitrary fixture value, like the Azure hash above.
 			ResourceNameHash: "4c1e0f2a9b7d3e56",
 		},
-		GCP: &recipecontext.ProviderGCP{
-			Project: "my-project",
-			Region:  "us-central1",
+		Clouds: map[string]map[string]string{
+			"gcp": {"scope": "/planes/gcp/gcp/projects/my-project/locations/us-central1", "project": "my-project", "location": "us-central1"},
 		},
 	}
 }
@@ -591,8 +590,9 @@ func Test_contextResolver(t *testing.T) {
 			"context.aws.region":                                          "us-east-1",
 			"context.aws.account":                                         "123456789",
 			"context.aws.resourceNameHash":                                "4c1e0f2a9b7d3e56",
-			"context.gcp.project":                                         "my-project",
-			"context.gcp.region":                                          "us-central1",
+			"context.clouds.gcp.scope":                                    "/planes/gcp/gcp/projects/my-project/locations/us-central1",
+			"context.clouds.gcp.project":                                  "my-project",
+			"context.clouds.gcp.location":                                 "us-central1",
 			"context.resource.properties.host":                            "myhost.example.com",
 			"context.resource.properties.port":                            5432,
 			"context.resource.properties.enabled":                         true,
@@ -659,13 +659,13 @@ func Test_contextResolver(t *testing.T) {
 		ctx.Runtime.Kubernetes = nil
 		ctx.Azure = nil
 		ctx.AWS = nil
-		ctx.GCP = nil
+		ctx.Clouds = nil
 		r := newContextResolver(ctx)
 		for _, path := range []string{
 			"context.runtime.kubernetes.namespace",
 			"context.azure.resourceGroup.name",
 			"context.aws.region",
-			"context.gcp.project",
+			"context.clouds.gcp.project",
 		} {
 			_, err := r.resolve(path)
 			require.ErrorContains(t, err, "unknown context path", path)

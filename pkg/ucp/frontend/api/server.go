@@ -276,13 +276,6 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 				ResponseConverter: converter.AzurePlaneDataModelToVersioned,
 			})
 
-	case "gcp":
-		ctrl, err = defaultoperation.NewDefaultSyncPut(opts,
-			armrpc_controller.ResourceOptions[datamodel.GCPPlane]{
-				RequestConverter:  converter.GCPPlaneDataModelFromVersioned,
-				ResponseConverter: converter.GCPPlaneDataModelToVersioned,
-			})
-
 	case "radius":
 		ctrl, err = defaultoperation.NewDefaultSyncPut(opts,
 			armrpc_controller.ResourceOptions[datamodel.RadiusPlane]{

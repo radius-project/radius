@@ -702,17 +702,17 @@ func Test_createProviderConfig_hasProviders(t *testing.T) {
 	require.Equal(t, expected, actual)
 }
 
-func Test_createProviderConfig_hasGCPProvider(t *testing.T) {
-	gcp := "/planes/gcp/gcp/projects/my-project/locations/us-central1"
+func Test_createProviderConfig_hasCloud(t *testing.T) {
+	scope := "/planes/gcp/gcp/projects/my-project/locations/us-central1"
 	providers := corerp_datamodel.Providers{
-		GCP: &corerp_datamodel.ProvidersGCP{Scope: gcp},
+		Clouds: map[string]corerp_datamodel.ProvidersCloud{"gcp": {Scope: scope}},
 	}
 
 	expected := clients.NewDefaultProviderConfig("test-rg")
-	expected.GCP = &clients.GCP{
-		Type:  clients.ProviderTypeGCP,
-		Value: clients.Value{Scope: gcp, Owner: "owner"},
-	}
+	expected.Clouds = map[string]*clients.Cloud{"gcp": {
+		Type:  "gcp",
+		Value: clients.Value{Scope: scope, Owner: "owner"},
+	}}
 	actual := newProviderConfig("test-rg", providers, "owner")
 	require.Equal(t, expected, actual)
 }

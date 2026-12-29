@@ -37,14 +37,6 @@ const (
 	ClearEnvAzureFlag = "clear-azure"
 	// ClearEnvAWSFlag tells the command to clear aws scope on the environment it is configured.
 	ClearEnvAWSFlag = "clear-aws"
-	// GCPProjectFlag provides the Google Cloud project ID.
-	GCPProjectFlag = "gcp-project"
-	// GCPProjectNumberFlag provides the Google Cloud project number.
-	GCPProjectNumberFlag = "gcp-project-number"
-	// GCPRegionFlag provides the Google Cloud region.
-	GCPRegionFlag = "gcp-region"
-	// ClearEnvGCPFlag tells the command to clear the Google Cloud scope on the environment it is configured.
-	ClearEnvGCPFlag = "clear-gcp"
 	// KubernetesNamespaceFlag provides kubernetes namespace.
 	KubernetesNamespaceFlag = "kubernetes-namespace"
 	// NamespaceFlag is the legacy alias for KubernetesNamespaceFlag.
@@ -178,56 +170,6 @@ func AddAWSAccountFlag(cmd *cobra.Command) {
 	cmd.Flags().String(AWSAccountIdFlag, "", "The account ID where AWS resources will be deployed")
 }
 
-// AddGCPScopeFlags adds flags to a command to set the Google Cloud project ID, project number, and region. The project
-// ID and region are required together, and all three are mutually exclusive with ClearEnvGCPFlag.
-func AddGCPScopeFlags(cmd *cobra.Command) {
-	AddGCPFlags(cmd)
-	cmd.MarkFlagsMutuallyExclusive(GCPProjectFlag, ClearEnvGCPFlag)
-	cmd.MarkFlagsMutuallyExclusive(GCPProjectNumberFlag, ClearEnvGCPFlag)
-	cmd.MarkFlagsMutuallyExclusive(GCPRegionFlag, ClearEnvGCPFlag)
-}
-
-// AddGCPFlags adds flags to a command to set the Google Cloud project ID, project number, and region, and marks the
-// project ID and region as required together.
-func AddGCPFlags(cmd *cobra.Command) {
-	cmd.Flags().String(GCPProjectFlag, "", "The ID of the Google Cloud project where GCP resources will be deployed")
-	cmd.Flags().String(GCPProjectNumberFlag, "", "The number of the Google Cloud project where GCP resources will be deployed (optional)")
-	cmd.Flags().String(GCPRegionFlag, "", "The region where GCP resources will be deployed")
-	cmd.MarkFlagsRequiredTogether(GCPProjectFlag, GCPRegionFlag)
-}
-
-// GCPFlags holds the Google Cloud flag values a user set. A field is nil when its flag was not set.
-type GCPFlags struct {
-	ProjectID     *string
-	ProjectNumber *string
-	Region        *string
-}
-
-// IsSet reports whether any Google Cloud flag was set.
-func (f GCPFlags) IsSet() bool {
-	return f.ProjectID != nil || f.ProjectNumber != nil || f.Region != nil
-}
-
-// GetGCPFlags returns the Google Cloud flags set on the command.
-func GetGCPFlags(cmd *cobra.Command) (GCPFlags, error) {
-	result := GCPFlags{}
-	for flag, value := range map[string]**string{
-		GCPProjectFlag:       &result.ProjectID,
-		GCPProjectNumberFlag: &result.ProjectNumber,
-		GCPRegionFlag:        &result.Region,
-	} {
-		if !cmd.Flags().Changed(flag) {
-			continue
-		}
-		v, err := cmd.Flags().GetString(flag)
-		if err != nil {
-			return GCPFlags{}, err
-		}
-		*value = &v
-	}
-	return result, nil
-}
-
 // AddKubernetesScopeFlags adds flags to a command to specify a Kubernetes namespace, and marks it as mutually
 // exclusive with a flag to clear the Kubernetes configuration on the environment.
 func AddKubernetesScopeFlags(cmd *cobra.Command) {
@@ -254,16 +196,21 @@ func AddFromFileFlagVar(cmd *cobra.Command, ref *string) {
 }
 
 const (
-	// CloudScopeFlag sets the scope of a cloud a cloud provider plugin serves, as NAME=SCOPE.
+	// CloudScopeFlag sets the scope of a cloud installed from a cloud definition, as NAME=SCOPE.
 	CloudScopeFlag = "cloud-scope"
-	// ClearCloudFlag removes a cloud a cloud provider plugin serves.
+	// ClearCloudFlag removes the scope of a cloud installed from a cloud definition.
 	ClearCloudFlag = "clear-cloud"
 )
 
-// AddCloudScopeFlags adds the flags that set and clear the clouds cloud provider plugins serve.
+// AddCloudScopeFlag adds the flag that sets the scopes of clouds installed from cloud definitions.
+func AddCloudScopeFlag(cmd *cobra.Command) {
+	cmd.Flags().StringArray(CloudScopeFlag, nil, "The scope of a cloud installed from a cloud definition, as NAME=SCOPE, such as gcp=projects/<project>/locations/<location>")
+}
+
+// AddCloudScopeFlags adds the flags that set and clear the scopes of clouds installed from cloud definitions.
 func AddCloudScopeFlags(cmd *cobra.Command) {
-	cmd.Flags().StringArray(CloudScopeFlag, nil, "The scope of a cloud a cloud provider plugin serves, as NAME=SCOPE, such as stackit=projects/<project>/regions/eu01")
-	cmd.Flags().StringArray(ClearCloudFlag, nil, "The name of a cloud whose scope to remove, such as stackit")
+	AddCloudScopeFlag(cmd)
+	cmd.Flags().StringArray(ClearCloudFlag, nil, "The name of a cloud whose scope to remove, such as gcp")
 }
 
 // GetCloudScopes returns the cloud scopes set on the command as full UCP scopes by cloud name. A scope that doesn't
