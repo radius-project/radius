@@ -17,6 +17,7 @@ limitations under the License.
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,11 +30,15 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/go-logr/zapr"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
+	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 const (
@@ -231,19 +236,17 @@ func TestProviderRequestRecipeOutcome(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newProviderHarness(t)
-			var events []map[string]any
-			h.rp = logr.NewContext(h.rp, funcr.NewJSON(func(line string) {
-				require.NotContains(t, line, "private upstream error")
-				require.NotContains(t, line, h.held.Attempt.Proof)
-				if strings.Contains(line, "Bicep recipe deployment dispatch finished") {
-					var event map[string]any
-					require.NoError(t, json.Unmarshal([]byte(line), &event))
-					events = append(events, event)
-				}
-			}, funcr.Options{}))
+			var logs bytes.Buffer
+			encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+			core := zapcore.NewCore(encoder, zapcore.AddSync(&logs), zap.InfoLevel)
+			h.rp = logr.NewContext(h.rp, zapr.NewLogger(zap.New(core)))
 			*h.next = tc.next
-			out, denial := bindProxy(h.r, h.recipePut(t, declaration()))
-			require.Nil(t, denial)
+			var out *http.Request
+			middleware.WithLogger(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				bound, denial := bindProxy(h.r, req)
+				require.Nil(t, denial)
+				out = bound
+			})).ServeHTTP(httptest.NewRecorder(), h.recipePut(t, declaration()))
 			require.NotNil(t, out)
 			op := routedOp(out)
 			if tc.notSent {
@@ -263,14 +266,35 @@ func TestProviderRequestRecipeOutcome(t *testing.T) {
 				require.Equal(t, 1, h.next.calls)
 			}
 			require.Equal(t, tc.want, h.nestedRecord(t, op).Status)
-			require.Len(t, events, 1)
-			event := events[0]
-			require.Equal(t, op.Approval.ResourceID, event["deploymentId"])
-			require.Equal(t, op.RecordID, event["recordId"])
-			require.Equal(t, op.ID, event["operationId"])
-			require.Equal(t, h.held.Envelope.OperationID, event["parentOperationId"])
-			require.Equal(t, tc.outcome, event["outcome"])
-			require.EqualValues(t, tc.status, event["statusCode"])
+			logText := logs.String()
+			require.NotContains(t, logText, "private upstream error")
+			require.NotContains(t, logText, h.held.Attempt.Proof)
+			var binding, dispatch map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
+				var event map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &event))
+				switch event["msg"] {
+				case "Bound Bicep recipe deployment to engine operation":
+					require.Nil(t, binding)
+					binding = event
+				case "Bicep recipe deployment dispatch finished":
+					require.Nil(t, dispatch)
+					dispatch = event
+				default:
+					continue
+				}
+				require.Equal(t, 1, strings.Count(line, `"resourceId":`), "each event must contain one request resource ID")
+				require.Equal(t, recipeDeploymentPath, event["resourceId"])
+				require.Equal(t, strings.ToLower(authorityTarget), event["recipeResourceId"])
+				require.Equal(t, op.Approval.ResourceID, event["deploymentId"])
+				require.Equal(t, op.RecordID, event["recordId"])
+				require.Equal(t, op.ID, event["operationId"])
+				require.Equal(t, h.held.Envelope.OperationID, event["parentOperationId"])
+			}
+			require.NotNil(t, binding)
+			require.NotNil(t, dispatch)
+			require.Equal(t, tc.outcome, dispatch["outcome"])
+			require.EqualValues(t, tc.status, dispatch["statusCode"])
 		})
 	}
 }

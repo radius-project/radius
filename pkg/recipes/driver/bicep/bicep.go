@@ -263,7 +263,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	}
 
 	deploymentLog := ucplog.FromContextOrDiscard(submitCtx).WithValues(
-		"deploymentId", deploymentID.String(), "resourceId", recipeContext.Resource.ID, "recipeName", opts.Definition.Name)
+		"deploymentId", deploymentID.String(), "recipeResourceId", recipeContext.Resource.ID, "recipeName", opts.Definition.Name)
 	deploymentLog.Info("Submitting Bicep recipe deployment")
 	poller, err := d.DeploymentClient.CreateOrUpdate(
 		submitCtx,

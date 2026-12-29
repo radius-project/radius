@@ -243,7 +243,7 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	var recipeLogFields []any
 	if len(recipe) > 0 {
 		recipeLogFields = []any{
-			"deploymentId", nestedOp.Approval.ResourceID, "resourceId", op.Approval.ResourceID,
+			"deploymentId", nestedOp.Approval.ResourceID, "recipeResourceId", op.Approval.ResourceID,
 			"parentRecordId", parent.ID, "parentOperationId", op.ID,
 			"recordId", nestedOp.RecordID, "operationId", nestedOp.ID,
 		}
