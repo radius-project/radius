@@ -1,0 +1,38 @@
+# The demo fake. kind-up.sh replaces IMAGE.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gcp-fake
+  namespace: radius-system
+  labels: {app: gcp-fake}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: gcp-fake}
+  template:
+    metadata:
+      labels: {app: gcp-fake}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fake
+          image: IMAGE
+          imagePullPolicy: Always
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gcp-fake
+  namespace: radius-system
+spec:
+  selector: {app: gcp-fake}
+  ports: [{port: 8080, targetPort: 8080}]

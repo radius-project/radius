@@ -92,17 +92,12 @@ type Manager struct {
 
 var _ ucp.Clouds = (*Manager)(nil)
 
-// Initialize creates the manager and serves the stored definitions, unless options.Clouds is set already. The
-// server calls it before the frontend and backend start.
+// Initialize creates the manager, unless options.Clouds is set already. The server calls it before the frontend and
+// backend start. The manager reads the stored definitions when a call first needs one.
 func Initialize(ctx context.Context, options *ucp.Options) error {
-	if options.Clouds != nil {
-		return nil
+	if options.Clouds == nil {
+		options.Clouds = &Manager{options: options, clouds: map[string]*cloud{}}
 	}
-	m := &Manager{options: options, clouds: map[string]*cloud{}}
-	if err := m.load(ctx); err != nil {
-		return err
-	}
-	options.Clouds = m
 	return nil
 }
 

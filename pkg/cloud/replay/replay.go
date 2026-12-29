@@ -162,6 +162,9 @@ type Fake struct {
 	tracks   []*track
 	failures []string
 	seen     []Seen
+
+	// serving is a fake for a live demo, which NewServing makes.
+	serving bool
 }
 
 type track struct {
@@ -175,6 +178,9 @@ type track struct {
 	// limit, when not -1, is the index after the last example the track may use, so a step can't use the next
 	// step's examples.
 	limit int
+
+	// written is what creates wrote, which a serving fake adds to the replies of reads.
+	written map[string]any
 }
 
 // New returns a fake that answers from the scenarios.
@@ -188,6 +194,16 @@ func New(scenarios ...*Scenario) *Fake {
 		}
 		f.tracks = append(f.tracks, t)
 	}
+	return f
+}
+
+// NewServing returns a fake for a live demo rather than a test. It answers a call by method and URL with the first
+// example of a scenario that matches it from where the scenario got to, skipping examples, and ignores request
+// bodies. A read gets what the resource's create wrote on top of the example reply, so a resource reads back as it
+// was deployed. rad cloud test uses New, which checks every call.
+func NewServing(scenarios ...*Scenario) *Fake {
+	f := New(scenarios...)
+	f.serving = true
 	return f
 }
 
@@ -267,20 +283,33 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for _, t := range f.tracks {
 		if t.next < len(t.calls) && (t.limit < 0 || t.next < t.limit) {
-			if vars, ok := match(t.calls[t.next].Request, r.Method, host, r.URL, body, t.vars); ok {
+			if vars, ok := f.match(t.calls[t.next].Request, r.Method, host, r.URL, body, t.vars); ok {
 				t.vars = vars
 				t.last = t.next
 				t.next++
-				f.answer(w, r, t, t.calls[t.last])
+				f.answer(w, r, t, t.calls[t.last], body)
 				return
 			}
 		}
 	}
 	for _, t := range f.tracks {
 		if t.last >= 0 {
-			if _, ok := match(t.calls[t.last].Request, r.Method, host, r.URL, body, t.vars); ok {
-				f.answer(w, r, t, t.calls[t.last])
+			if _, ok := f.match(t.calls[t.last].Request, r.Method, host, r.URL, body, t.vars); ok {
+				f.answer(w, r, t, t.calls[t.last], body)
 				return
+			}
+		}
+	}
+	if f.serving {
+		for _, t := range f.tracks {
+			for i := t.next; i < len(t.calls); i++ {
+				if vars, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, body, t.vars); ok {
+					t.vars = vars
+					t.last = i
+					t.next = i + 1
+					f.answer(w, r, t, t.calls[i], body)
+					return
+				}
 			}
 		}
 	}
@@ -302,13 +331,44 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusNotImplemented, map[string]any{"error": map[string]any{"code": 501, "message": message, "status": "UNIMPLEMENTED"}})
 }
 
-func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call) {
+func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call, body map[string]any) {
 	f.seen = append(f.seen, Seen{Method: r.Method, URL: r.URL.RequestURI(), Status: c.Reply.Status, Test: filepath.Base(t.scenario.File)})
-	if c.Reply.Body == nil {
+	out := substituteAll(c.Reply.Body, t.vars)
+	if f.serving && c.Reply.Status < 300 {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut:
+			t.written = merge(t.written, body)
+		case http.MethodDelete:
+			t.written = nil
+		case http.MethodGet:
+			if m, ok := out.(map[string]any); ok && len(t.written) > 0 {
+				out = merge(m, t.written)
+			}
+		}
+	}
+	if out == nil {
 		w.WriteHeader(c.Reply.Status)
 		return
 	}
-	reply(w, c.Reply.Status, substituteAll(c.Reply.Body, t.vars))
+	reply(w, c.Reply.Status, out)
+}
+
+// merge returns base with over's values on top, object by object.
+func merge(base, over map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		if a, ok := out[k].(map[string]any); ok {
+			if b, ok := v.(map[string]any); ok {
+				out[k] = merge(a, b)
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
@@ -318,6 +378,14 @@ func reply(w http.ResponseWriter, status int, body any) {
 }
 
 var varPattern = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+
+// match matches a call against an example, ignoring the body when the fake is serving.
+func (f *Fake) match(example Request, method, host string, actual *url.URL, body map[string]any, vars map[string]string) (map[string]string, bool) {
+	if f.serving {
+		example.Body = nil
+	}
+	return match(example, method, host, actual, body, vars)
+}
 
 // match reports whether a call matches an example, and returns the variables with the ones it binds.
 func match(example Request, method, host string, actual *url.URL, body map[string]any, vars map[string]string) (map[string]string, bool) {

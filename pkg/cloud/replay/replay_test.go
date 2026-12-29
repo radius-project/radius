@@ -95,3 +95,26 @@ func Test_Fake_UnexpectedCallFails(t *testing.T) {
 		})
 	}
 }
+
+func Test_ServingFake_SkipsAheadAndReadsBackWhatWasWritten(t *testing.T) {
+	t.Parallel()
+	s := newScenario()
+	s.Steps = append(s.Steps, Step{Delete: true, Calls: []Call{
+		{Request: Request{Method: "DELETE", URL: "https://pubsub.googleapis.com/v1/projects/${project}/topics/${topic}"}, Reply: Reply{Status: 200, Body: map[string]any{}}},
+	}})
+	f := NewServing(s)
+
+	// The body differs from the example's, and the read gets the labels the create wrote.
+	status, _ := call(t, f, http.MethodPut, "/v1/projects/p1/topics/t", `{"labels": {"team": "a"}}`)
+	require.Equal(t, 200, status)
+	status, body := call(t, f, http.MethodGet, "/v1/projects/p1/topics/t", "")
+	require.Equal(t, 200, status)
+	require.Equal(t, map[string]any{"team": "a"}, body["labels"])
+	require.Equal(t, "projects/p1/topics/t", body["name"])
+
+	status, _ = call(t, f, http.MethodGet, "/v1/projects/p1/topics/t", "")
+	require.Equal(t, 200, status)
+	status, _ = call(t, f, http.MethodDelete, "/v1/projects/p1/topics/t", "")
+	require.Equal(t, 200, status)
+	require.Empty(t, f.Failures())
+}
