@@ -249,8 +249,8 @@ func Test_EndpointGroupProperties(t *testing.T) {
 	require.Equal(t, []portRange{{1, 2}, {1, 3}, {2, 2}}, sortRanges([]portRange{{2, 2}, {1, 3}, {1, 2}}))
 }
 
-// errSkip makes endpointAnswers answer a call with success without sending it to the fake, and errApplyLost makes it
-// apply the call and lose AWS's answer.
+// errSkip makes endpointAnswers answer an add with success without sending it to the fake, errApplyLost makes it apply
+// the call and lose AWS's answer, and errLost loses the call before it reaches the fake.
 var (
 	errSkip      = errors.New("skip")
 	errApplyLost = errors.New("connection reset after AWS applied the call")
@@ -300,8 +300,13 @@ func (e *endpointAnswers) AddCustomRoutingEndpoints(ctx context.Context, in *glo
 func (e *endpointAnswers) RemoveCustomRoutingEndpoints(ctx context.Context, in *globalaccelerator.RemoveCustomRoutingEndpointsInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.RemoveCustomRoutingEndpointsOutput, error) {
 	e.removed = append(e.removed, len(in.EndpointIds))
 	next := answer(&e.removes)
-	if next == nil {
+	switch next {
+	case nil:
 		return e.fake.RemoveCustomRoutingEndpoints(ctx, in, opts...)
+	case errApplyLost:
+		if _, err := e.fake.RemoveCustomRoutingEndpoints(ctx, in, opts...); err != nil {
+			return nil, err
+		}
 	}
 	return nil, next
 }
@@ -367,15 +372,15 @@ func Test_CustomRoutingEndpointGroup_Batches(t *testing.T) {
 	many := subnetIDs(endpointBatch + 1)
 
 	answers := &endpointAnswers{fake: api, adds: []error{errSkip, apiFault(codeInvalid, "no")}}
-	err = NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, nil, many)
+	err = NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, nil, many, nil)
 	requireFailure(t, err, native.OutcomePartial, true)
 	require.Equal(t, []int{endpointBatch, 1}, answers.added)
 
 	answers = &endpointAnswers{fake: api, removes: []error{nil, apiFault(codeInvalid, "no")}}
 	api.store.Put(endpointGroupType, arn, with(api.store.Resource(endpointGroupType, arn), map[string]any{"EndpointConfigurations": endpoints(many...)}))
-	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, nil), native.OutcomePartial, true)
+	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, nil, many), native.OutcomePartial, true)
 	require.Equal(t, []int{endpointBatch, 1}, answers.removed)
-	require.Contains(t, message, "no longer has the subnets Radius removed: "+strings.Join(many[:endpointBatch], ", "))
+	require.Contains(t, message, "no longer has these subnets it had before the update: "+strings.Join(many[:endpointBatch], ", "))
 }
 
 // Test_CustomRoutingEndpointGroup_RemovesFirst checks an update that replaces an endpoint when the listener has too
@@ -398,7 +403,7 @@ func Test_CustomRoutingEndpointGroup_RemovesFirst(t *testing.T) {
 		"AWS adds the new subnet": {want: []string{testOtherSubnet}},
 		"AWS refuses the new subnet": {
 			adds: []error{nil, refuse}, outcome: native.OutcomePartial, client: true,
-			message: "added back the subnets it removed to free listener ports: " + testSubnet, want: []string{testSubnet},
+			message: "added back the subnets the endpoint group had before the update: " + testSubnet, want: []string{testSubnet},
 		},
 		"AWS throttles the new subnet": {
 			adds: []error{nil, throttle}, outcome: native.OutcomePartial, throttled: true, message: "added back", want: []string{testSubnet},
@@ -409,7 +414,7 @@ func Test_CustomRoutingEndpointGroup_RemovesFirst(t *testing.T) {
 		},
 		"the answer is lost, and reading the group fails": {
 			adds: []error{nil, errLost}, readErr: throttle, outcome: native.OutcomePartial, throttled: true,
-			message: "may no longer have the subnets Radius removed to free listener ports: " + testSubnet, want: []string{},
+			message: "may no longer have these subnets it had before the update: " + testSubnet, want: []string{},
 		},
 		"AWS refuses the new subnet, and adding back the old one fails": {
 			adds: []error{nil, refuse, throttle}, outcome: native.OutcomePartial, throttled: true,
@@ -446,13 +451,118 @@ func Test_CustomRoutingEndpointGroup_RemovesFirst(t *testing.T) {
 	_, err := h.Create(t.Context(), native.CreateRequest{Properties: with(props, map[string]any{"EndpointConfigurations": endpoints(testSubnet, testOtherSubnet)}), ClientToken: "t"})
 	require.Contains(t, requireFailure(t, err, native.OutcomePartial, true), codeLimitExceeded)
 
-	// A removal that fails after another removed subnets names them.
+	// A removal AWS refuses after another removed subnets can't make room for the new one, so the update adds back
+	// the removed ones.
 	many := subnetIDs(endpointBatch + 1)
 	arn, err := h.Create(t.Context(), native.CreateRequest{Properties: with(props, map[string]any{"EndpointGroupRegion": "us-east-1", "EndpointConfigurations": nil}), ClientToken: "u"})
 	require.NoError(t, err)
 	api.store.Put(endpointGroupType, arn, with(api.store.Resource(endpointGroupType, arn), map[string]any{"EndpointConfigurations": endpoints(many...)}))
-	answers := &endpointAnswers{fake: api, removes: []error{nil, refuse}}
-	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, []string{testSubnet}), native.OutcomePartial, true)
-	require.Contains(t, message, "no longer has the subnets Radius removed: "+strings.Join(many[:endpointBatch], ", "))
-	require.True(t, slices.Equal([]int{1}, answers.added), "the add AWS answered with LimitExceededException comes first")
+	answers := &endpointAnswers{fake: api, adds: []error{nil, errSkip}, removes: []error{nil, refuse}}
+	message := requireFailure(t, NewCustomRoutingEndpointGroup(answers).changeEndpoints(t.Context(), arn, many, []string{testSubnet}, many), native.OutcomePartial, true)
+	require.Contains(t, message, "added back the subnets the endpoint group had before the update: "+strings.Join(many[:endpointBatch], ", "))
+	require.True(t, slices.Equal([]int{1, endpointBatch}, answers.added), "the add AWS answered with LimitExceededException comes first, then the add back")
+}
+
+// Test_CustomRoutingEndpointGroup_ResumedSwap checks an update that replaces an endpoint when the listener has room
+// for one at a time, so it removes the old one first, and whose first attempt stops after a call: the next attempt
+// gets the state UpdateState saved before the first, so when AWS refuses the new subnet it adds back the old one, which
+// the first attempt removed. An update an older UCP started has no state, and adds back nothing.
+func Test_CustomRoutingEndpointGroup_ResumedSwap(t *testing.T) {
+	props := groupProps(map[string]any{"DestinationConfigurations": destinations(80, 111, "TCP")})
+	desired := with(props, map[string]any{"EndpointConfigurations": endpoints(testOtherSubnet)})
+	refuse := apiFault(codeInvalid, "The subnet does not exist")
+	// stopped is a first attempt that UCP stopped after it removed the old subnet, before it added the new one.
+	stopped := func(t *testing.T, api *fake, arn string) {
+		_, err := api.RemoveCustomRoutingEndpoints(t.Context(), &globalaccelerator.RemoveCustomRoutingEndpointsInput{EndpointGroupArn: aws.String(arn), EndpointIds: []string{testSubnet}})
+		require.NoError(t, err)
+	}
+	// attempt is a first attempt whose calls get the answers.
+	attempt := func(answers endpointAnswers) func(t *testing.T, api *fake, arn string) {
+		return func(t *testing.T, api *fake, arn string) {
+			answers.fake = api
+			require.Error(t, NewCustomRoutingEndpointGroup(&answers).Update(t.Context(), native.UpdateRequest{Identifier: arn, Desired: desired}))
+		}
+	}
+	for name, tc := range map[string]struct {
+		first   func(t *testing.T, api *fake, arn string)
+		noState bool
+		adds    []error
+		outcome native.Outcome
+		client  bool
+		want    []string
+	}{
+		"UCP stopped after the removal, and AWS refuses the new subnet": {
+			first: stopped, adds: []error{refuse}, outcome: native.OutcomePartial, client: true, want: []string{testSubnet},
+		},
+		"UCP stopped after the removal, and AWS adds the new subnet": {
+			first: stopped, want: []string{testOtherSubnet},
+		},
+		"an older UCP stopped after the removal, and AWS refuses the new subnet": {
+			first: stopped, noState: true, adds: []error{refuse}, outcome: native.OutcomeRejected, client: true, want: []string{},
+		},
+		"the removal's answer was lost, and AWS refuses the new subnet": {
+			first: attempt(endpointAnswers{removes: []error{errApplyLost}}), adds: []error{refuse}, outcome: native.OutcomePartial, client: true, want: []string{testSubnet},
+		},
+		"the add's answer was lost, and AWS had added the new subnet": {
+			first: attempt(endpointAnswers{adds: []error{nil, errApplyLost}, readErr: throttle}), want: []string{testOtherSubnet},
+		},
+		"the add's answer was lost, AWS hadn't added the new subnet, and refuses it": {
+			first: attempt(endpointAnswers{adds: []error{nil, errLost}, readErr: throttle}), adds: []error{refuse}, outcome: native.OutcomePartial, client: true, want: []string{testSubnet},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newSeeded()
+			h := NewCustomRoutingEndpointGroup(api)
+			arn, err := h.Create(t.Context(), native.CreateRequest{Properties: props, ClientToken: "t"})
+			require.NoError(t, err)
+			state, err := h.UpdateState(t.Context(), testRegion, arn, desired)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"EndpointIds":["`+testSubnet+`"]}`, state)
+			if tc.noState {
+				state = ""
+			}
+			tc.first(t, api, arn)
+			require.NotContains(t, storedEndpoints(api, arn), testSubnet, "the first attempt removed the old subnet")
+
+			answers := &endpointAnswers{fake: api, adds: tc.adds}
+			err = NewCustomRoutingEndpointGroup(answers).Update(t.Context(), native.UpdateRequest{Identifier: arn, Desired: desired, State: state})
+			if tc.outcome == native.OutcomeUnknown {
+				require.NoError(t, err)
+			} else {
+				message := requireFailure(t, err, tc.outcome, tc.client)
+				if tc.outcome == native.OutcomePartial {
+					require.Contains(t, message, "added back the subnets the endpoint group had before the update: "+testSubnet)
+				}
+			}
+			require.Equal(t, tc.want, storedEndpoints(api, arn))
+		})
+	}
+}
+
+func Test_CustomRoutingEndpointGroup_UpdateState(t *testing.T) {
+	api := newSeeded()
+	h := NewCustomRoutingEndpointGroup(api)
+	arn, err := h.Create(t.Context(), native.CreateRequest{Properties: groupProps(map[string]any{"EndpointConfigurations": nil}), ClientToken: "t"})
+	require.NoError(t, err)
+	state, err := h.UpdateState(t.Context(), testRegion, arn, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"EndpointIds":[]}`, state, "a group without endpoints still has state, so it isn't taken for an older UCP's update")
+	prior, ok := priorEndpoints(state)
+	require.True(t, ok)
+	require.Empty(t, prior)
+	for _, bad := range []string{"", "{", "{}"} {
+		_, ok := priorEndpoints(bad)
+		require.False(t, ok, bad)
+	}
+
+	_, err = h.UpdateState(t.Context(), testRegion, "bad", nil)
+	requireFailure(t, err, native.OutcomeRejected, true)
+	api.errs["DescribeCustomRoutingEndpointGroup"] = throttle
+	_, err = h.UpdateState(t.Context(), testRegion, arn, nil)
+	requireFailure(t, err, native.OutcomeRejected, false)
+	delete(api.errs, "DescribeCustomRoutingEndpointGroup")
+
+	progress, err := h.UpdateProgress(t.Context(), testRegion, arn, state)
+	require.NoError(t, err)
+	require.Equal(t, statusDeployed, progress.Waiting)
 }

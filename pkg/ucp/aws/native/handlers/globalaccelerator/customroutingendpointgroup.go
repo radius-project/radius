@@ -18,6 +18,7 @@ package globalaccelerator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -44,9 +45,10 @@ const (
 )
 
 var (
-	_ native.Handler   = (*CustomRoutingEndpointGroup)(nil)
-	_ native.Finder    = (*CustomRoutingEndpointGroup)(nil)
-	_ native.Validator = (*CustomRoutingEndpointGroup)(nil)
+	_ native.Handler        = (*CustomRoutingEndpointGroup)(nil)
+	_ native.Finder         = (*CustomRoutingEndpointGroup)(nil)
+	_ native.Validator      = (*CustomRoutingEndpointGroup)(nil)
+	_ native.UpdatePreparer = (*CustomRoutingEndpointGroup)(nil)
 
 	// regionName is the form of an AWS Region's name.
 	regionName = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
@@ -261,123 +263,153 @@ func (h *CustomRoutingEndpointGroup) Read(ctx context.Context, region string, id
 	return endpointGroupProperties(g, listener), nil
 }
 
-// addEndpoints adds the subnets to the group in one call, sent once: AWS answers a second attempt that the first
-// applied with EndpointAlreadyExistsException.
-func (h *CustomRoutingEndpointGroup) addEndpoints(ctx context.Context, arn string, ids []string) error {
-	configurations := []types.CustomRoutingEndpointConfiguration{}
-	for _, id := range ids {
-		configurations = append(configurations, types.CustomRoutingEndpointConfiguration{EndpointId: aws.String(id)})
-	}
-	_, err := h.api.AddCustomRoutingEndpoints(ctx, &globalaccelerator.AddCustomRoutingEndpointsInput{EndpointGroupArn: aws.String(arn), EndpointConfigurations: configurations}, inAPIRegion, sendOnce)
-	return err
-}
-
-// removeEndpoints removes the subnets from the group in one call, sent once: AWS answers a second attempt that the
-// first applied with EndpointNotFoundException.
-func (h *CustomRoutingEndpointGroup) removeEndpoints(ctx context.Context, arn string, ids []string) error {
-	_, err := h.api.RemoveCustomRoutingEndpoints(ctx, &globalaccelerator.RemoveCustomRoutingEndpointsInput{EndpointGroupArn: aws.String(arn), EndpointIds: ids}, inAPIRegion, sendOnce)
-	return err
-}
-
 // refused reports whether AWS answered a call that changes AWS with err and changed nothing.
 func refused(err error) bool {
 	var failure *native.Failure
 	return errors.As(startError(err), &failure) && failure.Outcome == native.OutcomeRejected
 }
 
-// endpointFailure returns err, from a call after an earlier call of the change applied, as a failure whose outcome
-// is partly applied, naming the subnets the change removed so far, which the group no longer has.
-func endpointFailure(err error, removed []string) error {
-	if len(removed) > 0 {
-		err = fmt.Errorf("%w. The endpoint group no longer has the subnets Radius removed: %s", err, strings.Join(removed, ", "))
+// endpointSwap is one attempt to change the endpoints of the group arn. before is what the group had before the
+// update began, now what it has as far as this attempt's calls and reads show, and changed whether a call of this
+// attempt changed AWS.
+type endpointSwap struct {
+	ctx     context.Context
+	arn     string
+	before  []string
+	now     []string
+	changed bool
+}
+
+// addEndpoints adds the subnets to the group of c in one call, sent once: AWS answers a second attempt that the first
+// applied with EndpointAlreadyExistsException.
+func (h *CustomRoutingEndpointGroup) addEndpoints(c *endpointSwap, ids []string) error {
+	configurations := []types.CustomRoutingEndpointConfiguration{}
+	for _, id := range ids {
+		configurations = append(configurations, types.CustomRoutingEndpointConfiguration{EndpointId: aws.String(id)})
+	}
+	_, err := h.api.AddCustomRoutingEndpoints(c.ctx, &globalaccelerator.AddCustomRoutingEndpointsInput{EndpointGroupArn: aws.String(c.arn), EndpointConfigurations: configurations}, inAPIRegion, sendOnce)
+	if err == nil {
+		c.now, c.changed = append(c.now, ids...), true
+	}
+	return err
+}
+
+// removeEndpoints removes the subnets from the group of c in one call, sent once: AWS answers a second attempt that
+// the first applied with EndpointNotFoundException.
+func (h *CustomRoutingEndpointGroup) removeEndpoints(c *endpointSwap, ids []string) error {
+	_, err := h.api.RemoveCustomRoutingEndpoints(c.ctx, &globalaccelerator.RemoveCustomRoutingEndpointsInput{EndpointGroupArn: aws.String(c.arn), EndpointIds: ids}, inAPIRegion, sendOnce)
+	if err == nil {
+		c.now, c.changed = slices.DeleteFunc(c.now, func(id string) bool { return slices.Contains(ids, id) }), true
+	}
+	return err
+}
+
+// missing returns the subnets the group had before the update began and doesn't have now.
+func (c *endpointSwap) missing() []string {
+	return slices.DeleteFunc(slices.Clone(c.before), func(id string) bool { return slices.Contains(c.now, id) })
+}
+
+// failed returns err, from a call that failed, as it is when no call of this attempt changed AWS, and otherwise as a
+// failure whose outcome is partly applied, naming the subnets the group had before the update and no longer has.
+func (c *endpointSwap) failed(err error) error {
+	if !c.changed {
+		return err
+	}
+	if missing := c.missing(); len(missing) > 0 {
+		err = fmt.Errorf("%w. The endpoint group no longer has these subnets it had before the update: %s", err, strings.Join(missing, ", "))
 	}
 	return partly(startError(err))
 }
 
-// changeEndpoints changes the group's endpoints from have to want, in batches of endpointBatch. It adds the new ones
-// first, then removes the old ones, so a subnet AWS refuses leaves every old one in place. AWS answers an add with
-// LimitExceededException when the listener has too few free ports for the old and the new endpoints at once, and
-// then it removes the old ones first and adds the rest, as the AWS Load Balancer Controller does (see removeFirst).
-// It returns the error of the first call as it is, and a native.Failure once a call changed AWS.
+// changeEndpoints changes the group's endpoints from have to want, in batches of endpointBatch. before is what the
+// group had before the update began, which UpdateState saved, or have when there is no saved state, such as for a
+// create or an update an older UCP started.
 //
-// UCP can stop between any two calls. The next attempt reads what AWS has, so it sends only the adds and removes still
-// needed, except that it doesn't know which subnets an attempt that stopped in removeFirst removed, so it can't add
-// them back when AWS then refuses a new one.
-func (h *CustomRoutingEndpointGroup) changeEndpoints(ctx context.Context, arn string, have []string, want []string) error {
+// It adds the new subnets first, then removes the old ones, so a subnet AWS refuses leaves every old one in place.
+// AWS answers an add with LimitExceededException when the listener has too few free ports for the old and the new
+// subnets at once, and then it removes the old ones first and adds the rest, as the AWS Load Balancer Controller does.
+// When AWS doesn't add new subnets and the group lacks subnets it had before the update, it adds those back (see
+// addFailed), so an add AWS refuses never leaves the group without them. UCP can stop between any two calls, and a
+// response can be lost, but every attempt of the update gets the same before, so the attempt that finds the add
+// refused adds back what an earlier attempt removed. It returns the error of the first call as it is, and a
+// native.Failure once a call changed AWS.
+func (h *CustomRoutingEndpointGroup) changeEndpoints(ctx context.Context, arn string, have []string, want []string, before []string) error {
+	c := &endpointSwap{ctx: ctx, arn: arn, before: before, now: slices.Clone(have)}
 	remove := slices.DeleteFunc(slices.Clone(have), func(id string) bool { return slices.Contains(want, id) })
 	add := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return slices.Contains(have, id) })
-	for i := 0; i < len(add); i += endpointBatch {
-		err := h.addEndpoints(ctx, arn, add[i:min(i+endpointBatch, len(add))])
-		switch {
-		case err == nil:
-			continue
-		case awsapi.HasCode(err, codeLimitExceeded) && len(remove) > 0:
-			return h.removeFirst(ctx, arn, remove, add[i:], i > 0, err)
-		case i == 0:
-			return err
-		}
-		return endpointFailure(err, nil)
-	}
-	for i := 0; i < len(remove); i += endpointBatch {
-		if err := h.removeEndpoints(ctx, arn, remove[i:min(i+endpointBatch, len(remove))]); err != nil {
-			if i == 0 && len(add) == 0 {
+	for batch := range slices.Chunk(add, endpointBatch) {
+		err := h.addEndpoints(c, batch)
+		if awsapi.HasCode(err, codeLimitExceeded) && len(remove) > 0 {
+			if err := h.removeFirst(c, remove, batch, err); err != nil {
 				return err
 			}
-			return endpointFailure(err, remove[:i])
+			remove = nil
+			err = h.addEndpoints(c, batch)
+		}
+		if err != nil {
+			if err := h.addFailed(c, batch, err); err != nil {
+				return err
+			}
+		}
+	}
+	for batch := range slices.Chunk(remove, endpointBatch) {
+		if err := h.removeEndpoints(c, batch); err != nil {
+			return c.failed(err)
 		}
 	}
 	return nil
 }
 
-// removeFirst removes the subnets in remove, then adds those in add, after AWS answered the add of the first batch
-// of add with limitErr, LimitExceededException. added is whether earlier batches were added. When AWS then refuses an
-// add, or its answer is lost and the group doesn't have the batch, it adds the removed subnets back, so an add AWS
-// refuses doesn't leave the group without them. AWS denies all traffic to a subnet it adds, even one it had before.
-func (h *CustomRoutingEndpointGroup) removeFirst(ctx context.Context, arn string, remove []string, add []string, added bool, limitErr error) error {
-	removed := []string{}
-	for i := 0; i < len(remove); i += endpointBatch {
-		batch := remove[i:min(i+endpointBatch, len(remove))]
-		if err := h.removeEndpoints(ctx, arn, batch); err != nil {
-			err = fmt.Errorf("AWS answered adding the subnets %s with %v, so Radius removed the subnets the template drops first, and removing %s failed: %w", strings.Join(add, ", "), limitErr, strings.Join(batch, ", "), err)
-			if !added && len(removed) == 0 {
-				return err
+// removeFirst removes the subnets in remove, after AWS answered the add of batch with limitErr,
+// LimitExceededException. When AWS refuses a removal, the new subnets can't be added, so it adds back what the group
+// had before the update.
+func (h *CustomRoutingEndpointGroup) removeFirst(c *endpointSwap, remove []string, batch []string, limitErr error) error {
+	for ids := range slices.Chunk(remove, endpointBatch) {
+		if err := h.removeEndpoints(c, ids); err != nil {
+			err = fmt.Errorf("AWS answered adding the subnets %s with %v, so Radius removed the subnets the template drops first, and removing %s failed: %w", strings.Join(batch, ", "), limitErr, strings.Join(ids, ", "), err)
+			if missing := c.missing(); refused(err) && len(missing) > 0 {
+				return h.addBack(c, missing, batch, err)
 			}
-			return endpointFailure(err, removed)
+			return c.failed(err)
 		}
-		removed = append(removed, batch...)
-	}
-	for i := 0; i < len(add); i += endpointBatch {
-		batch := add[i:min(i+endpointBatch, len(add))]
-		err := h.addEndpoints(ctx, arn, batch)
-		if err == nil {
-			continue
-		}
-		if !refused(err) {
-			g, readErr := h.describe(ctx, arn)
-			if readErr != nil {
-				return &native.Failure{
-					Message: fmt.Sprintf("AWS's answer to adding the subnets %s was lost (%v), and reading the endpoint group failed: %v. The group may no longer have the subnets Radius "+
-						"removed to free listener ports: %s. Deploy again.", strings.Join(batch, ", "), err, readErr, strings.Join(removed, ", ")),
-					Throttled: awsapi.Throttled(readErr),
-					Outcome:   native.OutcomePartial,
-				}
-			}
-			if have := groupEndpoints(g); !slices.ContainsFunc(batch, func(id string) bool { return !slices.Contains(have, id) }) {
-				continue
-			}
-		}
-		return h.addBack(ctx, arn, removed, batch, err)
 	}
 	return nil
 }
 
-// addBack adds the subnets removeFirst removed back to the group, after AWS didn't add the subnets of batch with err.
-func (h *CustomRoutingEndpointGroup) addBack(ctx context.Context, arn string, removed []string, batch []string, err error) error {
-	for i := 0; i < len(removed); i += endpointBatch {
-		if restoreErr := h.addEndpoints(ctx, arn, removed[i:min(i+endpointBatch, len(removed))]); restoreErr != nil {
+// addFailed handles err, AWS's answer to adding the subnets of batch. When the answer was lost and the group lacks
+// subnets it had before the update, it reads the group, and returns nil when the group has the batch. When AWS didn't
+// add the batch and the group lacks such subnets, it adds them back.
+func (h *CustomRoutingEndpointGroup) addFailed(c *endpointSwap, batch []string, err error) error {
+	if len(c.missing()) == 0 {
+		return c.failed(err)
+	}
+	if !refused(err) {
+		g, readErr := h.describe(c.ctx, c.arn)
+		if readErr != nil {
 			return &native.Failure{
-				Message: fmt.Sprintf("AWS didn't add the subnets %s (%v), and adding back the subnets Radius removed to free listener ports failed: %v. The endpoint group "+
-					"no longer has %s. Deploy again.", strings.Join(batch, ", "), err, restoreErr, strings.Join(removed[i:], ", ")),
+				Message: fmt.Sprintf("AWS's answer to adding the subnets %s was lost (%v), and reading the endpoint group failed: %v. The group may no longer have these "+
+					"subnets it had before the update: %s. Deploy again.", strings.Join(batch, ", "), err, readErr, strings.Join(c.missing(), ", ")),
+				Throttled: awsapi.Throttled(readErr),
+				Outcome:   native.OutcomePartial,
+			}
+		}
+		c.now = groupEndpoints(g)
+		if !slices.ContainsFunc(batch, func(id string) bool { return !slices.Contains(c.now, id) }) {
+			c.changed = true
+			return nil
+		}
+	}
+	return h.addBack(c, c.missing(), batch, err)
+}
+
+// addBack adds missing, subnets the group had before the update, back to the group, after AWS didn't add the subnets
+// of batch with err.
+func (h *CustomRoutingEndpointGroup) addBack(c *endpointSwap, missing []string, batch []string, err error) error {
+	for ids := range slices.Chunk(missing, endpointBatch) {
+		if restoreErr := h.addEndpoints(c, ids); restoreErr != nil {
+			return &native.Failure{
+				Message: fmt.Sprintf("AWS didn't add the subnets %s (%v), and adding back the subnets the endpoint group had before the update failed: %v. The group "+
+					"no longer has %s. Deploy again.", strings.Join(batch, ", "), err, restoreErr, strings.Join(c.missing(), ", ")),
 				Throttled: awsapi.Throttled(restoreErr),
 				Outcome:   native.OutcomePartial,
 			}
@@ -387,12 +419,49 @@ func (h *CustomRoutingEndpointGroup) addBack(ctx context.Context, arn string, re
 	// refusal is the request's fault, so UCP answers 400.
 	var failure *native.Failure
 	return &native.Failure{
-		Message: fmt.Sprintf("AWS didn't add the subnets %s, so Radius added back the subnets it removed to free listener ports: %s. AWS denies all traffic to a subnet "+
-			"it adds, so allow their traffic again: %v", strings.Join(batch, ", "), strings.Join(removed, ", "), err),
+		Message: fmt.Sprintf("AWS didn't add the subnets %s, so Radius added back the subnets the endpoint group had before the update: %s. AWS denies all traffic "+
+			"to a subnet it adds, so allow their traffic again: %v", strings.Join(batch, ", "), strings.Join(missing, ", "), err),
 		ClientError: errors.As(startError(err), &failure) && failure.ClientError,
 		Throttled:   awsapi.Throttled(err),
 		Outcome:     native.OutcomePartial,
 	}
+}
+
+// endpointGroupUpdateState is the update state (native.UpdatePreparer): the subnets the group had before the update.
+// AWS reports nothing else of an endpoint, so a subnet is added back with its ID alone.
+type endpointGroupUpdateState struct {
+	EndpointIds []string
+}
+
+// UpdateState returns the subnets the endpoint group has before the update. UCP saves it with the update's token and
+// passes it to every attempt of the update, so an attempt that finds subnets missing that an earlier attempt removed,
+// before UCP stopped or a response was lost, can add them back when AWS refuses the new ones.
+func (h *CustomRoutingEndpointGroup) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
+	if _, _, err := endpointGroupListener(identifier); err != nil {
+		return "", err
+	}
+	g, err := h.describe(ctx, identifier)
+	if err != nil {
+		return "", readError(err)
+	}
+	b, err := json.Marshal(endpointGroupUpdateState{EndpointIds: groupEndpoints(g)})
+	return string(b), err
+}
+
+// priorEndpoints returns the subnets the group had before the update, from its state, and whether the state says.
+// An update an older UCP started has no state.
+func priorEndpoints(state string) ([]string, bool) {
+	var saved endpointGroupUpdateState
+	if state == "" || json.Unmarshal([]byte(state), &saved) != nil || saved.EndpointIds == nil {
+		return nil, false
+	}
+	return saved.EndpointIds, true
+}
+
+// UpdateProgress reads the endpoint group, as Progress does for an update. The state matters only to the update's
+// calls.
+func (h *CustomRoutingEndpointGroup) UpdateProgress(ctx context.Context, region string, identifier string, _ string) (native.Progress, error) {
+	return h.Progress(ctx, region, identifier, native.OperationUpdate)
 }
 
 // Create starts creating the endpoint group, sending the record's client token as the idempotency token, then adds
@@ -424,14 +493,16 @@ func (h *CustomRoutingEndpointGroup) Create(ctx context.Context, request native.
 	if arn == "" {
 		return "", fmt.Errorf("AWS created a custom routing endpoint group of %q but returned no ARN", t.listener)
 	}
-	if err := h.changeEndpoints(ctx, arn, groupEndpoints(out.EndpointGroup), t.endpoints); err != nil {
+	have := groupEndpoints(out.EndpointGroup)
+	if err := h.changeEndpoints(ctx, arn, have, t.endpoints, have); err != nil {
 		return arn, partly(startError(err))
 	}
 	return arn, nil
 }
 
 // Update changes the group's endpoints to the template's, reading them first so it adds and removes only what
-// differs. Every other property is create-only.
+// differs, and adding back the subnets the group had before the update (UpdateState) when AWS refuses the new ones.
+// Every other property is create-only.
 func (h *CustomRoutingEndpointGroup) Update(ctx context.Context, request native.UpdateRequest) error {
 	t, err := checkEndpointGroup(request.Desired)
 	if err != nil {
@@ -444,7 +515,12 @@ func (h *CustomRoutingEndpointGroup) Update(ctx context.Context, request native.
 	if err != nil {
 		return readError(err)
 	}
-	return startError(h.changeEndpoints(ctx, request.Identifier, groupEndpoints(g), t.endpoints), codeEndpointGroupNotFound)
+	have := groupEndpoints(g)
+	before, ok := priorEndpoints(request.State)
+	if !ok {
+		before = have
+	}
+	return startError(h.changeEndpoints(ctx, request.Identifier, have, t.endpoints, before), codeEndpointGroupNotFound)
 }
 
 // Delete deletes the endpoint group, with its endpoints.

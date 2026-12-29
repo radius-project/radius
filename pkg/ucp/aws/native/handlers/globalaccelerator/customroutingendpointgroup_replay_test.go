@@ -29,11 +29,14 @@ import (
 )
 
 // The endpoint group recordings need a listener of a custom routing accelerator with no endpoint group in us-west-2,
-// RADIUS_REC_LISTENER_ARN, with at least 64 ports, and two subnets of 16 addresses in us-west-2 whose VPC has an
-// internet gateway, RADIUS_REC_SUBNET and RADIUS_REC_SUBNET2.
+// RADIUS_REC_LISTENER_ARN, with 32 to 63 ports, and two subnets of 16 addresses in us-west-2 whose VPC has an
+// internet gateway, RADIUS_REC_SUBNET and RADIUS_REC_SUBNET2. With two destination ports, each subnet needs 32
+// listener ports, so the listener has room for one subnet at a time.
 
-// Test_Replay_CustomRoutingEndpointGroup creates an endpoint group with two subnets, finds it by its listener and
-// Region, removes every endpoint, and deletes it, against AWS's responses.
+// Test_Replay_CustomRoutingEndpointGroup creates an endpoint group with one subnet, finds it by its listener and
+// Region, replaces the subnet with the other one, and deletes the group, against AWS's responses. The listener has no
+// room for both subnets, so AWS answers the add of the new subnet with LimitExceededException, and the update removes
+// the old one first, then adds the new one.
 func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
 	s := awsreplay.New(t, "testdata/customroutingendpointgroup.json")
 	h := NewCustomRoutingEndpointGroup(globalaccelerator.NewFromConfig(s.Config(t.Context())))
@@ -41,12 +44,13 @@ func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
 		"ListenerArn":               s.Input("RADIUS_REC_LISTENER_ARN"),
 		"EndpointGroupRegion":       apiRegion,
 		"DestinationConfigurations": destinations(80, 81, "TCP", "UDP"),
-		"EndpointConfigurations":    endpoints(s.Input("RADIUS_REC_SUBNET"), s.Input("RADIUS_REC_SUBNET2")),
+		"EndpointConfigurations":    endpoints(s.Input("RADIUS_REC_SUBNET")),
 	}
 	update := map[string]any{
 		"ListenerArn":               properties["ListenerArn"],
 		"EndpointGroupRegion":       apiRegion,
 		"DestinationConfigurations": properties["DestinationConfigurations"],
+		"EndpointConfigurations":    endpoints(s.Input("RADIUS_REC_SUBNET2")),
 	}
 	recording{
 		handler:    h,
@@ -63,7 +67,7 @@ func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
 		created: func(t *testing.T, got map[string]any) { nativetest.RequireSubset(t, properties, got) },
 		updated: func(t *testing.T, got map[string]any) {
 			nativetest.RequireSubset(t, update, got)
-			require.NotContains(t, got, "EndpointConfigurations", "the update removed every endpoint")
+			require.Equal(t, update["EndpointConfigurations"], got["EndpointConfigurations"], "the update replaced the subnet")
 		},
 	}.run(t)
 }

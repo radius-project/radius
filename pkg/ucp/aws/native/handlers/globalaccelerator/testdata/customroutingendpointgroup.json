@@ -1,630 +1,1000 @@
 {
   "source": "recorded",
   "inputs": {
-    "RADIUS_REC_LISTENER_ARN": "arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622",
-    "RADIUS_REC_SUBNET": "subnet-0e36cb2d8ba431610",
-    "RADIUS_REC_SUBNET2": "subnet-00ae71704210c7562"
+    "RADIUS_REC_LISTENER_ARN": "arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f",
+    "RADIUS_REC_SUBNET": "subnet-0dda6e569b391b9cb",
+    "RADIUS_REC_SUBNET2": "subnet-082e5c66cd1c3e835"
   },
   "interactions": [
     {
       "service": "Global Accelerator",
       "operation": "CreateCustomRoutingEndpointGroup",
-      "request": "{\"DestinationConfigurations\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointGroupRegion\":\"us-west-2\",\"IdempotencyToken\":\"b447433f-8de5-49e8-90b0-3e068099161a\",\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622\"}",
+      "request": "{\"DestinationConfigurations\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointGroupRegion\":\"us-west-2\",\"IdempotencyToken\":\"238368ee-4ee0-45f8-86eb-9781d91c5745\",\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "AddCustomRoutingEndpoints",
-      "request": "{\"EndpointConfigurations\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointConfigurations\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}"
+      "body": "{\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79755802E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797558443E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797558443E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797558443E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"DEPLOYED\"}}"
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798586608E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"DEPLOYED\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "ListCustomRoutingEndpointGroups",
-      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622\"}",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroups\":[{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}]}"
+      "body": "{\"EndpointGroups\":[{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}]}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0e36cb2d8ba431610\"},{\"EndpointId\":\"subnet-00ae71704210c7562\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "RemoveCustomRoutingEndpoints",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointIds\":[\"subnet-0e36cb2d8ba431610\",\"subnet-00ae71704210c7562\"]}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": ""
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
       "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 200,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-0dda6e569b391b9cb\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
     },
     {
       "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797558485E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"IN_PROGRESS\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingAccelerator",
-      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b\",\"CreatedTime\":1.797558005E9,\"DnsName\":\"a4d8ca26221eb476e.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"13.248.144.1\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.150.225\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"13.248.144.1\",\"3.33.150.225\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797558485E9,\"Name\":\"radius-rec-13670c-prereq\",\"Status\":\"DEPLOYED\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DeleteCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
-      "status": 200,
-      "headers": {
-        "Content-Type": "application/x-amz-json-1.1"
-      },
-      "body": ""
-    },
-    {
-      "service": "Global Accelerator",
-      "operation": "DescribeCustomRoutingEndpointGroup",
-      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005\"}",
+      "operation": "AddCustomRoutingEndpoints",
+      "request": "{\"EndpointConfigurations\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
       "status": 400,
       "headers": {
         "Content-Type": "application/x-amz-json-1.1"
       },
-      "body": "{\"__type\":\"EndpointGroupNotFoundException\",\"Message\":\"EndpointGroup arn:aws:globalaccelerator::123456789012:accelerator/6992eacf-dacb-4e70-b209-114802f7748b/listener/acd07622/endpoint-group/caaf371ae005 does not exist.\"}"
+      "body": "{\"__type\":\"LimitExceededException\",\"Message\":\"There are not enough accelerator ports remaining to support the requested endpoint.\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "RemoveCustomRoutingEndpoints",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointIds\":[\"subnet-0dda6e569b391b9cb\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "AddCustomRoutingEndpoints",
+      "request": "{\"EndpointConfigurations\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e\",\"CreatedTime\":1.798586599E9,\"DnsName\":\"a9f5d73c1565e71fc.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.252.18\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.136.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.252.18\",\"3.33.136.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798587035E9,\"Name\":\"radius-rec-13670c-eg\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroup\":{\"DestinationDescriptions\":[{\"FromPort\":80,\"Protocols\":[\"TCP\",\"UDP\"],\"ToPort\":81}],\"EndpointDescriptions\":[{\"EndpointId\":\"subnet-082e5c66cd1c3e835\"}],\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\",\"EndpointGroupRegion\":\"us-west-2\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DeleteCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingEndpointGroup",
+      "request": "{\"EndpointGroupArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"EndpointGroupNotFoundException\",\"Message\":\"EndpointGroup arn:aws:globalaccelerator::123456789012:accelerator/453ba4f6-3faf-4842-b957-0f6c65a7fc1e/listener/384b922f/endpoint-group/3270a12e3005 does not exist.\"}"
     }
   ]
 }
