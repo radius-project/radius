@@ -59,7 +59,8 @@ never changes fixes/ or tests/.
 
 What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
 leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
-out a type that has no test.`,
+out a type that has no test. init also writes a Copilot skill, .github/skills/finish-cloud-definition, that can fill
+in fixes/ and tests/ from the cloud's documentation for a person to review.`,
 		Example: `
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
@@ -242,6 +243,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	}
 	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, definition.FileName), len(c.Types), len(left), untested)
 	r.Output.LogInfo("Next: choose how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
+	r.Output.LogInfo("Copilot can do fixes/ and tests/ for you with the skill in %s.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
 	return nil
 }
 

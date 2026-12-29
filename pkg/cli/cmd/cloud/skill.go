@@ -16,7 +16,26 @@ limitations under the License.
 
 package cloud
 
-// writeSkill writes the Copilot skill that finishes a cloud definition into the folder.
+import (
+	_ "embed"
+	"os"
+	"path/filepath"
+)
+
+// skill is the Copilot skill that finishes a cloud definition: it adds fixes and tests from the cloud's
+// documentation, and runs rad cloud test. It is optional; the commands work without it.
+//
+//go:embed skill/SKILL.md
+var skill []byte
+
+// skillPath is where the skill goes in the folder, where Copilot finds a repository's skills.
+var skillPath = filepath.Join(".github", "skills", "finish-cloud-definition", "SKILL.md")
+
+// writeSkill writes the skill into the folder, replacing an earlier copy.
 func writeSkill(dir string) error {
-	return nil
+	path := filepath.Join(dir, skillPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, skill, 0o644)
 }
