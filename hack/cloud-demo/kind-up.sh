@@ -105,8 +105,8 @@ docker build --platform "linux/${ARCH}" -t "${REGISTRY}/cloud-fake:${TAG}" "${BU
 docker push "${REGISTRY}/cloud-fake:${TAG}"
 kubectl --context "${CONTEXT}" create namespace radius-system --dry-run=client -o yaml | kubectl --context "${CONTEXT}" apply -f -
 sed "s#image: IMAGE#image: ${REGISTRY}/cloud-fake:${TAG}#" hack/cloud-demo/fake/fake.yaml | kubectl --context "${CONTEXT}" apply -f -
-kubectl --context "${CONTEXT}" rollout restart deployment -n radius-system gcp-fake
-kubectl --context "${CONTEXT}" rollout status deployment -n radius-system gcp-fake --timeout 120s
+kubectl --context "${CONTEXT}" rollout restart deployment -n radius-system cloud-fake
+kubectl --context "${CONTEXT}" rollout status deployment -n radius-system cloud-fake --timeout 120s
 
 echo "==> rad CLI"
 go build -o "${BUILD}/rad" ./cmd/rad
@@ -122,7 +122,7 @@ fi
   --set de.image="${REGISTRY}/deployment-engine" \
   --set de.tag="${TAG}" \
   --set dashboard.enabled=false \
-  --set ucp.cloudEndpoints.gcp.url=http://gcp-fake.radius-system:8080 \
+  --set ucp.cloudEndpoints.gcp.url=http://cloud-fake.radius-system:8080 \
   --set ucp.cloudEndpoints.gcp.staticToken=fake-token
 if [[ -z "${SKIP_RADIUS_IMAGES}" && ${#reinstall[@]} -gt 0 ]]; then
   kubectl --context "${CONTEXT}" rollout restart deployment -n radius-system ucp applications-rp dynamic-rp controller bicep-de

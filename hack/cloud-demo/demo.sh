@@ -68,7 +68,13 @@ mkdir -p "${WORK}"
 cp "${REPO_ROOT}"/hack/cloud-demo/templates/* "${WORK}/"
 cd "${WORK}"
 
-kube port-forward -n radius-system svc/gcp-fake "${FAKE_PORT}:8080" > /dev/null &
+# A fresh fake, since it plays each test's examples once.
+kube rollout restart deployment -n radius-system cloud-fake > /dev/null
+kube rollout status deployment -n radius-system cloud-fake --timeout 120s > /dev/null
+while [[ "$(kube get pods -n radius-system -l app=cloud-fake -o name | wc -l)" -gt 1 ]]; do
+  sleep 2
+done
+kube port-forward -n radius-system svc/cloud-fake "${FAKE_PORT}:8080" > /dev/null &
 readonly PORT_FORWARD_PID=$!
 trap 'if ps -p "${PORT_FORWARD_PID}" > /dev/null; then kill "${PORT_FORWARD_PID}"; fi' EXIT
 sleep 2
@@ -87,7 +93,7 @@ rad cloud test --dir "${GCP_DIR}"
 
 step "3. rad cloud install: store the tested types in Radius, and write the Bicep extension"
 rad cloud install "${GCP_DIR}" --extension "${WORK}/gcp.tgz"
-kube get --raw "/apis/api.ucp.dev/v1alpha3/planes/gcp/gcp?api-version=2023-10-01-preview" | jq -c '.properties | {type, scopeSegments, credentialKinds, types, terraform: .terraform.source}'
+kube get --raw "/apis/api.ucp.dev/v1alpha3/planes/gcp/gcp?api-version=2023-10-01-preview" | jq -c '.properties | {name, scopeSegments, credentialKinds, types, terraform: .terraform.source}'
 
 step "4. An environment with a GCP scope (providers.clouds), and a Recipe Pack with the GCP queue Recipe"
 rad group create default > /dev/null
@@ -96,6 +102,7 @@ kube create namespace "${ENV_NAME}" --dry-run=client -o yaml | kube apply -f - >
 rad env create "${ENV_NAME}" --kubernetes-namespace "${ENV_NAME}" --cloud-scope "gcp=${SCOPE}"
 rad env switch "${ENV_NAME}" > /dev/null
 rad resource-type create queues --from-file "${CONTRIB_DIR}/Messaging/queues/queues.yaml" > /dev/null
+rad bicep publish-extension --from-file "${CONTRIB_DIR}/Messaging/queues/queues.yaml" --target ./radius-messaging.tgz > /dev/null
 cp "${CONTRIB_DIR}/Messaging/queues/recipes/gcp/bicep/gcp-pubsub-queues.bicep" .
 rad bicep publish --file gcp-pubsub-queues.bicep --target "br:localhost:${REGISTRY_PORT}/${QUEUES_RECIPE}" --plain-http
 rad deploy queues-pack.bicep -p queuesRecipe="${REGISTRY_NAME}:5000/${QUEUES_RECIPE}"

@@ -399,7 +399,9 @@ func (m *Manager) countResources(ctx context.Context, def *definition.Definition
 	}
 	count := 0
 	for _, t := range def.Types {
-		result, err := db.Query(ctx, database.Query{RootScope: "/planes/" + def.Name, ScopeRecursive: true, ResourceType: t.TypeName})
+		// A cloud's resources can be in any of its planes, such as /planes/gcp/gcp and /planes/gcp/dev, and the type
+		// names the cloud, so the query covers every plane. /planes/gcp is no scope: it has no plane name.
+		result, err := db.Query(ctx, database.Query{RootScope: "/planes", ScopeRecursive: true, ResourceType: t.TypeName})
 		if err != nil {
 			return 0, err
 		}

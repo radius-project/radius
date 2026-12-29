@@ -2,16 +2,16 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: gcp-fake
+  name: cloud-fake
   namespace: radius-system
-  labels: {app: gcp-fake}
+  labels: {app: cloud-fake}
 spec:
   replicas: 1
   selector:
-    matchLabels: {app: gcp-fake}
+    matchLabels: {app: cloud-fake}
   template:
     metadata:
-      labels: {app: gcp-fake}
+      labels: {app: cloud-fake}
     spec:
       securityContext:
         runAsNonRoot: true
@@ -31,8 +31,8 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: gcp-fake
+  name: cloud-fake
   namespace: radius-system
 spec:
-  selector: {app: gcp-fake}
+  selector: {app: cloud-fake}
   ports: [{port: 8080, targetPort: 8080}]
