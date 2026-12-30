@@ -266,6 +266,7 @@ func writeScenario(s *replay.Scenario) error {
 		{"type", s.Type, false},
 		{"sources", s.Sources, len(s.Sources) == 0},
 		{"recorded", s.Recorded, s.Recorded == ""},
+		{"fakeOnly", s.FakeOnly, s.FakeOnly == ""},
 		{"scope", s.Scope, false},
 		{"alias", s.Alias, s.Alias == name},
 		{"vars", s.Vars, len(s.Vars) == 0},

@@ -80,6 +80,9 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	if err != nil {
 		return nil, err
 	}
+	if s.FakeOnly != "" {
+		return nil, fmt.Errorf("%s runs only against the fake: %s", file, s.FakeOnly)
+	}
 	types := []string{s.Type}
 	for _, setup := range s.Setup {
 		types = append(types, setup.Type)

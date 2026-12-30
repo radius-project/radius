@@ -382,7 +382,7 @@ func start(ctx context.Context, cloud string, staticToken string, pollInterval t
 		for range messages {
 		}
 	}()
-	h := &host{baseURL: baseURL, client: &http.Client{Timeout: 30 * time.Second}, stop: func() {
+	h := &host{baseURL: baseURL, client: &http.Client{Timeout: 5 * time.Minute}, stop: func() {
 		cancel()
 		<-errs
 		_ = os.RemoveAll(dir)

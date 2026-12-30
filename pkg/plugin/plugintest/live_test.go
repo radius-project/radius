@@ -88,3 +88,10 @@ func Test_StillThere(t *testing.T) {
 	require.Contains(t, problems[1], "the template dropped description, but the cloud still has old")
 	require.Contains(t, problems[2], "the template dropped nats")
 }
+
+func Test_RunLive_RefusesATestThatIsForTheFakeOnly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "gcp-contacts-contact.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("type: GCP.Contacts/Contact\nfakeOnly: Google emails each contact.\nsteps: [{delete: true}]\n"), 0o600))
+	_, err := RunLive(t.Context(), &folder.Folder{}, file, LiveOptions{})
+	require.ErrorContains(t, err, "Google emails each contact.")
+}

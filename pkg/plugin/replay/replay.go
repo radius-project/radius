@@ -62,6 +62,10 @@ type Scenario struct {
 	// Sources link to the documentation the examples come from.
 	Sources []string `json:"sources,omitempty"`
 
+	// FakeOnly, when set, is why the test must not run against the real cloud, such as a resource the cloud sends emails
+	// about. A live run refuses it.
+	FakeOnly string `json:"fakeOnly,omitempty"`
+
 	// Recorded says when rad cloud test --live recorded the examples from the real cloud, instead of Sources.
 	Recorded string `json:"recorded,omitempty"`
 
