@@ -509,7 +509,7 @@ func Test_registerResourceProviderDirect_ConcurrentWrites(t *testing.T) {
 	t.Parallel()
 
 	// Each case runs another UCP replica's registration, followed by a user adding a type, right before this replica
-	// saves one of the shared records.
+	// saves one of the shared records. Both replicas restore gizmos, a user type that an earlier release dropped.
 	for _, id := range []string{testLocationID, testSummaryID} {
 		for _, firstInstall := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s first install %t", filepath.Base(filepath.Dir(id)), firstInstall), func(t *testing.T) {
@@ -518,6 +518,7 @@ func Test_registerResourceProviderDirect_ConcurrentWrites(t *testing.T) {
 				if !firstInstall {
 					register(t, db, builtInProvider("widgets"))
 				}
+				saveUserTypeRecords(t, db, testProviderID, "gizmos")
 
 				interrupted := false
 				replica := &interceptingClient{Client: db, beforeSave: func(saving string) {
@@ -530,7 +531,7 @@ func Test_registerResourceProviderDirect_ConcurrentWrites(t *testing.T) {
 				register(t, replica, builtInProvider("widgets", "sprockets"))
 
 				require.True(t, interrupted)
-				require.ElementsMatch(t, []string{"widgets", "sprockets", "gadgets"}, listedTypes(t, db))
+				require.ElementsMatch(t, []string{"widgets", "sprockets", "gadgets", "gizmos"}, listedTypes(t, db))
 			})
 		}
 	}
