@@ -376,7 +376,7 @@ func ApplyFixes(s *rest.Schema, path string) (*rest.Schema, error) {
 	}
 	for key, value := range fixes {
 		switch key {
-		case "readOnlyProperties", "createOnlyProperties", "writeOnlyProperties", "required":
+		case "readOnlyProperties", "createOnlyProperties", "writeOnlyProperties", "autoIncreasedProperties", "required":
 			list, _ := current[key].([]any)
 			for _, v := range pointers(value) {
 				if !slices.Contains(list, v) {
@@ -391,9 +391,7 @@ func ApplyFixes(s *rest.Schema, path string) (*rest.Schema, error) {
 			current[target] = slices.DeleteFunc(list, func(v any) bool { return slices.Contains(remove, v) })
 		case "api":
 			api, _ := current["api"].(map[string]any)
-			for k, v := range value.(map[string]any) {
-				api[k] = v
-			}
+			current["api"] = mergeMaps(api, value.(map[string]any))
 		case "unordered":
 			for _, pointer := range pointers(value) {
 				if err := markUnordered(current, fmt.Sprint(pointer)); err != nil {
@@ -423,6 +421,25 @@ func ApplyFixes(s *rest.Schema, path string) (*rest.Schema, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// mergeMaps returns base with over's values on top, object by object, so a fix can set api.update.alone without
+// replacing the rest of api.update.
+func mergeMaps(base map[string]any, over map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		a, ok1 := out[k].(map[string]any)
+		b, ok2 := v.(map[string]any)
+		if ok1 && ok2 {
+			out[k] = mergeMaps(a, b)
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // markUnordered marks the array at a pointer as one whose order the cloud doesn't keep, so UCP compares it ignoring
