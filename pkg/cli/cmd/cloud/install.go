@@ -175,8 +175,27 @@ Add its Bicep extension to bicepconfig.json:
 then give an environment a scope, and register a credential:
 
   rad env update <env> --cloud-scope %[2]s=%[4]s
-  rad credential register cloud %[2]s --kind <kind> --file <field>=<file>`, def.DisplayName, def.Name, r.Extension, scopePattern(def.Scope), len(types), strings.Join(types, ", "))
+%[7]s`, def.DisplayName, def.Name, r.Extension, scopePattern(def.Scope), len(types), strings.Join(types, ", "), registerHint(def))
 	return nil
+}
+
+// registerHint returns the command that registers each kind of credential the plugin takes, with its fields.
+func registerHint(def *folder.Plugin) string {
+	lines := []string{}
+	for _, kind := range def.Credentials {
+		files := ""
+		for _, field := range kind.Fields {
+			files += fmt.Sprintf(" --file %s=<file>", field)
+		}
+		if files == "" {
+			files = " --file <field>=<file>"
+		}
+		lines = append(lines, fmt.Sprintf("  rad credential register cloud %s --kind %s%s", def.Name, kind.Kind, files))
+	}
+	if len(lines) == 0 {
+		lines = append(lines, fmt.Sprintf("  rad credential register cloud %s --kind <kind> --file <field>=<file>", def.Name))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // deploy runs image as the plugin's Deployment and Service, and waits until it is ready.

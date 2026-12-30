@@ -109,9 +109,16 @@ func (c *Conn) transportError(err error) error {
 	return fmt.Errorf("the call to the %s plugin at %s failed: %w", c.Name, c.Target, err)
 }
 
-// AuthFunc returns what a call to the cloud signs in with in scope: a header name, such as Authorization or
-// X-Auth-Token, and its value.
-type AuthFunc func(ctx context.Context, scope cloudresource.Scope) (header string, value string, err error)
+// SignIn is what a call to the cloud signs in with: a header, such as Authorization or X-Auth-Token, with its value,
+// and the credential's fields that its kind sends the plugin, if any.
+type SignIn struct {
+	Header string
+	Value  string
+	Fields map[string]string
+}
+
+// AuthFunc returns what a call to the cloud signs in with in scope.
+type AuthFunc func(ctx context.Context, scope cloudresource.Scope) (SignIn, error)
 
 // Handler calls a plugin for one type.
 type Handler struct {
@@ -142,11 +149,11 @@ func (h *Handler) Options() cloudresource.Options { return h.options }
 func (h *Handler) call(ctx context.Context, scope cloudresource.Scope) (context.Context, context.CancelFunc, *protocol.Call, error) {
 	call := &protocol.Call{TypeName: h.schema.TypeName, Scope: protocol.ScopeOf(scope)}
 	if h.auth != nil {
-		header, value, err := h.auth(ctx, scope)
+		signIn, err := h.auth(ctx, scope)
 		if err != nil {
 			return ctx, func() {}, nil, &cloudresource.CredentialError{Err: err}
 		}
-		call.AuthHeader, call.AccessToken = header, value
+		call.AuthHeader, call.AccessToken, call.CredentialFields = signIn.Header, signIn.Value, signIn.Fields
 	}
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	return ctx, cancel, call, nil

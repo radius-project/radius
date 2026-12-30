@@ -99,6 +99,14 @@ func (c *credentialController) Run(ctx context.Context, w http.ResponseWriter, r
 			return armrpc_rest.NewBadRequestResponse("the credential kind " + body.Properties.Kind + " is not one the " + c.plane.def.DisplayName +
 				" cloud accepts: " + strings.Join(kinds, ", ")), nil
 		}
+		for _, k := range c.plane.def.Credentials {
+			if strings.EqualFold(k.Kind, body.Properties.Kind) {
+				if missing := k.Missing(body.Properties.Data); len(missing) > 0 {
+					return armrpc_rest.NewBadRequestResponse("the " + k.Kind + " credential needs the fields " + strings.Join(missing, ", ") +
+						": register them with rad credential register cloud --file FIELD=PATH or --value FIELD=VALUE"), nil
+				}
+			}
+		}
 		if err := secret.SaveSecret(ctx, c.secretClient, secretName, auth.Stored{Kind: body.Properties.Kind, Data: body.Properties.Data}); err != nil {
 			return nil, err
 		}

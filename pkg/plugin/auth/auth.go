@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,11 @@ type Credential struct {
 
 	// APIKey configures the apiKey block.
 	APIKey *APIKey `json:"apiKey,omitempty"`
+
+	// Send are fields of the credential that Radius sends the plugin with each call, besides the header, for an API
+	// that signs each request with them, such as an access key and a secret key. Only these fields leave Radius, and
+	// the plugin keeps them out of logs, errors, and the steps Radius saves.
+	Send []string `json:"send,omitempty"`
 }
 
 // APIKey sends a key in a header, as OpenAPI's apiKey security scheme describes.
@@ -125,7 +131,23 @@ func (c *Credential) Validate() error {
 	default:
 		return fmt.Errorf("the credential %s has the unknown auth block %q: use jwtBearer, staticToken, or apiKey", c.Kind, c.Auth)
 	}
+	for _, field := range c.Send {
+		if len(c.Fields) > 0 && !slices.Contains(c.Fields, field) {
+			return fmt.Errorf("the credential %s sends the field %s, which isn't one of its fields %s", c.Kind, field, strings.Join(c.Fields, ", "))
+		}
+	}
 	return nil
+}
+
+// Missing returns the fields of the kind that a credential's data doesn't have, or doesn't fill in.
+func (c *Credential) Missing(data map[string]string) []string {
+	out := []string{}
+	for _, field := range c.Fields {
+		if data[field] == "" {
+			out = append(out, field)
+		}
+	}
+	return out
 }
 
 // Stored is a credential registered for a plane: its kind and its fields' values. UCP keeps it in its secret store.
@@ -182,6 +204,51 @@ func (t *Tokens) Token(ctx context.Context) (string, error) {
 	return value, nil
 }
 
+// kindOf returns the credential kind of a registered credential.
+func (t *Tokens) kindOf(credential *Stored) (*Credential, error) {
+	kinds := []string{}
+	for i := range t.Credentials {
+		kinds = append(kinds, t.Credentials[i].Kind)
+		if strings.EqualFold(t.Credentials[i].Kind, credential.Kind) {
+			return &t.Credentials[i], nil
+		}
+	}
+	return nil, fmt.Errorf("the credential kind %q is not one of %s", credential.Kind, strings.Join(kinds, ", "))
+}
+
+// Sent returns the fields of the call's credential that its kind sends the plugin (Credential.Send), or nil. With no
+// credential and an ambient token, as in tests, each field of the first kind that sends some is that token.
+func (t *Tokens) Sent(ctx context.Context) (map[string]string, error) {
+	credential := CredentialFrom(ctx)
+	if credential == nil {
+		if t.Ambient == "" {
+			return nil, nil
+		}
+		for _, kind := range t.Credentials {
+			if len(kind.Send) > 0 {
+				out := map[string]string{}
+				for _, field := range kind.Send {
+					out[field] = t.Ambient
+				}
+				return out, nil
+			}
+		}
+		return nil, nil
+	}
+	kind, err := t.kindOf(credential)
+	if err != nil || len(kind.Send) == 0 {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, field := range kind.Send {
+		if credential.Data[field] == "" {
+			return nil, fmt.Errorf("the credential has no %s", field)
+		}
+		out[field] = credential.Data[field]
+	}
+	return out, nil
+}
+
 // Header returns the header a call to the cloud sends for the call's credential: its name, such as Authorization,
 // and the token or key without a Bearer prefix.
 func (t *Tokens) Header(ctx context.Context) (string, string, error) {
@@ -192,16 +259,9 @@ func (t *Tokens) Header(ctx context.Context) (string, string, error) {
 		}
 		return "", "", errors.New("no credential is registered for the cloud: register one with rad credential register cloud")
 	}
-	var kind *Credential
-	kinds := []string{}
-	for i := range t.Credentials {
-		kinds = append(kinds, t.Credentials[i].Kind)
-		if strings.EqualFold(t.Credentials[i].Kind, credential.Kind) {
-			kind = &t.Credentials[i]
-		}
-	}
-	if kind == nil {
-		return "", "", fmt.Errorf("the credential kind %q is not one of %s", credential.Kind, strings.Join(kinds, ", "))
+	kind, err := t.kindOf(credential)
+	if err != nil {
+		return "", "", err
 	}
 	switch kind.Auth {
 	case "staticToken":

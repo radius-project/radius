@@ -63,6 +63,24 @@ func ContextAuth(ctx context.Context) (string, string, error) {
 	return v.header, v.value, nil
 }
 
+type credentialFieldsKey struct{}
+
+// WithCredentialFields returns a context with the credential's fields UCP sent for a call (auth.Credential.Send).
+func WithCredentialFields(ctx context.Context, fields map[string]string) context.Context {
+	return context.WithValue(ctx, credentialFieldsKey{}, fields)
+}
+
+// CredentialField returns a field of the call's credential that its kind sends the plugin, such as an access key,
+// for Go code that signs each request. Keep it out of logs, errors, and the bodies of calls given to Send, which
+// Radius saves.
+func CredentialField(ctx context.Context, name string) (string, error) {
+	fields, _ := ctx.Value(credentialFieldsKey{}).(map[string]string)
+	if value := fields[name]; value != "" {
+		return value, nil
+	}
+	return "", &cloudresource.CredentialError{Err: fmt.Errorf("Radius sent no %s with the call: list it in the credential kind's send in cloud.yaml, and register a credential that has it", name)}
+}
+
 // Client sends authenticated calls to a cloud's REST APIs.
 type Client struct {
 	// HTTP sends the calls. nil means a client with a one-minute timeout.
