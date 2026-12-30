@@ -550,3 +550,29 @@ func TestWorker_CredentialErrorFailsAndResumes(t *testing.T) {
 	require.Nil(t, rec.Properties.LastError)
 	require.Equal(t, 1, h.creates)
 }
+
+// A template that drops an object the last deploy set clears the whole object, and keeps the keys others added to a map.
+func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
+	text := map[string]any{"type": "string"}
+	schema := &Schema{
+		TypeName: "GCP.Test/HealthCheck", PrimaryIdentifier: []string{"/properties/name"},
+		Properties: map[string]any{
+			"name": text, "labels": map[string]any{"type": "object", "additionalProperties": text}, "http": map[string]any{"$ref": "#/definitions/Http"},
+			"valueType": map[string]any{"type": "string", "enum": []any{"STRING", "BOOL"}},
+		},
+		Definitions: map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text}}},
+	}
+	scope := Scope{PlaneType: "gcp", PlaneName: "gcp", Segments: []resources.ScopeSegment{{Type: "projects", Name: "p"}}}
+	rec := &Record{}
+	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING"}
+	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE"}, "labels": map[string]any{"a": "b", "added": "x"}}
+
+	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING"}, nil)
+	require.NoError(t, err)
+	paths := []string{}
+	for _, op := range cmp.patch {
+		paths = append(paths, op.Type+" "+op.Path)
+	}
+	// The enum's first value, which the cloud leaves out, isn't a change.
+	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a"}, paths)
+}

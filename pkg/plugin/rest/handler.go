@@ -112,12 +112,15 @@ func (h *Handler) read(ctx context.Context, scope cloudresource.Scope, identifie
 		return nil, err
 	}
 	if gone := h.api().Gone; gone != nil {
-		if value, ok := fieldAt(body, gone.Field); ok && value != nil && (len(gone.Values) == 0 || slices.Contains(gone.Values, fmt.Sprint(value))) {
+		if value, ok := fieldAt(body, gone.Field); ok && value != nil && value != epoch && (len(gone.Values) == 0 || slices.Contains(gone.Values, fmt.Sprint(value))) {
 			return nil, cloudresource.ErrNotFound
 		}
 	}
 	return h.fromAPI(body, v), nil
 }
+
+// epoch is a time some APIs return for one that isn't set, such as the deleteTime of a resource that exists.
+const epoch = "1970-01-01T00:00:00Z"
 
 // readFromList reads the resource from its collection's list.
 func (h *Handler) readFromList(ctx context.Context, v values, identifier string) (map[string]any, error) {
@@ -525,7 +528,11 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	switch {
 	case update.Mask == MaskNone || update.Mask == MaskWhole:
 	case update.Mask == MaskInBody:
-		body["updateMask"] = strings.Join(fields, ",")
+		maskField := update.MaskField
+		if maskField == "" {
+			maskField = "updateMask"
+		}
+		body[maskField] = strings.Join(fields, ",")
 	default:
 		c.query.Set("updateMask", strings.Join(fields, ","))
 	}

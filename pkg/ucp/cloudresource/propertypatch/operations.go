@@ -296,7 +296,7 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 	emptied := []string{}
 	for k, v := range flattenedDesiredStateObject {
 		current, ok := flattenedCurrentStateObject[k]
-		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
+		if rules.leftOut(PathSegments(k), v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
 			((owned != nil && ownsSame(owned, k, v)) || (underAny(k, createOnly) && !overlapsAny(k, writeOnlyPaths))) {
 			// AWS reports nothing, and a read may leave out an empty value, such as a native handler's read of Tags or a
 			// Description, or a false in a reply of Google's. The last deploy set the same value, so leave AWS's value as it is. Without a
@@ -344,6 +344,7 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 		fields := listFields{
 			writeOnly: writeOnly,
 			awsOwned:  func(path []string) bool { return unchanged || !SetsAt(applied, path) },
+			leftOut:   rules.leftOut,
 		}
 		if filled, ok := rules.fillAt(k, list, current, desiredStateObject, fields); ok {
 			flattenedDesiredStateObject[k] = filled

@@ -121,3 +121,31 @@ func Test_ReadWith_ReplacesTheReadAfterAnOperation(t *testing.T) {
 	require.True(t, progress.Done)
 	require.Equal(t, 1, reads)
 }
+
+func Test_Then_SendsACallAfterTheCreate(t *testing.T) {
+	t.Parallel()
+	h, fake := newHandlerFor(t, diskSchema(), map[string][]reply{
+		"POST /projects/p/disks":          {{200, map[string]any{"name": "op1", "status": "RUNNING"}}},
+		"GET /op1":                        {{200, map[string]any{"name": "op1", "status": "DONE"}}},
+		"POST /projects/p/disks/d/enable": {{200, map[string]any{"name": "op2", "status": "DONE"}}},
+		"GET /projects/p/disks/d":         {{200, map[string]any{"name": "d"}}},
+	})
+	ctx := context.Background()
+
+	started, err := h.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "d", Properties: map[string]any{"name": "d"}})
+	require.NoError(t, err)
+	token := h.Then(testScope, "d", started, Call{Path: "projects/{project}/disks/{name}/enable"}).Token
+	require.Empty(t, fake.bodies["POST /projects/p/disks/d/enable"], "it waits for the create")
+	for range 10 {
+		progress, err := h.Progress(ctx, cloudresource.ProgressRequest{Scope: testScope, Identifier: "d", Operation: cloudresource.OperationCreate, Token: token})
+		require.NoError(t, err)
+		if progress.Done {
+			require.Len(t, fake.bodies["POST /projects/p/disks/d/enable"], 1)
+			return
+		}
+		if progress.Next != "" {
+			token = progress.Next
+		}
+	}
+	t.Fatal("the create didn't finish")
+}

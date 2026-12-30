@@ -301,6 +301,9 @@ type UpdateAPI struct {
 	// Mask is where the update sends its field mask. Empty means MaskInQuery.
 	Mask MaskLocation `json:"mask,omitempty"`
 
+	// MaskField is the field of the body that holds the mask with MaskInBody. Default updateMask.
+	MaskField string `json:"maskField,omitempty"`
+
 	// BodyField, when set, wraps the resource in the request body under this field.
 	BodyField string `json:"bodyField,omitempty"`
 }

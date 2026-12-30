@@ -76,7 +76,7 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 		return comparison{}, err
 	}
 	patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, propertypatch.PatchOptions{
-		Removed:     removed,
+		Removed:     wholeObjects(schema, desired, removed),
 		LastApplied: rec.Properties.LastApplied,
 	})
 	if err != nil {
@@ -109,6 +109,27 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 	}
 	slices.Sort(result.createOnly)
 	return result, nil
+}
+
+// wholeObjects returns removed with an object's path in place of the paths in it, when the template sets nothing in the
+// object any more, such as httpHealthCheck of a health check that now uses TCP. Without it, the values the last deploy set
+// go one by one and the cloud gets an empty object, which often means something else. A map, such as labels, isn't
+// removed as a whole, because others may have added keys to it.
+func wholeObjects(schema *Schema, desired map[string]any, removed []string) []string {
+	out := []string{}
+	for _, path := range removed {
+		segments := propertypatch.PathSegments(path)
+		for i := 1; i < len(segments); i++ {
+			if _, set := valueAt(desired, segments[:i]); !set && schema.hasFields(segments[:i]) {
+				path = propertypatch.JoinPath(segments[:i])
+				break
+			}
+		}
+		if !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	return out
 }
 
 // below reports whether value is a number, or a string that holds one, below the current value at path.

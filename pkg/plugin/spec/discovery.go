@@ -693,6 +693,17 @@ func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, na
 	}
 }
 
+// maskField returns the field of a request that holds the field mask, such as updateMask or fieldMask, or "".
+func (d *discoveryDocument) maskField(ref string) string {
+	fields := d.Schemas[ref].Properties
+	for _, name := range sortedKeys(fields) {
+		if name == "updateMask" || fields[name].Format == "google-fieldmask" {
+			return name
+		}
+	}
+	return ""
+}
+
 // nameInQuery returns the query that names the resource in a call on its collection, such as DELETE users?name=, or nil
 // when the call's path names it.
 func nameInQuery(m *discoveryMethod, nameParam string) map[string]string {
@@ -734,8 +745,11 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 			// An API of this style without a mask replaces every field the body has, with all of its own fields.
 			api.Update.Mask = rest.MaskWhole
 		}
-	case calls.patch != nil && d.fieldOf(calls.patch.request(), calls.kind) != "" && d.Schemas[calls.patch.request()].Properties["updateMask"] != nil:
+	case calls.patch != nil && d.fieldOf(calls.patch.request(), calls.kind) != "" && d.maskField(calls.patch.request()) != "":
 		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskInBody
+		if field := d.maskField(calls.patch.request()); field != "updateMask" {
+			api.Update.MaskField = field
+		}
 		api.Update.BodyField = d.fieldOf(calls.patch.request(), calls.kind)
 	case calls.update != nil && calls.update.request() == calls.kind:
 		method = calls.update

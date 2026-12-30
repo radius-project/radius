@@ -50,7 +50,23 @@ func (h *Handler) Send(ctx context.Context, request cloudresource.UpdateRequest,
 	if len(calls) == 0 {
 		return cloudresource.Started{}, nil
 	}
-	v := h.valuesOf(request.Scope, request.Identifier, nil)
+	return h.sendAll(ctx, request, h.codeWrites(request.Scope, request.Identifier, calls))
+}
+
+// Then returns started with calls to send once its operation finishes, each after the one before it, such as the call that
+// enables what a create made. Radius saves them as it does those of Send.
+func (h *Handler) Then(scope cloudresource.Scope, identifier string, started cloudresource.Started, calls ...Call) cloudresource.Started {
+	next := step{Operation: started.Token, Writes: 1}
+	for _, w := range h.codeWrites(scope, identifier, calls) {
+		next.Then = append(next.Then, w.save())
+	}
+	started.Token = next.next().encode()
+	return started
+}
+
+// codeWrites returns the writes of the calls Go code sends.
+func (h *Handler) codeWrites(scope cloudresource.Scope, identifier string, calls []Call) []write {
+	v := h.valuesOf(scope, identifier, nil)
 	writes := []write{}
 	for _, c := range calls {
 		out := call{method: http.MethodPost, host: h.host(v), path: h.path(c.Path, v), query: url.Values{}}
@@ -65,7 +81,7 @@ func (h *Handler) Send(ctx context.Context, request cloudresource.UpdateRequest,
 		}
 		writes = append(writes, write{call: out, sendBack: c.SendBack, always: c.Always})
 	}
-	return h.sendAll(ctx, request, writes)
+	return writes
 }
 
 // Request is a call that a type served only by Go code makes itself.

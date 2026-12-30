@@ -272,3 +272,26 @@ func valueAt(obj map[string]any, segments []string) (any, bool) {
 	}
 	return current, true
 }
+
+// hasFields reports whether the property at segments is an object with fields of its own, and not a map such as labels.
+func (s *Schema) hasFields(segments []string) bool {
+	node := map[string]any{"properties": s.Properties}
+	for _, segment := range segments {
+		properties, _ := s.resolve(node)["properties"].(map[string]any)
+		node, _ = properties[segment].(map[string]any)
+	}
+	properties, _ := s.resolve(node)["properties"].(map[string]any)
+	return len(properties) > 0
+}
+
+// resolve returns the definition a node references, or the node.
+func (s *Schema) resolve(node map[string]any) map[string]any {
+	for range 10 {
+		ref, ok := node["$ref"].(string)
+		if !ok {
+			break
+		}
+		node, _ = s.Definitions[strings.TrimPrefix(ref, "#/definitions/")].(map[string]any)
+	}
+	return node
+}

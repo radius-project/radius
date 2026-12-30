@@ -35,6 +35,9 @@ import (
 //   - A string property with "format": "google-duration" matches a value of the same length of time in another form,
 //     such as 3.5s and 3.500s, as Google APIs return durations with 0, 3, 6, or 9 fractional digits.
 //
+//   - An enum's first value is what Google's APIs leave out of a read, so one the cloud reports nothing for is unchanged
+//     when the last deploy set it too.
+//
 //   - A transform at an array's items, such as "/properties/dataLocations/*", reads the item by the array's name, such
 //     as "$uppercase(dataLocations)".
 //
@@ -43,6 +46,9 @@ type schemaRules struct {
 	unordered  map[string]bool
 	transforms map[string]*transform
 	durations  map[string]bool
+
+	// firsts are the first values of the enums.
+	firsts map[string]any
 }
 
 type schemaNode struct {
@@ -54,6 +60,7 @@ type schemaNode struct {
 	AnyOf          []schemaNode          `json:"anyOf"`
 	AllOf          []schemaNode          `json:"allOf"`
 	Format         string                `json:"format"`
+	Enum           []any                 `json:"enum"`
 }
 
 type rulesSchema struct {
@@ -71,7 +78,7 @@ const maxSchemaDepth = 12
 // parseSchemaRules reads the unordered arrays and the property transforms of a CloudFormation resource type schema.
 // A part of the schema in a shape it does not expect is skipped, so those properties are compared as they are.
 func parseSchemaRules(schema []byte) *schemaRules {
-	r := &schemaRules{unordered: map[string]bool{}, transforms: map[string]*transform{}, durations: map[string]bool{}}
+	r := &schemaRules{unordered: map[string]bool{}, transforms: map[string]*transform{}, durations: map[string]bool{}, firsts: map[string]any{}}
 
 	parsed := rulesSchema{}
 	if err := json.Unmarshal(schema, &parsed); err == nil {
@@ -116,6 +123,9 @@ func (r *schemaRules) walk(definitions map[string]schemaNode, node schemaNode, p
 	}
 	if node.Format == "google-duration" {
 		r.durations[path] = true
+	}
+	if len(node.Enum) > 0 {
+		r.firsts[path] = node.Enum[0]
 	}
 	if node.Items != nil {
 		r.walk(definitions, *node.Items, path+"/*", depth+1)
@@ -228,6 +238,9 @@ type listFields struct {
 	// awsOwned reports whether a field AWS has inside a list item and the template doesn't set, such as
 	// VpcConfigs/*/SecurityGroups, is AWS's, so it stays. Otherwise the patch removes it.
 	awsOwned func(path []string) bool
+
+	// leftOut reports whether a read may leave out v, at path. Nil means isEmptyValue.
+	leftOut func(path []string, v any) bool
 }
 
 // writeOnlyAt reports whether path is at or inside a write-only path.
@@ -277,7 +290,16 @@ func (f listFields) readsAsNothing(path []string, v any) bool {
 		}
 		return len(m) > 0
 	}
+	if f.leftOut != nil {
+		return f.leftOut(path, v)
+	}
 	return isEmptyValue(v)
+}
+
+// leftOut reports whether a read may leave out v, at path: an empty value, or an enum's first value.
+func (r *schemaRules) leftOut(path []string, v any) bool {
+	first, ok := r.firsts[JoinPath(path)]
+	return isEmptyValue(v) || (ok && reflect.DeepEqual(first, v))
 }
 
 // fillAt returns the template's value of the list at path with the fields AWS filled in inside its items, such as a
