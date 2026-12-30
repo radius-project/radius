@@ -34,13 +34,16 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/replay"
 	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 // recorder is a proxy that sends the plugin's calls to the real cloud with a real token, and records them.
 type recorder struct {
-	token  func(ctx context.Context) (string, error)
+	token func(ctx context.Context) (string, error)
+	// header is where the token goes: Authorization, as a bearer token, or the header of an apiKey credential.
+	header string
 	client *http.Client
 	logf   func(format string, args ...any)
 
@@ -84,7 +87,11 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "failed to get a token: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	out.Header.Set("Authorization", "Bearer "+token)
+	if r.header == "" || r.header == auth.HeaderBearer {
+		out.Header.Set(auth.HeaderBearer, "Bearer "+token)
+	} else {
+		out.Header.Set(r.header, token)
+	}
 	if contentType := req.Header.Get("Content-Type"); contentType != "" {
 		out.Header.Set("Content-Type", contentType)
 	}

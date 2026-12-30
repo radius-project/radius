@@ -32,6 +32,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/build"
 	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/replay"
@@ -84,7 +85,7 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	}
 	defer os.RemoveAll(dir)
 
-	proxy := &recorder{token: options.Token, client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}
+	proxy := &recorder{token: options.Token, header: liveHeader(f), client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}
 	proxyURL, stopProxy, err := serve(proxy)
 	if err != nil {
 		return nil, err
@@ -331,4 +332,22 @@ func (l *live) deleteAnyway(ctx context.Context, id string) error {
 		}
 		time.Sleep(wait)
 	}
+}
+
+// liveHeader returns the header a live run's token goes in: an apiKey credential's header when that is the only kind
+// of credential the cloud takes, and otherwise Authorization.
+func liveHeader(f *folder.Folder) string {
+	header := ""
+	for _, c := range f.Cloud.Credentials {
+		if c.Auth != "apiKey" || c.APIKey == nil {
+			return auth.HeaderBearer
+		}
+		if header == "" {
+			header = c.APIKey.Header
+		}
+	}
+	if header == "" {
+		return auth.HeaderBearer
+	}
+	return header
 }
