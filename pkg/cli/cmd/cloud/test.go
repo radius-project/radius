@@ -50,7 +50,8 @@ Nothing calls the cloud, so it costs nothing.
 With --live, it runs the test files you name against the real cloud instead, which costs what the resources cost. It
 deploys each file's setup and steps, checks that deploying the same template again changes nothing, deletes everything
 it made, and checks that it is gone. With --save, it writes the real requests and replies to the file. The command in
-RADIUS_CLOUD_TOKEN_COMMAND prints the access token, which only rad has: the plugin never gets it.`,
+RADIUS_CLOUD_TOKEN_COMMAND prints the access token, or the API key of a cloud that takes one, which only rad has: the
+plugin never gets it.`,
 		Example: `
 # Test the GCP plugin in the current folder
 rad cloud test

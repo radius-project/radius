@@ -38,9 +38,11 @@ func NewPublishCommand(factory framework.Factory) (*cobra.Command, framework.Run
 		Short: "Build a plugin's image and push it",
 		Long: `Build a plugin's image and push it. No Dockerfile is needed.
 
-rad cloud publish runs the plugin's tests first, and stops if one fails. The image is the plugin base image with the
-repo's cloud.yaml, spec/, fixes/, and tests/ added. A plugin with Go code in code/ is built with the Go toolchain for
-each platform, and its binary replaces the base image's. It signs in to the registry as docker does.`,
+rad cloud publish runs the plugin's tests first, and stops if one fails. It then builds the plugin's binary for each
+platform with the Go toolchain, against the Radius version this rad was built from, including any Go code in code/.
+The image is a public distroless image plus the binary and the repo's cloud.yaml, spec/, fixes/, and tests/. For a
+plugin with only files, --base names an image that already holds the binary, which skips the build. It signs in to the
+registry as docker does.`,
 		Example: `
 # Publish the GCP plugin in the current folder
 rad cloud publish ghcr.io/contoso/plugin-gcp:0.1.0
@@ -51,7 +53,7 @@ rad cloud publish localhost:5000/plugin-gcp:dev --platform linux/arm64 --plain-h
 		RunE: framework.RunCommand(runner),
 	}
 	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The plugin's repo.")
-	cmd.Flags().StringVar(&runner.Base, "base", image.DefaultBase, "The plugin base image.")
+	cmd.Flags().StringVar(&runner.Base, "base", "", "A plugin base image, which holds the binary of a plugin with only files. Default: build the binary.")
 	cmd.Flags().StringSliceVar(&runner.Platforms, "platform", []string{"linux/amd64", "linux/arm64"}, "The platforms to build.")
 	cmd.Flags().BoolVar(&runner.PlainHTTP, "plain-http", false, "Pull and push over plain HTTP, for a local registry.")
 	return cmd, runner

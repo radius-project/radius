@@ -12,15 +12,19 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 - Every rule and every example comes from the cloud's documentation, and has a link to the page. If the docs don't say, leave the rule out and list it for the person. Don't guess.
 - Never write an example from this folder's own files: not from `spec/`, not from `cloud.yaml`, not from `fixes/`. A test written from the plugin's own files checks the plugin against itself. You may read `spec/` to learn field names, never to make up a request or a reply.
 - Never change an example only to make a test pass. When a test fails, find out from the docs whether the example or a rule is wrong. Change an example only when the docs show it was copied wrong, and say so.
-- Don't edit `spec/`, and in `cloud.yaml` change nothing but what the person asked for.
+- Don't edit `spec/`. In `cloud.yaml`, change only what the person asked for, and the sign-in and scope when the docs show `rad cloud init` got them wrong (step 2).
+- Never ask for a change to Radius, and never wait for one. When files can't describe what a type needs, write Go code in this repo's `code/` (step 6). A contributor only ever changes this repo.
+- If the person has an account with the cloud, ask before running anything against it: `rad cloud test --live` creates real resources, which can cost money.
 
 ## Steps
 
 1. **Pick the types.** Read `cloud.yaml`. Work on the types the person named, or else on each type with no file in `tests/`. A type's files are named after it in lower case with hyphens, such as `gcp-widgets-widget.yaml` for `GCP.Widgets/Widget`.
 
-2. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `cloud.yaml` and `rad cloud init`'s output list the calls. Prefer the cloud's own pages to blogs and forums.
+2. **Check sign-in and scope.** Find the cloud's authentication page. Check `credentials` in `cloud.yaml` against it: the kind of credential, and for an API key the header it goes in. Check `scope` against the URLs of the API reference, such as `regions` in `/v1/regions/{region}/...`. If `rad cloud init` got one wrong, fix it, and put the link in a comment above it.
 
-3. **Write the rules, `fixes/<type>.yaml`.** `fixes/README.md` shows the format. Add a rule when a page says:
+3. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `cloud.yaml` and `rad cloud init`'s output list the calls. Prefer the cloud's own pages to blogs and forums.
+
+4. **Write the rules, `fixes/<type>.yaml`.** `fixes/README.md` shows the format. Add a rule when a page says:
    - a field is set by the cloud, output only, or read-only: `readOnlyProperties`
    - a field can't change after create, or changing it needs a new resource: `createOnlyProperties`
    - a field is sent but never returned, such as a password: `writeOnlyProperties`
@@ -37,20 +41,32 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 
    Write each as `{path: /properties/<field>, source: "<link> (<the words that say so>)"}`. Quote the docs' words. Paths of nested fields go through the field names, such as `/properties/config/size`.
 
-4. **Write the test, `tests/<type>.yaml`.** `tests/README.md` shows the format. Copy requests and replies from the docs' examples: request bodies from the method pages and guides, replies from their example responses. When a page shows only part of a reply, fill in the rest only from fields and values other doc pages give, and link them in `sources`. Cover, as the docs allow:
+5. **Write the test, `tests/<type>.yaml`.** `tests/README.md` shows the format. Copy requests and replies from the docs' examples: request bodies from the method pages and guides, replies from their example responses. When a page shows only part of a reply, fill in the rest only from fields and values other doc pages give, and link them in `sources`. Cover, as the docs allow:
    - create: the read that finds nothing, the create call, the polls of its operation, and the read after
    - the same deploy again, which only reads
    - one or two common changes, and a change the docs say can't be made, with `fails:`
    - an operation that fails, if the docs show how one reports it
    - delete
 
-   Radius calls in a fixed pattern. Create: read (404), create, poll the operation until done if it returns one, then read. Unchanged deploy: one read. Change: read, update, poll, read. Delete: delete, poll, and for a call that isn't long-running, read until 404. Use `${var}` for names, and `vars:` for their values.
+   Radius calls in a fixed pattern. Create: read (404), create, poll the operation until done if it returns one, then read. When the cloud picks a resource's identifier, such as a UUID in the create's reply, `rad cloud init`'s output says "the cloud picks the identifier", and create has no read first: create, then read until it is ready. The deploy's `want:` checks the identifier the cloud returned. Radius finds a create whose reply was lost by listing and matching the field init's output names; a test of that is worth adding only if the docs show the list call's reply. Unchanged deploy: one read. Change: read, update, poll, read. Delete: delete, poll, and for a call that isn't long-running, read until 404. Use `${var}` for names, and `vars:` for their values.
 
-5. **Run `rad cloud test --dir .`** and read each failure:
+6. **Run `rad cloud test --dir .`** and read each failure:
    - An unexpected call means Radius called something the test doesn't list. Check the docs: if the call is right, the test missed it; if not, a rule is missing or wrong.
    - A request body that doesn't match means the example or a rule is wrong. A field Radius sends that the docs say is set by the cloud needs a read-only rule. A field the update sends that can't change needs a create-only rule.
    - An unchanged deploy that updates means the reply differs from what was deployed: the cloud fills in a default, changes case, or reorders a list. Find the rule the docs give.
 
-   Fix it with a rule from the docs, or by correcting a copied example, and run the test again until it passes.
+   Fix it with a rule from the docs, or by correcting a copied example, and run the test again until it passes. If an error says Radius doesn't support something, don't work around it in the test: go to step 7.
 
-6. **Report** to the person, per type: each rule added with its link; the rules left out because the docs don't say, with what you'd need to know; every example that isn't a direct copy and where its values came from; and the `rad cloud test` result.
+7. **Write Go code, only when files can't say it.** Some types need calls no rule describes, such as an action after create before the resource is ready, a call that must come before an update, or a reply Radius can't read. Then the type gets Go code in `code/`, which wraps the REST handler Radius builds from the files and adds only what is missing. It needs the Go toolchain.
+
+   - Write `code/<type>.go` in `package code`. In an `init` function, call `server.Register("<Type>", func(schema *rest.Schema, client *rest.Client) cloudresource.Handler { ... })`, and return a struct that embeds `*rest.Handler` from `rest.NewHandler(schema, client)` and overrides only the methods it must.
+   - Run `rad cloud test` once. It writes `go.mod`, pinned to the Radius version of this `rad`, and builds `code/` into the plugin. Then read the API with `go doc github.com/radius-project/radius/pkg/plugin/rest`, `go doc github.com/radius-project/radius/pkg/plugin/server`, and `go doc github.com/radius-project/radius/pkg/ucp/cloudresource`. `cloudresource.Handler` is the contract: `Read`, `Create`, `Update`, `Delete`, and `Progress`, which Radius calls until an operation is done. `rest.Handler.Send` sends several calls as one update, one after another.
+   - Keep the code small, give each call a documentation link in a comment, and cover it in the type's test like any other call.
+
+   Code is the last resort: first check the docs for a rule in step 4 that fits.
+
+8. **Report** to the person, per type: each rule added with its link; the rules left out because the docs don't say, with what you'd need to know; every example that isn't a direct copy and where its values came from; any Go code and why files couldn't do it; and the `rad cloud test` result.
+
+   If the person has an account with the cloud, offer to replace the doc examples with real replies: `rad cloud test --live --save --scope <segment>=<value> tests/<type>.yaml`, with `RADIUS_CLOUD_TOKEN_COMMAND` set to a command that prints a token or API key, such as `gcloud auth print-access-token`. Real replies are better than examples pieced together from docs. It creates and deletes real resources, so run it only when the person agrees.
+
+   Then tell the person the next steps, once they have reviewed the result: `rad cloud publish <registry>/plugin-<name>:<tag>` builds and pushes the plugin's image, and `rad cloud install <image it printed>` installs it in Radius.

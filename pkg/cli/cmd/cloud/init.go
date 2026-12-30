@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -58,10 +59,13 @@ supports is left out, and init says why.
 Run it again to download the specs again and refresh the list of types. It keeps cloud.yaml's other settings, and
 never changes fixes/ or tests/.
 
-What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
-leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
-out a type that has no test. init also writes a Copilot skill, .github/skills/finish-plugin, that can fill
-in fixes/ and tests/ from the cloud's documentation for a person to review.`,
+What's left for a person: checking how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the
+specs leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install
+leaves out a type that has no test. You can write fixes/ and tests/ by hand.
+
+init also writes a Copilot skill, .github/skills/finish-plugin, which you can use to have Copilot do it instead. That
+is optional: you start Copilot yourself, it runs on your own Copilot plan, and you review what it writes. rad makes
+no AI calls, and no rad command starts Copilot.`,
 		Example: `
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
@@ -271,8 +275,9 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		}
 	}
 	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
-	r.Output.LogInfo("Next: choose how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
-	r.Output.LogInfo("Copilot can do fixes/ and tests/ for you with the skill in %s.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Next: check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
+	r.Output.LogInfo("You can write these by hand. Or, optionally, open the folder in Copilot yourself and ask:\n\n  Finish the %s plugin.\n\nCopilot then uses the skill in %s, on your own Copilot plan, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
 	return nil
 }
 
@@ -287,9 +292,19 @@ func describeCalls(s *rest.Schema) string {
 	if a.Update.Method != "" {
 		methods += "/" + a.Update.Method
 	}
-	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, a.ResourcePath)
+	resource := a.ResourcePath
+	if s.ServerAssignedName {
+		resource = strings.TrimSuffix(resource, "{name}") + "{id}"
+	}
+	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, resource)
 	if a.Operation == rest.OperationLongRunning {
 		out += ", long-running"
+	}
+	if s.ServerAssignedName && a.Find != nil {
+		out += ", the cloud picks the identifier"
+		if a.Find.Field != "" {
+			out += fmt.Sprintf(" (a create whose reply is lost is found by %s)", a.Find.Field)
+		}
 	}
 	return out
 }
@@ -314,21 +329,28 @@ func yamlString(s string) string {
 func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
-		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		// Some sites refuse a request now and then, or Go's default user agent, so download sends its own and tries
-		// a few times.
+		// Some sites' CDNs refuse requests for a while, or ask for a browser check now and then, so download tries
+		// again for about half a minute, waiting longer each time.
 		var last error
-		for attempt := range 3 {
+		for attempt := range 5 {
 			if attempt > 0 {
-				time.Sleep(time.Duration(attempt) * 2 * time.Second)
+				select {
+				case <-ctx.Done():
+					return nil, fmt.Errorf("%w. Download it another way, such as with a browser, and pass the file to --spec", last)
+				case <-time.After(time.Duration(1<<attempt) * time.Second):
+				}
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 			if err != nil {
 				return nil, err
 			}
 			req.Header.Set("User-Agent", "rad")
-			resp, err := http.DefaultClient.Do(req)
+			// Each attempt uses a new connection, because a CDN may keep refusing one it flagged.
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.DisableKeepAlives = true
+			resp, err := (&http.Client{Transport: transport}).Do(req)
 			if err != nil {
 				last = err
 				continue
@@ -338,18 +360,41 @@ func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 			switch {
 			case resp.StatusCode == http.StatusOK && err == nil:
 				return data, nil
+			case resp.StatusCode == http.StatusForbidden && browserCheck(resp, data):
+				// Some CDNs check Go's TLS client but let curl through, so try curl when it is installed.
+				if data, err := curlGet(ctx, source); err == nil {
+					return data, nil
+				}
+				last = fmt.Errorf("%s is refusing requests for now with a browser check, which rad can't pass. Sites often do this after many requests", source)
 			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			default:
 				return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			}
 		}
-		return nil, last
+		return nil, fmt.Errorf("%w. Run rad cloud init again later, or download it another way, such as with a browser, and pass the file to --spec", last)
 	case source != "":
 		return os.ReadFile(source)
 	default:
 		return os.ReadFile(filepath.Join(dir, file))
 	}
+}
+
+// curlGet downloads source with curl, if curl is installed.
+func curlGet(ctx context.Context, source string) ([]byte, error) {
+	path, err := exec.LookPath("curl")
+	if err != nil {
+		return nil, err
+	}
+	return exec.CommandContext(ctx, path, "--silent", "--show-error", "--fail", "--location", "--max-time", "60", source).Output()
+}
+
+// browserCheck reports whether a refusal is a CDN's page that checks for a browser, such as one that runs a script.
+func browserCheck(resp *http.Response, body []byte) bool {
+	if strings.EqualFold(resp.Header.Get("Cdn-Challenge"), "true") || resp.Header.Get("Cf-Mitigated") == "challenge" {
+		return true
+	}
+	return strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") && bytes.Contains(bytes.ToLower(body), []byte("<script"))
 }
 
 var nonName = regexp.MustCompile(`[^a-z0-9]+`)
