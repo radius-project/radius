@@ -290,6 +290,14 @@ weakly-typed property bag returned by the API.
 
 Modeled graphs and runtime `Radius.Core/2025-08-01-preview` graphs unconditionally omit `properties.containers[*].env` from `Radius.Compute/containers` nodes. Environment variables can contain credentials or other sensitive values, so this omission is part of the graph projection contract regardless of whether an individual value is marked as secret. Both producers use [`sanitization.OmitContainerEnvironment`](../../pkg/graph/sanitization/properties.go), which returns a deep copy before removing the environment maps so the source resource properties are not mutated.
 
+Modeled graphs are built from the template, so they also remove secrets that the template can hold as text:
+
+- The values in the `data` of `Radius.Security/secrets` and `Applications.Core/secretStores` resources. The names remain. The `diffHash` of these resources covers the redacted properties, so a change to only a value does not mark them as modified.
+- The `env` of `Applications.Core/containers`.
+- Any property at any depth named `secrets` or `initSql`, or another name in `sensitiveKeyBlocklist` in [`modeled.go`](../../pkg/cli/graph/modeled.go). A container that has one of these names is hidden too.
+
+These rules do not cover a secret written in any other property.
+
 ### Data Model
 
 ```mermaid

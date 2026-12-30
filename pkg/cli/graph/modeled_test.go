@@ -720,6 +720,106 @@ func TestBuildModeledGraph_ConnectionOrder(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+// TestBuildModeledGraph_RedactsSecretsByType checks secrets written in the
+// template where no list of secret names can find them.
+func TestBuildModeledGraph_RedactsSecretsByType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		resourceType string
+		properties   string
+		want         string
+	}{
+		{
+			name:         "secret data",
+			resourceType: "Radius.Security/secrets",
+			properties:   `{"kind": "generic", "data": {"DB_LOGIN": {"value": "p"}}}`,
+			want:         `{"kind": "generic", "data": {"DB_LOGIN": null}}`,
+		},
+		{
+			name:         "secret store data, other casing",
+			resourceType: "applications.core/secretStores",
+			properties:   `{"data": {"DB_LOGIN": {"value": "p"}}}`,
+			want:         `{"data": {"DB_LOGIN": null}}`,
+		},
+		{
+			name:         "secret data built by a function",
+			resourceType: "Radius.Security/secrets",
+			properties:   `{"data": "[union(createObject('DB_LOGIN', createObject('value', 'p')), parameters('more'))]"}`,
+			want:         `{"data": null}`,
+		},
+		{
+			name:         "secrets",
+			resourceType: "Applications.Messaging/rabbitMQQueues",
+			properties:   `{"queue": "jobs", "secrets": {"uri": "amqp://user:p@host"}}`,
+			want:         `{"queue": "jobs", "secrets": null}`,
+		},
+		{
+			name:         "initSql",
+			resourceType: "Radius.Data/postgreSqlDatabases",
+			properties:   `{"size": "S", "initSql": "CREATE USER app PASSWORD 'p'"}`,
+			want:         `{"size": "S", "initSql": null}`,
+		},
+		{
+			name:         "container environment",
+			resourceType: "Applications.Core/containers",
+			properties:   `{"container": {"image": "nginx", "env": {"DB_LOGIN": {"value": "p"}}}}`,
+			want:         `{"container": {"image": "nginx"}}`,
+		},
+		{
+			name:         "container built by a function",
+			resourceType: "Applications.Core/containers",
+			properties:   `{"container": "[union(parameters('base'), createObject('env', createObject('DB_LOGIN', createObject('value', 'p'))))]"}`,
+			want:         `{"container": null}`,
+		},
+		{
+			name:         "one of the containers built by a function",
+			resourceType: "Radius.Compute/containers",
+			properties:   `{"containers": {"web": {"image": "nginx"}, "job": "[union(parameters('base'), createObject('env', createObject('DB_LOGIN', createObject('value', 'p'))))]"}}`,
+			want:         `{"containers": {"web": {"image": "nginx"}, "job": null}}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var properties, want map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.properties), &properties))
+			require.NoError(t, json.Unmarshal([]byte(tc.want), &want))
+			graph, err := BuildModeledGraph(asRadiusTypes(map[string]any{
+				"resources": []any{map[string]any{"type": tc.resourceType, "name": "x", "properties": properties}},
+			}), false)
+			require.NoError(t, err)
+			require.Equal(t, want, graph.Resources[0].Properties)
+		})
+	}
+}
+
+// TestBuildModeledGraph_SecretDataHash checks that the diff hash of a secret
+// leaves out its values and still covers the rest.
+func TestBuildModeledGraph_SecretDataHash(t *testing.T) {
+	t.Parallel()
+
+	hash := func(name, value, kind string) string {
+		graph, err := BuildModeledGraph(asRadiusTypes(map[string]any{
+			"resources": []any{map[string]any{
+				"type": "Radius.Security/secrets",
+				"name": "creds",
+				"properties": map[string]any{
+					"kind": kind,
+					"data": map[string]any{name: map[string]any{"value": value}},
+				},
+			}},
+		}), false)
+		require.NoError(t, err)
+		return *graph.Resources[0].DiffHash
+	}
+
+	before := hash("DB_LOGIN", "first", "generic")
+	require.Equal(t, before, hash("DB_LOGIN", "second", "generic"))
+	require.NotEqual(t, before, hash("API_LOGIN", "first", "generic"))
+	require.NotEqual(t, before, hash("DB_LOGIN", "first", "basicAuthentication"))
+}
+
 func TestBuildModeledGraph_DropsUnresolvableConnections(t *testing.T) {
 	t.Parallel()
 

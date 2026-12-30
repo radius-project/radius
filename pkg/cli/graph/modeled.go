@@ -98,6 +98,8 @@ var sensitiveKeyBlocklist = map[string]struct{}{
 	"connectionstring": {},
 	"apikey":           {},
 	"secret":           {},
+	"secrets":          {},
+	"initsql":          {},
 	"token":            {},
 	"privatekey":       {},
 	"sastoken":         {},
@@ -132,7 +134,7 @@ var resourceIDExpression = regexp.MustCompile(`^\[(?:resourceId\(|scopedResource
 // runtime status — those are only available for planned and deployed
 // graphs.
 //
-// Sensitive values are redacted using two rules applied to every
+// Sensitive values are redacted using three rules applied to every
 // property in the emitted Properties bag:
 //
 //  1. Values that reference a Bicep `@secure() param` (surfaced in the
@@ -142,9 +144,11 @@ var resourceIDExpression = regexp.MustCompile(`^\[(?:resourceId\(|scopedResource
 //  2. Values whose property key case-insensitively matches a well-known
 //     secret name (`password`, `connectionString`, `apiKey`, etc.) are
 //     nulled regardless of source.
+//  3. Values that only the resource type marks as secret are removed (see
+//     redactByType).
 //
 // See eng/design-notes/security/2026-07-static-graph-sensitive-redaction.md
-// for the full contract.
+// for the reasons behind the first two rules.
 func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv20250801preview.ApplicationGraphResponse, error) {
 	rawResources := collectResources(template["resources"])
 	if rawResources == nil {
@@ -658,19 +662,24 @@ func buildModeledResource(entry modeledEntry, secureParams map[string]struct{}) 
 
 	dependsOn := resolveDependsOn(entry.dependsOn, "")
 
-	// DiffHash is computed over the authored properties (pre-redaction)
-	// so the hash detects authored changes — including changes to
-	// sensitive values that never leave the local machine. The hash
-	// itself is one-way and does not surface plaintext. See the design
-	// note's `DiffHash` section. For any other type, see hashableSettings.
-	hash, err := ComputeDiffHash(entry.hashed, dependsOn...)
-	if err != nil {
-		return nil, fmt.Errorf("compute diffHash for %s/%s: %w", resourceType, name, err)
-	}
-
 	var graphProperties map[string]any
 	if entry.isRadiusType {
 		graphProperties = sanitization.OmitContainerEnvironment(resourceType, resolveGraphProperties(entry.properties, secureParams))
+		redactByType(resourceType, graphProperties)
+	}
+
+	// For most Radius types, DiffHash is computed over the authored properties
+	// (pre-redaction) so the hash detects authored changes, including changes
+	// to sensitive values that never leave the local machine. See the design
+	// note's `DiffHash` section. For a secret resource, the hash covers the
+	// redacted properties instead. For any other type, see hashableSettings.
+	hashed := entry.hashed
+	if entry.isRadiusType && isSecretType(resourceType) {
+		hashed = graphProperties
+	}
+	hash, err := ComputeDiffHash(hashed, dependsOn...)
+	if err != nil {
+		return nil, fmt.Errorf("compute diffHash for %s/%s: %w", resourceType, name, err)
 	}
 
 	return &corerpv20250801preview.ApplicationGraphResource{
@@ -714,6 +723,44 @@ func resolveGraphProperties(authoredProperties map[string]any, secureParams map[
 	}
 	redactSensitive(clonedProperties, secureParams)
 	return clonedProperties
+}
+
+// isSecretType reports whether the type holds secrets in data, under names the
+// author chooses.
+func isSecretType(resourceType string) bool {
+	return strings.EqualFold(resourceType, "Radius.Security/secrets") || strings.EqualFold(resourceType, "Applications.Core/secretStores")
+}
+
+// redactByType removes the secrets in a Radius resource's properties that only
+// its type tells apart: the values in the data of a secret, of which the names
+// stay, and the environment of a container.
+func redactByType(resourceType string, properties map[string]any) {
+	switch {
+	case isSecretType(resourceType):
+		data := objectOrNull(properties, "data")
+		for name := range data {
+			data[name] = nil
+		}
+	case strings.EqualFold(resourceType, "Applications.Core/containers"):
+		delete(objectOrNull(properties, "container"), "env")
+	case strings.EqualFold(resourceType, "Radius.Compute/containers"):
+		// OmitContainerEnvironment removed env from each container object.
+		containers := objectOrNull(properties, "containers")
+		for name := range containers {
+			objectOrNull(containers, name)
+		}
+	}
+}
+
+// objectOrNull returns the object at key. Any other value there is replaced by
+// null, because an expression that builds the object, such as union(), has the
+// object's secrets in its text.
+func objectOrNull(properties map[string]any, key string) map[string]any {
+	object, ok := properties[key].(map[string]any)
+	if _, found := properties[key]; found && !ok {
+		properties[key] = nil
+	}
+	return object
 }
 
 // redactSensitive walks m recursively, nulling any value that either
