@@ -148,6 +148,12 @@ func (h *Handler) Options() cloudresource.Options { return h.options }
 // with the call's deadline.
 func (h *Handler) call(ctx context.Context, scope cloudresource.Scope) (context.Context, context.CancelFunc, *protocol.Call, error) {
 	call := &protocol.Call{TypeName: h.schema.TypeName, Scope: protocol.ScopeOf(scope)}
+	if properties := cloudresource.RadiusOnly(ctx); len(properties) > 0 {
+		var err error
+		if call.RadiusOnlyJson, err = json.Marshal(properties); err != nil {
+			return ctx, func() {}, nil, err
+		}
+	}
 	if h.auth != nil {
 		signIn, err := h.auth(ctx, scope)
 		if err != nil {

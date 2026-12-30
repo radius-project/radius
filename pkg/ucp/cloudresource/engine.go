@@ -243,6 +243,9 @@ func (e *Engine) Put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return nil, err
 	}
 	deploy := applied{properties: withoutPaths(properties, r.schema().WriteOnlyPaths()), fingerprints: fingerprints}
+	// From here on the properties are the cloud's. The record keeps the Radius-only ones, and the handler gets them apart.
+	ctx = WithRadiusOnly(ctx, r.schema().radiusOnly(properties))
+	properties = withoutPaths(properties, r.schema().RadiusOnlyPaths())
 
 	rec, etag, err := e.store.Get(ctx, r.id)
 	if err != nil {
@@ -752,6 +755,7 @@ func (e *Engine) startDelete(ctx context.Context, r *request, rec *Record, etag 
 		return resp, err
 	}
 	logger.Info("Deleting cloud resource", "alias", r.alias(), "identifier", identifier)
+	ctx = WithRadiusOnly(ctx, r.schema().radiusOnly(rec.Properties.LastApplied))
 	var started Started
 	if onDelete == OnDeleteReset {
 		resetter, ok := r.handler().(Resetter)

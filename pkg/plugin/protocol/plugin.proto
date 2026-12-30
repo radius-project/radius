@@ -135,6 +135,10 @@ message Call {
   // such as an access key and a secret key. The plugin never logs them, returns them in an error, or saves them in a
   // step.
   map<string, string> credential_fields = 5;
+  // The resource's properties that only Radius and the plugin read, as JSON, such as a VM's allowStoppingForUpdate: the
+  // template's in a create or an update, and those of the last deploy in a delete. The plugin never sends them to the
+  // cloud as properties. Empty when the resource has none.
+  bytes radius_only_json = 6;
 }
 
 // Scope is where a resource is, such as a GCP project and location.

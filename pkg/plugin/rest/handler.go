@@ -148,9 +148,7 @@ func (h *Handler) callOf(c *CallAPI, method string, v values) call {
 	if c.Path != "" {
 		out.path = h.path(c.Path, v)
 	}
-	for k, value := range c.Query {
-		out.query.Set(k, v.expand(value, plain))
-	}
+	v.setQuery(out.query, c.Query)
 	if c.Body != nil {
 		out.body = expandBody(c.Body, v)
 	}
@@ -252,11 +250,9 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	if api.Create.Target == CreateNever {
 		return cloudresource.Started{}, &cloudresource.Failure{Message: h.client.cloud() + " has no " + h.schema.TypeName + " to update here. It exists on its own, and can't be created.", ClientError: true, Outcome: cloudresource.OutcomeRejected}
 	}
-	v := h.valuesOf(request.Scope, request.Identifier, request.Properties)
+	v := h.withRadiusOnly(ctx, h.valuesOf(request.Scope, request.Identifier, request.Properties))
 	c := call{method: http.MethodPost, host: h.host(v), query: url.Values{}}
-	for k, value := range api.Create.Query {
-		c.query.Set(k, v.expand(value, plain))
-	}
+	v.setQuery(c.query, api.Create.Query)
 	// The name goes in the path, a query parameter, a field next to the resource, or the resource itself.
 	named := request.Identifier != "" && api.Create.IDParam == "" && api.Create.IDField == ""
 	switch {
@@ -361,7 +357,7 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 		return cloudresource.Started{}, nil
 	}
 	h.setDropped(request.Current, target)
-	return h.sendAll(ctx, request, h.writes(request, target, fields))
+	return h.sendAll(ctx, request, h.writes(ctx, request, target, fields))
 }
 
 // setDropped sets each field the update clears to the value its type says to send instead (api.update.dropped).
@@ -435,9 +431,9 @@ func sameFields(fields []string) map[string]string {
 }
 
 // writes returns the calls that set fields to their target values, in order.
-func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]any, fields []string) []write {
+func (h *Handler) writes(ctx context.Context, request cloudresource.UpdateRequest, target map[string]any, fields []string) []write {
 	update := h.api().Update
-	v := h.valuesOf(request.Scope, request.Identifier, nil)
+	v := h.withRadiusOnly(ctx, h.valuesOf(request.Scope, request.Identifier, nil))
 	out := []write{}
 	alone, rest := []string{}, []string{}
 	for _, f := range fields {
@@ -727,7 +723,7 @@ func hasKey(m map[string]any, k string) bool {
 
 // Delete deletes the resource.
 func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) (cloudresource.Started, error) {
-	v := h.valuesOf(scope, identifier, nil)
+	v := h.withRadiusOnly(ctx, h.valuesOf(scope, identifier, nil))
 	started, err := h.start(ctx, h.callOf(h.api().Delete, http.MethodDelete, v), false, false, v)
 	if errors.Is(err, cloudresource.ErrNotFound) {
 		return cloudresource.Started{}, cloudresource.ErrNotFound

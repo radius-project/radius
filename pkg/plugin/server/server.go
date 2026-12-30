@@ -225,13 +225,19 @@ func (p *Plugin) handler(ctx context.Context, call *protocol.Call) (context.Cont
 	return callContext(ctx, call), t.Handler, nil
 }
 
-// callContext returns the context a call signs in with: the header and the credential's fields UCP sent.
+// callContext returns the context of a call: the header and the credential's fields to sign in with, and the resource's
+// Radius-only properties.
 func callContext(ctx context.Context, call *protocol.Call) context.Context {
 	if call.GetAccessToken() != "" {
 		ctx = rest.WithAuth(ctx, call.GetAuthHeader(), call.GetAccessToken())
 	}
 	if len(call.GetCredentialFields()) > 0 {
 		ctx = rest.WithCredentialFields(ctx, call.GetCredentialFields())
+	}
+	if len(call.GetRadiusOnlyJson()) > 0 {
+		properties := map[string]any{}
+		_ = json.Unmarshal(call.GetRadiusOnlyJson(), &properties)
+		ctx = cloudresource.WithRadiusOnly(ctx, properties)
 	}
 	return ctx
 }

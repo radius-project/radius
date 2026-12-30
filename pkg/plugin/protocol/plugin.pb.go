@@ -779,8 +779,12 @@ type Call struct {
 	// such as an access key and a secret key. The plugin never logs them, returns them in an error, or saves them in a
 	// step.
 	CredentialFields map[string]string `protobuf:"bytes,5,rep,name=credential_fields,json=credentialFields,proto3" json:"credential_fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The resource's properties that only Radius and the plugin read, as JSON, such as a VM's allowStoppingForUpdate: the
+	// template's in a create or an update, and those of the last deploy in a delete. The plugin never sends them to the
+	// cloud as properties. Empty when the resource has none.
+	RadiusOnlyJson []byte `protobuf:"bytes,6,opt,name=radius_only_json,json=radiusOnlyJson,proto3" json:"radius_only_json,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Call) Reset() {
@@ -844,6 +848,13 @@ func (x *Call) GetAuthHeader() string {
 func (x *Call) GetCredentialFields() map[string]string {
 	if x != nil {
 		return x.CredentialFields
+	}
+	return nil
+}
+
+func (x *Call) GetRadiusOnlyJson() []byte {
+	if x != nil {
+		return x.RadiusOnlyJson
 	}
 	return nil
 }
@@ -1883,14 +1894,15 @@ const file_plugin_proto_rawDesc = "" +
 	"\x16create_timeout_seconds\x18\x03 \x01(\x03R\x14createTimeoutSeconds\x124\n" +
 	"\x16update_timeout_seconds\x18\x04 \x01(\x03R\x14updateTimeoutSeconds\x124\n" +
 	"\x16delete_timeout_seconds\x18\x05 \x01(\x03R\x14deleteTimeoutSeconds\x12:\n" +
-	"\x19create_visibility_seconds\x18\x06 \x01(\x03R\x17createVisibilitySeconds\"\xb6\x02\n" +
+	"\x19create_visibility_seconds\x18\x06 \x01(\x03R\x17createVisibilitySeconds\"\xe0\x02\n" +
 	"\x04Call\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12-\n" +
 	"\x05scope\x18\x02 \x01(\v2\x17.radius.plugin.v1.ScopeR\x05scope\x12!\n" +
 	"\faccess_token\x18\x03 \x01(\tR\vaccessToken\x12\x1f\n" +
 	"\vauth_header\x18\x04 \x01(\tR\n" +
 	"authHeader\x12Y\n" +
-	"\x11credential_fields\x18\x05 \x03(\v2,.radius.plugin.v1.Call.CredentialFieldsEntryR\x10credentialFields\x1aC\n" +
+	"\x11credential_fields\x18\x05 \x03(\v2,.radius.plugin.v1.Call.CredentialFieldsEntryR\x10credentialFields\x12(\n" +
+	"\x10radius_only_json\x18\x06 \x01(\fR\x0eradiusOnlyJson\x1aC\n" +
 	"\x15CredentialFieldsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"|\n" +

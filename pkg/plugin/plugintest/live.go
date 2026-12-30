@@ -246,11 +246,18 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 		return len(problems) == 0
 	}
 
-	// Whatever happens, delete what the run made, last made first.
+	// Whatever happens, delete what the run made, last made first. Some can go only after what was made before them, such
+	// as a group after its members, so what fails is tried again at the end.
 	made := []string{}
 	defer func() {
+		again := []string{}
 		for _, id := range slices.Backward(made) {
 			if err := l.deleteAnyway(context.WithoutCancel(ctx), id); err != nil {
+				again = append(again, id)
+			}
+		}
+		for _, id := range again {
+			if err := l.delete(context.WithoutCancel(ctx), id); err != nil {
 				report("clean up "+id, err.Error()+". It may still exist in the cloud")
 			}
 		}

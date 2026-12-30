@@ -39,3 +39,9 @@ func Test_CallContext_GivesGoCodeTheCredentialFields(t *testing.T) {
 	require.ErrorAs(t, err, &credential)
 	require.NotContains(t, err.Error(), "SCWXXX")
 }
+
+func Test_CallContext_GivesTheHandlerTheRadiusOnlyProperties(t *testing.T) {
+	ctx := callContext(context.Background(), &protocol.Call{RadiusOnlyJson: []byte(`{"allowStoppingForUpdate":true}`)})
+	require.Equal(t, map[string]any{"allowStoppingForUpdate": true}, cloudresource.RadiusOnly(ctx))
+	require.Empty(t, cloudresource.RadiusOnly(callContext(context.Background(), &protocol.Call{})))
+}

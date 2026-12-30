@@ -414,3 +414,20 @@ func Test_Update_DeepMaskNamesTheChangedFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"scope": "write"}, fake.bodies["PATCH /projects/p/groups/g"][0]["auth"])
 }
+
+// A query parameter that holds a Radius-only property goes out only when the template sets it.
+func Test_CallOf_SendsARadiusOnlyPropertyAsAQueryParameter(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "bigtableadmin.googleapis.com", ResourcePath: "projects/{project}/appProfiles/{name}", CollectionPath: "projects/{project}/appProfiles", Delete: &CallAPI{Query: map[string]string{"ignoreWarnings": "{ignoreWarnings}", "view": "FULL"}}}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.Properties = map[string]any{"ignoreWarnings": map[string]any{"type": "boolean"}}
+	s.RadiusOnlyProperties = []string{"/properties/ignoreWarnings"}
+	h, _ := newHandlerFor(t, s, nil)
+	for _, tt := range []struct {
+		set  map[string]any
+		want string
+	}{{nil, "view=FULL"}, {map[string]any{"ignoreWarnings": true}, "ignoreWarnings=true&view=FULL"}} {
+		v := h.withRadiusOnly(cloudresource.WithRadiusOnly(t.Context(), tt.set), h.valuesOf(testScope, "a", nil))
+		require.Equal(t, tt.want, h.callOf(h.api().Delete, "DELETE", v).query.Encode())
+	}
+}

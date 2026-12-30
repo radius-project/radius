@@ -37,7 +37,7 @@ type comparison struct {
 }
 
 // compare computes the update from current, the resource's properties as the cloud reports them, to desired, the
-// template's properties without read-only values. A property the cloud reports that the template doesn't set is
+// template's properties without read-only and Radius-only values. A property the cloud reports that the template doesn't set is
 // kept, unless the last deploy set it (rec.LastApplied), and then the patch clears it. Values the schema's
 // propertyTransform or insertionOrder rules count as the same are unchanged. Write-only values whose fingerprint
 // shows the last deploy set the same value are left out, because the cloud never returns them.
@@ -53,17 +53,21 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 		return comparison{createOnly: changed}, nil
 	}
 	desired = withoutPaths(desired, schema.setAtCreatePaths())
+	last := rec.Properties.LastApplied
+	if last != nil {
+		last = withoutPaths(last, schema.RadiusOnlyPaths())
+	}
 	desired = withCurrentReferences(desired, current, schema.ReferencePaths(), scope)
 
 	removed := []string{}
-	if rec.Properties.LastApplied != nil {
-		removed = propertypatch.RemovedPaths(rec.Properties.LastApplied, desired)
+	if last != nil {
+		removed = propertypatch.RemovedPaths(last, desired)
 	}
 	createOnly, err := propertypatch.RemovedCreateOnly(current, schemaJSON, removed)
 	if err != nil {
 		return comparison{}, err
 	}
-	for _, path := range propertypatch.RemovedEmpty(rec.Properties.LastApplied, desired) {
+	for _, path := range propertypatch.RemovedEmpty(last, desired) {
 		switch {
 		case schema.IsMap(propertypatch.PathSegments(path)) || !propertypatch.SetsAt(current, propertypatch.PathSegments(path)):
 		case underAny(path, schema.CreateOnlyPaths()):
@@ -87,7 +91,7 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 	patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, propertypatch.PatchOptions{
 		Removed:        wholeObjects(schema, desired, removed),
 		RemoveReadOnly: true,
-		LastApplied:    rec.Properties.LastApplied,
+		LastApplied:    last,
 	})
 	if err != nil {
 		return comparison{}, err

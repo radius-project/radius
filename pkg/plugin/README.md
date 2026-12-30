@@ -35,6 +35,20 @@ Most types need no fix, because the reader finds these in the spec:
 
 `fixes/` corrects the rest, such as `api.update.dropped`, the value to send for a field the template drops when the API ignores a `null`. `rest.API` lists every setting. A setting says where something is or what it is called. When a type needs conditions, or calls in an order, it gets Go code in `code/` instead.
 
+## Asking for something risky
+
+A plugin never skips one of the cloud's safety checks on its own. The template asks for it with a property that only Radius reads, which the fix adds and lists in `radiusOnlyProperties`:
+
+```yaml
+properties:
+  ignoreWarnings: {type: boolean, description: "Change or delete the app profile even when GCP warns that apps may break. Default false."}
+radiusOnlyProperties: [/properties/ignoreWarnings]
+api:
+  delete: {query: {ignoreWarnings: "{ignoreWarnings}"}}
+```
+
+Radius keeps the property on the resource's record and never sends it to the cloud as a property. Setting or dropping it changes nothing in the cloud. A query parameter that holds one is left out when the template doesn't set it, and Go code reads it with `cloudresource.RadiusOnly`. A delete uses the value of the last deploy.
+
 ## Go code
 
 A type's Go code registers a handler that wraps the REST one, and usually replaces only `Update`:
@@ -47,7 +61,7 @@ func init() {
 }
 ```
 
-`rest.Changes` returns what changed, and `Handler.Send` sends calls in order. Radius saves each call before it is sent, so a plugin or a UCP that restarts between two calls goes on from the last one. GCP's VM stops, resizes, and starts this way.
+`rest.Changes` returns what changed, and `Handler.Send` sends calls in order. Radius saves each call before it is sent, so a plugin or a UCP that restarts between two calls goes on from the last one. GCP's VM stops, resizes, and starts this way, when its template sets `allowStoppingForUpdate`.
 
 ## Packages
 

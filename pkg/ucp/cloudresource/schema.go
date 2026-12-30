@@ -61,6 +61,11 @@ type Schema struct {
 	// by keyed fingerprints (see FingerprintKey).
 	WriteOnlyProperties []string `json:"writeOnlyProperties,omitempty"`
 
+	// RadiusOnlyProperties are settings that only Radius reads, such as allowStoppingForUpdate of a VM: the template's way
+	// to ask for something risky. They are top-level. UCP keeps them on the record, never sends them to the cloud, and
+	// never counts them as a change. Handlers read them with RadiusOnly.
+	RadiusOnlyProperties []string `json:"radiusOnlyProperties,omitempty"`
+
 	// ReferenceProperties name other resources, in a form the cloud may return longer than the template wrote it, such as
 	// https://www.googleapis.com/compute/v1/projects/p/global/networks/n for projects/p/global/networks/n. Two forms of
 	// the same reference aren't a change.
@@ -183,6 +188,11 @@ func (s *Schema) Validate() error {
 			return fmt.Errorf("the schema of %s has a default for %q, which is not a top-level property", s.TypeName, pointer)
 		}
 	}
+	for _, pointer := range s.RadiusOnlyProperties {
+		if name, ok := strings.CutPrefix(pointer, "/properties/"); !ok || s.Properties[name] == nil {
+			return fmt.Errorf("the schema of %s has the Radius-only property %q, which is not a top-level property", s.TypeName, pointer)
+		}
+	}
 	for _, list := range [][]string{s.PrimaryIdentifier, s.ReadOnlyProperties, s.CreateOnlyProperties, s.WriteOnlyProperties, s.ReferenceProperties} {
 		for _, p := range list {
 			if !strings.HasPrefix(p, "/properties/") {
@@ -227,6 +237,22 @@ func (s *Schema) ReferencePaths() []string {
 
 // WriteOnlyPaths returns the write-only paths relative to the properties object.
 func (s *Schema) WriteOnlyPaths() []string { return propertypatch.PropertyPaths(s.WriteOnlyProperties) }
+
+// radiusOnly returns the values of the Radius-only properties that are set.
+func (s *Schema) radiusOnly(properties map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, name := range s.RadiusOnlyPaths() {
+		if value, ok := properties[name]; ok && value != nil {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// RadiusOnlyPaths returns the Radius-only paths relative to the properties object.
+func (s *Schema) RadiusOnlyPaths() []string {
+	return propertypatch.PropertyPaths(s.RadiusOnlyProperties)
+}
 
 // Identifier returns the primary identifier the properties give: the values of the primary identifier properties
 // joined with "|". It returns "" when the properties don't set all of them, and an error when one is not a string or

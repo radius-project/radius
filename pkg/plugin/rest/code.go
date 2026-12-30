@@ -25,7 +25,8 @@ import (
 )
 
 // Call is one write of an update that a plugin's Go code sends with Handler.Send. Its paths are templates as in the
-// type's api block, such as projects/{project}/zones/{zone}/instances/{name}/stop.
+// type's api block, such as projects/{project}/zones/{zone}/instances/{name}/stop. In Send, a query parameter can also hold
+// a Radius-only property, such as {allowRangeRemoval}, and is left out when the template doesn't set it.
 type Call struct {
 	// Method is the HTTP method. Empty means POST.
 	Method string
@@ -50,14 +51,14 @@ func (h *Handler) Send(ctx context.Context, request cloudresource.UpdateRequest,
 	if len(calls) == 0 {
 		return cloudresource.Started{}, nil
 	}
-	return h.sendAll(ctx, request, h.codeWrites(request.Scope, request.Identifier, calls))
+	return h.sendAll(ctx, request, h.codeWrites(h.withRadiusOnly(ctx, h.valuesOf(request.Scope, request.Identifier, nil)), calls))
 }
 
 // Then returns started with calls to send once its operation finishes, each after the one before it, such as the call that
 // enables what a create made. Radius saves them as it does those of Send.
 func (h *Handler) Then(scope cloudresource.Scope, identifier string, started cloudresource.Started, calls ...Call) cloudresource.Started {
 	next := step{Operation: started.Token, Writes: 1}
-	for _, w := range h.codeWrites(scope, identifier, calls) {
+	for _, w := range h.codeWrites(h.valuesOf(scope, identifier, nil), calls) {
 		next.Then = append(next.Then, w.save())
 	}
 	started.Token = next.next().encode()
@@ -65,17 +66,14 @@ func (h *Handler) Then(scope cloudresource.Scope, identifier string, started clo
 }
 
 // codeWrites returns the writes of the calls Go code sends.
-func (h *Handler) codeWrites(scope cloudresource.Scope, identifier string, calls []Call) []write {
-	v := h.valuesOf(scope, identifier, nil)
+func (h *Handler) codeWrites(v values, calls []Call) []write {
 	writes := []write{}
 	for _, c := range calls {
 		out := call{method: http.MethodPost, host: h.host(v), path: h.path(c.Path, v), query: url.Values{}}
 		if c.Method != "" {
 			out.method = c.Method
 		}
-		for k, value := range c.Query {
-			out.query.Set(k, v.expand(value, plain))
-		}
+		v.setQuery(out.query, c.Query)
 		if c.Body != nil {
 			out.body = c.Body
 		}

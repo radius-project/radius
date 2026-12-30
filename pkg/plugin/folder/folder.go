@@ -420,7 +420,7 @@ func ApplyFixes(s *rest.Schema, path string) (*rest.Schema, error) {
 	}
 	for key, value := range fixes {
 		switch key {
-		case "readOnlyProperties", "createOnlyProperties", "writeOnlyProperties", "autoIncreasedProperties", "notSecretProperties", "required":
+		case "readOnlyProperties", "createOnlyProperties", "writeOnlyProperties", "autoIncreasedProperties", "notSecretProperties", "radiusOnlyProperties", "required":
 			list, _ := current[key].([]any)
 			for _, v := range pointers(value) {
 				if !slices.Contains(list, v) {

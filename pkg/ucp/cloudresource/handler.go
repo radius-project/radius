@@ -112,6 +112,20 @@ type Handler interface {
 	Progress(ctx context.Context, request ProgressRequest) (Progress, error)
 }
 
+type radiusOnlyKey struct{}
+
+// WithRadiusOnly returns a context with the Radius-only properties of a resource, for the calls to its handler.
+func WithRadiusOnly(ctx context.Context, properties map[string]any) context.Context {
+	return context.WithValue(ctx, radiusOnlyKey{}, properties)
+}
+
+// RadiusOnly returns the Radius-only properties of the resource a handler is called for (see Schema.RadiusOnlyProperties):
+// the template's in a create or an update, and those of the last deploy in a delete.
+func RadiusOnly(ctx context.Context) map[string]any {
+	properties, _ := ctx.Value(radiusOnlyKey{}).(map[string]any)
+	return properties
+}
+
 // Validator is implemented by a handler that checks a template before UCP saves anything for it. A value it can't use
 // is a *Failure with ClientError set, which the caller gets as 400 with its message.
 type Validator interface {

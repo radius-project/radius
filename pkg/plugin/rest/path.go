@@ -17,6 +17,7 @@ limitations under the License.
 package rest
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -42,6 +43,28 @@ func (v values) expand(template string, escape func(string) string) string {
 }
 
 func plain(s string) string { return s }
+
+// setQuery sets query parameters from their templates. One that comes out empty is left out, such as
+// ignoreWarnings: "{ignoreWarnings}" when the template doesn't set the Radius-only property ignoreWarnings.
+func (v values) setQuery(query url.Values, templates map[string]string) {
+	for name, template := range templates {
+		if value := v.expand(template, plain); value != "" {
+			query.Set(name, value)
+		}
+	}
+}
+
+// withRadiusOnly adds the resource's Radius-only properties to the values, so a query parameter can hold one.
+func (h *Handler) withRadiusOnly(ctx context.Context, v values) values {
+	set := cloudresource.RadiusOnly(ctx)
+	for _, name := range h.schema.RadiusOnlyPaths() {
+		v[name] = ""
+		if value := set[name]; value != nil {
+			v[name] = fmt.Sprint(value)
+		}
+	}
+	return v
+}
 
 // parents returns the properties of the primary identifier before the resource's own name, such as instance for a
 // database. They are placeholders in the type's paths.

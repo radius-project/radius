@@ -518,10 +518,16 @@ notSecretProperties:
     source: "https://docs.example.com/widgets/reference#Widget (passwordVault: The name of the vault that holds the password.)"
 # https://docs.example.com/widgets/delete (A widget can't be deleted until its contract ends.)
 permanent: The cloud keeps a widget until its contract ends.
+# Only Radius reads these properties. The template sets one to ask for something risky.
+# https://docs.example.com/widgets/delete (force: Delete the widget even when it is in use.)
+properties:
+  forceDelete: {type: boolean, description: "Delete the widget even when it is in use. Default false."}
+radiusOnlyProperties: [/properties/forceDelete]
 metadata:
   identityScope: project
 api:
   waitAfterCreate: 60s
+  delete: {query: {force: "{forceDelete}"}}
   update:
     # https://docs.example.com/widgets/update (Fields in the request body are merged into the widget.)
     mask: none
