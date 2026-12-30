@@ -85,6 +85,17 @@ func (c *Conn) Describe(ctx context.Context) (*protocol.DescribeResponse, error)
 	return response, nil
 }
 
+// GetType asks the plugin for one type.
+func (c *Conn) GetType(ctx context.Context, name string) (*protocol.Type, error) {
+	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	t, err := c.client.GetType(ctx, &protocol.GetTypeRequest{Name: name})
+	if err != nil {
+		return nil, c.transportError(err)
+	}
+	return t, nil
+}
+
 // transportError says the plugin couldn't be reached or didn't answer in time. It isn't a verdict on the call: a
 // start call's outcome is then unknown, and a progress step is tried again.
 func (c *Conn) transportError(err error) error {

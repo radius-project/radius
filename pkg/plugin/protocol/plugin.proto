@@ -14,9 +14,13 @@ option go_package = "github.com/radius-project/radius/pkg/plugin/protocol";
 
 // Plugin is the service every plugin serves. Radius sets a deadline on every call.
 service Plugin {
-  // Describe returns the plugin's settings and the types it serves. Radius calls it when the plugin is installed and
-  // stores the answer, so it can check a template and compare properties without the plugin.
+  // Describe returns the plugin's settings and the names of the types it serves. Radius calls it when the plugin is
+  // installed, then GetType for each type, and stores the answers, so it can check a template and compare properties
+  // without the plugin. A cloud can have a thousand types and megabytes of schemas, so they come one at a time.
   rpc Describe(DescribeRequest) returns (DescribeResponse);
+
+  // GetType returns one type's schema and options.
+  rpc GetType(GetTypeRequest) returns (Type);
 
   // Read returns a resource's properties.
   rpc Read(ReadRequest) returns (ReadResponse);
@@ -47,7 +51,18 @@ message DescribeResponse {
   // The protocol version the plugin speaks. Radius refuses a plugin that speaks another.
   string protocol_version = 1;
   Settings settings = 2;
-  repeated Type types = 3;
+  repeated TypeSummary types = 3;
+}
+
+// TypeSummary names a type and the digest of its schema and options, so Radius can tell which types changed without
+// fetching them.
+message TypeSummary {
+  string name = 1;
+  string digest = 2;
+}
+
+message GetTypeRequest {
+  string name = 1;
 }
 
 // Settings are the plugin's cloud-wide settings, from its cloud.yaml.
@@ -79,6 +94,8 @@ message Type {
   // The type's schema as JSON: its properties and their rules, such as read-only and create-only fields.
   bytes schema_json = 1;
   Options options = 2;
+  // The digest TypeSummary gives.
+  string digest = 3;
 }
 
 // Options say how Radius uses a type.
