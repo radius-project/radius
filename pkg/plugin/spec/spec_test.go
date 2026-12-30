@@ -131,3 +131,69 @@ func Test_OpenAPI_InfersCalls(t *testing.T) {
 	require.Equal(t, "projects/{project}/buckets", s.API.CollectionPath)
 	require.Contains(t, s.ReadOnlyProperties, "/properties/createdAt")
 }
+
+// An OpenAPI 3.1 document where the cloud picks the identifier, as Scaleway's APIs do: create on the collection with
+// name in the body, read by namespace_id, list by page, and an API key in a header.
+const pickedIDDoc = `
+openapi: 3.1.0
+info: {title: Container Registry API, version: v1}
+servers: [{url: "https://api.example.com"}]
+components:
+  securitySchemes:
+    token: {type: apiKey, in: header, name: X-Auth-Token}
+  schemas:
+    example.registry.v1.Namespace:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [unknown, ready, deleting, error, creating]}
+        created_at: {type: [string, "null"], format: date-time}
+    example.registry.v1.ListNamespacesResponse:
+      type: object
+      properties:
+        namespaces: {type: array, items: {$ref: "#/components/schemas/example.registry.v1.Namespace"}}
+paths:
+  /registry/v1/regions/{region}/namespaces:
+    get:
+      parameters:
+        - {name: region, in: path, required: true, schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer}}
+        - {name: page_size, in: query, schema: {type: integer}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/example.registry.v1.ListNamespacesResponse"}}}}}
+    post:
+      parameters: [{name: region, in: path, required: true, schema: {type: string}}]
+      requestBody: {content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string}}}}}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/example.registry.v1.Namespace"}}}}}
+  /registry/v1/regions/{region}/namespaces/{namespace_id}:
+    get:
+      parameters:
+        - {name: region, in: path, required: true, schema: {type: string}}
+        - {name: namespace_id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/example.registry.v1.Namespace"}}}}}
+    delete:
+      parameters:
+        - {name: region, in: path, required: true, schema: {type: string}}
+        - {name: namespace_id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/example.registry.v1.Namespace"}}}}}
+`
+
+func Test_OpenAPI31_IdentifierTheCloudPicks(t *testing.T) {
+	t.Parallel()
+	doc, err := Read([]byte(pickedIDDoc), "")
+	require.NoError(t, err)
+	require.Len(t, doc.Credentials, 1)
+	require.Equal(t, "X-Auth-Token", doc.Credentials[0].APIKey.Header)
+
+	c := doc.Find("/registry/v1/regions/{region}/namespaces/{namespace_id}")
+	require.NotNil(t, c)
+	require.Equal(t, "Namespace", c.Kind)
+	s, err := doc.Build("Example", c, []string{"regions"})
+	require.NoError(t, err)
+	require.True(t, s.ServerAssignedName)
+	require.Equal(t, []string{"/properties/id"}, s.PrimaryIdentifier)
+	require.Contains(t, s.ReadOnlyProperties, "/properties/id")
+	require.Equal(t, &rest.FindAPI{Field: "name", CreatedField: "created_at"}, s.API.Find)
+	require.Equal(t, &rest.PagingAPI{PageParam: "page", SizeParam: "page_size", Size: 100}, s.API.Paging)
+	require.Equal(t, &rest.StatusAPI{Field: "status", Succeeded: []string{"ready"}, Failed: []string{"error"}}, s.API.Status)
+}
