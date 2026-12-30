@@ -20,7 +20,7 @@ limitations under the License.
 // image that already holds cmd/plugin saves that build. No Dockerfile is needed.
 //
 //	/plugin/plugin   the binary
-//	/plugin/files/   cloud.yaml, spec/, fixes/, tests/
+//	/plugin/files/   cloud.yaml, spec/, fixes/, tests/, and the schema file of each type that has one
 package image
 
 import (
@@ -46,6 +46,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/radius-project/radius/pkg/plugin/build"
+	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/protocol"
 )
 
@@ -225,12 +226,24 @@ func Inspect(ctx context.Context, image string, insecure bool) (pluginName strin
 	return pluginName, ref.Context().Digest(descriptor.Digest.String()).String(), nil
 }
 
-// filesLayer is a layer with the repo's cloud.yaml, spec/, fixes/, and tests/ under FilesDir.
+// filesLayer is a layer with the repo's cloud.yaml, spec/, fixes/, and tests/ under FilesDir, and the schema file of
+// each type that has one of its own, wherever it is, such as code/<type>.yaml.
 func filesLayer(dir string) (v1.Layer, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	paths := []string{}
-	for _, entry := range []string{"cloud.yaml", "spec", "fixes", "tests"} {
+	entries := []string{"cloud.yaml", "spec", "fixes", "tests"}
+	repo, err := folder.Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range repo.Cloud.Types {
+		if t.Schema != "" {
+			entries = append(entries, filepath.FromSlash(t.Schema))
+		}
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
 		root := filepath.Join(dir, entry)
 		if _, err := os.Stat(root); err != nil {
 			continue
@@ -239,7 +252,8 @@ func filesLayer(dir string) (v1.Layer, error) {
 			if err != nil {
 				return err
 			}
-			if !info.IsDir() {
+			if !info.IsDir() && !seen[path] {
+				seen[path] = true
 				paths = append(paths, path)
 			}
 			return nil
