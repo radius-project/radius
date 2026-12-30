@@ -21,13 +21,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/radius-project/radius/pkg/cloud/auth"
-	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/plugin/auth"
+	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 func TestRenderTerraform(t *testing.T) {
-	tf := &definition.Terraform{Source: "hashicorp/google", Config: map[string]string{
+	tf := &folder.Terraform{Source: "hashicorp/google", Config: map[string]string{
 		"region":      "{scope.location}",
 		"project":     "{scope.projects}",
 		"credentials": "{credential.key}",

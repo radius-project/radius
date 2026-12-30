@@ -28,8 +28,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/radius-project/radius/pkg/cloud/auth"
-	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/plugin/auth"
+	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/recipes"
@@ -102,7 +102,7 @@ func (p *cloudProviders) BuildConfigFor(ctx context.Context, name string, envCon
 }
 
 // plane reads what a cloud's definition says about its plane from UCP.
-func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*definition.Info, error) {
+func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*folder.Info, error) {
 	url := fmt.Sprintf("%s/planes/%s/%s?api-version=2023-10-01-preview", strings.TrimSuffix(p.ucpConn.Endpoint(), "/"), cloud, planeName)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -118,7 +118,7 @@ func (p *cloudProviders) plane(ctx context.Context, cloud, planeName string) (*d
 		return nil, fmt.Errorf("UCP has no plane for %s: %d %s", cloud, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 	plane := struct {
-		Properties definition.Info `json:"properties"`
+		Properties folder.Info `json:"properties"`
 	}{}
 	if err := json.Unmarshal(data, &plane); err != nil {
 		return nil, err
@@ -137,7 +137,7 @@ var terraformPlaceholder = regexp.MustCompile(`\{(scope|credential)\.([A-Za-z0-9
 // RenderTerraform fills a cloud's Terraform provider block: {scope.<segment>} with the scope's value of the segment,
 // singular or plural, such as {scope.region}, and {credential.<field>} with the credential's field. A value that
 // names something the scope or the credential doesn't have is an error, so a Recipe never runs half configured.
-func RenderTerraform(tf *definition.Terraform, scope resources.ID, credential *auth.Stored) (map[string]any, error) {
+func RenderTerraform(tf *folder.Terraform, scope resources.ID, credential *auth.Stored) (map[string]any, error) {
 	config := map[string]any{}
 	for key, template := range tf.Config {
 		var missing error

@@ -26,7 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/radius-project/radius/pkg/cloud/replay"
+	"github.com/radius-project/radius/pkg/plugin/replay"
 )
 
 func main() {
