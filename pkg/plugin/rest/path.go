@@ -198,6 +198,13 @@ func fieldAt(body map[string]any, path string) (any, bool) {
 	return current, true
 }
 
+// textAt returns the string at a dotted path, or "".
+func textAt(body map[string]any, path string) string {
+	value, _ := fieldAt(body, path)
+	text, _ := value.(string)
+	return text
+}
+
 // setField sets the value at a dotted path, making the objects on the way.
 func setField(body map[string]any, path string, value any) {
 	parts := strings.Split(path, ".")

@@ -379,17 +379,38 @@ func Test_Update_SendsAValueForADroppedField(t *testing.T) {
 
 func Test_Update_DeepMaskNamesTheChangedFields(t *testing.T) {
 	t.Parallel()
-	text := map[string]any{"type": "string"}
+	text, number := map[string]any{"type": "string"}, map[string]any{"type": "number"}
+	object := func(fields map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": fields}
+	}
 	s := &Schema{API: API{
 		Host: "f.googleapis.com", ResourcePath: "projects/{project}/groups/{name}", CollectionPath: "projects/{project}/groups",
 		Update: UpdateAPI{Mask: MaskInQuery, DeepMask: true},
 	}}
 	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.ReadOnlyProperties = []string{"/properties/monitoring/state"}
+	s.WriteOnlyProperties = []string{"/properties/auth/secret"}
 	s.Properties = map[string]any{
 		"name": text, "labels": map[string]any{"type": "object", "additionalProperties": text},
-		"bigQuery": map[string]any{"type": "object", "properties": map[string]any{"dense": map[string]any{"type": "boolean"}, "columns": map[string]any{"type": "array", "items": text}}},
+		"bigQuery":   object(map[string]any{"dense": map[string]any{"type": "boolean"}, "columns": map[string]any{"type": "array", "items": text}}),
+		"monitoring": object(map[string]any{"threshold": object(map[string]any{"value": number}), "state": text}),
+		"auth":       object(map[string]any{"scope": text, "secret": text}),
 	}
-	h, _ := newHandlerFor(t, s, nil)
-	patch := jsondiff.Patch{{Path: "/labels/team"}, {Path: "/bigQuery/dense"}, {Path: "/bigQuery/columns/0"}, {Path: "/bigQuery/columns/1"}}
-	require.Equal(t, []string{"bigQuery.columns", "bigQuery.dense", "labels"}, h.deepFields(patch, []string{"labels", "bigQuery"}))
+	h, fake := newHandlerFor(t, s, map[string][]reply{"PATCH /projects/p/groups/g": {{200, map[string]any{}}}})
+	request := cloudresource.UpdateRequest{
+		Scope: testScope, Identifier: "g",
+		Current: map[string]any{"name": "g", "labels": map[string]any{"team": "a"}, "bigQuery": map[string]any{"dense": true, "columns": []any{"a", "b"}}, "monitoring": map[string]any{"threshold": map[string]any{"value": 1.0}, "state": "ON"}, "auth": map[string]any{"scope": "read"}},
+		Desired: map[string]any{"name": "g", "labels": map[string]any{"team": "b"}, "bigQuery": map[string]any{"dense": false, "columns": []any{"b", "c"}}, "auth": map[string]any{"scope": "write", "secret": "s3cret"}},
+		Patch: jsondiff.Patch{
+			{Type: "replace", Path: "/labels/team", Value: "b"}, {Type: "replace", Path: "/bigQuery/dense", Value: false},
+			{Type: "replace", Path: "/bigQuery/columns/0", Value: "b"}, {Type: "replace", Path: "/bigQuery/columns/1", Value: "c"},
+			{Type: "remove", Path: "/monitoring"}, {Type: "replace", Path: "/auth/scope", Value: "write"},
+		},
+	}
+	require.Equal(t, []string{"auth.scope", "bigQuery.columns", "bigQuery.dense", "labels", "monitoring.threshold.value"}, h.deepFields(request, []string{"labels", "bigQuery", "monitoring", "auth"}))
+
+	// A secret the mask doesn't name stays out of the body.
+	_, err := h.Update(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"scope": "write"}, fake.bodies["PATCH /projects/p/groups/g"][0]["auth"])
 }

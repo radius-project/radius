@@ -531,8 +531,10 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 		// Each masked field goes with the write-only values in it, which the cloud would clear otherwise. Those of other
 		// fields stay out: some APIs refuse a secret the mask doesn't name.
 		masked := map[string]any{}
-		for _, field := range fields {
-			masked[field] = request.Desired[field]
+		for _, field := range h.maskOf(request, fields) {
+			if value, ok := fieldAt(request.Desired, field); ok {
+				setField(masked, field, value)
+			}
 		}
 		resource = h.toAPI(v, true, h.withWriteOnly(target, masked))
 	}
@@ -540,10 +542,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	if update.BodyField != "" {
 		body = map[string]any{update.BodyField: resource}
 	}
-	masked := fields
-	if update.DeepMask {
-		masked = h.deepFields(request.Patch, fields)
-	}
+	masked := h.maskOf(request, fields)
 	switch {
 	case update.Mask == MaskNone || update.Mask == MaskWhole:
 	case update.Mask == MaskInBody:
@@ -559,11 +558,19 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	return c
 }
 
-// deepFields returns the dotted paths a patch changes in the top-level fields given, sorted. A list or a map, such as
-// labels, is one field.
-func (h *Handler) deepFields(patch jsondiff.Patch, fields []string) []string {
+// maskOf returns the fields an update's mask names: the top-level ones it changes, or with deepMask the ones inside them.
+func (h *Handler) maskOf(request cloudresource.UpdateRequest, fields []string) []string {
+	if h.api().Update.DeepMask {
+		return h.deepFields(request, fields)
+	}
+	return fields
+}
+
+// deepFields returns the dotted paths an update changes in the top-level fields given, sorted. A list or a map, such as
+// labels, is one field, and an object that comes or goes is all the fields in it.
+func (h *Handler) deepFields(request cloudresource.UpdateRequest, fields []string) []string {
 	out := []string{}
-	for _, op := range patch {
+	for _, op := range request.Patch {
 		segments := propertypatch.PathSegments(strings.TrimPrefix(op.Path, "/"))
 		if !slices.Contains(fields, segments[0]) {
 			continue
@@ -572,11 +579,28 @@ func (h *Handler) deepFields(patch jsondiff.Patch, fields []string) []string {
 		for end < len(segments) && h.schema.HasFields(segments[:end]) {
 			end++
 		}
-		if path := strings.Join(segments[:end], "."); !slices.Contains(out, path) {
-			out = append(out, path)
-		}
+		path := strings.Join(segments[:end], ".")
+		was, _ := fieldAt(request.Current, path)
+		is, _ := fieldAt(request.Desired, path)
+		out = append(append(out, h.leaves(segments[:end], was)...), h.leaves(segments[:end], is)...)
 	}
 	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// leaves returns the dotted paths of the fields a value at segments has, without read-only ones.
+func (h *Handler) leaves(segments []string, value any) []string {
+	object, _ := value.(map[string]any)
+	switch {
+	case value == nil || slices.Contains(h.schema.ReadOnlyProperties, "/properties/"+strings.Join(segments, "/")):
+		return nil
+	case len(object) == 0 || !h.schema.HasFields(segments):
+		return []string{strings.Join(segments, ".")}
+	}
+	out := []string{}
+	for name, field := range object {
+		out = append(out, h.leaves(append(slices.Clone(segments), name), field)...)
+	}
 	return out
 }
 
@@ -794,8 +818,7 @@ func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRe
 	switch {
 	case request.Operation == cloudresource.OperationDelete && err == nil:
 		if status := h.api().Status; status != nil && h.api().Operation == OperationStatus {
-			state, _ := properties[status.Field].(string)
-			return cloudresource.Progress{State: state, Waiting: "deleted"}, nil
+			return cloudresource.Progress{State: textAt(properties, status.Field), Waiting: "deleted"}, nil
 		}
 		return cloudresource.Progress{State: "exists", Waiting: "deleted"}, nil
 	case err != nil:
@@ -810,16 +833,14 @@ func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRe
 // statusProgress reads the status field of a resource that shows the progress of its last operation.
 func (h *Handler) statusProgress(request cloudresource.ProgressRequest, properties map[string]any) cloudresource.Progress {
 	status := h.api().Status
-	state, _ := properties[status.Field].(string)
+	state := textAt(properties, status.Field)
 	switch {
 	case slices.Contains(status.Succeeded, state):
 		return cloudresource.Progress{Done: true, Identifier: request.Identifier, State: state}
 	case slices.Contains(status.Failed, state):
 		message := fmt.Sprintf("%s reports %s %s", h.client.cloud(), status.Field, state)
-		if status.ErrorField != "" {
-			if reason, ok := properties[status.ErrorField].(string); ok && reason != "" {
-				message += ": " + reason
-			}
+		if reason := textAt(properties, status.ErrorField); reason != "" {
+			message += ": " + reason
 		}
 		return cloudresource.Progress{Done: true, Failure: &cloudresource.Failure{Message: message}, State: state}
 	}

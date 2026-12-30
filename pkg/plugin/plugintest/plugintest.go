@@ -523,8 +523,10 @@ func (h *host) kept(ctx context.Context, id string, last map[string]any, propert
 func stillThere(last map[string]any, properties map[string]any, shown map[string]any, allowed []string) []string {
 	before, now := propertypatch.FlattenProperties(last), propertypatch.FlattenProperties(shown)
 	out := []string{}
+	nowEmpty := propertypatch.RemovedEmpty(shown, nil)
 	for _, path := range propertypatch.RemovedEmpty(last, properties) {
-		if dotted := strings.ReplaceAll(path, "/", "."); propertypatch.SetsAt(shown, propertypatch.PathSegments(path)) && !slices.Contains(allowed, dotted) {
+		// An object with values in it is the cloud's own default.
+		if dotted := strings.ReplaceAll(path, "/", "."); slices.Contains(nowEmpty, path) && !slices.Contains(allowed, dotted) {
 			out = append(out, fmt.Sprintf("the template dropped %s, but the cloud still has it", dotted))
 		}
 	}

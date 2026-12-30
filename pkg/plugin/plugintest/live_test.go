@@ -80,8 +80,8 @@ func Test_LiveSave(t *testing.T) {
 
 // A deploy that drops a value the cloud keeps must fail its test, because the next deploy has nothing to change.
 func Test_StillThere(t *testing.T) {
-	last := map[string]any{"trigger": map[string]any{"onDemand": map[string]any{}}, "tier": "small", "description": "old", "nats": []any{map[string]any{"name": "n"}}, "logging": map[string]any{"enable": true, "rate": 5}}
-	shown := map[string]any{"trigger": map[string]any{"onDemand": map[string]any{}}, "tier": "small", "description": "old", "nats": []any{map[string]any{"name": "n", "type": "PUBLIC"}}, "logging": map[string]any{"enable": false, "rate": 5}}
+	last := map[string]any{"expiry": map[string]any{}, "trigger": map[string]any{"onDemand": map[string]any{}}, "tier": "small", "description": "old", "nats": []any{map[string]any{"name": "n"}}, "logging": map[string]any{"enable": true, "rate": 5}}
+	shown := map[string]any{"expiry": map[string]any{"ttl": "31d"}, "trigger": map[string]any{"onDemand": map[string]any{}}, "tier": "small", "description": "old", "nats": []any{map[string]any{"name": "n", "type": "PUBLIC"}}, "logging": map[string]any{"enable": false, "rate": 5}}
 	problems := stillThere(last, map[string]any{"tier": "small"}, shown, []string{"logging.rate"})
 	require.Len(t, problems, 3)
 	require.Contains(t, problems[0], "the template dropped trigger.onDemand")
