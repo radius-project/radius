@@ -415,6 +415,7 @@ func TestSameReference(t *testing.T) {
 		{"projects/p/global/networks/n", url, true},
 		{"global/networks/n", url, true},
 		{"projects/p/secrets/s", "projects/123/secrets/s", true},
+		{"projects/p/global/networks/n", "https://www.googleapis.com/compute/v1/projects/123/global/networks/n", true},
 		{"projects/q/global/networks/n", url, false},
 		{"projects/p/global/networks/other", url, false},
 		{"projects/p/zones/1", "projects/p/zones/2", false},
@@ -434,6 +435,11 @@ func TestCompare_ProjectNumberInAFullName(t *testing.T) {
 	}
 	rec := &Record{}
 	cmp, err := compare(rec, scope, schema, map[string]any{"name": "c", "managed": managed("123"), "image": "gcr.io/team/app/web"}, map[string]any{"name": "c", "managed": managed("p"), "image": "gcr.io/team/app/web"}, nil)
+	require.NoError(t, err)
+	require.Empty(t, cmp.patch)
+
+	// The project itself, by its number.
+	cmp, err = compare(rec, scope, schema, map[string]any{"name": "c", "managed": map[string]any{"host": "projects/123", "allowed": []any{"123"}}}, map[string]any{"name": "c", "managed": map[string]any{"host": "projects/p", "allowed": []any{"p"}}}, nil)
 	require.NoError(t, err)
 	require.Empty(t, cmp.patch)
 

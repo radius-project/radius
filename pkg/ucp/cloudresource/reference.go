@@ -45,8 +45,8 @@ func alignFullNames(desired any, current any, first resources.ScopeSegment) any 
 	switch d := desired.(type) {
 	case string:
 		c, ok := current.(string)
-		if ok && d == prefix+first.Name && isNumber(strings.TrimPrefix(c, prefix)) {
-			// The scope itself, such as projects/my-project, by its number.
+		if ok && ((d == prefix+first.Name && isNumber(strings.TrimPrefix(c, prefix))) || (d == first.Name && isNumber(c))) {
+			// The scope itself, such as projects/my-project or my-project, by its number.
 			return c
 		}
 		if ok && (strings.HasPrefix(d, prefix) || strings.HasPrefix(c, prefix)) && sameReference(d, c) {
