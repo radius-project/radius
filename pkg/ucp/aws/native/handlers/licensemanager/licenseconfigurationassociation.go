@@ -32,6 +32,7 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/licensemanager"
 	"github.com/aws/aws-sdk-go-v2/service/licensemanager/types"
+	"github.com/aws/smithy-go"
 
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
@@ -58,6 +59,7 @@ var (
 	_ native.Handler           = (*LicenseConfigurationAssociation)(nil)
 	_ native.IdentifierEncoder = (*LicenseConfigurationAssociation)(nil)
 	_ native.Validator         = (*LicenseConfigurationAssociation)(nil)
+	_ native.CreateChecker     = (*LicenseConfigurationAssociation)(nil)
 
 	inRegion    = awsapi.InRegion[licensemanager.Options]
 	ec2InRegion = awsapi.InRegion[ec2.Options]
@@ -192,7 +194,17 @@ func (h *LicenseConfigurationAssociation) split(identifier string) (string, stri
 // resource. AWS answers a read of a resource it has never tracked, or one that doesn't exist, with
 // InvalidParameterValueException. The first page's call sends only the resource's ARN, whose form the handler checked,
 // so the handler takes that answer to it as not found. A later page's error, such as for its token, is AWS's error.
+// License Manager limiting the rate of calls is a throttle, which UCP answers with 429 (see rateLimited).
 func (h *LicenseConfigurationAssociation) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+	properties, err := h.read(ctx, region, identifier)
+	if awsapi.HasCode(err, rateLimit) {
+		return nil, rateLimited(err)
+	}
+	return properties, err
+}
+
+// read is Read, with License Manager's RateLimitExceededException as AWS returned it.
+func (h *LicenseConfigurationAssociation) read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	resource, configuration, err := h.split(identifier)
 	if err != nil {
 		return nil, err
@@ -204,8 +216,6 @@ func (h *LicenseConfigurationAssociation) Read(ctx context.Context, region strin
 			NextToken:   token,
 		}, inRegion(region))
 		switch {
-		case awsapi.HasCode(err, rateLimit):
-			return nil, rateLimited(err)
 		case err != nil && token == nil:
 			return nil, awsapi.NotFound(err, invalidValue)
 		case err != nil:
@@ -314,6 +324,13 @@ func rateLimited(err error) error {
 	return &native.Failure{Message: "AWS limited the rate of calls. Deploy again later: " + err.Error(), Throttled: true, Outcome: outcome}
 }
 
+// throttledRead returns err, License Manager limiting the rate of a read, as an error UCP knows as an AWS throttle and
+// answers with 429: it has the code ThrottlingException, which the SDK lists as a throttle, and wraps err. It isn't a
+// native.Failure, so it never ends an operation.
+func throttledRead(err error) error {
+	return fmt.Errorf("%w: %w", &smithy.GenericAPIError{Code: "ThrottlingException", Message: "AWS limited the rate of calls", Fault: smithy.FaultClient}, err)
+}
+
 // Create associates the license configuration with the resource.
 func (h *LicenseConfigurationAssociation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, err := h.validate(request.Properties)
@@ -363,15 +380,32 @@ func (h *LicenseConfigurationAssociation) Delete(ctx context.Context, region str
 	})
 }
 
+// MadeByCreate reports whether the association AWS has is what a create of properties made: one with the create's
+// AmiAssociationScope (native.CreateChecker). AWS answers an add of an association it has with another scope with
+// InvalidParameterValueException, so an association another writer made with another scope, before or after a create
+// whose answer UCP lost, isn't the create's.
+func (h *LicenseConfigurationAssociation) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	return awsapi.String(got, "AmiAssociationScope") == awsapi.String(properties, "AmiAssociationScope"), nil
+}
+
 // List returns an error: AWS lists associations only for one resource or one license configuration, and the list
 // for a license configuration left out an instance's association in a run against real AWS.
 func (h *LicenseConfigurationAssociation) List(ctx context.Context, region string) ([]native.Resource, error) {
 	return nil, fmt.Errorf("the AWS type %s can't be listed", associationType)
 }
 
-// Progress reads the association. A create is done once AWS lists it, and a delete once it no longer does.
+// Progress reads the association. A create is done once AWS lists it, and a delete once it no longer does. UCP's
+// worker takes a *native.Failure from Progress as the operation's end, so a read License Manager throttles is
+// throttledRead's error, not rateLimited's failure: the worker reads again later, and a create or delete AWS accepted
+// still finishes.
 func (h *LicenseConfigurationAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	if _, err := h.Read(ctx, region, identifier); err != nil {
+	if _, err := h.read(ctx, region, identifier); awsapi.HasCode(err, rateLimit) {
+		return native.Progress{}, throttledRead(err)
+	} else if err != nil {
 		return native.Progress{}, err
 	}
 	if op == native.OperationDelete {

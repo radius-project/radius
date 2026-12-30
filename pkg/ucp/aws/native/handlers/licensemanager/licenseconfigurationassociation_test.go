@@ -34,6 +34,7 @@ import (
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/require"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -124,6 +125,10 @@ func Test_Suite_LicenseConfigurationAssociation(t *testing.T) {
 		BusyOperations: []native.Operation{native.OperationCreate, native.OperationDelete},
 		Busy: func(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
 			return handler.(*LicenseConfigurationAssociation).api.(*fakeAPI).hold(properties["ResourceArn"].(string))
+		},
+		// Another writer removes the association and adds it again without the scope.
+		Replace: func(store *awsfake.CloudControl, identifier string) {
+			store.Put(associationType, identifier, props(nil))
 		},
 		API: associationAPI,
 	})
@@ -330,8 +335,89 @@ func Test_ReadErrors(t *testing.T) {
 	requireThrottled(t, err, native.OutcomeRejected)
 	require.Zero(t, api.calls["UpdateLicenseSpecificationsForResource"])
 
+	// A throttled progress read isn't a failure, which would end the operation, but stays a throttle.
+	_, err = h.Progress(t.Context(), testRegion, testID, native.OperationCreate)
+	require.ErrorContains(t, err, "RateLimitExceededException")
+	require.False(t, errors.As(err, new(*native.Failure)), "the worker reads again later")
+	require.True(t, ucp_aws.IsThrottled(err), "UCP answers 429")
+
 	_, err = h.List(t.Context(), testRegion)
 	require.ErrorContains(t, err, "can't be listed")
+}
+
+// throttledAfterChange is a fake that throttles the reads right after each change AWS accepts, as License Manager can
+// while UCP's worker reads the progress of the change.
+type throttledAfterChange struct {
+	*fakeAPI
+	throttled int
+}
+
+func (f *throttledAfterChange) UpdateLicenseSpecificationsForResource(ctx context.Context, in *licensemanager.UpdateLicenseSpecificationsForResourceInput, opts ...func(*licensemanager.Options)) (*licensemanager.UpdateLicenseSpecificationsForResourceOutput, error) {
+	out, err := f.fakeAPI.UpdateLicenseSpecificationsForResource(ctx, in, opts...)
+	if err == nil {
+		f.throttled = 1
+	}
+	return out, err
+}
+
+func (f *throttledAfterChange) ListLicenseSpecificationsForResource(ctx context.Context, in *licensemanager.ListLicenseSpecificationsForResourceInput, opts ...func(*licensemanager.Options)) (*licensemanager.ListLicenseSpecificationsForResourceOutput, error) {
+	if f.throttled > 0 {
+		f.throttled--
+		return nil, fault(rateLimit, "Rate exceeded")
+	}
+	return f.fakeAPI.ListLicenseSpecificationsForResource(ctx, in, opts...)
+}
+
+// Test_ThrottledProgress checks that a create and a delete AWS accepted still finish when License Manager throttles
+// the worker's read of their progress: the worker reads again later rather than failing the operation.
+func Test_ThrottledProgress(t *testing.T) {
+	var api *throttledAfterChange
+	d := nativetest.NewDeployment(t, nativetest.Suite{
+		TypeName:    associationType,
+		Schema:      readSchema(t, "aws-licensemanager-licenseconfigurationassociation.json"),
+		Metadata:    readSchema(t, "aws-licensemanager-licenseconfigurationassociation.metadata.json"),
+		HandWritten: true,
+		NewHandler: func(store *awsfake.CloudControl) native.Handler {
+			addResources(store)
+			api = &throttledAfterChange{fakeAPI: newFakeAPI(store)}
+			return NewLicenseConfigurationAssociation(api, api)
+		},
+	})
+	status, id := d.Put(props(nil))
+	require.Less(t, status, http.StatusBadRequest)
+	require.Equal(t, testID, id)
+	require.Zero(t, api.throttled, "the worker's read was throttled")
+	d.DeployStale(props(nil))
+	_, found := api.store.Read(associationType, testID)
+	require.True(t, found, "AWS keeps the association the create made")
+
+	require.Less(t, d.Delete(), http.StatusBadRequest)
+	require.Zero(t, api.throttled, "the worker's read was throttled")
+	d.DeleteStale()
+	_, found = api.store.Read(associationType, testID)
+	require.False(t, found)
+}
+
+// Test_MadeByCreate checks that a lost create's association is the create's only with the create's scope.
+func Test_MadeByCreate(t *testing.T) {
+	api := newTestAPI()
+	h := NewLicenseConfigurationAssociation(api, api)
+	_, err := h.MadeByCreate(t.Context(), testRegion, testID, props(nil))
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: props(map[string]any{"AmiAssociationScope": crossAccount})})
+	require.NoError(t, err)
+	made, err := h.MadeByCreate(t.Context(), testRegion, testID, props(map[string]any{"AmiAssociationScope": crossAccount}))
+	require.NoError(t, err)
+	require.True(t, made)
+	made, err = h.MadeByCreate(t.Context(), testRegion, testID, props(nil))
+	require.NoError(t, err)
+	require.False(t, made, "the create had no scope")
+
+	api.store.Put(associationType, testID, props(nil))
+	made, err = h.MadeByCreate(t.Context(), testRegion, testID, props(map[string]any{"AmiAssociationScope": ""}))
+	require.NoError(t, err)
+	require.True(t, made, "an empty scope is none")
 }
 
 // Test_Paging checks that a read finds an association on a later page.
