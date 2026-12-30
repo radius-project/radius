@@ -25,6 +25,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/bicep"
 	"github.com/radius-project/radius/pkg/plugin/rest"
 )
@@ -42,7 +43,7 @@ func readOpenAPI(data []byte, service string) (*Document, error) {
 	if doc.Info != nil {
 		title = doc.Info.Title
 	}
-	out := &Document{Format: "openapi", Title: title, Service: service}
+	out := &Document{Format: "openapi", Title: title, Service: service, Credentials: credentialsOf(doc)}
 	if out.Service == "" {
 		out.Service = serviceName(title)
 	}
@@ -71,7 +72,9 @@ func readOpenAPI(data []byte, service string) (*Document, error) {
 		if kind == component || doc.Components.Schemas[kind] == nil {
 			continue
 		}
-		c := &Candidate{Kind: strings.ToUpper(kind[:1]) + kind[1:], Resource: path, ScopeSegments: scopeSegmentsOf(path), path: path}
+		// A schema named like scaleway.registry.v1.Namespace is the kind Namespace.
+		short := kind[strings.LastIndex(kind, ".")+1:]
+		c := &Candidate{Kind: strings.ToUpper(short[:1]) + short[1:], Resource: path, ScopeSegments: scopeSegmentsOf(path), path: path}
 		parent := path[:strings.LastIndex(path, "/")]
 		parentItem := doc.Paths.Find(parent)
 		switch {
@@ -100,8 +103,16 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		return nil, err
 	}
 	collectionTemplate := resourcePath[:strings.LastIndex(resourcePath, "/")]
+	// The identifier is the property the path parameter names: the property of that name, or id for a parameter such
+	// as namespace_id, or else name.
 	identifier := "name"
-	if component.Value.Properties["name"] == nil && component.Value.Properties["id"] != nil {
+	lower := strings.ToLower(nameParam)
+	switch {
+	case component.Value.Properties[nameParam] != nil:
+		identifier = nameParam
+	case (strings.HasSuffix(lower, "_id") || strings.HasSuffix(nameParam, "Id") || strings.HasSuffix(nameParam, "ID")) && component.Value.Properties["id"] != nil:
+		identifier = "id"
+	case component.Value.Properties["name"] == nil && component.Value.Properties["id"] != nil:
 		identifier = "id"
 	}
 
@@ -161,11 +172,9 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 			return nil, fmt.Errorf("its create needs the query parameter %s, which Radius can't fill", p.Value.Name)
 		}
 	}
-	if api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && (createBody == nil || createBody.Properties[identifier] == nil) {
-		return nil, fmt.Errorf("the cloud picks the resource's name, which Radius doesn't support yet")
-	}
+	serverAssigned := api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && (createBody == nil || createBody.Properties[identifier] == nil)
 
-	// A list is a GET whose response holds an array of the resource.
+	// A list is a GET whose response holds an array of the resource. A page query parameter means it pages by number.
 	for _, other := range doc.Paths.InMatchingOrder() {
 		otherItem := doc.Paths.Find(other)
 		if other == path || otherItem.Get == nil {
@@ -175,16 +184,47 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 			if field := fieldOf(response, kind, true); field != "" {
 				if t, err := template(other, "", scope); err == nil {
 					api.ListField, api.CollectionPath = field, t
+					for _, p := range otherItem.Get.Parameters {
+						if p.Value != nil && p.Value.In == "query" && p.Value.Name == "page" {
+							api.Paging = &rest.PagingAPI{PageParam: "page"}
+						}
+					}
+					for _, p := range otherItem.Get.Parameters {
+						if api.Paging != nil && p.Value != nil && p.Value.In == "query" && (p.Value.Name == "page_size" || p.Value.Name == "pageSize") {
+							api.Paging.SizeParam, api.Paging.Size = p.Value.Name, 100
+						}
+					}
 					break
 				}
 			}
 		}
 	}
 
+	if serverAssigned {
+		// The cloud picks the identifier, such as a UUID in the create's reply. Radius finds a create whose reply it
+		// lost by the name the template sets and the time the cloud made the resource.
+		created := ""
+		for _, f := range []string{"created_at", "createdAt", "createTime", "create_time", "creationTimestamp", "creation_date"} {
+			if component.Value.Properties[f] != nil {
+				created = f
+				break
+			}
+		}
+		if createBody == nil || createBody.Properties["name"] == nil || component.Value.Properties["name"] == nil || created == "" || api.ListField == "" {
+			return nil, fmt.Errorf("the cloud picks the resource's identifier, and the type has no name, creation time, and list to find a create whose reply was lost")
+		}
+		s.ServerAssignedName = true
+		api.Find = &rest.FindAPI{Field: "name", CreatedField: created}
+	}
+
 	readOnly, writeOnly, createOnly := set{}, set{}, set{}
 	c.flags(component, "/properties", readOnly, writeOnly, map[string]bool{})
-	readOnly["/properties/"+identifier] = false
-	createOnly.add("/properties/" + identifier)
+	if serverAssigned {
+		readOnly.add("/properties/" + identifier)
+	} else {
+		readOnly["/properties/"+identifier] = false
+		createOnly.add("/properties/" + identifier)
+	}
 	switch {
 	case item.Patch != nil:
 		api.Update.Method, api.Update.Mask = http.MethodPatch, rest.MaskNone
@@ -212,7 +252,10 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		}
 	}
 
-	required := set{identifier: true}
+	required := set{}
+	if !serverAssigned {
+		required.add(identifier)
+	}
 	if createBody != nil {
 		for _, name := range createBody.Required {
 			if properties[name] != nil && !readOnly["/properties/"+name] {
@@ -221,15 +264,20 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		}
 	}
 
-	// A status field whose values end in SUCCEEDED and FAILED shows an operation's progress.
-	if state := component.Value.Properties["state"]; state != nil && state.Value != nil && len(state.Value.Enum) > 0 {
-		status := &rest.StatusAPI{Field: "state"}
+	// A status field whose values end in SUCCEEDED and FAILED, or include ready and error, shows an operation's
+	// progress.
+	for _, field := range []string{"state", "status"} {
+		state := component.Value.Properties[field]
+		if state == nil || state.Value == nil || len(state.Value.Enum) == 0 || api.Status != nil {
+			continue
+		}
+		status := &rest.StatusAPI{Field: field}
 		for _, v := range state.Value.Enum {
 			value := fmt.Sprint(v)
 			switch {
-			case strings.HasSuffix(value, "SUCCEEDED") && !strings.HasPrefix(value, "DELETE"):
+			case strings.HasSuffix(value, "SUCCEEDED") && !strings.HasPrefix(value, "DELETE"), value == "ready":
 				status.Succeeded = append(status.Succeeded, value)
-			case strings.HasSuffix(value, "FAILED") && !strings.HasPrefix(value, "DELETE"):
+			case strings.HasSuffix(value, "FAILED") && !strings.HasPrefix(value, "DELETE"), value == "error":
 				status.Failed = append(status.Failed, value)
 			}
 		}
@@ -247,6 +295,29 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		s.Definitions = toMap(c.definitions)
 	}
 	return s, nil
+}
+
+// credentialsOf returns the ways to sign in the document's security schemes describe: an API key in a header, or a
+// bearer token.
+func credentialsOf(doc *openapi3.T) []auth.Credential {
+	if doc.Components == nil {
+		return nil
+	}
+	out := []auth.Credential{}
+	for _, name := range sortedKeys(doc.Components.SecuritySchemes) {
+		scheme := doc.Components.SecuritySchemes[name].Value
+		switch {
+		case scheme == nil:
+		case scheme.Type == "apiKey" && scheme.In == "header" && scheme.Name != "":
+			out = append(out, auth.Credential{
+				Kind: "apiKey", Description: "An API key, which Radius sends in the " + scheme.Name + " header.",
+				Fields: []string{"key"}, Auth: "apiKey", APIKey: &auth.APIKey{Header: scheme.Name},
+			})
+		case scheme.Type == "http" && strings.EqualFold(scheme.Scheme, "bearer"):
+			out = append(out, auth.Credential{Kind: "accessToken", Description: "A bearer token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken"})
+		}
+	}
+	return out
 }
 
 // collector converts OpenAPI schemas, collecting the component schemas they reference as definitions.

@@ -31,6 +31,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
@@ -47,6 +48,9 @@ type Document struct {
 
 	// Candidates are the resources the spec has, whether or not they fit.
 	Candidates []*Candidate
+
+	// Credentials are the ways to sign in the spec's security schemes describe, such as an API key in a header.
+	Credentials []auth.Credential
 }
 
 // Candidate is one resource a spec has.

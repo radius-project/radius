@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -107,16 +108,15 @@ type leftOut struct {
 
 // Run fills in the folder.
 func (r *InitRunner) Run(ctx context.Context) error {
-	c := &folder.Cloud{
-		Name:        r.Name,
-		DisplayName: strings.ToUpper(r.Name),
-		Namespace:   strings.ToUpper(r.Name),
-		Credentials: []auth.Credential{{
-			Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
-		}},
+	// A short name such as gcp or aws is an acronym: GCP. A longer one is a name: Scaleway.
+	display := strings.ToUpper(r.Name)
+	if len(r.Name) > 3 {
+		display = strings.ToUpper(r.Name[:1]) + r.Name[1:]
 	}
+	c := &folder.Cloud{Name: r.Name, DisplayName: display, Namespace: display}
+	isNew := true
 	if existing, err := folder.Load(r.Dir); err == nil {
-		c = existing.Cloud
+		c, isNew = existing.Cloud, false
 	}
 	if r.Namespace != "" {
 		c.Namespace = r.Namespace
@@ -157,6 +157,22 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		r.Output.LogInfo("Read %s (%s, %s): %d resources", s.File, doc.Title, doc.Format, len(doc.Candidates))
 		c.Specs = append(c.Specs, s)
 		docs = append(docs, doc)
+	}
+	if isNew || len(c.Credentials) == 0 {
+		// The specs' security schemes say how to sign in, such as an API key in a header. Without one, a token.
+		c.Credentials = nil
+		for _, doc := range docs {
+			for _, credential := range doc.Credentials {
+				if !slices.ContainsFunc(c.Credentials, func(e auth.Credential) bool { return e.Kind == credential.Kind }) {
+					c.Credentials = append(c.Credentials, credential)
+				}
+			}
+		}
+		if len(c.Credentials) == 0 {
+			c.Credentials = []auth.Credential{{
+				Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
+			}}
+		}
 	}
 	if len(r.Scope) > 0 {
 		c.Scope = r.Scope
@@ -273,25 +289,49 @@ func scopePattern(scope []string) string {
 	return strings.Join(parts, "/")
 }
 
+// yamlString returns s, quoted when YAML would read it as something else, such as a path with braces.
+func yamlString(s string) string {
+	if strings.ContainsAny(s, "{}[],:#&*!|>'\"%@`") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
 // fetch reads a spec from a URL or a file. With no URL, it reads the file already in the folder.
 func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-		if err != nil {
-			return nil, err
+		// Some sites refuse a request now and then, or Go's default user agent, so download sends its own and tries
+		// a few times.
+		var last error
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("User-Agent", "rad")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				last = err
+				continue
+			}
+			data, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case resp.StatusCode == http.StatusOK && err == nil:
+				return data, nil
+			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
+			default:
+				return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
+			}
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
-		}
-		return io.ReadAll(resp.Body)
+		return nil, last
 	case source != "":
 		return os.ReadFile(source)
 	default:
@@ -345,7 +385,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 		{"# Every type's name starts with it, such as " + c.Namespace + ".Storage/Bucket.\n", "namespace", c.Namespace, false},
 		{"# The scope segments after /planes/" + c.Name + "/{planeName}, in order.\n", "scope", c.Scope, false},
 		{"", "consoleURL", c.ConsoleURL, c.ConsoleURL == ""},
-		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into a bearer token:\n# jwtBearer (a service account key, RFC 7523) or staticToken.\n", "credentials", c.Credentials, false},
+		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into the header a call\n# sends: jwtBearer (a service account key, RFC 7523), staticToken, or apiKey (a key in a named header).\n", "credentials", c.Credentials, false},
 		{"\n# How a Terraform Recipe configures the cloud's Terraform provider, with {scope.<segment>} and {credential.<field>}.\n", "terraform", c.Terraform, c.Terraform == nil},
 		{"\n", "specs", c.Specs, false},
 	}
@@ -359,7 +399,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	}
 	b.WriteString("\n# The types to include. Delete a line to leave a type out.\ntypes:\n")
 	for _, t := range c.Types {
-		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, t.Resource)
+		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, yamlString(t.Resource))
 	}
 	if len(left) > 0 {
 		b.WriteString("\n# Left out, because Radius doesn't support them yet:\n")
