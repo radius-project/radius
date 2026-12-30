@@ -230,7 +230,12 @@ func buildOpenAPI(document *Document, doc *openapi3.T, typeName, path, kind, env
 	}
 	switch {
 	case item.Patch != nil:
-		api.Update.Method, api.Update.Mask = http.MethodPatch, rest.MaskNone
+		// A JSON merge patch only when the spec says so. Otherwise each changed field goes whole: a merge patch to an API
+		// that replaces each field would drop the other keys of a map that changed.
+		api.Update.Method, api.Update.Mask = http.MethodPatch, rest.MaskFields
+		if takesMergePatch(item.Patch) {
+			api.Update.Mask = rest.MaskNone
+		}
 		for _, p := range item.Patch.Parameters {
 			if p.Value != nil && p.Value.In == "query" && p.Value.Name == "updateMask" {
 				api.Update.Mask = rest.MaskInQuery
@@ -371,7 +376,8 @@ func (c *collector) inline(v *openapi3.Schema) *bicep.Property {
 	if p.Type == "array" {
 		p.Items = c.convert(v.Items)
 	}
-	if len(v.Properties) > 0 {
+	values, placeholders := mapValues(v)
+	if len(v.Properties) > 0 && !placeholders {
 		p.Type = "object"
 		p.Properties = map[string]*bicep.Property{}
 		for name, ref := range v.Properties {
@@ -379,11 +385,34 @@ func (c *collector) inline(v *openapi3.Schema) *bicep.Property {
 		}
 		p.Required = slices.Clone(v.Required)
 	}
-	if v.AdditionalProperties.Schema != nil {
+	switch {
+	case values != nil:
 		p.Type = "object"
-		p.AdditionalProperties = c.convert(v.AdditionalProperties.Schema)
+		p.AdditionalProperties = c.convert(values)
+	case v.AdditionalProperties.Has != nil && *v.AdditionalProperties.Has:
+		p.Type = "object"
+		p.AdditionalProperties = &bicep.Property{}
 	}
 	return p
+}
+
+// mapValues returns the schema of a map's values, or nil when the schema isn't a map with one. Some specs, such as
+// Scaleway's, write a map as additionalProperties: true with placeholder fields, such as <environment_variableKey>,
+// that give the values' schema; placeholders is then true.
+func mapValues(v *openapi3.Schema) (values *openapi3.SchemaRef, placeholders bool) {
+	if v.AdditionalProperties.Schema != nil {
+		return v.AdditionalProperties.Schema, false
+	}
+	if v.AdditionalProperties.Has == nil || !*v.AdditionalProperties.Has || len(v.Properties) == 0 {
+		return nil, false
+	}
+	for name, ref := range v.Properties {
+		if !strings.HasPrefix(name, "<") || !strings.HasSuffix(name, ">") {
+			return nil, false
+		}
+		values = ref
+	}
+	return values, true
 }
 
 // flags walks a schema and records the pointers of readOnly and writeOnly properties, through references.
@@ -421,11 +450,22 @@ func (c *collector) flags(ref *openapi3.SchemaRef, pointer string, readOnly, wri
 	}
 }
 
+// mergePatchType is the content type of a JSON merge patch (RFC 7396).
+const mergePatchType = "application/merge-patch+json"
+
+// takesMergePatch reports whether an operation's request body is a JSON merge patch.
+func takesMergePatch(op *openapi3.Operation) bool {
+	return op.RequestBody != nil && op.RequestBody.Value != nil && op.RequestBody.Value.Content.Get(mergePatchType) != nil
+}
+
 func requestSchema(op *openapi3.Operation) *openapi3.Schema {
 	if op == nil || op.RequestBody == nil || op.RequestBody.Value == nil {
 		return nil
 	}
 	media := op.RequestBody.Value.Content.Get("application/json")
+	if media == nil {
+		media = op.RequestBody.Value.Content.Get(mergePatchType)
+	}
 	if media == nil || media.Schema == nil {
 		return nil
 	}

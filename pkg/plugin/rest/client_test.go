@@ -17,9 +17,13 @@ limitations under the License.
 package rest
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
+
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 func Test_RefusesCredential(t *testing.T) {
@@ -39,4 +43,33 @@ func Test_RefusesCredential(t *testing.T) {
 			require.Equal(t, tt.want, refusesCredential(apiError(tt.status, []byte(tt.body))))
 		})
 	}
+}
+
+// An API whose PATCH replaces each top-level field it gets needs each changed field whole, or a change to one key of a
+// map drops the others.
+func Test_Update_FieldsSendsEachChangedFieldWhole(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "api.scaleway.com", ResourcePath: "containers/{name}", CollectionPath: "containers",
+		Update: UpdateAPI{Mask: MaskFields},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.WriteOnlyProperties = []string{"/properties/secret_environment_variables"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{
+		"PATCH /containers/web": {{200, map[string]any{"name": "web"}}},
+	})
+	current := map[string]any{"name": "web", "port": 80, "environment_variables": map[string]any{"MODE": "dev", "REGION": "fr-par"}}
+	desired := map[string]any{"name": "web", "port": 80, "environment_variables": map[string]any{"MODE": "prod", "REGION": "fr-par"},
+		"secret_environment_variables": map[string]any{"TOKEN": "s3cret"}, "description": nil}
+	patch, err := jsondiff.Compare(current, map[string]any{"name": "web", "port": 80, "environment_variables": desired["environment_variables"]})
+	require.NoError(t, err)
+	current["description"] = "old"
+	patch = append(patch, jsondiff.Operation{Type: "remove", Path: "/description"})
+
+	_, err = h.Update(context.Background(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "web", Current: current, Desired: desired, Patch: patch})
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{{
+		"environment_variables": map[string]any{"MODE": "prod", "REGION": "fr-par"},
+		"description":           nil,
+	}}, fake.bodies["PATCH /containers/web"])
 }
