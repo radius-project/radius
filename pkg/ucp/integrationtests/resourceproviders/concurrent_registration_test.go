@@ -17,10 +17,12 @@ limitations under the License.
 package resourceproviders
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,11 +71,7 @@ func Test_ResourceType_Create_DuringStartup(t *testing.T) {
 			require.True(t, startupRan)
 
 			host.requireRouted("kafka", "queues", "rabbitMQ")
-
-			// Startup replaces the summary, so only the built-in types are certain to be listed.
-			listed := host.resourceTypes(concurrentSummaryURL)
-			require.Contains(t, listed, "kafka")
-			require.Contains(t, listed, "rabbitMQ")
+			require.ElementsMatch(t, []string{"kafka", "queues", "rabbitMQ"}, slices.Collect(maps.Keys(host.resourceTypes(concurrentSummaryURL))))
 		})
 	}
 }
@@ -140,16 +138,26 @@ func (h *registrationHost) writeManifest(typeNames ...string) string {
 	for _, name := range typeNames {
 		content.WriteString("  " + name + ":\n    apiVersions:\n      '" + concurrentAPIVersion + "':\n        schema: {type: object, properties: {}}\n")
 	}
-	path := filepath.Join(h.t.TempDir(), "messaging.yaml")
-	require.NoError(h.t, os.WriteFile(path, []byte(content.String()), 0600))
+	return h.writeFile("messaging.yaml", content.String())
+}
+
+// writeFile writes a file to its own directory and returns its path.
+func (h *registrationHost) writeFile(name string, content string) string {
+	path := filepath.Join(h.t.TempDir(), name)
+	require.NoError(h.t, os.WriteFile(path, []byte(content), 0600))
 	return path
 }
 
 // startUCP runs the registration that UCP runs when it starts, for a release that ships typeNames.
 func (h *registrationHost) startUCP(typeNames ...string) {
+	h.startUCPWithManifest(h.writeManifest(typeNames...))
+}
+
+// startUCPWithManifest runs the registration that UCP runs when it starts, for a release that ships the manifest.
+func (h *registrationHost) startUCPWithManifest(path string) {
 	options := *h.server.Options()
 	config := *options.Config
-	config.Initialization.ManifestDirectory = filepath.Dir(h.writeManifest(typeNames...))
+	config.Initialization.ManifestDirectory = filepath.Dir(path)
 	options.Config = &config
 	require.NoError(h.t, initializer.NewService(&options).Run(h.t.Context()))
 }
