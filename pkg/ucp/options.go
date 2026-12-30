@@ -56,7 +56,7 @@ type Options struct {
 	// builds the broker; until then brokered AWS-plane calls fail.
 	AWSPlaneIssuer *DeferredAWSPlaneIssuer
 
-	// Clouds serves the clouds installed from cloud definitions, which the frontend and backend share. NewOptions
+	// Clouds serves the clouds installed plugins add, which the frontend and backend share. NewOptions
 	// leaves it unset, and server.NewServer creates it before the frontend and backend start.
 	Clouds Clouds
 
@@ -203,7 +203,7 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	return &options, nil
 }
 
-// Clouds serves the clouds installed from cloud definitions (pkg/cloud/definition), in process. A cloud added by
+// Clouds serves the clouds installed plugins add (pkg/ucp/frontend/cloudplane). A cloud added by
 // rad cloud install is served without a restart.
 type Clouds interface {
 	// Plane returns the plane of an installed cloud by plane type, such as gcp, or nil.

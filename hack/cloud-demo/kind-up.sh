@@ -15,9 +15,9 @@
 # limitations under the License.
 # ------------------------------------------------------------
 
-# Creates a kind cluster with a local registry, builds Radius from this checkout, starts the demo fake with the GCP
-# cloud definition's tests, and installs Radius with GCP's calls sent to the fake. It installs no cloud: demo.sh does,
-# with rad cloud install. Nothing calls GCP. See README.md.
+# Creates a kind cluster with a local registry, builds Radius and the plugin base image from this checkout, starts the
+# demo fake with the GCP plugin's tests, and installs Radius. It installs no plugin: demo.sh publishes the GCP plugin
+# and installs it with rad cloud install. Nothing calls GCP. See README.md.
 
 set -euo pipefail
 
@@ -29,10 +29,10 @@ readonly REGISTRY_PORT="${REGISTRY_PORT:-5013}"
 readonly REGISTRY="localhost:${REGISTRY_PORT}/radius"
 readonly TAG="${TAG:-cloud-dev}"
 readonly DE_IMAGE="${DE_IMAGE:-localhost/deployment-engine:gcp-dev}"
-read -r -a IMAGES <<< "${IMAGES:-ucpd applications-rp dynamic-rp controller pre-upgrade bicep}"
+read -r -a IMAGES <<< "${IMAGES:-ucpd applications-rp dynamic-rp controller pre-upgrade bicep plugin}"
 readonly IMAGES
 readonly CONTEXT="kind-${CLUSTER}"
-readonly GCP_DIR="${GCP_DIR:-${REPO_ROOT}/../radius-cloud-gcp}"
+readonly GCP_DIR="${GCP_DIR:-${REPO_ROOT}/../plugin-gcp}"
 readonly SKIP_RADIUS_IMAGES="${SKIP_RADIUS_IMAGES:-}"
 readonly BUILD="${REPO_ROOT}/dist/cloud-demo"
 ARCH="$(docker info --format '{{.Architecture}}')"
@@ -44,7 +44,7 @@ esac
 readonly ARCH
 
 if [[ ! -f "${GCP_DIR}/cloud.yaml" ]]; then
-  echo "${GCP_DIR} has no cloud.yaml; set GCP_DIR to the GCP cloud definition, radius-cloud-gcp" >&2
+  echo "${GCP_DIR} has no cloud.yaml; set GCP_DIR to the GCP plugin's repo, plugin-gcp" >&2
   exit 1
 fi
 
@@ -111,7 +111,7 @@ kubectl --context "${CONTEXT}" rollout status deployment -n radius-system cloud-
 echo "==> rad CLI"
 go build -o "${BUILD}/rad" ./cmd/rad
 
-echo "==> Install Radius, with GCP's calls sent to the fake"
+echo "==> Install Radius, with a static token for the GCP plugin, whose calls go to the fake"
 reinstall=()
 if helm --kube-context "${CONTEXT}" status radius -n radius-system > /dev/null 2>&1; then
   reinstall=(--reinstall)
@@ -122,8 +122,7 @@ fi
   --set de.image="${REGISTRY}/deployment-engine" \
   --set de.tag="${TAG}" \
   --set dashboard.enabled=false \
-  --set ucp.cloudEndpoints.gcp.url=http://cloud-fake.radius-system:8080 \
-  --set ucp.cloudEndpoints.gcp.staticToken=fake-token
+  --set ucp.pluginStaticTokens.gcp=fake-token
 if [[ -z "${SKIP_RADIUS_IMAGES}" && ${#reinstall[@]} -gt 0 ]]; then
   kubectl --context "${CONTEXT}" rollout restart deployment -n radius-system ucp applications-rp dynamic-rp controller bicep-de
 fi

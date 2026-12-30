@@ -132,10 +132,10 @@ data:
       confirmNonEnforceStopped: {{ . | quote }}
     {{- end }}
 
-    {{- with dig "cloudEndpoints" (dict) .Values.ucp }}
-    {{- /* Sends installed clouds' calls to fakes, for tests and demos. */}}
-    clouds:
-      endpoints:
+    {{- with dig "pluginStaticTokens" (dict) .Values.ucp }}
+    {{- /* Tokens UCP sends plugins whose calls go to fakes, for tests and demos. */}}
+    plugins:
+      staticTokens:
         {{- toYaml . | nindent 8 }}
     {{- end }}
 

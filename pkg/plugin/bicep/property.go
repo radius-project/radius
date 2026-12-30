@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package bicep writes the Bicep extension of a cloud definition: one types.json per service, the configuration
+// Package bicep writes the Bicep extension of a plugin: one types.json per service, the configuration
 // type, and index.json, with the same resource body as bicep-types-aws (alias, name, and properties).
 package bicep
 

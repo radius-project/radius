@@ -47,8 +47,8 @@ func NewInitCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 	runner := &InitRunner{Output: factory.GetOutput()}
 	cmd := &cobra.Command{
 		Use:   "init <name>",
-		Short: "Fill in a cloud definition from the cloud's API specs",
-		Long: `Fill in a cloud definition from the cloud's API specs.
+		Short: "Fill in a plugin's repo from the cloud's API specs",
+		Long: `Fill in a plugin's repo from the cloud's API specs.
 
 rad cloud init downloads each spec into spec/, finds the resource types in it with their fields and API calls, and
 lists them in cloud.yaml. It reads Google's Discovery format and OpenAPI 3. A type that doesn't fit the pattern Radius
@@ -59,7 +59,7 @@ never changes fixes/ or tests/.
 
 What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
 leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
-out a type that has no test. init also writes a Copilot skill, .github/skills/finish-cloud-definition, that can fill
+out a type that has no test. init also writes a Copilot skill, .github/skills/finish-plugin, that can fill
 in fixes/ and tests/ from the cloud's documentation for a person to review.`,
 		Example: `
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
@@ -73,7 +73,7 @@ rad cloud init gcp`,
 		Args: cobra.ExactArgs(1),
 		RunE: framework.RunCommand(runner),
 	}
-	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The folder of the cloud definition. Default ./<name>.")
+	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The plugin's repo. Default ./plugin-<name>.")
 	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more.")
 	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
 	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
@@ -95,7 +95,7 @@ type InitRunner struct {
 func (r *InitRunner) Validate(cmd *cobra.Command, args []string) error {
 	r.Name = args[0]
 	if r.Dir == "" {
-		r.Dir = r.Name
+		r.Dir = "plugin-" + r.Name
 	}
 	return nil
 }
@@ -321,7 +321,7 @@ func specFileName(data []byte, doc *spec.Document) string {
 // writeCloudYAML writes cloud.yaml with its sections in order, and the types left out as comments.
 func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "# The %s cloud definition. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
+	fmt.Fprintf(&b, "# The %s plugin. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
 	b.WriteString("# again to refresh them. It keeps the other settings.\n\n")
 	section := func(comment string, key string, value any) error {
 		if comment != "" {
@@ -400,7 +400,7 @@ Example requests and replies, copied from the cloud's documentation, one scenari
 and deletes through Radius, and a fake answers each call with the next example reply. A call the test doesn't list
 fails it. rad cloud install leaves out a type with no test.
 
-Never write an example from this folder's own files: a test then checks the definition against itself.
+Never write an example from this folder's own files: a test then checks the plugin against itself.
 
 ` + "```yaml" + `
 type: GCP.Storage/Bucket

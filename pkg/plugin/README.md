@@ -11,7 +11,7 @@ tests/       example requests and replies, copied from the cloud's documentation
 
 Three commands work on the folder:
 
-- `rad cloud init <name> --spec <url>` downloads the specs, finds the resource types with their fields and API calls, writes `cloud.yaml`, and lists the types it leaves out with the reason. It also writes a Copilot skill, `.github/skills/finish-cloud-definition`, that can fill in `fixes/` and `tests/` from the docs for a person to review.
+- `rad cloud init <name> --spec <url>` downloads the specs, finds the resource types with their fields and API calls, writes `cloud.yaml`, and lists the types it leaves out with the reason. It also writes a Copilot skill, `.github/skills/finish-plugin`, that can fill in `fixes/` and `tests/` from the docs for a person to review.
 - `rad cloud test` builds the types and runs UCP's engine, in process, against a fake that replays `tests/`. A call the tests don't list fails.
 - `rad cloud install <dir>` tests the folder, stores the types that pass in Radius, and writes the Bicep extension.
 

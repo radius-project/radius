@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// The cloud demo's fake: it answers a cloud's calls from the examples in a cloud definition's tests/, in the replay
+// The cloud demo's fake: it answers a cloud's calls from the examples in a plugin's tests/, in the replay
 // fake's serving mode. UCP's clouds.endpoints setting sends an installed cloud's calls to it. GET /_fake/calls lists
 // the calls it got. It is for demos only: rad cloud test runs its own, stricter fake.
 package main
@@ -30,7 +30,7 @@ import (
 )
 
 func main() {
-	tests := flag.String("tests", "/tests", "the folder of the cloud definition's test files")
+	tests := flag.String("tests", "/tests", "the folder of the plugin's test files")
 	addr := flag.String("addr", ":8080", "the address to listen on")
 	flag.Parse()
 

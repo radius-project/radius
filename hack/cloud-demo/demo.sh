@@ -15,10 +15,10 @@
 # limitations under the License.
 # ------------------------------------------------------------
 
-# Adds GCP to the Radius on the cluster kind-up.sh made, from the GCP cloud definition, and uses it: init, test, and
+# Adds GCP to the Radius on the cluster kind-up.sh made with the GCP plugin, and uses it: init, test, publish, and
 # install, then an environment with a GCP scope, one deploy with a bucket, a Cloud Run service, and a queue that a
-# Recipe turns into Pub/Sub, an unchanged redeploy, a refused change while resources exist, the application graph,
-# and delete. It prints the calls the fake got. Nothing calls GCP. See README.md.
+# Recipe turns into Pub/Sub, an unchanged redeploy, a restart of the plugin's pod, a refused image while resources
+# exist, the application graph, and delete. It prints the calls the fake got. Nothing calls GCP. See README.md.
 
 set -euo pipefail
 
@@ -29,7 +29,17 @@ readonly CONTEXT="kind-${CLUSTER}"
 readonly REGISTRY_NAME="${REGISTRY_NAME:-${CLUSTER}-registry}"
 readonly REGISTRY_PORT="${REGISTRY_PORT:-5013}"
 readonly ENV_NAME="${ENV_NAME:-cloud-demo}"
-readonly GCP_DIR="${GCP_DIR:-${REPO_ROOT}/../radius-cloud-gcp}"
+readonly GCP_DIR="${GCP_DIR:-${REPO_ROOT}/../plugin-gcp}"
+readonly TAG="${TAG:-cloud-dev}"
+ARCH="$(docker info --format '{{.Architecture}}')"
+case "${ARCH}" in
+  aarch64 | arm64) ARCH=arm64 ;;
+  *) ARCH=amd64 ;;
+esac
+readonly ARCH
+readonly BASE_IMAGE="localhost:${REGISTRY_PORT}/radius/plugin:${TAG}"
+readonly PLUGIN_IMAGE="localhost:${REGISTRY_PORT}/plugin-gcp"
+readonly FAKE_ENV="RADIUS_PLUGIN_CLOUD_ENDPOINT=http://cloud-fake.radius-system:8080"
 readonly CONTRIB_DIR="${CONTRIB_DIR:?set CONTRIB_DIR to a resource-types-contrib checkout whose GCP Recipes read context.clouds}"
 readonly SCOPE="projects/contoso-dev/locations/us-central1"
 readonly BUILD="${REPO_ROOT}/dist/cloud-demo"
@@ -88,14 +98,20 @@ rad cloud init gcp --dir "${WORK}/gcp-init" \
   --spec 'https://run.googleapis.com/$discovery/rest?version=v2' \
   --spec 'https://sqladmin.googleapis.com/$discovery/rest?version=v1'
 
-step "2. rad cloud test: run Radius's engine against the examples from Google's docs in ${GCP_DIR}/tests"
+step "2. rad cloud test: run the plugin and Radius's engine against the examples from Google's docs in ${GCP_DIR}/tests"
 rad cloud test --dir "${GCP_DIR}"
 
-step "3. rad cloud install: store the tested types in Radius, and write the Bicep extension"
-rad cloud install "${GCP_DIR}" --extension "${WORK}/gcp.tgz"
+step "3. rad cloud publish: build the plugin's image, with no Dockerfile, and push it to the local registry"
+rad cloud publish "${PLUGIN_IMAGE}:dev" --dir "${GCP_DIR}" --base "${BASE_IMAGE}" --platform "linux/${ARCH}" --plain-http \
+  | tee "${WORK}/publish.txt"
+image="$(sed -n 's/^Published \(.*\)\.$/\1/p' "${WORK}/publish.txt")"
+
+step "4. rad cloud install: run the plugin in its own pod, and add its types to Radius and Bicep"
+rad cloud install "${image}" --plain-http --env "${FAKE_ENV}" --extension "${WORK}/gcp.tgz"
+kube get pods -n radius-system -l radapp.io/plugin=gcp
 kube get --raw "/apis/api.ucp.dev/v1alpha3/planes/gcp/gcp?api-version=2023-10-01-preview" | jq -c '.properties | {name, scopeSegments, credentialKinds, types, terraform: .terraform.source}'
 
-step "4. An environment with a GCP scope (providers.clouds), and a Recipe Pack with the GCP queue Recipe"
+step "5. An environment with a GCP scope (providers.clouds), and a Recipe Pack with the GCP queue Recipe"
 rad group create default > /dev/null
 rad group switch default > /dev/null
 kube create namespace "${ENV_NAME}" --dry-run=client -o yaml | kube apply -f - > /dev/null
@@ -110,7 +126,7 @@ packs="$(rad env show "${ENV_NAME}" -o json | jq -r '[.properties.recipePacks[]?
 rad env update "${ENV_NAME}" --recipe-packs "${packs}"
 rad env show "${ENV_NAME}"
 
-step "5. Deploy a bucket, a Cloud Run service, a queue on Pub/Sub, and a container that connects to them"
+step "6. Deploy a bucket, a Cloud Run service, a queue on Pub/Sub, and a container that connects to them"
 mark
 rad deploy app.bicep -p environment="${ENV_ID}"
 calls
@@ -118,23 +134,33 @@ kube get deploy -n "${ENV_NAME}-cloud-demo" frontend -o jsonpath='{.spec.templat
   || kube get deploy -A -l radapp.io/resource=frontend -o jsonpath='{.items[0].spec.template.spec.containers[0].env}'
 echo
 
-step "6. Deploy the same template again: UCP only reads GCP"
+step "7. Deploy the same template again: Radius only reads GCP"
 mark
 rad deploy app.bicep -p environment="${ENV_ID}"
 calls
 
-step "7. Install a GCP definition without Cloud Run while a Cloud Run service exists: Radius refuses"
+step "8. Restart the plugin's pod: Radius saved every step and reconnects by itself, so deploys keep working"
+kube rollout restart deployment -n radius-system plugin-gcp > /dev/null
+kube rollout status deployment -n radius-system plugin-gcp --timeout 120s
+mark
+rad deploy app.bicep -p environment="${ENV_ID}"
+calls
+
+step "9. Install an image without Cloud Run while a Cloud Run service exists: Radius refuses, and the plugin goes back"
 cp -R "${GCP_DIR}" "${WORK}/gcp-without-run"
 rm "${WORK}/gcp-without-run/tests/gcp-run-service.yaml"
-if rad cloud install "${WORK}/gcp-without-run" --extension "${WORK}/gcp-without-run.tgz"; then
+rad cloud publish "${PLUGIN_IMAGE}:without-run" --dir "${WORK}/gcp-without-run" --base "${BASE_IMAGE}" --platform "linux/${ARCH}" --plain-http > /dev/null
+if rad cloud install "${PLUGIN_IMAGE}:without-run" --plain-http --env "${FAKE_ENV}" --extension "${WORK}/gcp-without-run.tgz"; then
   echo "expected Radius to refuse the change" >&2
   exit 1
 fi
+kube get deployment -n radius-system plugin-gcp -o jsonpath='{.spec.template.spec.containers[0].image}'
+echo
 
-step "8. The application graph"
+step "10. The application graph"
 rad app graph cloud-demo
 
-step "9. Delete: the app with its queue, whose Recipe deletes the topic and subscription, then the GCP resources"
+step "11. Delete: the app with its queue, whose Recipe deletes the topic and subscription, then the GCP resources"
 mark
 rad app delete cloud-demo --yes
 rad resource delete GCP.Storage/Bucket uploads --yes

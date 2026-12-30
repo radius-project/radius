@@ -344,10 +344,9 @@ ucp:
     # credential revocation, not by this token. Enforce UCP refuses execution requests that
     # reach activation until it matches the current latch. See the chart README.
     confirmNonEnforceStopped: ""
-  # Sends the calls of a cloud installed with rad cloud install to a fake instead, by the cloud's name, for tests
-  # and demos, such as {gcp: {url: "http://gcp-fake.radius-system:8080", staticToken: fake-token}}. The static token
-  # is sent when no credential is registered. Never set these for a real cloud.
-  cloudEndpoints: {}
+  # Tokens UCP sends a plugin to call its cloud with when no credential is registered, by the cloud's name, such as
+  # {gcp: fake-token}, for a plugin whose calls go to a fake in a test or a demo. Never set these for a real cloud.
+  pluginStaticTokens: {}
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

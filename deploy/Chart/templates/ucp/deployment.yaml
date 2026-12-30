@@ -36,7 +36,7 @@ spec:
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
         checksum/execution-mode-fence: {{ dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp | sha256sum }}
         {{- /* UCP reads the clouds' endpoint overrides only at startup, so changing them must roll UCP. */}}
-        checksum/cloud-endpoints: {{ dig "cloudEndpoints" (dict) .Values.ucp | toJson | sha256sum }}
+        checksum/plugin-static-tokens: {{ dig "pluginStaticTokens" (dict) .Values.ucp | toJson | sha256sum }}
         {{- /* UCP reads the ownership table only at startup, so adding or removing a type must roll it. */}}
         {{- if ne (include "radius.authz.mode" .) "off" }}
         {{- with .Values.dynamicrp.ownedResourceTypes }}

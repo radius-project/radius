@@ -129,7 +129,8 @@ BINARIES := docgen:./cmd/docgen \
 	testrp:./test/testrp \
 	magpiego:./test/magpiego \
 	rogue-client:./test/rogue/cmd/rogue-client \
-	pre-upgrade:./cmd/pre-upgrade
+	pre-upgrade:./cmd/pre-upgrade \
+	plugin:./cmd/plugin
 
 # This function parses binary name and entrypoint from an item in the BINARIES list.
 define parseBinary

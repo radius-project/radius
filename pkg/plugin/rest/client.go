@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package rest is the REST handler of cloud definitions: one cloudresource.Handler, driven by each type's schema
+// Package rest is the REST handler of plugins: one cloudresource.Handler, driven by each type's schema
 // file, that calls a cloud's REST API with the per-API differences the schema's api block declares. It started as
 // UCP's GCP handler and has nothing GCP-specific left: paths take the scope's values by segment type.
 package rest

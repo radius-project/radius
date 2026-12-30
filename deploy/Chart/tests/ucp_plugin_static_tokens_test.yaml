@@ -1,0 +1,28 @@
+suite: UCP plugin static tokens
+templates:
+  - ucp/configmaps.yaml
+  - ucp/deployment.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: sends plugins no static token by default
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^plugins:'
+        template: ucp/configmaps.yaml
+
+  - it: sends a plugin a static token and rolls UCP when that changes
+    set:
+      ucp.pluginStaticTokens:
+        gcp: fake-token
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^plugins:\n  staticTokens:\n    gcp: fake-token$'
+        template: ucp/configmaps.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/plugin-static-tokens"]
+          value: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+        template: ucp/deployment.yaml
