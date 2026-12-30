@@ -653,6 +653,53 @@ func TestBuildModeledGraph_ResourceDeclaredTwice(t *testing.T) {
 	require.NotEqual(t, *before.DiffHash, *vault("standard", "premium").DiffHash)
 }
 
+// TestBuildModeledGraph_IDsIgnoreCase checks a cloud resource that the template
+// writes in different casing: resource IDs are not case-sensitive.
+func TestBuildModeledGraph_IDsIgnoreCase(t *testing.T) {
+	t.Parallel()
+
+	const template = `{
+		"languageVersion": "2.0",
+		"resources": {
+			"created": {"type": "Microsoft.KeyVault/vaults", "name": "Shared", "dependsOn": ["network"]},
+			"found": {"existing": true, "type": "microsoft.keyvault/vaults", "name": "SHARED", "dependsOn": ["firewall"]},
+			"network": {"type": "Microsoft.Network/virtualNetworks", "name": "network"},
+			"firewall": {"type": "Microsoft.Network/azureFirewalls", "name": "firewall"},
+			"api": {"import": "radius", "type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "api", "properties": {"connections": {
+					"a": {"source": "[resourceId('Microsoft.KeyVault/vaults', 'SHARED')]"},
+					"b": {"source": "[resourceId('Microsoft.KeyVault/vaults', 'Shared')]"}}}}},
+			"web": {"import": "radius", "type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "web", "properties": {}},
+				"dependsOn": ["found"]}
+		}
+	}`
+	parsed := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(template), &parsed))
+	graph, err := BuildModeledGraph(parsed, false)
+	require.NoError(t, err)
+	require.Len(t, graph.Resources, 5)
+
+	vault := findResource(t, graph, "Shared")
+	inbound, outbound := []string{}, []string{}
+	for _, c := range vault.Connections {
+		if *c.Direction == corerpv20250801preview.DirectionInbound {
+			inbound = append(inbound, *c.ID)
+		} else {
+			outbound = append(outbound, *c.ID)
+		}
+	}
+	api, web := findResource(t, graph, "api"), findResource(t, graph, "web")
+	require.ElementsMatch(t, []string{*api.ID, *web.ID}, inbound)
+	require.ElementsMatch(t, []string{*findResource(t, graph, "network").ID, *findResource(t, graph, "firewall").ID}, outbound)
+
+	// Consumers find the target by its exact ID.
+	for _, source := range []*corerpv20250801preview.ApplicationGraphResource{api, web} {
+		require.Len(t, source.Connections, 1)
+		require.Equal(t, *vault.ID, *source.Connections[0].ID)
+	}
+}
+
 // TestBuildModeledGraph_SameNameInDifferentScopes checks Azure resources with
 // one type and name that are different resources.
 func TestBuildModeledGraph_SameNameInDifferentScopes(t *testing.T) {

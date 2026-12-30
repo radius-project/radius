@@ -172,7 +172,8 @@ func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv2025
 		// under the opposite one. The graph shows it once, and its hash covers
 		// both declarations.
 		if !entry.isRadiusType {
-			if first, ok := cloudResources[*resource.ID]; ok {
+			key := strings.ToLower(*resource.ID)
+			if first, ok := cloudResources[key]; ok {
 				hash, err := ComputeDiffHash(nil, *first.DiffHash, *resource.DiffHash)
 				if err != nil {
 					return nil, err
@@ -180,7 +181,7 @@ func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv2025
 				first.DiffHash = to.Ptr(hash)
 				continue
 			}
-			cloudResources[*resource.ID] = resource
+			cloudResources[key] = resource
 		}
 		graphResources = append(graphResources, resource)
 	}
@@ -909,11 +910,15 @@ func outboundConnections(properties map[string]any) []*corerpv20250801preview.Ap
 // author-declared connections. Only Kind: Connection edges are
 // mirrored here — Kind: Dependency edges are added later by
 // edges.MergeDependencyEdges which does its own mirroring.
+//
+// Like that function, it finds the destination ignoring case, and gives the
+// outbound entry the destination's own ID, so a consumer can look it up by an
+// exact match.
 func addInboundConnections(graph *corerpv20250801preview.ApplicationGraphResponse) {
 	byID := make(map[string]*corerpv20250801preview.ApplicationGraphResource, len(graph.Resources))
 	for _, r := range graph.Resources {
 		if r != nil && r.ID != nil {
-			byID[*r.ID] = r
+			byID[strings.ToLower(*r.ID)] = r
 		}
 	}
 	for _, src := range graph.Resources {
@@ -927,10 +932,11 @@ func addInboundConnections(graph *corerpv20250801preview.ApplicationGraphRespons
 			if *conn.Direction != corerpv20250801preview.DirectionOutbound {
 				continue
 			}
-			dest, ok := byID[*conn.ID]
+			dest, ok := byID[strings.ToLower(*conn.ID)]
 			if !ok {
 				continue
 			}
+			conn.ID = dest.ID
 			dest.Connections = append(dest.Connections, &corerpv20250801preview.ApplicationGraphConnection{
 				ID:        src.ID,
 				Direction: to.Ptr(corerpv20250801preview.DirectionInbound),
