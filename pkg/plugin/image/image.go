@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package image builds and reads plugin images. A plugin's image is the plugin base image, which runs cmd/plugin,
-// plus a layer with the plugin's files, and for a plugin with Go code a layer with its own build of the binary. No
-// Dockerfile is needed.
+// Package image builds and reads plugin images. A plugin's image is a base image with a layer with the plugin's files
+// and a layer with its binary: a build of its Go code, or else cmd/plugin. With no base image given, the base is a
+// public distroless image and the binary is built with the Go toolchain against rad's Radius version; a plugin base
+// image that already holds cmd/plugin saves that build. No Dockerfile is needed.
 //
 //	/plugin/plugin   the binary
 //	/plugin/files/   cloud.yaml, spec/, fixes/, tests/
@@ -57,8 +58,9 @@ const (
 	BinaryPath = "/plugin/plugin"
 	FilesDir   = "/plugin/files"
 
-	// DefaultBase is the plugin base image.
-	DefaultBase = "ghcr.io/radius-project/plugin:latest"
+	// DistrolessBase is the base image when no plugin base image is given: it has no shell, runs as nonroot, and has
+	// CA certificates.
+	DistrolessBase = "gcr.io/distroless/static-debian12:nonroot"
 )
 
 // Options configure Publish.
@@ -72,7 +74,8 @@ type Options struct {
 	// Ref is the image to push, such as ghcr.io/contoso/plugin-gcp:1.0.0.
 	Ref string
 
-	// Base is the plugin base image. Default DefaultBase.
+	// Base, when set, is a plugin base image that holds cmd/plugin. Empty means DistrolessBase, with the binary built
+	// from source.
 	Base string
 
 	// Platforms are the platforms to build, such as linux/amd64. Default linux/amd64 and linux/arm64.
@@ -95,8 +98,9 @@ func remoteOptions(ctx context.Context) []remote.Option {
 
 // Publish builds the plugin's image for each platform and pushes it. It returns the pushed image by digest.
 func Publish(ctx context.Context, options Options) (string, error) {
+	buildBinary := options.Base == "" || build.HasCode(options.Dir)
 	if options.Base == "" {
-		options.Base = DefaultBase
+		options.Base = DistrolessBase
 	}
 	if len(options.Platforms) == 0 {
 		options.Platforms = []string{"linux/amd64", "linux/arm64"}
@@ -125,8 +129,8 @@ func Publish(ctx context.Context, options Options) (string, error) {
 			return "", fmt.Errorf("failed to read the plugin base image %s for %s: %w", options.Base, p, err)
 		}
 		layers := []v1.Layer{files}
-		if build.HasCode(options.Dir) {
-			binary, err := binaryLayer(ctx, options.Dir, platform)
+		if buildBinary {
+			binary, err := binaryLayer(ctx, options.Dir, options.Name, platform)
 			if err != nil {
 				return "", err
 			}
@@ -252,7 +256,11 @@ func filesLayer(dir string) (v1.Layer, error) {
 			return nil, err
 		}
 		target := strings.TrimPrefix(FilesDir, "/") + "/" + filepath.ToSlash(rel)
+		parents := []string{}
 		for d := filepath.ToSlash(filepath.Dir(target)); d != "." && !dirs[d]; d = filepath.ToSlash(filepath.Dir(d)) {
+			parents = append([]string{d}, parents...)
+		}
+		for _, d := range parents {
 			dirs[d] = true
 			if err := tw.WriteHeader(&tar.Header{Name: d + "/", Typeflag: tar.TypeDir, Mode: 0o555}); err != nil {
 				return nil, err
@@ -276,8 +284,8 @@ func filesLayer(dir string) (v1.Layer, error) {
 	return tarball.LayerFromOpener(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil })
 }
 
-// binaryLayer builds the plugin's Go code for platform into a layer at BinaryPath.
-func binaryLayer(ctx context.Context, dir string, platform *v1.Platform) (v1.Layer, error) {
+// binaryLayer builds the plugin's binary for platform into a layer at BinaryPath.
+func binaryLayer(ctx context.Context, dir string, pluginName string, platform *v1.Platform) (v1.Layer, error) {
 	tmp, err := os.MkdirTemp("", "rad-cloud-publish-*")
 	if err != nil {
 		return nil, err
@@ -288,7 +296,12 @@ func binaryLayer(ctx context.Context, dir string, platform *v1.Platform) (v1.Lay
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	if err := build.Binary(ctx, dir, platform.OS, arch, out); err != nil {
+	if build.HasCode(dir) {
+		err = build.Binary(ctx, dir, pluginName, platform.OS, arch, out)
+	} else {
+		err = build.Generic(ctx, platform.OS, arch, out)
+	}
+	if err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(out)
@@ -297,6 +310,9 @@ func binaryLayer(ctx context.Context, dir string, platform *v1.Platform) (v1.Lay
 	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "plugin/", Typeflag: tar.TypeDir, Mode: 0o555}); err != nil {
+		return nil, err
+	}
 	if err := tw.WriteHeader(&tar.Header{Name: strings.TrimPrefix(BinaryPath, "/"), Typeflag: tar.TypeReg, Mode: 0o555, Size: int64(len(data))}); err != nil {
 		return nil, err
 	}

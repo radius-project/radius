@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/plugin/build"
+	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/server"
 )
 
@@ -55,7 +56,12 @@ func startProcess(ctx context.Context, dir string, cloudEndpoint string) (string
 		return "", nil, err
 	}
 	binary := filepath.Join(tmp, "plugin")
-	if err := build.Binary(ctx, dir, runtime.GOOS, runtime.GOARCH, binary); err != nil {
+	repo, err := folder.Load(dir)
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", nil, err
+	}
+	if err := build.Binary(ctx, dir, repo.Cloud.Name, runtime.GOOS, runtime.GOARCH, binary); err != nil {
 		_ = os.RemoveAll(tmp)
 		return "", nil, err
 	}
