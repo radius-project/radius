@@ -49,6 +49,9 @@ func main() {
 	}
 	log.Printf("serving %d test files from %s on %s", len(scenarios), *tests, *addr)
 	fake := replay.NewServing(scenarios...)
+	for _, s := range scenarios {
+		fake.Bind(s, s.CloudVars())
+	}
 	server := &http.Server{
 		Addr:              *addr,
 		ReadHeaderTimeout: 10 * time.Second,

@@ -580,3 +580,29 @@ func (s *Scenario) RunVars() map[string]string {
 	}
 	return out
 }
+
+// CloudVars returns the values of the variables whose value the cloud picks, such as an identifier the create's reply
+// returns: those that appear in a reply before any request or deploy uses them. A serving fake binds them, since no
+// call carries them in.
+func (s *Scenario) CloudVars() map[string]string {
+	sent := map[string]bool{}
+	out := map[string]string{}
+	note := func(v any, into func(name string)) {
+		data, _ := json.Marshal(v)
+		for _, m := range varPattern.FindAllStringSubmatch(string(data), -1) {
+			into(m[1])
+		}
+	}
+	for _, step := range s.Steps {
+		note(step.Deploy, func(name string) { sent[name] = true })
+		for _, c := range step.Calls {
+			note(c.Request, func(name string) { sent[name] = true })
+			note(c.Reply.Body, func(name string) {
+				if value, ok := s.Vars[name]; ok && !sent[name] {
+					out[name] = value
+				}
+			})
+		}
+	}
+	return out
+}

@@ -118,3 +118,19 @@ func Test_ServingFake_SkipsAheadAndReadsBackWhatWasWritten(t *testing.T) {
 	require.Equal(t, 200, status)
 	require.Empty(t, f.Failures())
 }
+
+func Test_Scenario_CloudVars(t *testing.T) {
+	s := &Scenario{
+		Vars: map[string]string{"name": "images", "id": "7b2c0f6a", "unused": "x"},
+		Steps: []Step{{
+			Deploy: map[string]any{"name": "${name}"},
+			Calls: []Call{
+				{Request: Request{Method: "POST", URL: "https://api.example.com/namespaces", Body: map[string]any{"name": "${name}"}},
+					Reply: Reply{Status: 200, Body: map[string]any{"id": "${id}", "name": "${name}"}}},
+				{Request: Request{Method: "GET", URL: "https://api.example.com/namespaces/${id}"},
+					Reply: Reply{Status: 200, Body: map[string]any{"id": "${id}"}}},
+			},
+		}},
+	}
+	require.Equal(t, map[string]string{"id": "7b2c0f6a"}, s.CloudVars())
+}
