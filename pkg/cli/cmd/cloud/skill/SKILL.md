@@ -16,7 +16,7 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 
 ## Steps
 
-1. **Pick the types.** Read `cloud.yaml`. Work on the types the person named, or else on each type with no file in `tests/`. A type's files are named after it in lower case with hyphens, such as `gcp-storage-bucket.yaml` for `GCP.Storage/Bucket` or `aws-s3-bucket.yaml` for `AWS.S3/Bucket`.
+1. **Pick the types.** Read `cloud.yaml`. Work on the types the person named, or else on each type with no file in `tests/`. A type's files are named after it in lower case with hyphens, such as `gcp-widgets-widget.yaml` for `GCP.Widgets/Widget`.
 
 2. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `cloud.yaml` and `rad cloud init`'s output list the calls. Prefer the cloud's own pages to blogs and forums.
 
@@ -28,11 +28,14 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - the cloud doesn't keep a list's order: `unordered`
    - names are unique beyond the scope, such as across a project's locations or globally: `metadata.identityScope`, set to one of `cloud.yaml`'s scope segments in the singular, the broadest that holds, such as `project`
    - a resource can take a while to read back after create: `api.waitAfterCreate`
+   - the cloud raises a number by itself, so a smaller template value isn't a change: `autoIncreasedProperties`
+   - a field can change only in a call of its own: `api.update.alone`
+   - an error means another operation on the resource is in progress, and the call can be sent again: `api.busy`
    - the spec has a rule wrong: `removeReadOnlyProperties`, `removeCreateOnlyProperties`, or `removeRequired`
 
-   Check nested fields too. When the resource page links another page for a field, such as the resource of each entry of a list, read that page and add its rules under the field's path, such as `/properties/acl/*/etag`.
+   Check nested fields too. When the resource page links another page for a field, such as the resource of each entry of a list, read that page and add its rules under the field's path, such as `/properties/parts/*/serial`.
 
-   Write each as `{path: /properties/<field>, source: "<link> (<the words that say so>)"}`. Quote the docs' words. Paths of nested fields go through the field names, such as `/properties/settings/tier`.
+   Write each as `{path: /properties/<field>, source: "<link> (<the words that say so>)"}`. Quote the docs' words. Paths of nested fields go through the field names, such as `/properties/config/size`.
 
 4. **Write the test, `tests/<type>.yaml`.** `tests/README.md` shows the format. Copy requests and replies from the docs' examples: request bodies from the method pages and guides, replies from their example responses. When a page shows only part of a reply, fill in the rest only from fields and values other doc pages give, and link them in `sources`. Cover, as the docs allow:
    - create: the read that finds nothing, the create call, the polls of its operation, and the read after

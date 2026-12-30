@@ -412,26 +412,33 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 
 const fixesReadme = `# Fixes
 
-One file per type, named after the type, such as gcp-storage-bucket.yaml. Each says what the specs leave out or get
-wrong, with a link to the documentation that says so:
+One file per type, named after the type, such as gcp-widgets-widget.yaml for GCP.Widgets/Widget. Each says what the
+specs leave out or get wrong, with a link to the documentation that says so. The example is a made-up type:
 
 ` + "```yaml" + `
 readOnlyProperties:
-  - path: /properties/etag
-    source: https://cloud.google.com/storage/docs/json_api/v1/buckets#resource
+  - path: /properties/revision
+    source: "https://docs.example.com/widgets/reference#Widget (revision: Output only.)"
 createOnlyProperties:
-  - path: /properties/location
-    source: https://cloud.google.com/storage/docs/locations
+  - path: /properties/region
+    source: "https://docs.example.com/widgets/create (The region can't be changed after the widget is created.)"
 propertyTransform:
-  /properties/location: $uppercase(location)
+  /properties/color: $lowercase(color)
+autoIncreasedProperties:
+  - path: /properties/capacity
+    source: "https://docs.example.com/widgets/capacity (Widgets add capacity automatically.)"
 metadata:
   identityScope: project
 api:
   waitAfterCreate: 60s
+  update:
+    alone: [firmware]
+  busy:
+    - {status: 409, reason: widgetBusy}
 ` + "```" + `
 
 Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnlyProperties, and removeRequired take
-entries away. Every other field replaces the spec's.
+entries away. The api block is merged field by field. Every other field replaces the spec's.
 `
 
 const testsReadme = `# Tests
@@ -442,29 +449,33 @@ fails it. rad cloud install leaves out a type with no test.
 
 Never write an example from this folder's own files: a test then checks the plugin against itself.
 
+The example is a made-up type:
+
 ` + "```yaml" + `
-type: GCP.Storage/Bucket
+type: GCP.Widgets/Widget
 sources:
-  - https://cloud.google.com/storage/docs/json_api/v1/buckets/insert
+  - https://docs.example.com/widgets/create
 scope: {projects: my-project, locations: us-central1}
+vars: {widget: my-widget}
 steps:
-  - deploy: {name: my-bucket, location: US}
+  - deploy: {name: "${widget}", color: blue}
     calls:
-      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
-        reply: {status: 404, body: {error: {code: 404, message: The specified bucket does not exist.}}}
+      - request: {method: GET, url: "https://widgets.example.com/v1/projects/${project}/widgets/${widget}"}
+        reply: {status: 404, body: {error: {code: 404, message: Widget not found.}}}
       - request:
           method: POST
-          url: https://storage.googleapis.com/storage/v1/b?project=my-project
-          body: {name: my-bucket, location: US}
-        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
-      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
-        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
+          url: https://widgets.example.com/v1/projects/${project}/widgets?widgetId=${widget}
+          body: {color: blue}
+        reply: {status: 200, body: {name: "${widget}", color: blue, revision: "1"}}
+      - request: {method: GET, url: "https://widgets.example.com/v1/projects/${project}/widgets/${widget}"}
+        reply: {status: 200, body: {name: "${widget}", color: blue, revision: "1"}}
   - delete: true
     calls:
       - ...
 ` + "```" + `
 
-` + "`${name}`" + ` in a request matches any value, and a reply uses the value it matched. A request that repeats the
-last one, such as a poll, gets the same reply. A step with ` + "`fails: <text>`" + ` must fail with that text, and
-` + "`want:`" + ` lists properties the resource must have after a deploy.
+` + "`${name}`" + ` in a request matches any value, and a reply uses the value it matched. Scope values are variables too,
+by their singular segment, such as ` + "`${project}`" + `. A request that repeats the last one, such as a poll, gets the same
+reply. A step with ` + "`fails: <text>`" + ` must fail with that text, and ` + "`want:`" + ` lists properties the resource must have
+after a deploy. A request body lists the fields it must have; a field set to null must be absent.
 `
