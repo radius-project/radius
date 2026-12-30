@@ -182,7 +182,7 @@ func Test_MainRouteTableAssociation_Restores(t *testing.T) {
 
 	require.NoError(t, h.Update(ctx, updateRequest(t, id, properties, mainProps(mainTestChanged))))
 	require.Equal(t, mainTestChanged, mainOf(api, mainTestVpc))
-	require.Equal(t, 1, api.calls["CreateTags"], "the original is tagged once")
+	require.Equal(t, 3, api.calls["CreateTags"], "the original is tagged once, and the tag's value then records each association the resource set")
 
 	require.NoError(t, h.Delete(ctx, testRegion, id))
 	require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
@@ -234,7 +234,8 @@ func Test_MainRouteTableAssociation_UntrustedTag(t *testing.T) {
 
 // Test_MainRouteTableAssociation_LostReplace checks a create whose replace took effect but whose response was lost,
 // followed at once by a DELETE: reads still show the original main route table, which a delete must not take as
-// already restored. The delete gets 409, and the next one restores the original.
+// already restored. The delete gets 409. The create never learned the association it set, so it can't tell that it
+// made the route table main, rather than something else, and the next delete removes only its tag.
 func Test_MainRouteTableAssociation_LostReplace(t *testing.T) {
 	h, api := newMainHandler()
 	ctx := t.Context()
@@ -252,8 +253,9 @@ func Test_MainRouteTableAssociation_LostReplace(t *testing.T) {
 	require.Equal(t, mainTestMarker, markerOf(api, mainTestOriginal), "the tag stays")
 
 	require.NoError(t, h.Delete(ctx, testRegion, id))
-	require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc), "the delete leaves a main route table it can't tell it set")
 	require.Empty(t, markerOf(api, mainTestOriginal))
+	require.Equal(t, 2, api.calls["ReplaceRouteTableAssociation"], "the create's replace, and the first delete's, which AWS rejected")
 }
 
 // Test_MainRouteTableAssociation_Resend checks that a create sent again with the same client token finds the tag of
@@ -306,7 +308,8 @@ func Test_MainRouteTableAssociation_ResendLagging(t *testing.T) {
 	require.Empty(t, markerOf(api, mainTestTable), "the main route table isn't taken as the original")
 
 	require.NoError(t, h.Delete(ctx, testRegion, id))
-	require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc), "the first attempt's response was lost, so nothing shows it set the main route table")
+	require.Empty(t, markerOf(api, mainTestOriginal))
 }
 
 // laggingOwn is the fake with reads that leave out every route table's marker keys for the first hide reads.
@@ -880,4 +883,201 @@ func Test_MainRouteTableAssociation_ResendFoundInVpc(t *testing.T) {
 	require.Equal(t, 1, api.calls["ReplaceRouteTableAssociation"])
 	require.Empty(t, markerOf(api, mainTestTable), "the main route table isn't taken as the original")
 	require.Equal(t, mainTestMarker, markerOf(api, mainTestOriginal))
+}
+
+// otherMainToken is the client token of another alias's create for mainTestVpc, and otherMainMarker its marker.
+const otherMainToken = "22222222-2222-3333-4444-555555555555"
+
+var otherMainMarker = native.GenerateName(otherMainToken)
+
+// associationOf returns the main association of the VPC, as the fake has it now.
+func associationOf(api *mainFake, vpc string) string {
+	return api.store.Resource(vpcMainStoreType, vpc)["AssociationId"].(string)
+}
+
+// Test_MainRouteTableAssociation_RetryAfterFailedCreate checks a deploy and a delete after a create that tagged the
+// original, then failed before it changed the main route table, and saved its identifier because removing its tag
+// failed. With another alias's tag on the original, the deploy gets 409 and changes nothing, and the delete removes
+// only the create's tag. Without one, the deploy makes the template's route table main, and the delete then restores
+// the original.
+func Test_MainRouteTableAssociation_RetryAfterFailedCreate(t *testing.T) {
+	ctx := t.Context()
+	rejected := &native.Failure{Message: "InvalidParameterValue", ClientError: true, Outcome: native.OutcomeRejected}
+	for name, competing := range map[string]bool{"another alias tagged the original": true, "no other alias": false} {
+		t.Run(name, func(t *testing.T) {
+			_, api := newMainHandler()
+			// Another alias's create tags the original right after this one, and this one's reads then show it, or
+			// AWS rejects this one's replace. Removing this one's tag fails either way.
+			fake := &interleaved{mainFake: api, run: func() {
+				api.errs["DeleteTags"] = errors.New("connection reset")
+				if !competing {
+					api.errs["ReplaceRouteTableAssociation"] = rejected
+					return
+				}
+				_, err := api.CreateTags(ctx, tagInput(mainTestOriginal, otherMainMarker), inRegion(testRegion))
+				require.NoError(t, err)
+			}}
+			h := NewMainRouteTableAssociation(fake)
+			h.wait = noPause
+			id, err := h.Create(ctx, createRequest(mainProps(mainTestTable)))
+			require.Equal(t, mainTestID, id, "UCP saves the identifier, because the tag may still be there")
+			require.Equal(t, native.OutcomePartial, requireMainFailureOutcome(t, err))
+			clear(api.errs)
+			settle(api)
+			require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+			association := associationOf(api, mainTestVpc)
+			replaces := api.calls["ReplaceRouteTableAssociation"]
+
+			h = NewMainRouteTableAssociation(api)
+			h.wait = noPause
+			properties, err := h.Read(ctx, testRegion, id)
+			require.NoError(t, err)
+			err = h.Update(ctx, updateRequest(t, id, properties, mainProps(mainTestTable)))
+			if !competing {
+				require.NoError(t, err, "nothing else manages the main route table")
+				require.Equal(t, mainTestTable, mainOf(api, mainTestVpc))
+				require.NoError(t, h.Delete(ctx, testRegion, id))
+				require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+				require.Empty(t, markerOf(api, mainTestOriginal))
+				return
+			}
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.True(t, failure.Conflict)
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Contains(t, failure.Message, "deploy again")
+			require.Equal(t, replaces, api.calls["ReplaceRouteTableAssociation"], "the deploy changes nothing")
+
+			require.NoError(t, h.Delete(ctx, testRegion, id))
+			require.Equal(t, otherMainMarker, markerOf(api, mainTestOriginal), "the delete removes only its own tag")
+			require.Equal(t, association, associationOf(api, mainTestVpc), "the delete leaves the main association as it is")
+		})
+	}
+}
+
+// Test_MainRouteTableAssociation_DeleteNeverChanged checks deletes of resources that never made a route table main,
+// while something else did: another alias's create, after this one stopped between its tag and its check for other
+// aliases' keys, or a person, after this one stopped. Each delete removes only its own tag and leaves the main route
+// table as it is, rather than restoring the original over the other change.
+func Test_MainRouteTableAssociation_DeleteNeverChanged(t *testing.T) {
+	ctx := t.Context()
+	other := native.CreateRequest{Region: testRegion, Properties: mainProps(mainTestChanged), ClientToken: otherMainToken}
+	for name, alias := range map[string]bool{"another alias": true, "a person": false} {
+		t.Run(name, func(t *testing.T) {
+			_, api := newMainHandler()
+			first := &stopsAfterTag{mainFake: api, marker: mainTestMarker}
+			if alias {
+				first.before = func() {
+					h := NewMainRouteTableAssociation(api)
+					h.wait = noPause
+					_, err := h.Create(ctx, other)
+					require.NoError(t, err)
+				}
+			}
+			h := NewMainRouteTableAssociation(first)
+			h.wait = noPause
+			id, err := h.Create(ctx, createRequest(mainProps(mainTestTable)))
+			require.Equal(t, mainTestID, id)
+			require.ErrorContains(t, err, "UCP stopped")
+			if !alias {
+				_, err := api.ReplaceRouteTableAssociation(ctx, &awsec2.ReplaceRouteTableAssociationInput{AssociationId: aws.String(associationOf(api, mainTestVpc)), RouteTableId: aws.String(mainTestChanged)}, inRegion(testRegion))
+				require.NoError(t, err)
+			}
+			settle(api)
+			association := associationOf(api, mainTestVpc)
+
+			h = NewMainRouteTableAssociation(api)
+			h.wait = noPause
+			require.NoError(t, h.Delete(ctx, testRegion, id))
+			require.Equal(t, mainTestChanged, mainOf(api, mainTestVpc), "the other change stays")
+			require.Equal(t, association, associationOf(api, mainTestVpc))
+			require.NotContains(t, markerOf(api, mainTestOriginal), mainTestMarker)
+			if !alias {
+				return
+			}
+			require.Equal(t, otherMainMarker, markerOf(api, mainTestOriginal))
+			settle(api)
+			require.NoError(t, h.Delete(ctx, testRegion, mainTestVpc+"|"+otherMainMarker), "the other alias restores the original")
+			require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+			require.Empty(t, markerOf(api, mainTestOriginal))
+		})
+	}
+}
+
+// Test_MainRouteTableAssociation_CompetingMarker checks that another key that starts with originalMainTag, put on a
+// route table after the resource made its route table main, such as by another alias's create that failed after its
+// tag, blocks an update and a delete, which change nothing, until it is gone.
+func Test_MainRouteTableAssociation_CompetingMarker(t *testing.T) {
+	h, api := newMainHandler()
+	ctx := t.Context()
+	id, err := h.Create(ctx, createRequest(mainProps(mainTestTable)))
+	require.NoError(t, err)
+	properties, err := h.Read(ctx, testRegion, id)
+	require.NoError(t, err)
+	_, err = api.CreateTags(ctx, tagInput(mainTestChanged, otherMainMarker), inRegion(testRegion))
+	require.NoError(t, err)
+	settle(api)
+	replaces := api.calls["ReplaceRouteTableAssociation"]
+
+	for again, err := range map[string]error{
+		"deploy": h.Update(ctx, updateRequest(t, id, properties, mainProps(mainTestChanged))),
+		"delete": h.Delete(ctx, testRegion, id),
+	} {
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure, again)
+		require.True(t, failure.Conflict, again)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, again)
+		require.Contains(t, failure.Message, mainTestChanged, again)
+		require.Contains(t, failure.Message, "then "+again+" again", again)
+	}
+	require.Equal(t, replaces, api.calls["ReplaceRouteTableAssociation"])
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc))
+	require.Equal(t, mainTestMarker, markerOf(api, mainTestOriginal))
+
+	_, err = api.DeleteTags(ctx, &awsec2.DeleteTagsInput{Resources: []string{mainTestChanged}, Tags: []types.Tag{{Key: aws.String(markerKey(otherMainMarker))}}}, inRegion(testRegion))
+	require.NoError(t, err)
+	settle(api)
+	require.NoError(t, h.Delete(ctx, testRegion, id))
+	require.Equal(t, mainTestOriginal, mainOf(api, mainTestVpc))
+	require.Empty(t, markerOf(api, mainTestOriginal))
+}
+
+// failingRecord is the fake whose CreateTags fails for a tag whose value records an association.
+type failingRecord struct {
+	*mainFake
+}
+
+func (f *failingRecord) CreateTags(ctx context.Context, in *awsec2.CreateTagsInput, opts ...func(*awsec2.Options)) (*awsec2.CreateTagsOutput, error) {
+	if strings.HasPrefix(aws.ToString(in.Tags[0].Value), "rtbassoc-") {
+		return nil, &native.Failure{Message: "denied", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return f.mainFake.CreateTags(ctx, in, opts...)
+}
+
+// Test_MainRouteTableAssociation_RecordFails checks a create whose replace took effect, but whose record of the
+// association it set failed, or whose reads fail after it: the create keeps the identifier and fails, partial or
+// unknown. Without the record, a delete can't tell that the resource set the main route table, so it removes only the
+// tag.
+func Test_MainRouteTableAssociation_RecordFails(t *testing.T) {
+	ctx := t.Context()
+	_, api := newMainHandler()
+	h := NewMainRouteTableAssociation(&failingRecord{mainFake: api})
+	h.wait = noPause
+	id, err := h.Create(ctx, createRequest(mainProps(mainTestTable)))
+	require.Equal(t, mainTestID, id)
+	require.Equal(t, native.OutcomePartial, requireMainFailureOutcome(t, err), "AWS made the route table main")
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc))
+	settle(api)
+	require.NoError(t, h.Delete(ctx, testRegion, id))
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc))
+	require.Empty(t, markerOf(api, mainTestOriginal))
+
+	// The reads: its own key five times, the VPC, the tag until it shows, the VPC again, then the record's reads fail.
+	_, api = newMainHandler()
+	h = NewMainRouteTableAssociation(&failingReads{mainFake: api, ok: mainLookReads + 1 + tagLagReads + 2})
+	h.wait = noPause
+	id, err = h.Create(ctx, createRequest(mainProps(mainTestTable)))
+	require.Equal(t, mainTestID, id)
+	require.Contains(t, requireMainFailure(t, err, native.OutcomeUnknown, false), "connection reset")
+	require.Equal(t, mainTestTable, mainOf(api, mainTestVpc))
 }

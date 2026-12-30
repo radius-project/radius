@@ -38,11 +38,13 @@ const (
 	mainRouteTableAssociationType = "AWS::EC2::MainRouteTableAssociation"
 
 	// originalMainTag starts the key of the tag the handler puts on the route table that was the VPC's main route table
-	// before a create: the key is originalMainTag, "/", and the resource's marker, and the value is the VPC's ID, such
-	// as radius-original-main-route-table/radius-3f9a1c0b7d2e=vpc-0123456789abcdef0. Each resource has its own key, so
-	// two resources never overwrite each other's tag. A delete makes that route table the main route table again and
-	// removes the tag. Newer versions must keep reading this key and value, because the tag can outlive the version
-	// that put it there.
+	// before a create: the key is originalMainTag, "/", and the resource's marker, such as
+	// radius-original-main-route-table/radius-3f9a1c0b7d2e. Each resource has its own key, so two resources never
+	// overwrite each other's tag. The value is the VPC's ID, such as vpc-0123456789abcdef0, until the resource makes a
+	// route table main, and then the ID of the association its ReplaceRouteTableAssociation call returned, such as
+	// rtbassoc-0123456789abcdef0. A delete makes the tagged route table the main route table again only while the VPC's
+	// main association is the one the value names, and removes the tag. Newer versions must keep reading this key and
+	// value, because the tag can outlive the version that put it there.
 	originalMainTag = "radius-original-main-route-table"
 
 	// mainAssociationNotFound is the code of an association EC2 doesn't have.
@@ -111,8 +113,10 @@ type MainRouteTableAPI interface {
 // "|". The handler trusts only its own key, so a create sent again finds the tag of its first attempt, in whatever VPC
 // that attempt changed, and a tag another resource or a person put on a route table never decides which table a
 // delete restores. A create that finds another such key on a route table of the VPC, before or right after it tags,
-// gets 409 and leaves nothing behind, so two resources never manage one VPC's main route table. The resource exists
-// while a route table of the VPC has its key, so a delete after the original was deleted, or its tag removed,
+// gets 409 and leaves nothing behind, so two resources never manage one VPC's main route table. Once the resource
+// makes a route table main, the value of its key records the association it set, so a delete restores the original
+// only over the resource's own change, and an update or a delete that finds another such key gets 409. The resource
+// exists while a route table of the VPC has its key, so a delete after the original was deleted, or its tag removed,
 // changes nothing in AWS.
 type MainRouteTableAssociation struct {
 	api  MainRouteTableAPI
@@ -172,12 +176,25 @@ func (h *MainRouteTableAssociation) splitMain(identifier string) (string, string
 }
 
 // vpcRouting is what the handler reads of a VPC: its main route table, the association that makes it main, its route
-// tables, and the keys that start with originalMainTag on each route table that has one.
+// tables, the keys that start with originalMainTag on each route table that has one, and the value of each such key.
 type vpcRouting struct {
 	main        string
 	association string
 	tables      []string
 	keys        map[string][]string
+	values      map[string]string
+}
+
+// newVpcRouting returns a vpcRouting with nothing read yet.
+func newVpcRouting() *vpcRouting {
+	return &vpcRouting{tables: []string{}, keys: map[string][]string{}, values: map[string]string{}}
+}
+
+// setBy reports whether the VPC's main association is the one the marker's resource set, which the value of its key
+// names (see originalMainTag). Another association means the resource never made a route table main, or something
+// else changed the main route table since, such as another resource or a person.
+func (r *vpcRouting) setBy(marker string) bool {
+	return r.association != "" && r.values[markerKey(marker)] == r.association
 }
 
 // marked returns the route tables with the key of the marker, sorted.
@@ -234,6 +251,7 @@ func (r *vpcRouting) add(table types.RouteTable) {
 	for _, t := range table.Tags {
 		if key := aws.ToString(t.Key); isMarkerKey(key) {
 			r.keys[id] = append(r.keys[id], key)
+			r.values[key] = aws.ToString(t.Value)
 		}
 	}
 }
@@ -259,7 +277,7 @@ func (h *MainRouteTableAssociation) routing(ctx context.Context, region string, 
 	if err != nil {
 		return nil, err
 	}
-	out := &vpcRouting{tables: []string{}, keys: map[string][]string{}}
+	out := newVpcRouting()
 	for _, table := range tables {
 		out.add(table)
 	}
@@ -351,33 +369,64 @@ func noVpc(vpc string) error {
 	}
 }
 
-// replace makes the route table the main route table through the VPC's main association. AWS keeps the association of
-// a route table that is already main, so the handler sends it even when a read shows the table main, which may be a
-// read that lags. When AWS no longer has the association, the VPC's main route table changed since the handler read
-// it, such as by a change outside Radius, or by a change whose response was lost that a read doesn't show yet. The
-// call then gets 409, and the next deploy reads the VPC again.
-func (h *MainRouteTableAssociation) replace(ctx context.Context, region string, association string, table string) error {
-	_, err := h.api.ReplaceRouteTableAssociation(ctx, &awsec2.ReplaceRouteTableAssociationInput{
+// replace makes the route table the main route table through the VPC's main association, and returns the association
+// that makes it main. AWS keeps the association of a route table that is already main, so the handler sends it even
+// when a read shows the table main, which may be a read that lags. When AWS no longer has the association, the VPC's
+// main route table changed since the handler read it, such as by a change outside Radius, or by a change whose
+// response was lost that a read doesn't show yet. The call then gets 409, and the next deploy reads the VPC again.
+func (h *MainRouteTableAssociation) replace(ctx context.Context, region string, association string, table string) (string, error) {
+	out, err := h.api.ReplaceRouteTableAssociation(ctx, &awsec2.ReplaceRouteTableAssociationInput{
 		AssociationId: aws.String(association),
 		RouteTableId:  aws.String(table),
 	}, inRegion(region))
-	if awsapi.HasCode(err, mainAssociationNotFound) && !awsapi.Retried(err) {
-		return &native.Failure{
+	switch {
+	case awsapi.HasCode(err, mainAssociationNotFound) && !awsapi.Retried(err):
+		return "", &native.Failure{
 			Message:  fmt.Sprintf("the main route table of the VPC changed while UCP changed it, so UCP changed nothing more. Deploy again: %s", err.Error()),
 			Conflict: true,
 			Outcome:  native.OutcomeRejected,
 		}
+	case err != nil:
+		return "", awsapi.Rejected(err)
 	}
+	return aws.ToString(out.NewAssociationId), nil
+}
+
+// tag puts the marker's key on the route table, with the value.
+func (h *MainRouteTableAssociation) tag(ctx context.Context, region string, table string, marker string, value string) error {
+	_, err := h.api.CreateTags(ctx, &awsec2.CreateTagsInput{
+		Resources: []string{table},
+		Tags:      []types.Tag{{Key: aws.String(markerKey(marker)), Value: aws.String(value)}},
+	}, inRegion(region))
 	return awsapi.Rejected(err)
 }
 
-// tag puts the marker's key on the route table, with the VPC as the value.
-func (h *MainRouteTableAssociation) tag(ctx context.Context, region string, vpc string, table string, marker string) error {
-	_, err := h.api.CreateTags(ctx, &awsec2.CreateTagsInput{
-		Resources: []string{table},
-		Tags:      []types.Tag{{Key: aws.String(markerKey(marker)), Value: aws.String(vpc)}},
-	}, inRegion(region))
-	return awsapi.Rejected(err)
+// record makes association, the one the resource's replace returned, which made table the VPC's main route table, the
+// value of the marker's key on the original, and reads until AWS shows both, so a later read never shows the new
+// association without it. AWS took the replace, so a failed tag call is a partial failure.
+func (h *MainRouteTableAssociation) record(ctx context.Context, region string, vpc string, marker string, original string, table string, association string) error {
+	if err := h.tag(ctx, region, original, marker, association); err != nil {
+		return partial(err)
+	}
+	return awsapi.Confirm(ctx, h.wait, mainConfirmReads, mainConfirmPause, fmt.Sprintf("the main route table of the VPC %q", vpc+"|"+marker),
+		func(ctx context.Context) (map[string]any, error) {
+			r, err := h.routing(ctx, region, vpc)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"RouteTableId": r.main, "Set": r.setBy(marker)}, nil
+		},
+		func(p map[string]any) bool { return p["RouteTableId"] == table && p["Set"] == true })
+}
+
+// partial returns err, the failure of a call after AWS applied an earlier call of the same change, as a partial failure.
+func partial(err error) error {
+	var failure *native.Failure
+	if errors.As(err, &failure) {
+		failure.Outcome = native.OutcomePartial
+		return failure
+	}
+	return &native.Failure{Message: err.Error(), Throttled: awsapi.Throttled(err), Outcome: native.OutcomePartial}
 }
 
 // untag removes the marker's key from the route table.
@@ -414,13 +463,14 @@ func (h *MainRouteTableAssociation) destination(ctx context.Context, region stri
 	return r, nil
 }
 
-// foreignMarker is the failure of a create that finds another key that starts with originalMainTag on a route table
-// of the VPC: another resource manages the VPC's main route table, or one left its tag behind, or a person set it.
-func foreignMarker(vpc string, tables []string) *native.Failure {
+// foreignMarker is the failure of a change that finds another key that starts with originalMainTag on a route table of
+// the VPC: another resource manages the VPC's main route table, or one left its tag behind, or a person set it. again
+// is what the caller does once the tag is gone, such as deploy.
+func foreignMarker(vpc string, tables []string, again string) *native.Failure {
 	return &native.Failure{
 		Message: fmt.Sprintf("the route table %s of the VPC %q has a %s tag of another resource, so another resource manages the VPC's main "+
-			"route table, and UCP changed nothing. Delete that resource, or remove the tag if nothing manages the main route table, then deploy again.",
-			strings.Join(tables, ", "), vpc, originalMainTag),
+			"route table, and UCP changed nothing. Delete that resource, or remove the tag if nothing manages the main route table, then %s again.",
+			strings.Join(tables, ", "), vpc, originalMainTag, again),
 		Conflict: true,
 		Outcome:  native.OutcomeRejected,
 	}
@@ -448,8 +498,9 @@ func desiredTable(properties map[string]any) (string, error) {
 // Otherwise it checks the route table, tags the VPC's main route table with its key, and reads until AWS shows the
 // tag, so a later read never shows the new main route table without it. It reads again for another resource's key,
 // and when one is there, removes its own tag and gets 409, so of two creates for one VPC at once, at most one changes
-// it. When AWS rejects the replace for the association the read showed, so the original is still main, it removes
-// its tag, so it leaves nothing behind.
+// it. Once AWS takes the replace, it records the association the replace set as the value of its key (see record),
+// which a delete needs to restore the original. When AWS rejects the replace for the association the read showed, so
+// the original is still main, it removes its tag, so it leaves nothing behind.
 func (h *MainRouteTableAssociation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if !request.FromRecord {
 		if err := h.Validate(request.Properties); err != nil {
@@ -494,10 +545,10 @@ func (h *MainRouteTableAssociation) Create(ctx context.Context, request native.C
 		return h.resume(ctx, request.Region, vpc, marker, r)
 	}
 	if tables := r.foreign(marker); len(tables) > 0 {
-		return "", foreignMarker(vpc, tables)
+		return "", foreignMarker(vpc, tables, "deploy")
 	}
 	original := r.main
-	if err := h.tag(ctx, request.Region, vpc, original, marker); err != nil {
+	if err := h.tag(ctx, request.Region, original, marker, vpc); err != nil {
 		return createdMain(identifier, err)
 	}
 	if err := h.confirm(ctx, request.Region, identifier, func(p map[string]any) bool { return p["OriginalRouteTableId"] == original }); err != nil {
@@ -507,13 +558,13 @@ func (h *MainRouteTableAssociation) Create(ctx context.Context, request native.C
 		return identifier, err
 	}
 	if tables := r.foreign(marker); len(tables) > 0 {
-		return h.withdraw(ctx, request.Region, identifier, original, marker, foreignMarker(vpc, tables))
+		return h.withdraw(ctx, request.Region, identifier, original, marker, foreignMarker(vpc, tables, "deploy"))
 	}
-	err = h.replace(ctx, request.Region, r.association, table)
+	association, err := h.replace(ctx, request.Region, r.association, table)
 	var failure *native.Failure
 	switch {
 	case err == nil:
-		return identifier, h.confirm(ctx, request.Region, identifier, func(p map[string]any) bool { return p["RouteTableId"] == table })
+		return identifier, h.record(ctx, request.Region, vpc, marker, original, table, association)
 	case !errors.As(err, &failure) || failure.Outcome != native.OutcomeRejected:
 		// AWS may have made the route table main, so the tag stays to restore the original.
 		return identifier, err
@@ -541,9 +592,9 @@ func (h *MainRouteTableAssociation) resume(ctx context.Context, region string, v
 	case len(foreign) == 0:
 		return identifier, nil
 	case len(tables) == 1 && tables[0] == r.main:
-		return h.withdraw(ctx, region, identifier, tables[0], marker, foreignMarker(vpc, foreign))
+		return h.withdraw(ctx, region, identifier, tables[0], marker, foreignMarker(vpc, foreign, "deploy"))
 	}
-	failure := foreignMarker(vpc, foreign)
+	failure := foreignMarker(vpc, foreign, "deploy")
 	failure.Outcome = native.OutcomePartial
 	return identifier, failure
 }
@@ -561,7 +612,7 @@ func (h *MainRouteTableAssociation) createForDelete(ctx context.Context, region 
 	} else if err != nil {
 		return "", readBeforeChange(err)
 	}
-	if err := h.tag(ctx, region, vpc, r.main, marker); err != nil {
+	if err := h.tag(ctx, region, r.main, marker, vpc); err != nil {
 		return createdMain(identifier, err)
 	}
 	return identifier, h.confirm(ctx, region, identifier, func(p map[string]any) bool { return p["OriginalRouteTableId"] == r.main })
@@ -592,7 +643,10 @@ func createdMain(identifier string, err error) (string, error) {
 	return identifier, err
 }
 
-// Update makes the template's route table the VPC's main route table.
+// Update makes the template's route table the VPC's main route table, and records the association it set, as a create
+// does. When another key that starts with originalMainTag is on a route table of the VPC, another resource may manage
+// the VPC's main route table, such as one whose create got past its checks while an earlier attempt of this one
+// stopped, so it gets 409 and changes nothing.
 func (h *MainRouteTableAssociation) Update(ctx context.Context, request native.UpdateRequest) error {
 	vpc, marker, err := h.splitMain(request.Identifier)
 	if err != nil {
@@ -606,27 +660,41 @@ func (h *MainRouteTableAssociation) Update(ctx context.Context, request native.U
 	if err != nil {
 		return err
 	}
-	if original, err := r.original(vpc, marker); err != nil {
+	original, err := r.original(vpc, marker)
+	if err != nil {
 		return err
 	} else if original == "" {
 		return native.ErrNotFound
 	}
-	if err := h.replace(ctx, request.Region, r.association, table); err != nil {
+	if tables := r.foreign(marker); len(tables) > 0 {
+		return foreignMarker(vpc, tables, "deploy")
+	}
+	association, err := h.replace(ctx, request.Region, r.association, table)
+	if err != nil {
 		return err
 	}
-	return h.confirm(ctx, request.Region, request.Identifier, func(p map[string]any) bool { return p["RouteTableId"] == table })
+	return h.record(ctx, request.Region, vpc, marker, original, table, association)
 }
 
-// Delete makes the route table with the marker's key the VPC's main route table again, and removes the tag. It reads
-// again before it takes a tag AWS doesn't show as gone, because the read may lag a create. It returns ErrNotFound
-// when EC2 has no such VPC, or no route table of it has the key, such as when the original was deleted, so it changes
-// nothing in AWS.
+// Delete makes the route table with the marker's key the VPC's main route table again, and removes the tag. It
+// restores the original only while the VPC's main association is the one the resource set (see vpcRouting.setBy), or
+// the original is main, which the replace leaves as it is. Otherwise the resource never made a route table main, such
+// as a create that failed before its replace, or something else changed the main route table since, so it removes only
+// the tag and leaves the main route table as it is. When it would restore the original and another key that starts
+// with originalMainTag is on a route table of the VPC, it gets 409 and changes nothing, so it never changes the main
+// route table over another resource's. It reads again before it takes a tag AWS doesn't show as gone, or an
+// association it doesn't show as the resource's, because the read may lag a change. It returns ErrNotFound when EC2
+// has no such VPC, or no route table of it has the key, such as when the original was deleted, so it changes nothing
+// in AWS.
 func (h *MainRouteTableAssociation) Delete(ctx context.Context, region string, identifier string) error {
 	vpc, marker, err := h.splitMain(identifier)
 	if err != nil {
 		return err
 	}
-	r, err := h.look(ctx, region, vpc, func(r *vpcRouting) bool { return len(r.marked(marker)) > 0 })
+	r, err := h.look(ctx, region, vpc, func(r *vpcRouting) bool {
+		tables := r.marked(marker)
+		return len(tables) > 0 && (r.setBy(marker) || slices.Contains(tables, r.main))
+	})
 	if errors.Is(err, native.ErrNotFound) {
 		return err
 	} else if err != nil {
@@ -638,18 +706,20 @@ func (h *MainRouteTableAssociation) Delete(ctx context.Context, region string, i
 	} else if original == "" {
 		return native.ErrNotFound
 	}
-	if err := h.replace(ctx, region, r.association, original); err != nil {
-		return err
+	restore := r.main == original || r.setBy(marker)
+	if tables := r.foreign(marker); restore && r.main != original && len(tables) > 0 {
+		return foreignMarker(vpc, tables, "delete")
 	}
-	if err := h.untag(ctx, region, original, marker); err != nil {
-		var failure *native.Failure
-		if errors.As(err, &failure) {
-			failure.Outcome = native.OutcomePartial
-			return failure
+	if restore {
+		if _, err := h.replace(ctx, region, r.association, original); err != nil {
+			return err
 		}
-		return &native.Failure{Message: err.Error(), Throttled: awsapi.Throttled(err), Outcome: native.OutcomePartial}
 	}
-	return nil
+	err = h.untag(ctx, region, original, marker)
+	if err != nil && restore {
+		return partial(err)
+	}
+	return err
 }
 
 // List returns every resource of the type in the region: each route table with the key of a marker.
@@ -662,7 +732,7 @@ func (h *MainRouteTableAssociation) List(ctx context.Context, region string) ([]
 	for _, table := range tables {
 		vpc := aws.ToString(table.VpcId)
 		if vpcs[vpc] == nil {
-			vpcs[vpc] = &vpcRouting{tables: []string{}, keys: map[string][]string{}}
+			vpcs[vpc] = newVpcRouting()
 		}
 		vpcs[vpc].add(table)
 	}
