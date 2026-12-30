@@ -1,30 +1,39 @@
-# Cloud definitions
+# Plugins
 
-A cloud definition is a folder of files that tells Radius how to manage a cloud's resources, such as GCP's or AWS's. UCP reads an installed definition and serves its types in process. Adding a cloud or a type changes no Radius code.
+A plugin adds a cloud, such as GCP or AWS, to Radius. It runs in its own pod and makes the cloud's API calls for Radius. Radius keeps each resource's state, signs in, and calls the plugin over a gRPC protocol, one step at a time. Adding a cloud or a type changes no Radius code.
+
+A plugin's repo:
 
 ```text
 cloud.yaml   name, namespace, scope, sign-in, Terraform provider, and the types to serve
 spec/        the cloud's API specs: Google Discovery documents or OpenAPI 3
 fixes/       field rules the specs leave out, each with a link to the cloud's documentation
-tests/       example requests and replies, copied from the cloud's documentation
+tests/       example requests and replies, copied from the cloud's documentation or recorded from the cloud
+code/        optional Go code, only for types that files can't describe
 ```
 
-Three commands work on the folder:
+Four commands work on the repo:
 
-- `rad cloud init <name> --spec <url>` downloads the specs, finds the resource types with their fields and API calls, writes `cloud.yaml`, and lists the types it leaves out with the reason. It also writes a Copilot skill, `.github/skills/finish-plugin`, that can fill in `fixes/` and `tests/` from the docs for a person to review.
-- `rad cloud test` builds the types and runs UCP's engine, in process, against a fake that replays `tests/`. A call the tests don't list fails.
-- `rad cloud install <dir>` tests the folder, stores the types that pass in Radius, and writes the Bicep extension.
+- `rad cloud init <name> --spec <url>` downloads the specs, finds the resource types with their fields and API calls, writes `cloud.yaml`, and lists the types it leaves out with the reason. It also writes a Copilot skill, `.github/skills/finish-plugin`, which a person can use to have Copilot fill in `fixes/` and `tests/` from the docs. rad makes no AI calls.
+- `rad cloud test` runs the plugin and UCP's engine, in process, against a fake that replays `tests/`. A call the tests don't list fails. With `--live`, it runs against the real cloud, and with `--save` records the replies as tests.
+- `rad cloud publish <image>` tests the repo, builds the plugin's binary with the Go toolchain, and pushes an image with the repo's files. No Dockerfile is needed.
+- `rad cloud install <image>` runs the plugin in its own pod, stores its tested types in Radius, and writes the Bicep extension.
 
 ## Packages
 
-| Package      | What it does                                                                                    |
-|--------------|-------------------------------------------------------------------------------------------------|
-| `spec`       | Reads Discovery and OpenAPI specs into types: schema, calls, and how operations report progress |
-| `definition` | The `cloud.yaml` model, building types from the folder, fixes, and what Radius refuses to serve |
-| `rest`       | The one `cloudresource.Handler` for every type, driven by the type's `api` block                |
-| `auth`       | Turns a registered credential into a bearer token: a JWT bearer grant or a static token         |
-| `bicep`      | Writes a definition's Bicep extension types                                                     |
-| `replay`     | The fake that answers calls from `tests/`, strictly for `rad cloud test` or loosely for demos   |
-| `cloudtest`  | Runs a folder's tests against an in-process UCP                                                 |
+| Package      | What it does                                                                                      |
+|--------------|---------------------------------------------------------------------------------------------------|
+| `spec`       | Reads Discovery and OpenAPI specs into types: schema, calls, and how operations report progress   |
+| `folder`     | The `cloud.yaml` model, building types from the repo, fixes, and what Radius refuses to serve     |
+| `rest`       | The one `cloudresource.Handler` for every type, driven by the type's `api` block                  |
+| `auth`       | Turns a registered credential into the header a call sends: a JWT bearer grant, a token, or a key |
+| `bicep`      | Writes a plugin's Bicep extension types                                                           |
+| `protocol`   | The gRPC protocol between UCP and a plugin, defined in `plugin.proto`                             |
+| `server`     | A plugin's side of the protocol; `cmd/plugin` runs it, and Go code registers handlers with it     |
+| `client`     | UCP's side of the protocol: a `cloudresource.Handler` that calls the plugin                       |
+| `build`      | Builds a plugin's binary against the Radius version of `rad`                                      |
+| `image`      | Builds, pushes, and reads plugin images                                                           |
+| `replay`     | The fake that answers calls from `tests/`, strictly for `rad cloud test` or loosely for demos     |
+| `plugintest` | Runs a repo's tests against an in-process UCP, and live tests against the cloud                   |
 
-UCP's side is `pkg/ucp/frontend/cloudplane`, which stores installed definitions and serves their planes, and `pkg/ucp/cloudresource`, the engine every cloud shares. `hack/cloud-demo` adds GCP on a kind cluster.
+UCP's side is `pkg/ucp/frontend/cloudplane`, which installs plugins, stores their types, and serves their planes, and `pkg/ucp/cloudresource`, the engine every cloud shares. `hack/cloud-demo` adds GCP on a kind cluster.
