@@ -275,10 +275,10 @@ func NewPreviewEnvPreSetup(testName string, workspaceScope string, kubernetesNam
 		// the preview environment uses a different namespace we must create it here before the CLI
 		// call, otherwise env creation fails with "Namespace '<ns>' does not exist".
 		//
-		// Every run also creates the operator-documented template RoleBinding, whatever the mode:
+		// In dryRun and enforce it also creates the operator-documented template RoleBinding:
 		// enforce rejects the environment without it, and the authz dryRun leg switches the same
-		// install to enforce partway through its job, so a test cannot tell from its own run
-		// whether it will be needed. In Off and dryRun the binding is inert.
+		// install to enforce partway through its job, so a dryRun test cannot tell from its own run
+		// whether it will be needed. In dryRun the binding only prevents a would-deny; Off skips it.
 		nsClient, err := DeploymentTargetK8sClient(test.Options)
 		require.NoError(t, err, "failed to build deployment-target Kubernetes client")
 		require.NoError(t, PrepareEnvironmentNamespace(ctx, nsClient, kubernetesNamespace, envID), "failed to prepare preview environment namespace")

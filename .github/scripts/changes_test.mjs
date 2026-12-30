@@ -332,7 +332,7 @@ for (const [files, expected] of [
       ...context,
       authzChanged: authzChanged !== "false"
     });
-    assert.equal(matrix.include.length, expected ? 32 : 10);
+    assert.equal(matrix.include.length, expected ? 33 : 10);
     for (const mode of ["dryRun", "enforce"]) {
       assert.equal(
         matrix.include.some(({ authzMode }) => authzMode === mode),

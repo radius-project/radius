@@ -17,6 +17,7 @@ limitations under the License.
 package mechanics_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,10 +35,50 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 )
+
+type describeTestVPCFunc func(context.Context, *ec2.DescribeVpcsInput) (*ec2.DescribeVpcsOutput, error)
+
+func (f describeTestVPCFunc) DescribeVpcs(ctx context.Context, input *ec2.DescribeVpcsInput, _ ...func(*ec2.Options)) (*ec2.DescribeVpcsOutput, error) {
+	return f(ctx, input)
+}
+
+func TestAWSNetworkWaitForVPC(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		code  string
+		calls int
+	}{
+		{name: "not found then available", code: "InvalidVpcID.NotFound", calls: 2},
+		{name: "other EC2 error", code: "UnauthorizedOperation", calls: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			apiErr := &smithy.GenericAPIError{Code: tt.code}
+			client := describeTestVPCFunc(func(_ context.Context, input *ec2.DescribeVpcsInput) (*ec2.DescribeVpcsOutput, error) {
+				calls++
+				require.Equal(t, []string{"vpc-test"}, input.VpcIds)
+				if calls == 1 {
+					return nil, apiErr
+				}
+				return &ec2.DescribeVpcsOutput{Vpcs: []ec2types.Vpc{{State: ec2types.VpcStateAvailable}}}, nil
+			})
+			err := waitForTestVPC(t.Context(), client, "vpc-test")
+			if tt.calls == 1 {
+				require.ErrorIs(t, err, apiErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.calls, calls)
+		})
+	}
+}
 
 func testOwnedNetwork(t *testing.T) (testNetwork, []ec2types.Tag) {
 	t.Helper()

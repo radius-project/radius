@@ -19,6 +19,7 @@ package helm
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -45,7 +46,20 @@ func lifecycleExecutionFixture(t *testing.T) *certificateExecutionWriter {
 	return lifecycleExecutionFixtureInStore(t, store)
 }
 
+// lifecycleExecutionOptions varies the staged identities. previousMode is the mode the
+// installation used before the lifecycle; sharedTarget stages one target CA for every
+// plane, as a single caSecret selection does.
+type lifecycleExecutionOptions struct {
+	previousMode string
+	sharedTarget bool
+}
+
 func lifecycleExecutionFixtureInStore(t *testing.T, store *rotationStore) *certificateExecutionWriter {
+	t.Helper()
+	return lifecycleExecutionFixtureWith(t, store, lifecycleExecutionOptions{})
+}
+
+func lifecycleExecutionFixtureWith(t *testing.T, store *rotationStore, options lifecycleExecutionOptions) *certificateExecutionWriter {
 	t.Helper()
 	state, _ := lifecycleFixture(t)
 	state.Phase = certificatePrepare
@@ -61,26 +75,44 @@ func lifecycleExecutionFixtureInStore(t *testing.T, store *rotationStore) *certi
 		Resources: []certificateResourceIntent{{Kind: "Issuer", Name: "staged-root", Plane: "internal",
 			Spec: map[string]any{"selfSigned": map[string]any{}}}},
 	}
+	if options.previousMode == "" {
+		options.previousMode = state.Mode
+	}
+	var sharedCA, sharedKey []byte
+	var sharedCertificate *x509.Certificate
+	if options.sharedTarget {
+		sharedCA, sharedKey, sharedCertificate = testSigningCA(t, nil, nil, nil, nil)
+	}
 	for name, plane := range state.Planes {
-		plane.Previous.Mode = state.Mode
+		plane.Previous.Mode = options.previousMode
 		for _, previous := range []bool{true, false} {
 			ref, pin := plane.Issuer, plane.Signer
 			if previous {
 				ref, pin = plane.Previous.Issuer.Reference, plane.Previous.Signer
 			}
 			ca, key, certificate := testSigningCA(t, nil, nil, nil, nil)
-			secret := caTLSSecret(pin.Name, ca, key)
-			secret.Namespace = state.Namespace
-			secret, err := store.kube.CoreV1().Secrets(state.Namespace).Create(t.Context(), secret, metav1.CreateOptions{})
-			require.NoError(t, err)
-			pin.UID, pin.ResourceVersion = secret.UID, secret.ResourceVersion
-			pin.SHA256 = fmt.Sprintf("%x", sha256.Sum256(certificate.Raw))
-			_, err = store.dynamic.Resource(rotationIssuerResource).Namespace(state.Namespace).Create(t.Context(), &unstructured.Unstructured{
+			if !previous && options.sharedTarget {
+				ca, key, certificate = sharedCA, sharedKey, sharedCertificate
+			}
+			spec := map[string]any{"ca": map[string]any{"secretName": pin.Name}}
+			if previous && options.previousMode == "issuerRef" {
+				// An operator-owned external issuer: Radius holds no local signing Secret for it.
+				spec = map[string]any{"vault": map[string]any{"server": "https://vault.example", "path": "pki/sign/radius"}}
+				plane.Previous.Signer = nil
+			} else {
+				secret := caTLSSecret(pin.Name, ca, key)
+				secret.Namespace = state.Namespace
+				secret, err := store.kube.CoreV1().Secrets(state.Namespace).Create(t.Context(), secret, metav1.CreateOptions{})
+				require.NoError(t, err)
+				pin.UID, pin.ResourceVersion = secret.UID, secret.ResourceVersion
+				pin.SHA256 = fmt.Sprintf("%x", sha256.Sum256(certificate.Raw))
+			}
+			_, err := store.dynamic.Resource(rotationIssuerResource).Namespace(state.Namespace).Create(t.Context(), &unstructured.Unstructured{
 				Object: map[string]any{"apiVersion": "cert-manager.io/v1", "kind": "Issuer",
 					"metadata": map[string]any{"name": ref.Name, "namespace": state.Namespace,
 						"labels":      map[string]any{helmManagedByLabel: helmManagedByValue},
 						"annotations": map[string]any{helmReleaseNameAnnotation: state.Release, helmReleaseNamespaceAnnotation: state.Namespace}},
-					"spec": map[string]any{"ca": map[string]any{"secretName": pin.Name}}},
+					"spec": spec},
 			}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			issuer, err := store.snapshotCertificateIssuer(t.Context(), ref)
@@ -95,7 +127,7 @@ func lifecycleExecutionFixtureInStore(t *testing.T, store *rotationStore) *certi
 		metadata := metav1.ObjectMeta{Name: plane.Source.Name, Namespace: state.Namespace,
 			Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
 			Annotations: map[string]string{helmReleaseNameAnnotation: state.Release, helmReleaseNamespaceAnnotation: state.Namespace,
-				"radius.io/certificate-mode": state.Mode, "helm.sh/resource-policy": "keep"}}
+				"radius.io/certificate-mode": options.previousMode, "helm.sh/resource-policy": "keep"}}
 		var source metav1.Object
 		if name == "internal" {
 			source, err = store.kube.CoreV1().ConfigMaps(state.Namespace).Create(t.Context(), &corev1.ConfigMap{
@@ -332,6 +364,15 @@ func TestCertificateExecutionRetirementRecovery(t *testing.T) {
 				next.Phase = rotationComplete
 				require.ErrorContains(t, w.save(t.Context(), next), "APIService has not converged")
 				convergeAPIServiceFixture(t, w)
+				// Retire's barrier allows the old CA; completion commits only on target-only trust.
+				internal := w.state.Planes["internal"]
+				overlap := loadedObservation(caFingerprint(t, internal.OldCA), caFingerprint(t, internal.NewCA))
+				w.observeLoaded = func(_ context.Context, state certificateLifecycle) error {
+					return checkLifecycleLoadedTrust(state, overlap)
+				}
+				require.ErrorContains(t, w.save(t.Context(), next), "still trusts the retired internal CA")
+				require.Equal(t, rotationRetire, w.state.Phase)
+				w.observeLoaded = observe
 				require.NoError(t, w.save(t.Context(), next))
 				return nil
 			}))

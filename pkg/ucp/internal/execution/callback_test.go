@@ -48,7 +48,7 @@ func queueAs(t *testing.T, s *Store, recordID, component string) model.Envelope 
 	bound := r.Approval.Bounds[0]
 	binding, err := model.BindInput(bound.Target, bound.Action, component, writeInput(bound.Target))
 	require.NoError(t, err)
-	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, "")
+	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, nil, "")
 	require.NoError(t, err)
 	return op.Envelope()
 }
@@ -63,7 +63,7 @@ func claimAs(t *testing.T, s *Store, recordID, component, parentID string) Callb
 	input := writeInput(bound.Target)
 	binding, err := model.BindInput(bound.Target, bound.Action, component, input)
 	require.NoError(t, err)
-	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, parentID)
+	op, _, err := s.createOperation(t.Context(), r.ID, etag, binding, nil, parentID)
 	require.NoError(t, err)
 	c, err := s.ClaimOperation(t.Context(), op.Envelope(), component,
 		model.RoutedWork{ResourceID: bound.Target, Action: bound.Action, Input: input}, DefaultLeaseDuration)

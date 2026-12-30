@@ -37,6 +37,9 @@ import (
 // authenticity requires the provider-selected transport and a verified caller token.
 const InternalIdentityPath = "/healthz/internal-identity"
 
+// PodUIDEnv names the Downward API variable that carries the component pod UID.
+const PodUIDEnv = "RADIUS_POD_UID"
+
 // time.Time checks the calendar but also accepts comma fractions and truncates excess digits.
 var receiptTimestampPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z\z`)
 
@@ -83,19 +86,29 @@ func WithInternalIdentityClient(next http.Handler, options authz.Options, compon
 	if err := options.ValidateTLSProvider(); err != nil {
 		return nil, err
 	}
+	if next == nil {
+		next = http.DefaultServeMux
+	}
+	if origin, ok := DirectInternalUCPOrigin(options, endpoint); ok && client != nil {
+		next = &internalIdentityClient{Handler: next, client: client, origin: origin}
+	}
+	return WithInternalIdentityHandler(next, options, component), nil
+}
+
+// DirectInternalUCPOrigin returns endpoint's origin when it is UCP's direct internal
+// listener ucp.<namespace>.svc:9444, over HTTPS with the Radius provider and HTTP
+// with the external provider.
+func DirectInternalUCPOrigin(options authz.Options, endpoint string) (string, bool) {
 	scheme := "https"
 	if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
 		scheme = "http"
 	}
 	parsed, err := url.Parse(endpoint)
-	if next == nil {
-		next = http.DefaultServeMux
+	if err != nil || parsed.Scheme != scheme || parsed.User != nil ||
+		parsed.Host != "ucp."+options.Namespace+".svc:9444" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
 	}
-	if err == nil && client != nil && parsed.Scheme == scheme && parsed.User == nil &&
-		parsed.Host == "ucp."+options.Namespace+".svc:9444" && parsed.RawQuery == "" && parsed.Fragment == "" {
-		next = &internalIdentityClient{Handler: next, client: client, origin: scheme + "://" + parsed.Host}
-	}
-	return WithInternalIdentityHandler(next, options, component), nil
+	return scheme + "://" + parsed.Host, true
 }
 
 // WithInternalIdentityHandler belongs inside the listener's existing trust boundary.
@@ -104,7 +117,7 @@ func WithInternalIdentityHandler(next http.Handler, options authz.Options, compo
 	if options.EffectiveMode() == authz.ModeOff {
 		return next
 	}
-	return internalIdentityHandler(next, options, component, os.Getenv("RADIUS_POD_UID"), time.Now)
+	return internalIdentityHandler(next, options, component, os.Getenv(PodUIDEnv), time.Now)
 }
 
 func (c *internalIdentityClient) observe(ctx context.Context, options authz.Options, component, challenge string, now func() time.Time) (InternalIdentityReceipt, error) {
@@ -138,7 +151,7 @@ func (c *internalIdentityClient) observe(ctx context.Context, options authz.Opti
 	if receipt.SchemaVersion != 1 || receipt.Provider != string(options.EffectiveTLSProvider()) || receipt.Mode != options.EffectiveMode() ||
 		receipt.Namespace != options.Namespace || receipt.Component != "ucp" ||
 		receipt.Caller != "system:serviceaccount:"+options.Namespace+":"+component ||
-		receipt.Challenge != challenge || !validProofUUID(receipt.PodUID) || !validProofUUID(receipt.BootID) ||
+		receipt.Challenge != challenge || !ValidUUID(receipt.PodUID) || !ValidUUID(receipt.BootID) ||
 		receipt.ObservedAt.Before(start.Add(-30*time.Second)) || receipt.ObservedAt.After(now().Add(30*time.Second)) {
 		return InternalIdentityReceipt{}, errors.New("UCP identity receipt does not match this observation")
 	}
@@ -222,11 +235,11 @@ func internalIdentityHandler(next http.Handler, options authz.Options, component
 			return
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(query) != 1 || len(query["challenge"]) != 1 || !validProofUUID(query.Get("challenge")) {
+		if err != nil || len(query) != 1 || len(query["challenge"]) != 1 || !ValidUUID(query.Get("challenge")) {
 			http.Error(w, "one canonical UUID challenge is required", http.StatusBadRequest)
 			return
 		}
-		if !validProofUUID(podUID) || !validProofUUID(processBootID) ||
+		if !ValidUUID(podUID) || !ValidUUID(processBootID) ||
 			!slices.Contains([]string{"ucp", "applications-rp", "dynamic-rp"}, component) ||
 			options.ValidateTLSProvider() != nil || options.EffectiveMode() == authz.ModeOff {
 			http.Error(w, "internal identity evidence unavailable", http.StatusServiceUnavailable)

@@ -63,6 +63,48 @@ type certificateLifecycleExecution struct {
 	UnchangedAggregationLeaf *aggregationBootstrapPin    `json:"unchangedAggregationLeaf,omitempty"`
 	FinalReleaseVersion      int                         `json:"finalReleaseVersion,omitempty"`
 	CAInjectorSHA256         string                      `json:"caInjectorSHA256,omitempty"`
+	// TargetSelection lets adopt, issue, retire and recover rebuild the target
+	// without repeating flags; the rebuilt values must match TargetValuesSHA256.
+	TargetSelection *certificateTargetSelection `json:"targetSelection,omitempty"`
+}
+
+// certificateTargetSelection is the public flag selection of a lifecycle: a Secret
+// name, an issuer reference and a public CA bundle. It never holds Helm values,
+// file paths or private key material.
+type certificateTargetSelection struct {
+	CASecret   string `json:"caSecret,omitempty"`
+	CertIssuer string `json:"certIssuer,omitempty"`
+	CABundle   string `json:"caBundle,omitempty"`
+}
+
+func (s certificateTargetSelection) validate() error {
+	if s.CASecret != "" && s.CertIssuer != "" || s.CABundle != "" && s.CertIssuer == "" {
+		return errors.New("recorded target selection must choose one CA Secret or issuer")
+	}
+	if s.CASecret != "" {
+		if err := validateCASecretName(s.CASecret); err != nil {
+			return err
+		}
+	}
+	if s.CertIssuer != "" {
+		if _, err := parseCertificateIssuer(s.CertIssuer); err != nil {
+			return err
+		}
+	}
+	if s.CABundle != "" {
+		if _, err := parseCertificateBundlePEM([]byte(s.CABundle)); err != nil {
+			return fmt.Errorf("recorded target CA bundle is not public certificate PEM: %w", err)
+		}
+	}
+	return nil
+}
+
+// apply replays the recorded selection as flags, so resume runs the same selection path.
+func (s certificateTargetSelection) apply(options *CertificateOptions) {
+	options.CASecret, options.CertIssuer, options.caBundlePEM = s.CASecret, s.CertIssuer, nil
+	if s.CABundle != "" {
+		options.caBundlePEM = []byte(s.CABundle)
+	}
 }
 
 type certificateResourceIntent struct {
@@ -86,7 +128,7 @@ func (state certificateLifecycle) validateTargetSnapshot(name string, plane cert
 		return plane.validateSnapshots(state.Namespace, state.Mode)
 	}
 	if !plane.Affected || state.Mode == "issuerRef" ||
-		!slices.Contains([]rotationPhase{rotationPublish, rotationAdopt, rotationIssue}, state.Phase) {
+		!slices.Contains([]rotationPhase{rotationPublish, rotationAdopt, rotationIssue, rotationRecovering, rotationReverted}, state.Phase) {
 		return errors.New("target issuer has not been observed")
 	}
 	if err := plane.validatePreviousSnapshot(state.Namespace); err != nil {
@@ -119,6 +161,11 @@ func (state certificateLifecycle) validateExecution() error {
 	}
 	if err := state.validateMutations(); err != nil {
 		return err
+	}
+	if plan.TargetSelection != nil {
+		if err := plan.TargetSelection.validate(); err != nil {
+			return err
+		}
 	}
 	if plan.FinalReleaseVersion != 0 && (state.Phase != rotationComplete || plan.FinalReleaseVersion <= plan.BaselineVersion) {
 		return errors.New("final release receipt requires a completed lifecycle and a newer Helm revision")
@@ -166,21 +213,27 @@ func (state certificateLifecycle) validateExecution() error {
 		return errors.New("pending issuer mutation must select a recorded resource in the issue phase")
 	}
 	if state.Phase == rotationComplete {
-		for _, plane := range state.Planes {
-			if plane.Affected && (plane.Source.JournalUID == "" || plane.Source.Revision != state.ID+"/complete") {
-				return errors.New("completed execution must preserve each affected plane's final source publication")
-			}
+		if err := requireAffectedSourceRevision(state, state.ID+"/complete", "completed execution must preserve each affected plane's final source publication"); err != nil {
+			return err
+		}
+	}
+	if state.Phase == rotationReverted {
+		if err := requireAffectedSourceRevision(state, state.ID+"/recover", "reverted execution must preserve each affected plane's recovery source publication"); err != nil {
+			return err
 		}
 	}
 	if pending := plan.PendingSource; pending != nil {
 		plane, found := state.Planes[pending.Plane]
 		if !found || !plane.Affected || !reflect.DeepEqual(pending.Before, plane.Source) ||
-			!slices.Contains([]rotationPhase{certificatePrepare, rotationRetire}, state.Phase) ||
-			!slices.Contains([]string{state.ID + "/publish", state.ID + "/retire", state.ID + "/complete"}, pending.Revision) {
+			!slices.Contains([]rotationPhase{certificatePrepare, rotationRetire, rotationRecovering}, state.Phase) ||
+			!slices.Contains([]string{state.ID + "/publish", state.ID + "/retire", state.ID + "/complete", state.ID + "/recover"}, pending.Revision) ||
+			(state.Phase == rotationRecovering) != (pending.Revision == state.ID+"/recover") {
 			return errors.New("pending trust write is not bound to the exact active source and phase")
 		}
 		want := plane.NewCA
-		if state.Phase == certificatePrepare {
+		if state.Phase == rotationRecovering {
+			want = plane.OldCA
+		} else if state.Phase == certificatePrepare {
 			if pending.Revision != state.ID+"/publish" {
 				return errors.New("preparation cannot record retirement")
 			}
@@ -191,6 +244,40 @@ func (state certificateLifecycle) validateExecution() error {
 		}
 	}
 	return nil
+}
+
+// requireAffectedSourceRevision returns msg as an error unless every affected plane's
+// source is journaled at revision.
+func requireAffectedSourceRevision(state certificateLifecycle, revision, msg string) error {
+	for _, plane := range state.Planes {
+		if plane.Affected && (plane.Source.JournalUID == "" || plane.Source.Revision != revision) {
+			return errors.New(msg)
+		}
+	}
+	return nil
+}
+
+// issuanceStarted reports whether any issue-phase effect may have reached the cluster.
+// Each such effect is journaled before it is applied, so absence proves no target-signed
+// leaf or issuer switch exists.
+func (state certificateLifecycle) issuanceStarted() bool {
+	if state.Execution == nil || slices.Contains([]rotationPhase{rotationReady, rotationRetire, rotationComplete}, state.Phase) {
+		return true
+	}
+	if state.Execution.PendingResource != "" {
+		return true
+	}
+	for _, mutation := range state.Execution.Mutations {
+		if mutation.Phase == rotationIssue {
+			return true
+		}
+	}
+	for _, intent := range state.Execution.Resources {
+		if intent.Kind == "Issuer" && intent.Spec["ca"] != nil && intent.Observed != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (intent certificateResourceIntent) validateSpec() error {
@@ -321,12 +408,32 @@ type certificateExecutionWriter struct {
 }
 
 func (w *certificateExecutionWriter) check(ctx context.Context) error {
+	if w.operation == nil {
+		return errors.New("certificate writes require the identity operation lock")
+	}
+	return w.verify(ctx, w.operation)
+}
+
+// preflight runs the writer's refusal checks without the operation lock, so a
+// read-only run and the pre-Lease step refuse everything execution would.
+func (w *certificateExecutionWriter) preflight(ctx context.Context) error {
+	return w.verify(ctx, nil)
+}
+
+func (w *certificateExecutionWriter) verify(ctx context.Context, operation *identityOperation) error {
 	if w.state.Execution == nil {
 		return errors.New("certificate writes require a durable execution plan")
 	}
-	if err := w.operation.checkProviderJournal(ctx, w.store.release, func(cm *corev1.ConfigMap) error {
+	validateProvider := func(cm *corev1.ConfigMap) error {
 		return validateCompletedProviderTransitionJournal(cm, w.store.namespace, w.store.release)
-	}); err != nil {
+	}
+	var err error
+	if operation != nil {
+		err = operation.checkProviderJournal(ctx, w.store.release, validateProvider)
+	} else {
+		err = checkProviderJournalState(ctx, w.store.kube, w.store.namespace, w.store.release, validateProvider)
+	}
+	if err != nil {
 		return err
 	}
 	if err := w.state.validate(w.store.now()); err != nil {
@@ -370,11 +477,20 @@ func (w *certificateExecutionWriter) check(ctx context.Context) error {
 	if err := w.checkMaterial(ctx); err != nil {
 		return err
 	}
-	return w.operation.check(ctx)
+	if operation == nil {
+		return ctx.Err()
+	}
+	return operation.check(ctx)
 }
 
 func (w *certificateExecutionWriter) checkMaterial(ctx context.Context) error {
-	if w.state.Phase != rotationComplete {
+	reverted := w.state.Phase == rotationReverted
+	// Terminal journals tolerate later operator edits of the objects they leave active.
+	pinPhase := w.state.Phase
+	if reverted {
+		pinPhase = rotationComplete
+	}
+	if w.state.Phase != rotationComplete && !reverted {
 		if pin := w.state.Execution.UnchangedAggregationLeaf; pin != nil {
 			leaf, err := w.store.dynamic.Resource(rotationCertificateResource).Namespace(w.store.namespace).Get(ctx, "ucp-cert", metav1.GetOptions{})
 			if err != nil {
@@ -409,22 +525,25 @@ func (w *certificateExecutionWriter) checkMaterial(ctx context.Context) error {
 				if _, err := w.readIssuerMutation(ctx, *pending); err != nil {
 					return err
 				}
-			} else if err := w.store.checkCertificateIssuerSnapshot(ctx, plane.Previous.Issuer, w.state.Phase); err != nil {
+			} else if err := w.store.checkCertificateIssuerSnapshot(ctx, plane.Previous.Issuer, pinPhase); err != nil {
 				return err
 			}
 		}
 		if w.state.Phase != rotationRetire && w.state.Phase != rotationComplete {
-			if err := w.store.checkCertificateSignerSnapshot(ctx, plane.Previous.Signer, w.state.Phase); err != nil {
+			if err := w.store.checkCertificateSignerSnapshot(ctx, plane.Previous.Signer, pinPhase); err != nil {
 				return err
 			}
 		}
-		if plane.TargetIssuer.UID != "" {
+		// An abandoned target signer and issuer are no longer trusted or used.
+		if plane.TargetIssuer.UID != "" && !reverted {
 			if err := w.store.checkCertificateIssuerSnapshot(ctx, plane.TargetIssuer, w.state.Phase); err != nil {
 				return err
 			}
 		}
-		if err := w.store.checkCertificateSignerSnapshot(ctx, plane.Signer, w.state.Phase); err != nil {
-			return err
+		if !reverted {
+			if err := w.store.checkCertificateSignerSnapshot(ctx, plane.Signer, w.state.Phase); err != nil {
+				return err
+			}
 		}
 		if err := w.checkSource(ctx, name, plane); err != nil {
 			return err
@@ -460,6 +579,9 @@ func (w *certificateExecutionWriter) checkMaterial(ctx context.Context) error {
 		}
 		if api.GetUID() != w.state.APIServiceUID {
 			return errors.New("aggregation APIService identity changed during execution")
+		}
+		if err := checkLifecycleInjectionSource(api, w.store.namespace, w.state); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
@@ -680,7 +802,7 @@ func (w *certificateExecutionWriter) checkSource(ctx context.Context, name strin
 			pin = plane.Signer
 		}
 		if pin == nil || pin.Name != plane.Source.Name || pin.UID != plane.Source.UID ||
-			w.state.Phase != rotationComplete && pin.ResourceVersion != plane.Source.ResourceVersion {
+			!w.state.Phase.terminal() && pin.ResourceVersion != plane.Source.ResourceVersion {
 			return errors.New("internal source does not identify its recorded signing Secret")
 		}
 		return w.store.checkSignerTrust(ctx, pin, plane.Source.Bundle)
@@ -712,17 +834,20 @@ func (w *certificateExecutionWriter) checkSource(ctx context.Context, name strin
 			return err
 		}
 	}
+	if expected.Revision == w.state.ID+"/recover" {
+		mode = plane.Previous.Mode
+	}
 	if pending := w.state.Execution.PendingSource; pending != nil && pending.Plane == name &&
 		bytes.Equal(bundle, pending.Bundle) &&
 		object.GetAnnotations()[rotationJournalUID] == string(w.journal.UID) &&
 		object.GetAnnotations()[rotationRevision] == pending.Revision &&
-		object.GetAnnotations()["radius.io/certificate-mode"] == w.state.Mode {
+		object.GetAnnotations()["radius.io/certificate-mode"] == w.publishedMode(plane, pending.Revision) {
 		return nil
 	}
 	if !bytes.Equal(bundle, expected.Bundle) || object.GetAnnotations()[rotationJournalUID] != string(expected.JournalUID) ||
 		object.GetAnnotations()[rotationRevision] != expected.Revision ||
 		object.GetAnnotations()["radius.io/certificate-mode"] != mode ||
-		w.state.Phase != rotationComplete && object.GetResourceVersion() != expected.ResourceVersion {
+		!w.state.Phase.terminal() && object.GetResourceVersion() != expected.ResourceVersion {
 		return errors.New("public source differs from the exact observed or pending execution snapshot")
 	}
 	return nil
@@ -821,6 +946,27 @@ func (w *certificateExecutionWriter) checkNext(ctx context.Context, next certifi
 	if before.Phase == next.Phase {
 		return nil
 	}
+	switch next.Phase {
+	case rotationRecovering:
+		if !slices.Contains([]rotationPhase{rotationPublish, rotationAdopt, rotationIssue}, before.Phase) || before.issuanceStarted() {
+			return errors.New("recovery is only possible before issuance")
+		}
+		return nil
+	case rotationReverted:
+		if before.Phase != rotationRecovering {
+			return errors.New("only a recovering lifecycle can be reverted")
+		}
+		if err := w.checkAggregationTrust(ctx); err != nil {
+			return err
+		}
+		if w.observeLoaded == nil {
+			return errCertificateObserverUnavailable
+		}
+		return w.observeLoaded(ctx, next)
+	}
+	if before.Phase == rotationRecovering || before.Phase == rotationReverted {
+		return errors.New("an abandoned lifecycle cannot resume forward")
+	}
 	phases := append([]rotationPhase{certificatePrepare}, rotationPhases...)
 	if slices.Index(phases, next.Phase) != slices.Index(phases, before.Phase)+1 {
 		return errors.New("execution must finish each durable phase in order")
@@ -834,7 +980,12 @@ func (w *certificateExecutionWriter) checkNext(ctx context.Context, next certifi
 		if w.observeLoaded == nil {
 			return errCertificateObserverUnavailable
 		}
-		if err := w.observeLoaded(ctx, before); err != nil {
+		// Completion commits on its own target-only predicate; retire's allows the old CA.
+		observed := before
+		if next.Phase == rotationComplete {
+			observed = next
+		}
+		if err := w.observeLoaded(ctx, observed); err != nil {
 			return err
 		}
 	}
@@ -980,14 +1131,23 @@ func (w *certificateExecutionWriter) publishSource(ctx context.Context, name, re
 	if w.state.Phase == certificatePrepare {
 		bundle = append(bytes.Clone(plane.OldCA), bundle...)
 	}
+	mode, issuer := w.publishedMode(plane, revision), plane.Issuer
+	if w.state.Phase == rotationRecovering {
+		if revision != w.state.ID+"/recover" {
+			return errors.New("recovery publishes only its recovery revision")
+		}
+		bundle, issuer = bytes.Clone(plane.OldCA), plane.Previous.Issuer.Reference
+	}
 	if err := exactCertificateSet(bundle, bundle, w.store.now()); err != nil {
 		return err
 	}
-	if plane.Source.Revision == revision && plane.Source.JournalUID == w.journal.UID &&
-		bytes.Equal(plane.Source.Bundle, bundle) && w.state.Execution.PendingSource == nil {
+	// A plane already recorded at this revision is done, even while the other plane's
+	// interrupted write is still outstanding.
+	if pending := w.state.Execution.PendingSource; plane.Source.Revision == revision && plane.Source.JournalUID == w.journal.UID &&
+		bytes.Equal(plane.Source.Bundle, bundle) && (pending == nil || pending.Plane != name) {
 		return nil
 	}
-	if name == "internal" && (plane.Source.Kind == "Secret" || w.state.Mode == "selfSigned" || plane.Previous.Mode == "selfSigned") {
+	if name == "internal" && internalSourceHandoffRequired(w.state) {
 		return errors.New("changing selfSigned internal trust requires an authorized signer-source handoff and loaded trust; retaining the recorded source")
 	}
 	if w.state.Execution.PendingSource == nil {
@@ -1013,7 +1173,7 @@ func (w *certificateExecutionWriter) publishSource(ctx context.Context, name, re
 	}
 	annotations := object.GetAnnotations()
 	if !bytes.Equal(actual, pending.Bundle) || annotations[rotationJournalUID] != string(w.journal.UID) ||
-		annotations[rotationRevision] != pending.Revision || annotations["radius.io/certificate-mode"] != w.state.Mode {
+		annotations[rotationRevision] != pending.Revision || annotations["radius.io/certificate-mode"] != mode {
 		if object.GetUID() != pending.Before.UID || object.GetResourceVersion() != pending.Before.ResourceVersion {
 			return errors.New("public source changed before conditional publication")
 		}
@@ -1030,9 +1190,9 @@ func (w *certificateExecutionWriter) publishSource(ctx context.Context, name, re
 			annotations = map[string]string{}
 		}
 		annotations[rotationJournalUID], annotations[rotationRevision] = string(w.journal.UID), pending.Revision
-		annotations["radius.io/certificate-mode"] = w.state.Mode
-		if name == "aggregation" && w.state.Mode == "issuerRef" {
-			ref, err := json.Marshal(map[string]string{"group": plane.Issuer.Group, "kind": plane.Issuer.Kind, "name": plane.Issuer.Name})
+		annotations["radius.io/certificate-mode"] = mode
+		if name == "aggregation" && mode == "issuerRef" {
+			ref, err := json.Marshal(map[string]string{"group": issuer.Group, "kind": issuer.Kind, "name": issuer.Name})
 			if err != nil {
 				return err
 			}
@@ -1070,6 +1230,15 @@ func (w *certificateExecutionWriter) publishSource(ctx context.Context, name, re
 	updated.Source.JournalUID, updated.Source.Revision = w.journal.UID, revision
 	next.Planes[name], next.Execution.PendingSource = updated, nil
 	return w.save(ctx, next)
+}
+
+// publishedMode is the certificate mode a source revision advertises: recovery
+// restores the previous selection, every other revision advertises the target.
+func (w *certificateExecutionWriter) publishedMode(plane certificateLifecyclePlane, revision string) string {
+	if revision == w.state.ID+"/recover" {
+		return plane.Previous.Mode
+	}
+	return w.state.Mode
 }
 
 func (w *certificateExecutionWriter) checkRetirementEvidence(ctx context.Context) error {
@@ -1115,6 +1284,28 @@ func (w *certificateExecutionWriter) checkAggregationTrust(ctx context.Context) 
 	return ctx.Err()
 }
 
+// internalSourceHandoffRequired reports whether changing internal trust would change
+// a selfSigned signer source, which needs a handoff the CLI does not implement.
+func internalSourceHandoffRequired(state certificateLifecycle) bool {
+	plane := state.Planes["internal"]
+	return plane.Source.Kind == "Secret" || state.Mode == "selfSigned" || plane.Previous != nil && plane.Previous.Mode == "selfSigned"
+}
+
+// checkLifecycleInjectionSource requires cainjector to inject exactly the public
+// source the lifecycle writes; another source would undo each CLI trust write.
+func checkLifecycleInjectionSource(api *unstructured.Unstructured, namespace string, state certificateLifecycle) error {
+	plane, found := state.Planes["aggregation"]
+	if !found || !plane.Affected {
+		return nil
+	}
+	annotations := api.GetAnnotations()
+	if annotations[injectCAFromSecretAnnotation] != namespace+"/"+plane.Source.Name ||
+		annotations["cert-manager.io/inject-ca-from"] != "" || annotations["cert-manager.io/inject-apiserver-ca"] != "" {
+		return fmt.Errorf("aggregation APIService does not inject trust from %s/%s; the CA lifecycle cannot change its trust", namespace, plane.Source.Name)
+	}
+	return nil
+}
+
 // The journal/source already declare the exact desired public set. CAS repairs
 // a merging injector's retained old root without retargeting the source or
 // changing any shared controller. A later hostile writer is not fenced forever.
@@ -1123,8 +1314,8 @@ func (w *certificateExecutionWriter) reconcileAggregationTrust(ctx context.Conte
 	if !found || !plane.Affected {
 		return nil
 	}
-	if w.state.Phase != rotationPublish && w.state.Phase != rotationRetire {
-		return errors.New("APIService trust writes require explicit publish or retire intent")
+	if w.state.Phase != rotationPublish && w.state.Phase != rotationRetire && w.state.Phase != rotationRecovering {
+		return errors.New("APIService trust writes require explicit publish, retire or recovery intent")
 	}
 	if w.state.Execution.CAInjectorSHA256 == "" {
 		return errors.New("APIService trust writes require observed cainjector configuration and ownership")
@@ -1150,8 +1341,12 @@ func (w *certificateExecutionWriter) reconcileAggregationTrust(ctx context.Conte
 		return nil
 	}
 	before := plane.OldCA
-	if w.state.Phase == rotationRetire {
+	if w.state.Phase == rotationRecovering || w.state.Phase == rotationRetire {
 		before = append(bytes.Clone(plane.OldCA), plane.NewCA...)
+	}
+	// The target leaf is not issued before issuance, so withdrawing the target anchor
+	// during recovery needs no serving evidence.
+	if w.state.Phase == rotationRetire {
 		if w.observeServing == nil {
 			return errors.New("aggregation retirement requires exact serving-pod evidence")
 		}

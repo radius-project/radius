@@ -374,6 +374,13 @@ func requireLogged(t *testing.T, logs *observer.ObservedLogs, mode authz.Mode, c
 			}
 			detail, _ := m[LogFieldReason].(string)
 			caller, _ := m[LogFieldCaller].(string)
+			if code == authz.CodeAuthorizationFailed {
+				// A verified caller outside the allow list is named with its rule.
+				if detail == ReasonCallerNotAllowed && caller == want {
+					return true
+				}
+				continue
+			}
 			if strings.Contains(detail, want) || strings.Contains(caller, want) {
 				return true
 			}

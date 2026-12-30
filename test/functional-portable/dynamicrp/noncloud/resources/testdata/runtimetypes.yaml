@@ -1,0 +1,14 @@
+# Registered only at test time by Test_DynamicRP_RuntimeRegisteredType. No Bicep extension or
+# Helm value lists this namespace, so Dynamic RP owns it in enforce only through registration.
+namespace: Test.RuntimeTypes
+types:
+  widgets:
+    capabilities: ["ManualResourceProvisioning"]
+    apiVersions:
+      "2023-10-01-preview":
+        schema:
+          type: "object"
+          properties:
+            size:
+              type: string
+              description: The size of the widget.

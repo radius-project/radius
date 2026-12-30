@@ -124,8 +124,34 @@ func TestDirectWriteBound(t *testing.T) {
 			hash, err := input.Hash()
 			require.NoError(t, err)
 			require.Equal(t, op.Approval.InputHash, hash, "the provider re-derives the bound input")
+			requireInputFields(t, f.store, op, next.req)
 		})
 	}
+}
+
+// A user's forced delete (rad resource delete --force) is bound with force,
+// and the provider re-derives the same input from the delivered request, so
+// the forced delete is admitted rather than refused as noncanonical input.
+func TestDirectForceDeleteBound(t *testing.T) {
+	f, r := directRuntime(t)
+	req := directRequest(aliceContext(t), http.MethodDelete, authorityTarget, "")
+	req.URL.RawQuery += "&force=true"
+	out, response := bindProxy(r, req)
+	require.Nil(t, response)
+	op := routedOp(out)
+	require.NotNil(t, op)
+	require.Equal(t, "Applications.Core/containers/delete", op.Approval.Action)
+
+	next, transport := deploymentTransport(t)
+	_, err := transport.RoundTrip(out)
+	require.NoError(t, err)
+	input, err := model.InputFromRequest(next.req, "", model.MaxRoutedBodyBytes)
+	require.NoError(t, err)
+	require.True(t, input.Force, "the provider receives the forced delete it was approved for")
+	hash, err := input.Hash()
+	require.NoError(t, err)
+	require.Equal(t, op.Approval.InputHash, hash)
+	requireInputFields(t, f.store, op, next.req)
 }
 
 // The credential broker scopes a direct record's tokens by the environment

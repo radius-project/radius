@@ -310,7 +310,13 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, namespace, 
 			return err
 		}
 		if deployed == authz.ModeOff {
-			return nil
+			// A re-enable that failed after it mounted the retained CA's certificate but before Helm applied leaves the
+			// release Off while UCP serves that certificate; the Off chart's caBundle would not trust it, so move UCP
+			// back as an On→Off change does.
+			staged, err := i.ucpServesReenableCertificate(ctx, kubeContext, namespace)
+			if err != nil || !staged {
+				return err
+			}
 		}
 		if err := i.stageUCPOffCertificate(ctx, kubeContext, namespace, release, render); err != nil {
 			return err
@@ -324,13 +330,7 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, namespace, 
 		return nil
 	}
 	if deployed == authz.ModeOff {
-		kube, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
-		if err == nil {
-			if err := checkCurrentAggregationSource(ctx, kube, dynamicClient, namespace, release); err != nil {
-				return err
-			}
-		}
-		return errAuthorizationOnFromOff
+		return i.stageUCPReenableFromOff(ctx, kubeContext, namespace, release, render)
 	}
 	kube, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {

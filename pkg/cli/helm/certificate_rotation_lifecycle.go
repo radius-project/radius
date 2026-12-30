@@ -90,7 +90,7 @@ func BootstrapPendingError(kubeContext string, namespace string) error {
 	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		guidance += ". " + unnamedContextWarning
 	} else {
-		retry += " and --kubecontext " + QuoteFlagValue(kubeContext)
+		retry += " and --context " + QuoteFlagValue(kubeContext)
 	}
 	return fmt.Errorf("%w; %s. rad reads Helm release history from Secrets, so run the helm command with HELM_DRIVER=secret. "+
 		"%s after resolving any pending Helm operation or abandoned lock; do not take over an active operation",
@@ -160,6 +160,11 @@ func (i *Impl) checkRotationGuard(ctx context.Context, kubeContext, namespace, o
 	state, err := decodeCertificateLifecycle(journal, namespace, store.release, store.now())
 	if err != nil {
 		return err
+	}
+	if state.Phase == rotationReverted {
+		return fmt.Errorf("CA rotation %s was reverted to its previous trust, so %s is blocked until a new CA lifecycle completes. "+
+			"To clear this state, run 'rad upgrade kubernetes --ca-rotation-phase publish' with the target CA flags, "+
+			"then resume adopt, issue and retire; the new publish replaces the reverted journal", state.ID, operation)
 	}
 	if state.Phase != rotationComplete {
 		return fmt.Errorf("CA rotation %s is unfinished in phase %s; resume it before %s", state.ID, state.Phase, operation)

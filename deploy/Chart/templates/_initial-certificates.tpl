@@ -135,3 +135,24 @@ not an override of a subsequent CA lifecycle.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The CA roots that a completed selfSigned bootstrap pins, as a JSON list of
+"<resource>/<name>" keys. With authorization Off the release keeps declaring
+them, so Helm keeps the CA that turning authorization on again reuses.
+*/}}
+{{- define "radius.retainedCertificateRoots" -}}
+{{- $roots := list -}}
+{{- if eq (include "radius.authz.mode" .) "off" -}}
+{{- $journal := lookup "v1" "ConfigMap" .Release.Namespace "radius-certificate-bootstrap" -}}
+{{- if $journal -}}
+{{- $state := index ($journal.data | default dict) "state.json" | default "{}" | mustFromJson -}}
+{{- if and (eq ($state.phase | default "") "complete") (eq ($state.mode | default "") "selfSigned") -}}
+{{- range $key, $_ := $state.roots -}}
+{{- $roots = append $roots (trimPrefix "cert-manager.io/" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $roots | sortAlpha | toJson -}}
+{{- end -}}

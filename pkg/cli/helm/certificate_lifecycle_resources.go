@@ -100,33 +100,45 @@ func (s *rotationStore) planCertificateResources(ctx context.Context, selected *
 	return result, ctx.Err()
 }
 
+// renderHelperResource renders one cert-manager resource from template with the
+// selected chart's helpers, failing with tooMany or moved when it is not exactly one
+// resource in the release namespace.
+func renderHelperResource(selected *chart.Chart, values map[string]any, release, namespace, filename, template string, tooMany, moved error) (*unstructured.Unstructured, error) {
+	c := certificateHelperChart(selected)
+	c.Templates = append(c.Templates, &common.File{Name: filename, Data: []byte(template)})
+	effective, err := valuesutil.CoalesceValues(c, values)
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := engine.Render(c, common.Values{"Values": effective, "Capabilities": common.DefaultCapabilities,
+		"Release": map[string]any{"Name": release, "Namespace": namespace, "Service": "Helm"}})
+	if err != nil {
+		return nil, err
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered[c.Name()+"/"+filename]), 4096)
+	object := &unstructured.Unstructured{}
+	if err := decoder.Decode(object); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&unstructured.Unstructured{}); err != io.EOF {
+		return nil, tooMany
+	}
+	if object.GetAPIVersion() != "cert-manager.io/v1" || object.GetNamespace() != namespace {
+		return nil, moved
+	}
+	return object, nil
+}
+
 func (s *rotationStore) selectedCertificateResource(ctx context.Context, selected *chart.Chart, values map[string]any, plane, template string) (certificateResourceIntent, error) {
 	var intent certificateResourceIntent
 	if err := ctx.Err(); err != nil {
 		return intent, err
 	}
-	c := certificateHelperChart(selected)
-	const filename = "templates/lifecycle-resource.yaml"
-	c.Templates = append(c.Templates, &common.File{Name: filename, Data: []byte(template)})
-	effective, err := valuesutil.CoalesceValues(c, values)
+	object, err := renderHelperResource(selected, values, s.release, s.namespace, "templates/lifecycle-resource.yaml", template,
+		errors.New("selected certificate helper must render exactly one resource"),
+		errors.New("selected certificate helper changed its API or namespace"))
 	if err != nil {
 		return intent, err
-	}
-	rendered, err := engine.Render(c, common.Values{"Values": effective, "Capabilities": common.DefaultCapabilities,
-		"Release": map[string]any{"Name": s.release, "Namespace": s.namespace, "Service": "Helm"}})
-	if err != nil {
-		return intent, err
-	}
-	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(rendered[c.Name()+"/"+filename]), 4096)
-	object := &unstructured.Unstructured{}
-	if err := decoder.Decode(object); err != nil {
-		return intent, err
-	}
-	if err := decoder.Decode(&unstructured.Unstructured{}); err != io.EOF {
-		return intent, errors.New("selected certificate helper must render exactly one resource")
-	}
-	if object.GetAPIVersion() != "cert-manager.io/v1" || object.GetNamespace() != s.namespace {
-		return intent, errors.New("selected certificate helper changed its API or namespace")
 	}
 	spec, found, err := unstructured.NestedMap(object.Object, "spec")
 	if err != nil || !found {

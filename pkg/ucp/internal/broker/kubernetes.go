@@ -175,12 +175,14 @@ func NewRemoteTarget(config *rest.Config, controlPlane runtime_client.Client, id
 		Server:                   (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String(),
 		CertificateAuthorityData: ca, TLSServerName: config.ServerName,
 	}
-	return newRemoteTarget(tokens, controlPlane, target, endpoint, identities)
+	return newRemoteTarget(tokens, tokenClientFor(config), controlPlane, target, endpoint, identities)
 }
 
-func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_client.Client,
+// newRemoteTarget returns a remote target whose kubeconfig client is tokens; tokenClient reaches
+// the same API server with an issued template token.
+func newRemoteTarget(tokens kubernetes.Interface, tokenClient func(token string) (kubernetes.Interface, error), controlPlane, target runtime_client.Client,
 	endpoint credentialbroker.KubernetesEndpoint, identities TargetIdentities) (*RemoteTarget, error) {
-	if tokens == nil || controlPlane == nil || target == nil {
+	if tokens == nil || tokenClient == nil || controlPlane == nil || target == nil {
 		return nil, errors.New("remote target requires control-plane and target clients")
 	}
 	if identities.TemplateNamespace == "" {
@@ -199,7 +201,7 @@ func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_c
 	}
 	return &RemoteTarget{
 		tokens: tokens, controlPlane: controlPlane, target: target, endpoint: endpoint, identities: identities,
-		templates: templateIdentities{client: tokens, namespace: identities.TemplateNamespace, createNamespace: true},
+		templates: templateIdentities{client: tokens, namespace: identities.TemplateNamespace, createNamespace: true, tokenClient: tokenClient},
 		now:       time.Now,
 	}, nil
 }
@@ -216,14 +218,16 @@ func (r *RemoteTarget) authorize(ctx context.Context, opts authz.Options, namesp
 // IssueKubernetes requests a token for the identity's service account for the
 // target API server's default audience. The token's permissions are that
 // identity's RBAC on the target. For the template identity it first readies the
-// environment's service account and bindings on the target.
+// environment's service account and bindings on the target, and returns the token
+// once the target API server enforces those bindings; see awaitAccess.
 func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIssueRequest) (KubernetesIssuedToken, error) {
 	namespace, name := r.identities.Namespace, r.identities.RecipeServiceAccount
+	var bound []string
 	switch request.Identity {
 	case KubernetesTemplateIdentity:
 		var err error
 		namespace = r.identities.TemplateNamespace
-		name, err = r.templates.prepare(ctx, request, func(target string) error {
+		name, bound, err = r.templates.prepare(ctx, request, func(target string) error {
 			if target == r.identities.Namespace {
 				return fmt.Errorf("the template identity cannot deploy into the identity namespace %s", target)
 			}
@@ -242,6 +246,9 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 	issued, err := requestToken(ctx, r.tokens, namespace, name, request.Duration)
 	if err != nil {
 		return KubernetesIssuedToken{}, remoteTokenError(namespace, name, err)
+	}
+	if err := r.templates.awaitAccess(ctx, issued.Status.Token, bound); err != nil {
+		return KubernetesIssuedToken{}, err
 	}
 	return KubernetesIssuedToken{
 		Token: issued.Status.Token, ExpirationTimestamp: issued.Status.ExpirationTimestamp.Time,

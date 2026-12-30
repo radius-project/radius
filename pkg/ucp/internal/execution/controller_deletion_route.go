@@ -134,7 +134,8 @@ func (h *ControllerHost) DeleteSource(ctx context.Context, req *http.Request, so
 }
 
 // PreviewSourceDeletion performs DryRun's caller and terminating-source checks
-// without changing any record, inventory or marker. It grants nothing.
+// without changing any record, inventory or marker. It grants nothing; a
+// successful preview is recorded in the host's PreviewCoverage.
 func (h *ControllerHost) PreviewSourceDeletion(ctx context.Context, req *http.Request, source model.ObjectKey) error {
 	authority, err := h.verifiedAuthority(ctx, req)
 	if err != nil {
@@ -143,8 +144,13 @@ func (h *ControllerHost) PreviewSourceDeletion(ctx context.Context, req *http.Re
 	if source.Group != "radapp.io" || source.Kind != "DeploymentTemplate" {
 		return denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("unsupported controller source type"))
 	}
-	_, err = authority.readDeletingSource(ctx, req, source)
-	return err
+	if _, err := authority.readDeletingSource(ctx, req, source); err != nil {
+		return err
+	}
+	// The source's output DELETEs that follow are what enforce's deletion
+	// lifecycle would delete; record that for dryRun (see PreviewCoverage).
+	authority.coverage.add(previewEntry{deleting: source.UID})
+	return nil
 }
 
 // ReleaseVanishedSource confirms that UCP holds no unsettled work or recorded

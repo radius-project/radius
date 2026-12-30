@@ -65,12 +65,21 @@ func fingerprint(der []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func validFingerprint(value string) bool {
-	decoded, err := hex.DecodeString(value)
-	return err == nil && len(decoded) == sha256.Size && strings.ToLower(value) == value
+// ValidFingerprint reports whether value is a lowercase hex SHA-256 digest.
+func ValidFingerprint(value string) bool {
+	if len(value) != hex.EncodedLen(sha256.Size) {
+		return false
+	}
+	for _, c := range []byte(value) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
-func validProofUUID(value string) bool {
+// ValidUUID reports whether value is a canonical, non-nil UUID.
+func ValidUUID(value string) bool {
 	id, err := uuid.Parse(value)
 	return err == nil && id != uuid.Nil && id.String() == value
 }
@@ -154,14 +163,14 @@ func (e StartupEvidence) Validate(podUID, trustDigest, leafDigest string, now ti
 	if e.SchemaVersion != 1 || !e.Ready || e.ProofKind != "startup-tls-initialized" || e.PeerHandshakeVerified {
 		return errors.New("unsupported or unready TLS initialization evidence")
 	}
-	if !validFingerprint(leafDigest) || e.LeafSHA256 != leafDigest {
+	if !ValidFingerprint(leafDigest) || e.LeafSHA256 != leafDigest {
 		return errors.New("TLS initialization evidence does not match expected leaf")
 	}
 	return validateEvidenceMetadata(e, podUID, trustDigest, now)
 }
 
 func validateEvidenceMetadata(e StartupEvidence, podUID, trustDigest string, now time.Time) error {
-	if !validProofUUID(e.BootID) || !validProofUUID(podUID) {
+	if !ValidUUID(e.BootID) || !ValidUUID(podUID) {
 		return errors.New("invalid TLS process identity")
 	}
 	if e.PodUID != podUID || e.InitializedAt.IsZero() || e.InitializedAt.After(now) ||
@@ -169,12 +178,12 @@ func validateEvidenceMetadata(e StartupEvidence, podUID, trustDigest string, now
 		now.Before(e.NotBefore) || now.After(e.NotAfter) {
 		return errors.New("TLS initialization evidence has stale identity or validity")
 	}
-	if !validFingerprint(trustDigest) || e.TrustBundleSHA256 != trustDigest ||
+	if !ValidFingerprint(trustDigest) || e.TrustBundleSHA256 != trustDigest ||
 		len(e.CASHA256) == 0 || len(e.CASHA256) > maxProofCAs {
 		return errors.New("TLS initialization evidence does not match expected material")
 	}
 	for i, hash := range e.CASHA256 {
-		if !validFingerprint(hash) || (i > 0 && e.CASHA256[i-1] >= hash) {
+		if !ValidFingerprint(hash) || (i > 0 && e.CASHA256[i-1] >= hash) {
 			return errors.New("TLS initialization evidence has invalid CA fingerprints")
 		}
 	}
@@ -199,7 +208,7 @@ func NewStartupProof(source *Source, podUID, expectedTrust string) (*StartupProo
 	if source == nil || source.kind != certAndTrust {
 		return nil, errors.New("startup proof requires a certificate and trust source")
 	}
-	if !validProofUUID(podUID) || !validFingerprint(expectedTrust) {
+	if !ValidUUID(podUID) || !ValidFingerprint(expectedTrust) {
 		return nil, errors.New("invalid TLS startup proof configuration")
 	}
 	if _, err := source.Reload(); err != nil {

@@ -37,9 +37,11 @@
 # matching each current pod UID and container restart count.
 #
 # Known, tracked would-deny lines can be listed in an allowlist file. Each
-# non-comment line is "<issue> <pattern>", where <issue> is a GitHub issue
-# URL or owner/repo#number and <pattern> is an extended regular expression
-# matched against the log line.
+# non-comment line is "<issue> [modes=<mode>[,<mode>]] <pattern>", where
+# <issue> is a GitHub issue URL or owner/repo#number and <pattern> is an
+# extended regular expression matched against the log line. An entry applies
+# only in the modes it lists; without modes= it applies only in dryRun, so a
+# dryRun diagnostic never hides a request that enforce rejected.
 #
 # Exit codes: 0 no unexpected would-deny lines, 1 would-deny lines found,
 # 2 usage, collection, scan, or dry-run verification error.
@@ -69,6 +71,7 @@ readonly RADIUS_COMPONENTS=(ucp applications-rp dynamic-rp controller)
 LOG_DIRS=()
 ALLOW_ISSUES=()
 ALLOW_PATTERNS=()
+readonly MODES_PATTERN='^modes=(dryRun|enforce)(,(dryRun|enforce))?$'
 
 usage() {
     cat <<EOF
@@ -77,7 +80,7 @@ Usage: $(basename "$0") [--mode dryRun|enforce] [--namespace NAME] [--allowlist 
   --mode MODE       dryRun (default) scans for would-deny lines; enforce scans for denied lines.
 
   --namespace NAME  Namespace to read pod logs from (default: radius-system, env: AUTHZ_NAMESPACE).
-  --allowlist FILE  Allowlist of tracked would-deny lines (env: AUTHZ_WOULD_DENY_ALLOWLIST).
+  --allowlist FILE  Allowlist of tracked lines; entries apply only in their modes (env: AUTHZ_WOULD_DENY_ALLOWLIST).
   --logs-dir DIR    Scan log files under DIR instead of the cluster. Repeatable.
   --collector-dir DIR  Scan completed collector logs; use matching current container files for startup evidence.
   --cluster         Also scan cluster pod logs when --logs-dir is set.
@@ -104,7 +107,7 @@ load_allowlist() {
         return 0
     fi
 
-    local line line_no=0 issue pattern status
+    local line line_no=0 issue pattern status modes
     while IFS= read -r line || [[ -n "${line}" ]]; do
         ((++line_no))
         line="$(trim "${line}")"
@@ -114,12 +117,20 @@ load_allowlist() {
         pattern="$(trim "${line#"${issue}"}")"
         [[ "${issue}" =~ ${ISSUE_PATTERN} ]] \
             || die "${ALLOWLIST}:${line_no}: entry must start with an issue reference (https://github.com/OWNER/REPO/issues/N or OWNER/REPO#N)"
+        modes=modes=dryRun
+        if [[ "${pattern}" == modes=* ]]; then
+            modes="${pattern%%[[:space:]]*}"
+            pattern="$(trim "${pattern#"${modes}"}")"
+            [[ "${modes}" =~ ${MODES_PATTERN} ]] \
+                || die "${ALLOWLIST}:${line_no}: modes must list dryRun, enforce, or both: ${modes}"
+        fi
         [[ -n "${pattern}" ]] || die "${ALLOWLIST}:${line_no}: entry is missing a pattern"
 
         status=0
         grep -Eq -- "${pattern}" </dev/null || status=$?
         [[ "${status}" -le 1 ]] || die "${ALLOWLIST}:${line_no}: invalid pattern: ${pattern}"
 
+        [[ ",${modes#modes=}," == *",${MODE},"* ]] || continue
         ALLOW_ISSUES+=("${issue}")
         ALLOW_PATTERNS+=("${pattern}")
     done <"${ALLOWLIST}"

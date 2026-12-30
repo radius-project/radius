@@ -51,7 +51,7 @@ type AggregationProof struct {
 // NewAggregationProof requires only UCP server-auth identity, not component
 // client-auth credentials, authorization mode, or deployment-engine evidence.
 func NewAggregationProof(source *Source, namespace, podUID, expectedTrust string) (*AggregationProof, error) {
-	if source == nil || namespace == "" || !validProofUUID(podUID) || !validFingerprint(expectedTrust) {
+	if source == nil || namespace == "" || !ValidUUID(podUID) || !ValidFingerprint(expectedTrust) {
 		return nil, errors.New("invalid aggregation serving proof configuration")
 	}
 	source.mu.Lock()

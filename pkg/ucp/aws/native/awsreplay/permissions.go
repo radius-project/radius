@@ -31,6 +31,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go/encoding/cbor"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
 )
@@ -44,6 +45,9 @@ const (
 	// session gets new ones.
 	scopedDuration = time.Hour
 	scopedRenew    = 5 * time.Minute
+
+	// maxPolicy is the most characters AWS takes in a session policy (see sts:GetFederationToken and sts:AssumeRole).
+	maxPolicy = 2048
 
 	// maxDenied is how much of AWS's answer to a denied call the error keeps.
 	maxDenied = 1000
@@ -117,8 +121,10 @@ func (s *Session) Scope(typeName string, op string) (end func()) {
 }
 
 // policyOf returns the IAM policy, as JSON, that allows only the permissions the schema of typeName lists for op. It
-// also denies every other action, because a resource policy that names the session as its principal grants more than
-// the session policy allows. It denies everything when the schema lists none, such as for a handler that doesn't list.
+// allows every action and denies every action the schema doesn't list, so each action appears once and the policy
+// stays under AWS's limit of maxPolicy characters. The explicit deny also covers a resource policy that names the
+// session as its principal, which grants more than the session policy allows. It denies everything when the schema
+// lists none, such as for a handler that doesn't list.
 func policyOf(typeName string, op string) (string, error) {
 	catalog, err := schemas.Load()
 	if err != nil {
@@ -143,17 +149,25 @@ func policyOf(typeName string, op string) (string, error) {
 	if err := json.Unmarshal([]byte(raw), &schema); err != nil {
 		return "", fmt.Errorf("the schema of %s can't be read: %w", typeName, err)
 	}
-	actions := slices.Clone(schema.Handlers[op].Permissions)
+	return policyFor(typeName, op, schema.Handlers[op].Permissions)
+}
+
+// policyFor returns the policy of the op phase of typeName, as policyOf says, from the permissions its schema lists.
+func policyFor(typeName string, op string, permissions []string) (string, error) {
+	actions := slices.Clone(permissions)
 	slices.Sort(actions)
 	actions = slices.Compact(actions)
 	statements := []any{
-		map[string]any{"Effect": "Allow", "Action": actions, "Resource": "*"},
+		map[string]any{"Effect": "Allow", "Action": "*", "Resource": "*"},
 		map[string]any{"Effect": "Deny", "NotAction": actions, "Resource": "*"},
 	}
 	if len(actions) == 0 {
 		statements = []any{map[string]any{"Effect": "Deny", "Action": "*", "Resource": "*"}}
 	}
 	b, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": statements})
+	if err == nil && len(b) > maxPolicy {
+		err = fmt.Errorf("the policy of the %s of %s has %d characters, but AWS takes a session policy of at most %d", op, typeName, len(b), maxPolicy)
+	}
 	return string(b), err
 }
 
@@ -229,6 +243,56 @@ func (p phased) Retrieve(ctx context.Context) (aws.Credentials, error) {
 	return sc.credentials.Retrieve(ctx)
 }
 
+// denialCodes are parts of AWS's codes for a denied call, such as AccessDeniedException, EC2's UnauthorizedOperation,
+// SNS's AuthorizationError, and Chime's ForbiddenException and UnauthorizedClientException.
+var denialCodes = []string{"AccessDenied", "Unauthorized", "Forbidden", "AuthorizationError"}
+
+// isDenial reports whether text holds one of denialCodes.
+func isDenial(text string) bool {
+	return slices.ContainsFunc(denialCodes, func(code string) bool { return strings.Contains(text, code) })
+}
+
+var (
+	// xmlCode finds the code of an XML error, as the query and REST XML protocols send it.
+	xmlCode = regexp.MustCompile(`<Code>([^<]+)</Code>`)
+)
+
+// errorCode returns the code of an AWS error response: from X-Amzn-Errortype or X-Amzn-Query-Error, or from the
+// body's __type, code, or Code of JSON or CBOR, or Code of XML. It returns "" when it finds none.
+func errorCode(header http.Header, body string) string {
+	if v := header.Get("X-Amzn-Errortype"); v != "" {
+		code, _, _ := strings.Cut(v, ":")
+		return code
+	}
+	if v := header.Get("X-Amzn-Query-Error"); v != "" {
+		code, _, _ := strings.Cut(v, ";")
+		return code
+	}
+	var doc map[string]any
+	if json.Unmarshal([]byte(body), &doc) != nil {
+		doc = nil
+	}
+	if v, err := cbor.Decode([]byte(body)); err == nil {
+		if m, ok := v.(cbor.Map); ok {
+			doc = map[string]any{}
+			for key, value := range m {
+				if s, ok := value.(cbor.String); ok {
+					doc[key] = string(s)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"__type", "code", "Code"} {
+		if code, ok := doc[key].(string); ok && code != "" {
+			return code[strings.LastIndex(code, "#")+1:]
+		}
+	}
+	if m := xmlCode.FindStringSubmatch(body); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // refused returns the error for a call made in sc that AWS denies to every federation token, whatever its policy: any
 // IAM call, and any STS call but GetCallerIdentity, GetScopedCredentials, and GetDelegatedAccessToken. It returns nil
 // outside a scope, or when federated is false because the scope assumes a role.
@@ -242,16 +306,19 @@ func refused(sc *scope, federated bool, service string, operation string) error 
 }
 
 // denied returns the error for a response that denied a call made in sc, or nil when AWS didn't deny it. body is the
-// scrubbed response body.
+// scrubbed response body. AWS denied the call when its error code is a denial, or its message is IAM's, "not
+// authorized to perform". Only when the response has no error code it can read, such as a CBOR body, does a denial
+// code anywhere in the body count, so another error whose message mentions one doesn't.
 func denied(sc *scope, service string, operation string, status int, header http.Header, body string) error {
 	if sc == nil || status < http.StatusBadRequest {
 		return nil
 	}
-	text := header.Get("X-Amzn-Errortype") + " " + header.Get("X-Amzn-Query-Error") + " " + body
-	// AWS's codes for a denied call, such as AccessDeniedException, EC2's UnauthorizedOperation, SNS's
-	// AuthorizationError, and Chime's ForbiddenException and UnauthorizedClientException.
-	if !slices.ContainsFunc([]string{"AccessDenied", "Unauthorized", "Forbidden", "AuthorizationError", "not authorized to perform"},
-		func(code string) bool { return strings.Contains(text, code) }) {
+	code := errorCode(header, body)
+	text := code
+	if code == "" {
+		text = body
+	}
+	if !isDenial(text) && !strings.Contains(body, "not authorized to perform") {
 		return nil
 	}
 	action := "the IAM action of " + service + " " + operation

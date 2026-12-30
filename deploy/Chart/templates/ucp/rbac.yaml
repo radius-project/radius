@@ -6,6 +6,7 @@ metadata:
     app.kubernetes.io/name: ucp
     app.kubernetes.io/part-of: radius
 rules:
+  {{- if ne (include "radius.authz.mode" .) "enforce" }}
   - apiGroups:
       - ""
     resources:
@@ -15,6 +16,7 @@ rules:
       - delete
       - get
       - update
+  {{- end }}
 
   - apiGroups:
       - ucp.dev
@@ -188,3 +190,46 @@ subjects:
   - kind: ServiceAccount
     name: ucp
     namespace: {{ .Release.Namespace }}
+{{- if eq (include "radius.authz.mode" .) "enforce" }}
+---
+# In enforce, UCP reads and writes Secrets only in radius-system, so it cannot read Secrets in user or cert-manager
+# namespaces. UCP's credential client stores provider credentials in radius-system, which it hard-codes like the
+# chart's store and queue namespaces. Their names come from user-chosen credential names and a create request carries
+# no name, so the rule cannot be limited by resourceNames. UCP can still read every Secret in radius-system, including
+# the CA signing Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ucp-secrets
+  namespace: radius-system
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - create
+      - delete
+      - get
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ucp-secrets
+  namespace: radius-system
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ucp-secrets
+subjects:
+  - kind: ServiceAccount
+    name: ucp
+    namespace: {{ .Release.Namespace }}
+{{- end }}

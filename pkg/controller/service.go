@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
@@ -128,6 +129,11 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if err := ensureDeploymentResourceSchema(ctx, migrationClient); err != nil {
 		return fmt.Errorf("failed to migrate deployment status schemas: %w", err)
+	}
+
+	if err := s.Options.Config.UCP.StartLoadedTrustReporting(ctx, s.Options.Config.Authorization, "controller",
+		os.Getenv(mtls.PodUIDEnv), s.Options.UCPConnection); err != nil {
+		return err
 	}
 
 	logger.Info("Registering controllers.")

@@ -214,7 +214,7 @@ func (r *DeploymentTemplateReconciler) pruneOutputs(ctx context.Context, owner *
 	}
 	before := owner.Status.DeepCopy()
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
-	owner.Status.ObservedGeneration = owner.Generation
+	observeGeneration(owner)
 	result, decision := ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, error(nil)
 	switch {
 	case err != nil:

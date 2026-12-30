@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	controller_fake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -37,7 +38,9 @@ func withKubernetes(config ucp.CredentialBrokerConfig, remote *ucp.RemoteTargetI
 }
 
 func fakeKubernetesClients() (kubernetesClients, error) {
-	return kubernetesClients{Tokens: fake.NewClientset(), Runtime: controller_fake.NewClientBuilder().Build()}, nil
+	return kubernetesClients{
+		Tokens: fake.NewClientset(), Runtime: controller_fake.NewClientBuilder().Build(), Config: &rest.Config{Host: "https://control-plane.test"},
+	}, nil
 }
 
 func brokerTestOptions(t *testing.T, mode authz.Mode, broker ucp.CredentialBrokerConfig, authMethod string) *ucp.Options {

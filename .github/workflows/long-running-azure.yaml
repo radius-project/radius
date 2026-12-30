@@ -118,7 +118,7 @@ jobs:
 
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -185,7 +185,7 @@ jobs:
             test/magpiego
 
       - name: Login to Azure
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_SP_TESTS_APPID }}
           tenant-id: ${{ secrets.AZURE_SP_TESTS_TENANTID }}
@@ -414,7 +414,7 @@ jobs:
           echo "FUNCTEST_OIDC_ISSUER=${oidc_issuer}" >> "${GITHUB_OUTPUT}"
 
       - name: Re-login to Azure before functional tests
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_SP_TESTS_APPID }}
           tenant-id: ${{ secrets.AZURE_SP_TESTS_TENANTID }}
@@ -445,7 +445,7 @@ jobs:
         # federated OIDC to assume a role instead of static access keys; the
         # action exports short-lived AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
         # AWS_SESSION_TOKEN into the environment for the test step below.
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -488,12 +488,15 @@ jobs:
           #     isn't a resource ID, so the app delete fails with RecipeDeletionFailed. Fixed
           #     on main in #14093 (reported in #14066); remove this skip once LRT runs v0.64.0
           #     or later.
+          #   - Test_AWSNativeTypeRedeployAndDelete: v0.63.0 requires a final DocumentDB
+          #     snapshot even when Cloud Control deleted the cluster. Fixed on main in
+          #     #14167; remove this skip once LRT runs v0.64.0 or later (tracked in #14335).
           # Skip these exact tests until a release that includes the fixes is cut.
-          # See #12044, #12163, #12247, #12701, and #14093.
+          # See #12044, #12163, #12247, #12701, #14093, #14167, and #14335.
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AuthzMode_LoggedByEveryComponent)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AWSNativeTypeRedeployAndDelete|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail
@@ -569,7 +572,7 @@ jobs:
 
       - name: Login to Azure
         if: always()
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_SP_TESTS_APPID }}
           tenant-id: ${{ secrets.AZURE_SP_TESTS_TENANTID }}

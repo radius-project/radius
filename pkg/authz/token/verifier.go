@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -327,11 +328,19 @@ func (v *Verifier) VerifyRequest(r *http.Request) (authz.Identity, error) {
 // identity. Failures are *Error values: AuthorizationUnavailable if the signing keys are
 // not fresh or none are usable, otherwise InvalidAuthenticationInfo.
 func (v *Verifier) Verify(ctx context.Context, token string) (authz.Identity, error) {
-	if _, err := v.current(); err != nil {
+	claims, err := v.verifiedClaims(ctx, token)
+	if err != nil {
 		return authz.Identity{}, err
 	}
+	return v.identity(claims)
+}
+
+func (v *Verifier) verifiedClaims(ctx context.Context, token string) (*serviceAccountClaims, error) {
+	if _, err := v.current(); err != nil {
+		return nil, err
+	}
 	if token == "" {
-		return authz.Identity{}, invalid("missing bearer token", nil)
+		return nil, invalid("missing bearer token", nil)
 	}
 
 	claims, unknownKey, err := v.parse(token)
@@ -342,14 +351,14 @@ func (v *Verifier) Verify(ctx context.Context, token string) (authz.Identity, er
 	if err != nil {
 		var tokenErr *Error
 		if errors.As(err, &tokenErr) {
-			return authz.Identity{}, tokenErr
+			return nil, tokenErr
 		}
 		if unknownKey {
-			return authz.Identity{}, invalid("token is signed with an unknown key", nil)
+			return nil, invalid("token is signed with an unknown key", nil)
 		}
-		return authz.Identity{}, invalid("token is not valid", err)
+		return nil, invalid("token is not valid", err)
 	}
-	return v.identity(claims)
+	return claims, nil
 }
 
 // parse verifies token against the cached keys. unknownKey reports whether the token
@@ -430,6 +439,9 @@ type serviceAccountClaims struct {
 type kubernetesClaims struct {
 	Namespace      string        `json:"namespace"`
 	ServiceAccount namedResource `json:"serviceaccount"`
+
+	// Pod stays raw so a malformed pod claim affects only pod-bound verification.
+	Pod json.RawMessage `json:"pod,omitempty"`
 }
 
 type namedResource struct {

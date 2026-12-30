@@ -3,12 +3,37 @@
 {{- fail "providerGeneration and providerReplicas belong to deferred provider execution and are unsupported; all five workloads, including the trust-only controller, require verified coverage." -}}
 {{- end -}}
 {{- $journal := lookup "v1" "ConfigMap" .Release.Namespace "radius-provider-transition" -}}
+{{- $transition := dict -}}
 {{- if $journal -}}
 {{- $state := mustFromJson (dig "data" "state.json" "" $journal) -}}
 {{- if ne (toString $state.version) "2" -}}
 {{- fail "Legacy provider journal cannot be reinterpreted as token provider protocol v2. Preserve it for an explicit supported migration." -}}
 {{- end -}}
-{{- fail "Provider transition finalization is unavailable: production loaded-trust reporting and authorized observation, including controller coverage and aggregation caches, are incomplete." -}}
+{{- if or (ne (dig "metadata" "labels" "radius.io/provider-transition" "" $journal) .Release.Name)
+    (dig "metadata" "ownerReferences" (list) $journal) (dig "metadata" "deletionTimestamp" "" $journal)
+    (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $journal)
+    (empty (dig "metadata" "uid" "" $journal)) (ne (len $journal.data) 1) -}}
+{{- fail "TLS provider transition journal has foreign or incomplete ownership; preserve it for investigation." -}}
+{{- end -}}
+{{- $plan := $state.plan | default dict -}}
+{{- if or (ne (toString $plan.namespace) .Release.Namespace) (ne (toString $plan.release) .Release.Name) -}}
+{{- fail "TLS provider transition journal belongs to another release." -}}
+{{- end -}}
+{{/* Only rad executes a provider transition (#14047). Helm renders nothing
+     while workloads drain, and until verified renders exactly the journal's target.
+     A terminal journal leaves later changes to the ucp-config provider check. */}}
+{{- if has $state.phase (list "stopping" "recovering") -}}
+{{- fail "TLS provider transition is unfinished while its workloads are stopped; Helm cannot render it. Rerun rad upgrade kubernetes with the same provider and --confirm-tls-provider-outage to finish it, or --recover-tls-provider-transition to restore the source provider." -}}
+{{- else if has $state.phase (list "applying" "verifying") -}}
+{{- if or (ne (toString $plan.target) (include "radius.authz.tls.provider" .)) (ne (toString $plan.mode) (include "radius.authz.mode" .)) -}}
+{{- fail (printf "TLS provider transition journal selects provider %v in %v mode; Helm must render exactly that target." $plan.target $plan.mode) -}}
+{{- end -}}
+{{- if eq $state.phase "applying" -}}
+{{- $transition = $plan -}}
+{{- end -}}
+{{- else if not (has $state.phase (list "complete" "reverted")) -}}
+{{- fail "TLS provider transition journal has an invalid phase; preserve it for investigation." -}}
+{{- end -}}
 {{- end -}}
 {{/* This guards ordinary reconciliation, not a writer that also rewrites the live provider record. */}}
 {{- $config := lookup "v1" "ConfigMap" .Release.Namespace "ucp-config" -}}
@@ -54,8 +79,8 @@
 {{- if not (has $previous (list "radius" "external")) -}}
 {{- fail "Cannot establish the installed TLS provider: ucp-config has an invalid provider record." -}}
 {{- end -}}
-{{- if ne $previous (include "radius.authz.tls.provider" .) -}}
-{{- fail "TLS provider transition blocked before rendering workloads: production loaded-trust observation is unavailable; preserve the installed provider." -}}
+{{- if and (ne $previous (include "radius.authz.tls.provider" .)) (or (not $transition) (ne $previous (toString $transition.source))) -}}
+{{- fail "TLS provider transition blocked before rendering workloads: Helm cannot change the installed provider. Use rad upgrade kubernetes with --confirm-tls-provider-outage, which drains, applies and verifies the transition (#14047)." -}}
 {{- end -}}
 {{- end -}}
 {{- else if .Release.IsUpgrade -}}

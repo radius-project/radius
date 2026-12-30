@@ -807,7 +807,7 @@ func TestOrdinaryCertificatesPreserveCRLFPin(t *testing.T) {
 				if flags == "different CA" {
 					setCertificateValues(current, map[string]any{"caBundle": strings.ReplaceAll(string(other), "\n", "\r\n")})
 				}
-				target, _, err := impl.prepareOrdinaryCertificates(t.Context(), opts, c, nil, current, "selected", true)
+				target, _, _, err := impl.prepareOrdinaryCertificates(t.Context(), &opts, c, nil, current, "selected", true)
 				if flags == "different CA" {
 					require.ErrorContains(t, err, "coordinated CA migration")
 					return

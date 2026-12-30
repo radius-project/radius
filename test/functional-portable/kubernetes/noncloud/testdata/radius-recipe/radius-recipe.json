@@ -1,0 +1,80 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "languageVersion": "2.0",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "14967553147894906818"
+    }
+  },
+  "parameters": {
+    "name": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "string"
+    },
+    "image": {
+      "type": "string"
+    }
+  },
+  "imports": {
+    "radius": {
+      "provider": "Radius",
+      "version": "edge"
+    }
+  },
+  "resources": {
+    "app": {
+      "import": "radius",
+      "type": "Radius.Core/applications@2025-08-01-preview",
+      "properties": {
+        "name": "[format('{0}-app', parameters('name'))]",
+        "properties": {
+          "environment": "[parameters('environment')]"
+        }
+      }
+    },
+    "redis": {
+      "import": "radius",
+      "type": "Radius.Data/redisCaches@2025-08-01-preview",
+      "properties": {
+        "name": "[format('{0}-redis', parameters('name'))]",
+        "properties": {
+          "environment": "[parameters('environment')]",
+          "application": "[reference('app').id]"
+        }
+      },
+      "dependsOn": ["app"]
+    },
+    "container": {
+      "import": "radius",
+      "type": "Radius.Compute/containers@2025-08-01-preview",
+      "properties": {
+        "name": "[format('{0}-ctnr', parameters('name'))]",
+        "properties": {
+          "environment": "[parameters('environment')]",
+          "application": "[reference('app').id]",
+          "containers": {
+            "web": {
+              "image": "[parameters('image')]",
+              "ports": {
+                "web": {
+                  "containerPort": 3000
+                }
+              }
+            }
+          },
+          "connections": {
+            "redis": {
+              "source": "[reference('redis').id]"
+            }
+          }
+        }
+      },
+      "dependsOn": ["app", "redis"]
+    }
+  }
+}

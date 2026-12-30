@@ -175,8 +175,8 @@ func TestValidateNarrowingProviderRequest(t *testing.T) {
 		require.ErrorIs(t, ValidateNarrowing(parent, child, parent.ExpiresAt), &database.ErrInvalid{}, "managed secret: "+name)
 	}
 
-	// A recipe may not request another recipe, and a provenance or
-	// delete-only parent admits no provider request.
+	// A recipe may not request another recipe, and a delete-only parent admits
+	// no provider request.
 	recipeParent := &Record{ID: recordB, Approval: providerChild(ProviderRequestRecipe), Status: RecordActive, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
 	recipeParent.Approval.ParentRecordID = ""
 	another := providerChild(ProviderRequestRecipe)
@@ -193,6 +193,23 @@ func TestValidateNarrowingProviderRequest(t *testing.T) {
 		p := &Record{ID: recordB, Approval: rootApproval(), Status: RecordActive, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
 		change(&p.Approval)
 		require.ErrorIs(t, ValidateNarrowing(p, providerChild(ProviderRequestRecipe), parent.ExpiresAt), &database.ErrInvalid{}, "parent "+name)
+	}
+	// Under a controller source's creation record, a provider request keeps
+	// the source's provenance; under its delete-only record there is none.
+	source := &Provenance{ClusterID: "cluster", Source: ObjectKey{Name: "app"}}
+	for _, kind := range []ProviderRequestKind{ProviderRequestRecipe, ProviderRequestManagedSecret} {
+		p := &Record{ID: recordB, Approval: rootApproval(), Status: RecordActive, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+		p.Approval.Provenance = source
+		child := providerChild(kind)
+		child.Provenance = &Provenance{ClusterID: "cluster", Source: ObjectKey{Name: "app"}}
+		require.NoError(t, ValidateNarrowing(p, child, parent.ExpiresAt), kind)
+		child.Provenance = &Provenance{ClusterID: "cluster", Source: ObjectKey{Name: "other"}}
+		require.ErrorIs(t, ValidateNarrowing(p, child, parent.ExpiresAt), &database.ErrInvalid{}, "%s: other source", kind)
+		child.Provenance = nil
+		require.ErrorIs(t, ValidateNarrowing(p, child, parent.ExpiresAt), &database.ErrInvalid{}, "%s: dropped source", kind)
+		p.Approval.DeleteOnly = true
+		child.Provenance = source
+		require.ErrorIs(t, ValidateNarrowing(p, child, parent.ExpiresAt), &database.ErrInvalid{}, "%s: delete-only parent", kind)
 	}
 	// Under a provider-request parent, an ordinary child keeps its request.
 	child := recipeParent.Approval

@@ -117,10 +117,7 @@ func readAggregationServingInventoryFromSource(ctx context.Context, kube kuberne
 	if err := pin("Deployment", deployment); err != nil {
 		return inventory, err
 	}
-	count := int32(1)
-	if deployment.Spec.Replicas != nil {
-		count = *deployment.Spec.Replicas
-	}
+	count := deploymentReplicas(deployment)
 	if count < 1 || deployment.Spec.Paused || deployment.Generation <= 0 || deployment.Status.ObservedGeneration != deployment.Generation ||
 		deployment.Status.Replicas != count || deployment.Status.UpdatedReplicas != count ||
 		deployment.Status.ReadyReplicas != count || deployment.Status.AvailableReplicas != count {

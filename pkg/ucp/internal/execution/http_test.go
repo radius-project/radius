@@ -729,6 +729,10 @@ func TestWorkRequestPreservesHashInputs(t *testing.T) {
 		"no bound headers":     {wire: prefix + `"body":null,` + recipe + parameters + `}`, want: noHeaders},
 		"no recipe parameters": {wire: prefix + headers + `"body":null,` + recipe + `}`, want: noParameters},
 		"no recipe":            {wire: prefix + headers + `"body":null}`, want: noRecipe},
+		"forced delete": {
+			wire: `{"method":"DELETE","path":"/resource","apiVersion":"` + testAPIVersion + `","force":true}`,
+			want: model.Input{Method: "DELETE", Path: "/resource", APIVersion: testAPIVersion, Force: true},
+		},
 		"present empty recipe": {
 			wire:    prefix + headers + `"body":null,"recipe":{"reference":""}}`,
 			want:    emptyRecipe,

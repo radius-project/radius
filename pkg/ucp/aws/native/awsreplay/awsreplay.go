@@ -126,7 +126,7 @@ type Interaction struct {
 
 // Session records or replays the cassette of one test.
 type Session struct {
-	t         *testing.T
+	t         testing.TB
 	file      string
 	recording bool
 
@@ -531,8 +531,10 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	sc, federated := s.scope, s.roleARN == ""
 	s.mu.Unlock()
 	if err := refused(sc, federated, service, op); err != nil {
+		// An error from RoundTrip is a send failure the SDK retries, so a refusal answers as AWS would, with a 403 the
+		// SDK doesn't retry. IAM and STS both use the query protocol, which failed supports.
 		s.t.Error(err)
-		return nil, err
+		return failed(req, http.StatusForbidden)
 	}
 	var request []byte
 	if req.Body != nil {

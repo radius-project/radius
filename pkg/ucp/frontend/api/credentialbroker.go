@@ -30,9 +30,11 @@ import (
 
 // kubernetesClients are UCP's own in-cluster clients. Tokens creates TokenRequests and keeps the
 // template RoleBindings; Runtime reads the control-plane objects remote target authorization checks.
+// Config is their configuration.
 type kubernetesClients struct {
 	Tokens  kubernetes.Interface
 	Runtime runtime_client.Client
+	Config  *rest.Config
 }
 
 func inClusterKubernetesClients() (kubernetesClients, error) {
@@ -48,7 +50,7 @@ func inClusterKubernetesClients() (kubernetesClients, error) {
 	if err != nil {
 		return kubernetesClients{}, fmt.Errorf("create Kubernetes issuer runtime client: %w", err)
 	}
-	return kubernetesClients{Tokens: tokens, Runtime: runtime}, nil
+	return kubernetesClients{Tokens: tokens, Runtime: runtime, Config: config}, nil
 }
 
 // initializeCredentialBroker builds the internal token broker. It is built
@@ -233,6 +235,6 @@ func (s *Service) kubernetesIssuers(config *ucp.KubernetesIssuerConfig, options 
 		})
 		return err
 	}
-	options.ControlPlane, err = broker.NewControlPlaneIssuer(clients.Tokens, s.options.Config.Authorization.EffectiveControlPlaneNamespace(), templateNamespace)
+	options.ControlPlane, err = broker.NewControlPlaneIssuer(clients.Tokens, clients.Config, s.options.Config.Authorization.EffectiveControlPlaneNamespace(), templateNamespace)
 	return err
 }

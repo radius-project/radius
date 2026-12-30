@@ -806,6 +806,38 @@ func TestEndRecordCancelsOpenOperations(t *testing.T) {
 	}
 }
 
+func TestRefusedCompletionEndsHeldLease(t *testing.T) {
+	s, now := fixture(t)
+	r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+	require.NoError(t, err)
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+	require.NoError(t, err)
+	env := op.Envelope()
+	attempt := claim(t, s, env)
+	*now = now.Add(time.Minute)
+	_, err = s.EndRecord(t.Context(), r.ID, etag, model.RecordRevoked)
+	require.NoError(t, err)
+	held := *stored(t, s, env).Operation.Lease
+	require.True(t, now.Before(held.ExpiresAt))
+
+	// Neither another component nor a forged attempt can end the lease.
+	_, err = s.CompleteOperation(t.Context(), env, other, attempt, model.OperationSucceeded, nil)
+	require.ErrorIs(t, err, ErrNotActive)
+	forged := model.Attempt{ID: attempt.ID, Generation: attempt.Generation, Proof: "forged"}
+	_, err = s.CompleteOperation(t.Context(), env, worker, forged, model.OperationSucceeded, nil)
+	require.ErrorIs(t, err, ErrNotActive)
+	require.Equal(t, held, *stored(t, s, env).Operation.Lease)
+
+	// The holder's refused completion ends its lease without changing the status.
+	_, err = s.CompleteOperation(t.Context(), env, worker, attempt, model.OperationSucceeded, nil)
+	require.ErrorIs(t, err, ErrNotActive)
+	read := stored(t, s, env)
+	require.Equal(t, model.OperationCancelled, read.Operation.Status)
+	require.Equal(t, *now, read.Operation.Lease.ExpiresAt)
+	_, err = s.ExtendLease(t.Context(), env, worker, attempt, DefaultLeaseDuration)
+	require.Error(t, err)
+}
+
 // saveHookDB runs a hook before the first conditional operation save, so a
 // holder's write can interleave with UCP's cascade.
 type saveHookDB struct {

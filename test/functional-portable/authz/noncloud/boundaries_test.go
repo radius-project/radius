@@ -18,10 +18,9 @@ package authz
 
 import "testing"
 
-// The tests below are placeholders for the trust boundaries described in the internal
-// component authorization design (eng/design-notes/security/2026-09-internal-component-authorization.md).
-// Each is enabled by the pull request that implements the boundary. Expected results use the
-// design's error codes; see pkg/authz for their HTTP status codes.
+// The tests below cover the trust boundaries described in the internal component authorization
+// design (eng/design-notes/security/2026-09-internal-component-authorization.md). Expected results
+// use the design's error codes; see pkg/authz for their HTTP status codes.
 
 // Expected, for calls made directly to applications-rp rather than through UCP, which
 // attaches its own token: a call without a ServiceAccount token, or with a token issued for
@@ -46,16 +45,23 @@ func Test_Boundary_InternalCallers(t *testing.T) {
 	testInternalCallers(t)
 }
 
-// Expected: a deployment engine request for a resource outside the execution record's
-// actions or targets is rejected by UCP with GrantScopeExceeded (403).
+// Expected: the deployment engine asking UCP for a nested execution record, under the live root
+// record it was issued for a real deployment, for work the root record does not cover is refused
+// with ExecutionAdapterUnavailable (503), because the installed UCP plans nested deployments only
+// as callbacks, and UCP deploys nothing. The same request from another component is rejected with
+// AuthorizationFailed (403). Callbacks and nested requests outside the record's scope are rejected
+// with GrantScopeExceeded (403) in the pkg/ucp/internal/execution callback and authority unit
+// tests; a live case would need the root operation's lease proof, which UCP never stores.
 func Test_Boundary_RecordScopeExceeded(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: needs a harness hook that captures a live deployment engine execution grant so the test can replay it out of scope (tracked in https://github.com/radius-project/radius/issues/14047); GrantScopeExceeded is covered by the UCP broker and ARM-RPC handler unit tests")
+	testRecordScopeExceeded(t)
 }
 
-// Expected: a resource provider or worker receiving inputs that do not hash to the
-// operation's inputHash rejects the work with OperationInputMismatch (409).
+// Expected: the provider assigned a live operation from a real deployment claiming it with inputs
+// that do not hash to the operation's inputHash is rejected with OperationInputMismatch (409);
+// another provider's claim of the same operation is rejected with OperationNotAssigned (403).
+// Mismatched resource IDs and actions are covered by the pkg/ucp/internal/dataaccess unit tests.
 func Test_Boundary_OperationInputMismatch(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: needs a harness hook that captures a live operation assigned to a provider so the test can resend it with mismatched inputs (tracked in https://github.com/radius-project/radius/issues/14047); OperationInputMismatch is covered by the data-access controller unit tests")
+	testOperationInputMismatch(t)
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
@@ -65,13 +71,16 @@ func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
 	testControllerNamespaceMapping(t)
 }
 
-// Expected, in enforce with user RBAC off: deleting a DeploymentTemplate keeps its
-// finalizer with DeletionAuthorized=True/CleanupInProgress while UCP revokes its work and
-// deletes only the outputs UCP recorded for that template UID, then releases it. A
-// recreated template or namespace, or a non-terminating template, is refused with
-// ExecutionRecordNotActive (403) and keeps its finalizer and outputs.
+// Expected, in enforce: UCP's controller source deletion route refuses a live, non-terminating
+// DeploymentTemplate, a live template claimed to have vanished, and a stale UID with
+// ExecutionRecordNotActive (403), and another component's valid token with AuthorizationFailed
+// (403); none of those release the finalizer, and deleting the template through Kubernetes then
+// releases it. Requires a global.rbac.namespaceMappings entry for mappedNamespace. Exact-UID output
+// deletion, held-lease and pending-create recovery, and retry after a UCP failure need UCP fault
+// injection, so they are covered by the pkg/ucp/internal/execution controller_deletion_* unit and
+// envtest suites.
 func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
-	t.Skip("not yet runnable in Enforce: the cluster-backed cases (exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, finalizer release only after durable receipts) need a UCP fault-injection hook the functional harness lacks (tracked in https://github.com/radius-project/radius/issues/14047); the lifecycle is covered by pkg/ucp/internal/execution controller deletion unit and envtest suites")
+	testControllerSourceDeletion(t)
 }
 
 // Expected: a provider writing to the data-access service for an operation it is not

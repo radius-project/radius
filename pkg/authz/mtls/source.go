@@ -65,6 +65,8 @@ type material struct {
 	notAfter      time.Time
 	caPEM         []byte
 	epoch         uint64
+	// generation increases each time the Source installs changed material.
+	generation uint64
 }
 
 // Source holds a component's certificate, key, and CA bundle loaded from a directory,
@@ -79,6 +81,7 @@ type Source struct {
 	readFile func(string) ([]byte, error)
 
 	mu                   sync.Mutex
+	generations          uint64
 	digest               [sha256.Size]byte
 	current              atomic.Pointer[material]
 	serving              sync.Map
@@ -193,6 +196,8 @@ func (s *Source) Reload() (changed bool, err error) {
 		boundPublicTrust(m, trust)
 	}
 
+	s.generations++
+	m.generation = s.generations
 	s.digest = digest
 	s.retireServingGenerations(m)
 	s.current.Store(m)

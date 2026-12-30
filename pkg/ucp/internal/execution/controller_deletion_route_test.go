@@ -394,6 +394,7 @@ func TestControllerHostPreviewSourceDeletion(t *testing.T) {
 	req := controllerDeleteRequest(controllerCtx(t.Context()), "")
 	require.NoError(t, h.PreviewSourceDeletion(controllerCtx(t.Context()), req, sources.prov.Source))
 	require.Empty(t, c8Load(t, h.deletions, sources.prov.Ref()).Phase, "a preview writes no marker")
+	require.Equal(t, []previewEntry{{deleting: sources.prov.Source.UID, expires: h.Coverage().entries[0].expires}}, h.Coverage().entries)
 
 	requireAuthorityCode(t, h.PreviewSourceDeletion(t.Context(), req, sources.prov.Source), v1.CodeInvalidAuthenticationInfo)
 	resource := sources.prov.Source
@@ -404,6 +405,7 @@ func TestControllerHostPreviewSourceDeletion(t *testing.T) {
 	h.ready.Store(true)
 	sources.terminating = false
 	requireAuthorityCode(t, h.PreviewSourceDeletion(controllerCtx(t.Context()), req, sources.prov.Source), v1.CodeExecutionRecordNotActive)
+	require.Len(t, h.Coverage().entries, 1, "a failed deletion preview covers nothing")
 	_, err := h.DeleteSource(controllerCtx(t.Context()), req, sources.prov.Source, noActivate)
 	require.ErrorIs(t, err, ErrEnforcementDisabled, "DryRun never runs the lifecycle")
 }

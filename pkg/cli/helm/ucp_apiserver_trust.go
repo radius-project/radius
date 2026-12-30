@@ -48,6 +48,11 @@ const (
 	// Ordinary reconciliation must not delete it or discover trust from a signer.
 	ucpAPIServerTrustSecretName = "radius-apiserver-trust"
 
+	// ucpAPIServerTransitionSecretName is the rad-owned injection source that holds old and new CAs while authorization
+	// switches between Off and on and radius-apiserver-trust is a retained bootstrap source that rad must not rewrite.
+	// rad deletes it once the switch completes.
+	ucpAPIServerTransitionSecretName = "radius-apiserver-transition"
+
 	// ucpAPIServerCASecretName is the signing Secret, not an APIService injection source.
 	ucpAPIServerCASecretName = "radius-apiserver-ca"
 
@@ -373,8 +378,12 @@ func isRetainedAggregationTrust(secret *corev1.Secret) bool {
 
 // foreignUCPAPIServerTrustProblem describes a trust Secret that rad does not own.
 func foreignUCPAPIServerTrustProblem(radiusNamespace string) string {
+	return foreignUCPAPIServerTrustProblemNamed(radiusNamespace, ucpAPIServerTrustSecretName)
+}
+
+func foreignUCPAPIServerTrustProblemNamed(radiusNamespace, name string) string {
 	return fmt.Sprintf("Secret %s/%s does not hold only a non-empty %s with annotations %s=true, %s=%s and %s=%s as rad writes it",
-		radiusNamespace, ucpAPIServerTrustSecretName, caCertificateKey, allowDirectInjectionAnnotation,
+		radiusNamespace, name, caCertificateKey, allowDirectInjectionAnnotation,
 		releaseNameAnnotation, radiusReleaseName, releaseNamespaceAnnotation, radiusNamespace)
 }
 
@@ -565,19 +574,24 @@ func verifiesUCPCertificate(leaf *x509.Certificate, intermediates []*x509.Certif
 // readUCPAPIServerTrust returns the trust Secret, or nil if it does not exist, and, if rad owns it, the CA
 // certificates in it.
 func readUCPAPIServerTrust(ctx context.Context, client kubernetes.Interface, radiusNamespace string) ([]*x509.Certificate, *corev1.Secret, error) {
-	secret, err := client.CoreV1().Secrets(radiusNamespace).Get(ctx, ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	return readUCPAPIServerTrustNamed(ctx, client, radiusNamespace, ucpAPIServerTrustSecretName)
+}
+
+// readUCPAPIServerTrustNamed is readUCPAPIServerTrust for the injection source called name.
+func readUCPAPIServerTrustNamed(ctx context.Context, client kubernetes.Interface, radiusNamespace, name string) ([]*x509.Certificate, *corev1.Secret, error) {
+	secret, err := client.CoreV1().Secrets(radiusNamespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to read Secret %s/%s: %w", radiusNamespace, ucpAPIServerTrustSecretName, err)
+		return nil, nil, fmt.Errorf("failed to read Secret %s/%s: %w", radiusNamespace, name, err)
 	}
 	if !activeUCPAPIServerTrust(secret, radiusNamespace) {
 		return nil, secret, nil
 	}
 	cas, err := caCertificates(secret.Data[caCertificateKey])
 	if err != nil {
-		return nil, secret, fmt.Errorf("invalid Secret %s/%s ca.crt: %w", radiusNamespace, ucpAPIServerTrustSecretName, err)
+		return nil, secret, fmt.Errorf("invalid Secret %s/%s ca.crt: %w", radiusNamespace, name, err)
 	}
 	return cas, secret, nil
 }
@@ -585,6 +599,11 @@ func readUCPAPIServerTrust(ctx context.Context, client kubernetes.Interface, rad
 // writeUCPAPIServerTrust stores the CA certificates in ca.crt of the trust Secret, which holds no other data. It
 // returns the PEM bundle. It returns an error, and changes nothing, if a trust Secret that rad does not own exists.
 func writeUCPAPIServerTrust(ctx context.Context, client kubernetes.Interface, radiusNamespace string, cas []*x509.Certificate) ([]byte, error) {
+	return writeUCPAPIServerTrustNamed(ctx, client, radiusNamespace, ucpAPIServerTrustSecretName, cas)
+}
+
+// writeUCPAPIServerTrustNamed is writeUCPAPIServerTrust for the injection source called name.
+func writeUCPAPIServerTrustNamed(ctx context.Context, client kubernetes.Interface, radiusNamespace, name string, cas []*x509.Certificate) ([]byte, error) {
 	bundle := encodeCertificates(cas)
 	secrets := client.CoreV1().Secrets(radiusNamespace)
 	var foreign bool
@@ -596,26 +615,26 @@ func writeUCPAPIServerTrust(ctx context.Context, client kubernetes.Interface, ra
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
 		var err error
-		foreign, err = writeUCPAPIServerTrustOnce(ctx, secrets, radiusNamespace, bundle)
+		foreign, err = writeUCPAPIServerTrustOnce(ctx, secrets, radiusNamespace, name, bundle)
 		return err
 	})
 	if foreign {
-		return nil, fmt.Errorf("%s, so rad does not change it", foreignUCPAPIServerTrustProblem(radiusNamespace))
+		return nil, fmt.Errorf("%s, so rad does not change it", foreignUCPAPIServerTrustProblemNamed(radiusNamespace, name))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to write Secret %s/%s: %w", radiusNamespace, ucpAPIServerTrustSecretName, err)
+		return nil, fmt.Errorf("failed to write Secret %s/%s: %w", radiusNamespace, name, err)
 	}
 	return bundle, nil
 }
 
 // writeUCPAPIServerTrustOnce writes bundle to the trust Secret, or reports that rad does not own the Secret there. An
 // update carries the resourceVersion rad read, so it fails rather than overwrite a Secret that changed since.
-func writeUCPAPIServerTrustOnce(ctx context.Context, secrets typedcorev1.SecretInterface, radiusNamespace string, bundle []byte) (bool, error) {
-	secret, err := secrets.Get(ctx, ucpAPIServerTrustSecretName, metav1.GetOptions{})
+func writeUCPAPIServerTrustOnce(ctx context.Context, secrets typedcorev1.SecretInterface, radiusNamespace, name string, bundle []byte) (bool, error) {
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		created := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      ucpAPIServerTrustSecretName,
+				Name:      name,
 				Namespace: radiusNamespace,
 				Labels:    map[string]string{"app.kubernetes.io/name": "ucp", "app.kubernetes.io/part-of": "radius"},
 				Annotations: map[string]string{
@@ -637,7 +656,7 @@ func writeUCPAPIServerTrustOnce(ctx context.Context, secrets typedcorev1.SecretI
 		return false, err
 	}
 	if isRetainedAggregationTrust(secret) {
-		return false, fmt.Errorf("preserve retained aggregation trust Secret %s/%s; use the certificate lifecycle instead of overwriting its public CA", radiusNamespace, ucpAPIServerTrustSecretName)
+		return false, fmt.Errorf("preserve retained aggregation trust Secret %s/%s; use the certificate lifecycle instead of overwriting its public CA", radiusNamespace, name)
 	}
 	if !ownsUCPAPIServerTrust(secret, radiusNamespace) {
 		return true, nil
@@ -936,10 +955,7 @@ func volumeReferences(source corev1.VolumeSource, kind string) []string {
 }
 
 func ucpRolledOut(deployment *appsv1.Deployment) bool {
-	replicas := int32(1)
-	if deployment.Spec.Replicas != nil {
-		replicas = *deployment.Spec.Replicas
-	}
+	replicas := deploymentReplicas(deployment)
 	// Replicas counts old and new pods, so equal counts mean no pod with the earlier template is left.
 	return deployment.Status.ObservedGeneration >= deployment.Generation && deployment.Status.Replicas == replicas &&
 		deployment.Status.UpdatedReplicas == replicas && deployment.Status.AvailableReplicas == replicas
