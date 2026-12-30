@@ -42,5 +42,5 @@ type planeController struct {
 // Run returns the plane.
 func (c *planeController) Run(ctx context.Context, w http.ResponseWriter, req *http.Request) (armrpc_rest.Response, error) {
 	id := v1.ARMRequestContextFromContext(ctx).ResourceID
-	return armrpc_rest.NewOKResponse(PlaneResource{ID: id.String(), Name: id.Name(), Type: PlaneResourceType, Properties: c.plane.def.Info()}), nil
+	return armrpc_rest.NewOKResponse(PlaneResource{ID: id.String(), Name: id.Name(), Type: PlaneResourceType, Properties: c.plane.info()}), nil
 }
