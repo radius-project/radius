@@ -138,6 +138,24 @@ The initializer scans a manifest directory, merges files by namespace (so
 the database**, bypassing the HTTP API and async queue. This path exists so
 the cluster boots into a known good state without going through itself.
 
+The initializer runs on every start, not only on the first install, and users
+can add their own types to a built-in namespace. Each start applies these rules:
+
+- The release owns the types in its manifests and the location `address`.
+  Startup overwrites them, so a change to a built-in type made through Path A
+  lasts until the next restart.
+- A type that a user added stays registered. API writes set `updatedApiVersion`
+  on the type's record and the initializer leaves it empty, which is how startup
+  tells a user's type from a built-in one.
+- When a release drops a type but still ships others in its namespace, startup
+  removes the type from the `Location` and `ResourceProviderSummary` records. It
+  stays if a user registered it through Path A since the last start.
+
+The provider, location, and summary records are saved with an ETag check, so
+startup does not discard a write by an API request or another UCP replica. If a
+record becomes too large to store, startup leaves out the largest user types and
+logs an error that names them.
+
 ### Storage Layout
 
 All records live under the local Radius plane:

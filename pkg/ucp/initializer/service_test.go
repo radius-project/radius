@@ -17,13 +17,20 @@ limitations under the License.
 package initializer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/cli/manifest"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -32,6 +39,7 @@ import (
 	"github.com/radius-project/radius/pkg/defaults"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp"
+	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,6 +206,459 @@ func Test_registerResourceProviderDirect(t *testing.T) {
 		require.NotNil(t, obj)
 	})
 
+}
+
+const (
+	testRootScope  = "/planes/radius/local"
+	testProviderID = testRootScope + "/providers/System.Resources/resourceProviders/Radius.Test"
+	testLocationID = testProviderID + "/locations/global"
+	testSummaryID  = testRootScope + "/providers/System.Resources/resourceProviderSummaries/Radius.Test"
+	testAPIVersion = "2026-01-01-preview"
+)
+
+func Test_registerResourceProviderDirect_UserTypes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("lists a user type again after an earlier release dropped it", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets"))
+		saveUserTypeRecords(t, dbClient, testProviderID, "gadgets")
+		// A leftover from a built-in type of the same name that an earlier release shipped.
+		require.NoError(t, saveResource(t.Context(), dbClient, testProviderID+"/resourceTypes/gadgets/apiVersions/2020-01-01", datamodel.APIVersion{Name: "2020-01-01"}))
+		require.ElementsMatch(t, []string{"widgets"}, listedTypes(t, dbClient))
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.ElementsMatch(t, []string{"widgets", "gadgets"}, listedTypes(t, dbClient))
+		location := getRecord[datamodel.Location](t, dbClient, testLocationID)
+		require.Equal(t, map[string]datamodel.LocationAPIVersionConfiguration{testAPIVersion: {}}, location.Properties.ResourceTypes["gadgets"].APIVersions)
+		summary := getRecord[datamodel.ResourceProviderSummary](t, dbClient, testSummaryID)
+		require.Equal(t, datamodel.ResourceProviderSummaryPropertiesResourceType{
+			DefaultAPIVersion: new(testAPIVersion),
+			Capabilities:      []string{datamodel.CapabilityManualResourceProvisioning},
+			Description:       new("user type"),
+			Icon:              new("<svg/>"),
+			IconHash:          new("hash"),
+			APIVersions: map[string]datamodel.ResourceProviderSummaryPropertiesAPIVersion{
+				testAPIVersion: {Schema: map[string]any{"type": "object"}},
+			},
+		}, summary.Properties.ResourceTypes["gadgets"])
+	})
+
+	t.Run("built-in type wins over a user type of the same name", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets"))
+		addUserType(t, dbClient, "Gadgets")
+
+		register(t, dbClient, builtInProvider("widgets", "gadgets"))
+
+		require.ElementsMatch(t, []string{"widgets", "gadgets"}, listedTypes(t, dbClient))
+		resourceType := getRecord[datamodel.ResourceType](t, dbClient, testProviderID+"/resourceTypes/gadgets")
+		require.Equal(t, "built-in type", *resourceType.Properties.Description)
+		location := getRecord[datamodel.Location](t, dbClient, testLocationID)
+		require.NotContains(t, location.Properties.ResourceTypes["gadgets"].APIVersions, testAPIVersion)
+
+		// The release owns the type from now on, so it goes away when a later release drops it.
+		register(t, dbClient, builtInProvider("widgets"))
+		require.ElementsMatch(t, []string{"widgets"}, listedTypes(t, dbClient))
+	})
+
+	t.Run("a dropped built-in type stays gone until a user registers it", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets", "gadgets"))
+
+		register(t, dbClient, builtInProvider("widgets"))
+		require.ElementsMatch(t, []string{"widgets"}, listedTypes(t, dbClient))
+
+		addUserType(t, dbClient, "gadgets")
+		register(t, dbClient, builtInProvider("widgets"))
+		require.ElementsMatch(t, []string{"widgets", "gadgets"}, listedTypes(t, dbClient))
+	})
+
+	t.Run("keeps one entry when its casing differs from the type's record", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets"))
+		addUserType(t, dbClient, "Gadgets")
+		saveUserTypeRecords(t, dbClient, testProviderID, "gadgets")
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.ElementsMatch(t, []string{"widgets", "Gadgets"}, listedTypes(t, dbClient))
+	})
+
+	for _, state := range []v1.ProvisioningState{v1.ProvisioningStateAccepted, v1.ProvisioningStateFailed} {
+		t.Run(fmt.Sprintf("keeps a listed type in state %s but does not list an unlisted one", state), func(t *testing.T) {
+			t.Parallel()
+			dbClient := inmemory.NewClient()
+			register(t, dbClient, builtInProvider("widgets"))
+			addUserType(t, dbClient, "gadgets")
+			saveUserTypeRecords(t, dbClient, testProviderID, "gizmos")
+			for _, typeName := range []string{"gadgets", "gizmos"} {
+				require.NoError(t, updateRecord(t.Context(), dbClient, testProviderID+"/resourceTypes/"+typeName, func(resourceType *datamodel.ResourceType) error {
+					resourceType.AsyncProvisioningState = state
+					return nil
+				}))
+			}
+
+			register(t, dbClient, builtInProvider("widgets"))
+
+			require.ElementsMatch(t, []string{"widgets", "gadgets"}, listedTypes(t, dbClient))
+		})
+	}
+
+	t.Run("does not route a listed type that the location leaves out", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets"))
+		addUserType(t, dbClient, "gadgets")
+		require.NoError(t, updateRecord(t.Context(), dbClient, testLocationID, func(location *datamodel.Location) error {
+			delete(location.Properties.ResourceTypes, "gadgets")
+			return nil
+		}))
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.NotContains(t, getRecord[datamodel.Location](t, dbClient, testLocationID).Properties.ResourceTypes, "gadgets")
+		require.Contains(t, getRecord[datamodel.ResourceProviderSummary](t, dbClient, testSummaryID).Properties.ResourceTypes, "gadgets")
+	})
+
+	t.Run("replaces or skips records that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		saveUserTypeRecords(t, dbClient, testProviderID, "gadgets")
+		for _, id := range []string{testProviderID, testLocationID, testSummaryID, testProviderID + "/resourceTypes/gizmos"} {
+			require.NoError(t, saveResource(t.Context(), dbClient, id, "unreadable"))
+		}
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.ElementsMatch(t, []string{"widgets", "gadgets"}, listedTypes(t, dbClient))
+	})
+
+	t.Run("ignores user types of a namespace with the same prefix", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		saveUserTypeRecords(t, dbClient, testProviderID+"ing", "gadgets")
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.ElementsMatch(t, []string{"widgets"}, listedTypes(t, dbClient))
+	})
+
+	t.Run("keeps tags and other locations but not the address", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		register(t, dbClient, builtInProvider("widgets"))
+		require.NoError(t, updateRecord(t.Context(), dbClient, testProviderID, func(provider *datamodel.ResourceProvider) error {
+			provider.Tags = map[string]string{"team": "messaging"}
+			return nil
+		}))
+		require.NoError(t, updateRecord(t.Context(), dbClient, testSummaryID, func(summary *datamodel.ResourceProviderSummary) error {
+			summary.Properties.Locations["east"] = datamodel.ResourceProviderSummaryPropertiesLocation{}
+			return nil
+		}))
+		require.NoError(t, updateRecord(t.Context(), dbClient, testLocationID, func(location *datamodel.Location) error {
+			location.Properties.Address = new("http://dynamic-rp.radius-system:8082")
+			return nil
+		}))
+
+		register(t, dbClient, builtInProvider("widgets"))
+
+		require.Equal(t, map[string]string{"team": "messaging"}, getRecord[datamodel.ResourceProvider](t, dbClient, testProviderID).Tags)
+		locations := getRecord[datamodel.ResourceProviderSummary](t, dbClient, testSummaryID).Properties.Locations
+		require.Len(t, locations, 2)
+		require.Contains(t, locations, "east")
+		require.Nil(t, getRecord[datamodel.Location](t, dbClient, testLocationID).Properties.Address)
+	})
+}
+
+func Test_registerResourceProviderDirect_Errors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		// failOn is the ID that Get fails on, or the resource type that Query fails on.
+		failOn   string
+		expected string
+	}{
+		{name: "provider", failOn: testProviderID, expected: "failed to save resource provider Radius.Test: database is down"},
+		{name: "summary of a lost type", failOn: testSummaryID, expected: "failed to save location Radius.Test/global: database is down"},
+		{
+			name:     "resource types",
+			failOn:   datamodel.ResourceTypeResourceType,
+			expected: "failed to save location Radius.Test/global: failed to list System.Resources/resourceProviders/resourceTypes of " + testProviderID + ": database is down",
+		},
+		{
+			name:     "API versions",
+			failOn:   datamodel.APIVersionResourceType,
+			expected: "failed to list System.Resources/resourceProviders/resourceTypes/apiVersions of " + testProviderID + "/resourceTypes/gadgets: database is down",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := inmemory.NewClient()
+			saveUserTypeRecords(t, db, testProviderID, "gadgets")
+
+			err := registerResourceProviderDirect(t.Context(), &interceptingClient{Client: db, failOn: tc.failOn}, "local", builtInProvider("widgets"))
+			require.ErrorContains(t, err, tc.expected)
+		})
+	}
+}
+
+func Test_registerResourceProviderDirect_SaveErrors(t *testing.T) {
+	t.Parallel()
+
+	// setup lists three user types, of which gizmos takes the most space.
+	setup := func(t *testing.T) *inmemory.Client {
+		db := inmemory.NewClient()
+		register(t, db, builtInProvider("widgets"))
+		for _, typeName := range []string{"gadgets", "gizmos", "gears"} {
+			addUserType(t, db, typeName)
+		}
+		require.NoError(t, updateRecord(t.Context(), db, testSummaryID, func(summary *datamodel.ResourceProviderSummary) error {
+			entry := summary.Properties.ResourceTypes["gizmos"]
+			entry.Description = new(strings.Repeat("a", 1000))
+			summary.Properties.ResourceTypes["gizmos"] = entry
+			return nil
+		}))
+		return db
+	}
+	// failSummarySave returns err when the summary lists more than limit types.
+	failSummarySave := func(limit int, err error) func(obj *database.Object) error {
+		return func(obj *database.Object) error {
+			if summary, ok := obj.Data.(*datamodel.ResourceProviderSummary); ok && len(summary.Properties.ResourceTypes) > limit {
+				return err
+			}
+			return nil
+		}
+	}
+	tooLarge := &database.ErrTooLarge{Err: errors.New("etcdserver: request is too large")}
+
+	t.Run("leaves out the largest user type when the record is too large", func(t *testing.T) {
+		t.Parallel()
+		db := setup(t)
+		var logs []string
+		ctx := logr.NewContext(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}))
+
+		client := &interceptingClient{Client: db, saveErr: failSummarySave(3, tooLarge)}
+		require.NoError(t, registerResourceProviderDirect(ctx, client, "local", builtInProvider("widgets")))
+
+		summary := getRecord[datamodel.ResourceProviderSummary](t, db, testSummaryID)
+		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears"}, slices.Collect(maps.Keys(summary.Properties.ResourceTypes)))
+		require.Contains(t, getRecord[datamodel.Location](t, db, testLocationID).Properties.ResourceTypes, "gizmos")
+		require.Len(t, logs, 1)
+		require.Contains(t, logs[0], `"error"="the resource is too large to store: etcdserver: request is too large"`)
+		require.Contains(t, logs[0], `"resourceProvider"="`+testProviderID+`"`)
+		require.Contains(t, logs[0], `"resourceTypes"=["gizmos"]`)
+
+		// The type's own record stays, so it is listed again once the record fits.
+		register(t, db, builtInProvider("widgets"))
+		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears", "gizmos"}, listedTypes(t, db))
+	})
+
+	t.Run("fails when the built-in types alone are too large", func(t *testing.T) {
+		t.Parallel()
+		db := setup(t)
+		client := &interceptingClient{Client: db, saveErr: failSummarySave(0, tooLarge)}
+
+		err := registerResourceProviderDirect(t.Context(), client, "local", builtInProvider("widgets"))
+		require.ErrorIs(t, err, tooLarge)
+		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears", "gizmos"}, listedTypes(t, db))
+	})
+
+	t.Run("fails and keeps user types on any other error", func(t *testing.T) {
+		t.Parallel()
+		db := setup(t)
+		attempts := 0
+		client := &interceptingClient{Client: db, saveErr: func(obj *database.Object) error {
+			if obj.ID != testSummaryID {
+				return nil
+			}
+			attempts++
+			return errors.New("etcdserver: request timed out")
+		}}
+
+		err := registerResourceProviderDirect(t.Context(), client, "local", builtInProvider("widgets"))
+		require.EqualError(t, err, "failed to save resource provider summary Radius.Test: etcdserver: request timed out")
+		require.Equal(t, 1, attempts)
+		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears", "gizmos"}, listedTypes(t, db))
+	})
+}
+
+func Test_registerResourceProviderDirect_ConcurrentWrites(t *testing.T) {
+	t.Parallel()
+
+	// Each case runs another UCP replica's registration, followed by a user adding a type, right before this replica
+	// saves one of the shared records.
+	for _, id := range []string{testLocationID, testSummaryID} {
+		for _, firstInstall := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s first install %t", filepath.Base(filepath.Dir(id)), firstInstall), func(t *testing.T) {
+				t.Parallel()
+				db := inmemory.NewClient()
+				if !firstInstall {
+					register(t, db, builtInProvider("widgets"))
+				}
+
+				interrupted := false
+				replica := &interceptingClient{Client: db, beforeSave: func(saving string) {
+					if saving == id && !interrupted {
+						interrupted = true
+						register(t, db, builtInProvider("widgets", "sprockets"))
+						addUserType(t, db, "gadgets")
+					}
+				}}
+				register(t, replica, builtInProvider("widgets", "sprockets"))
+
+				require.True(t, interrupted)
+				require.ElementsMatch(t, []string{"widgets", "sprockets", "gadgets"}, listedTypes(t, db))
+			})
+		}
+	}
+
+	t.Run("built-in type wins when a user registers it during startup", func(t *testing.T) {
+		t.Parallel()
+		db := inmemory.NewClient()
+		register(t, db, builtInProvider("widgets"))
+		interrupted := false
+		replica := &interceptingClient{Client: db, beforeSave: func(saving string) {
+			if saving == testLocationID && !interrupted {
+				interrupted = true
+				addUserType(t, db, "widgets")
+			}
+		}}
+		register(t, replica, builtInProvider("widgets"))
+
+		location := getRecord[datamodel.Location](t, db, testLocationID)
+		require.Equal(t, map[string]datamodel.LocationAPIVersionConfiguration{"2025-08-01-preview": {}}, location.Properties.ResourceTypes["widgets"].APIVersions)
+		summary := getRecord[datamodel.ResourceProviderSummary](t, db, testSummaryID)
+		require.Equal(t, "built-in type", *summary.Properties.ResourceTypes["widgets"].Description)
+	})
+
+	t.Run("gives up when a record never stops changing", func(t *testing.T) {
+		t.Parallel()
+		db := inmemory.NewClient()
+		register(t, db, builtInProvider("widgets"))
+		replica := &interceptingClient{Client: db, beforeSave: func(saving string) {
+			if saving == testLocationID {
+				require.NoError(t, saveResource(t.Context(), db, testLocationID, datamodel.Location{}))
+			}
+		}}
+
+		err := registerResourceProviderDirect(t.Context(), replica, "local", builtInProvider("widgets"))
+		require.ErrorContains(t, err, testLocationID+" kept changing while it was being updated")
+	})
+}
+
+// interceptingClient runs beforeSave before every Save and fails the ones that saveErr returns an error for. It fails a
+// Get of the ID failOn and a Query for the resource type failOn.
+type interceptingClient struct {
+	database.Client
+	beforeSave func(id string)
+	saveErr    func(obj *database.Object) error
+	failOn     string
+}
+
+func (c *interceptingClient) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
+	if id == c.failOn {
+		return nil, errors.New("database is down")
+	}
+	return c.Client.Get(ctx, id, options...)
+}
+
+func (c *interceptingClient) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	if c.beforeSave != nil {
+		c.beforeSave(obj.ID)
+	}
+	if c.saveErr != nil {
+		if err := c.saveErr(obj); err != nil {
+			return err
+		}
+	}
+	return c.Client.Save(ctx, obj, options...)
+}
+
+func (c *interceptingClient) Query(ctx context.Context, query database.Query, options ...database.QueryOptions) (*database.ObjectQueryResult, error) {
+	if query.ResourceType == c.failOn {
+		return nil, errors.New("database is down")
+	}
+	return c.Client.Query(ctx, query, options...)
+}
+
+func builtInProvider(typeNames ...string) manifest.ResourceProvider {
+	rp := manifest.ResourceProvider{Namespace: "Radius.Test", Types: map[string]*manifest.ResourceType{}}
+	for _, typeName := range typeNames {
+		rp.Types[typeName] = &manifest.ResourceType{
+			Description: new("built-in type"),
+			APIVersions: map[string]*manifest.ResourceTypeAPIVersion{"2025-08-01-preview": {Schema: map[string]any{}}},
+		}
+	}
+	return rp
+}
+
+func register(t *testing.T, dbClient database.Client, rp manifest.ResourceProvider) {
+	t.Helper()
+	require.NoError(t, registerResourceProviderDirect(t.Context(), dbClient, "local", rp))
+}
+
+// saveUserTypeRecords saves a resource type and an API version as the API stores them.
+func saveUserTypeRecords(t *testing.T, dbClient database.Client, providerID string, typeName string) (datamodel.ResourceType, datamodel.APIVersion) {
+	t.Helper()
+	resourceType := datamodel.ResourceType{
+		Name:                   typeName,
+		UpdatedAPIVersion:      v20231001preview.Version,
+		AsyncProvisioningState: v1.ProvisioningStateSucceeded,
+		Properties: datamodel.ResourceTypeProperties{
+			Capabilities:      []string{datamodel.CapabilityManualResourceProvisioning},
+			DefaultAPIVersion: new(testAPIVersion),
+			Description:       new("user type"),
+			Icon:              new("<svg/>"),
+			IconHash:          new("hash"),
+		},
+	}
+	apiVersion := datamodel.APIVersion{
+		Name:              testAPIVersion,
+		UpdatedAPIVersion: v20231001preview.Version,
+		Properties:        datamodel.APIVersionProperties{Schema: map[string]any{"type": "object"}},
+	}
+	typeID := providerID + "/resourceTypes/" + typeName
+	require.NoError(t, saveResource(t.Context(), dbClient, typeID, resourceType))
+	require.NoError(t, saveResource(t.Context(), dbClient, typeID+"/apiVersions/"+testAPIVersion, apiVersion))
+	return resourceType, apiVersion
+}
+
+// addUserType saves a user's type and lists it in the location and summary, like `rad resource-type create`.
+func addUserType(t *testing.T, dbClient database.Client, typeName string) {
+	t.Helper()
+	resourceType, apiVersion := saveUserTypeRecords(t, dbClient, testProviderID, typeName)
+	apiVersions := []datamodel.APIVersion{apiVersion}
+	require.NoError(t, updateRecord(t.Context(), dbClient, testSummaryID, func(summary *datamodel.ResourceProviderSummary) error {
+		summary.Properties.ResourceTypes[typeName] = newSummaryEntry(resourceType, apiVersions)
+		return nil
+	}))
+	require.NoError(t, updateRecord(t.Context(), dbClient, testLocationID, func(location *datamodel.Location) error {
+		location.Properties.ResourceTypes[typeName] = newLocationEntry(resourceType, apiVersions)
+		return nil
+	}))
+}
+
+// listedTypes returns the names of the types that the summary lists, and checks that the location lists the same.
+func listedTypes(t *testing.T, dbClient database.Client) []string {
+	t.Helper()
+	listed := slices.Sorted(maps.Keys(getRecord[datamodel.ResourceProviderSummary](t, dbClient, testSummaryID).Properties.ResourceTypes))
+	routed := slices.Sorted(maps.Keys(getRecord[datamodel.Location](t, dbClient, testLocationID).Properties.ResourceTypes))
+	require.Equal(t, listed, routed)
+	return listed
+}
+
+func getRecord[T any](t *testing.T, dbClient database.Client, id string) *T {
+	t.Helper()
+	record, err := database.GetResource[T](t.Context(), dbClient, id)
+	require.NoError(t, err)
+	return record
 }
 
 func Test_Run(t *testing.T) {

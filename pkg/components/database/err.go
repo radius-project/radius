@@ -74,3 +74,27 @@ func (e *ErrConcurrency) Is(target error) bool {
 	_, ok := target.(*ErrConcurrency)
 	return ok
 }
+
+var _ error = (*ErrTooLarge)(nil)
+
+// ErrTooLarge is returned by Save when the data store rejects an object because of its size.
+type ErrTooLarge struct {
+	// Err is the error that the data store returned.
+	Err error
+}
+
+// Error returns a string describing the size error and its cause.
+func (e *ErrTooLarge) Error() string {
+	return fmt.Sprintf("the resource is too large to store: %v", e.Err)
+}
+
+// Is checks if the target error is an instance of ErrTooLarge.
+func (e *ErrTooLarge) Is(target error) bool {
+	_, ok := target.(*ErrTooLarge)
+	return ok
+}
+
+// Unwrap returns the error that the data store returned.
+func (e *ErrTooLarge) Unwrap() error {
+	return e.Err
+}
