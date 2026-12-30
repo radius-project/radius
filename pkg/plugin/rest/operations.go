@@ -37,7 +37,7 @@ func (h *Handler) isOperation(response map[string]any) bool {
 	name, _ := response["name"].(string)
 	_, hasDone := response["done"]
 	_, hasMetadata := response["metadata"]
-	return strings.Contains(name, "/operations/") || (name != "" && (hasDone || hasMetadata) && !hasResourceFields(response))
+	return strings.HasPrefix(name, "operations/") || strings.Contains(name, "/operations/") || (name != "" && (hasDone || hasMetadata) && !hasResourceFields(response))
 }
 
 func hasResourceFields(response map[string]any) bool {

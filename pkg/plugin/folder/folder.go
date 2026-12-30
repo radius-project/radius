@@ -430,6 +430,11 @@ func ApplyFixes(s *rest.Schema, path string) (*rest.Schema, error) {
 			list, _ := current[target].([]any)
 			remove := pointers(value)
 			current[target] = slices.DeleteFunc(list, func(v any) bool { return slices.Contains(remove, v) })
+		case "properties":
+			// A property the spec doesn't have, such as the content of a file that a call of its own uploads.
+			properties, _ := current["properties"].(map[string]any)
+			added, _ := value.(map[string]any)
+			current["properties"] = mergeMaps(properties, added)
 		case "api":
 			api, _ := current["api"].(map[string]any)
 			current["api"] = mergeMaps(api, value.(map[string]any))

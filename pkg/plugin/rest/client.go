@@ -107,6 +107,10 @@ type call struct {
 	path   string
 	query  url.Values
 	body   any
+
+	// raw, when set, is the body as it is, with its contentType, instead of body as JSON.
+	raw         []byte
+	contentType string
 }
 
 func (cl *Client) cloud() string {
@@ -128,19 +132,23 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	}
 
 	var body io.Reader
-	if c.body != nil {
+	contentType := ""
+	switch {
+	case c.raw != nil:
+		body, contentType = bytes.NewReader(c.raw), c.contentType
+	case c.body != nil:
 		data, err := json.Marshal(c.body)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(data)
+		body, contentType = bytes.NewReader(data), "application/json"
 	}
 	req, err := http.NewRequestWithContext(ctx, c.method, target, body)
 	if err != nil {
 		return err
 	}
-	if c.body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if cl.Endpoint != "" {
 		req.Header.Set(HostHeader, c.host)

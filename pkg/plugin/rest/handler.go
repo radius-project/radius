@@ -40,6 +40,9 @@ var _ cloudresource.Handler = (*Handler)(nil)
 type Handler struct {
 	schema *Schema
 	client *Client
+
+	// reader, when set, reads the resource instead of the api block's read (ReadWith).
+	reader func(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error)
 }
 
 // NewHandler creates a Handler for the type the schema describes.
@@ -96,6 +99,9 @@ func (h *Handler) Read(ctx context.Context, scope cloudresource.Scope, identifie
 }
 
 func (h *Handler) read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	if h.reader != nil {
+		return h.reader(ctx, scope, identifier)
+	}
 	v := h.valuesOf(scope, identifier, nil)
 	if read := h.api().Read; read != nil && read.FromList {
 		return h.readFromList(ctx, v, identifier)

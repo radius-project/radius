@@ -98,3 +98,26 @@ func Test_Changes_GivesTheNewValueOfEachChangedField(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"labels": map[string]any{"a": "z", "c": "d"}, "note": nil}, changed)
 }
+
+// A type that is an entry of a list has no path of its own. Its Go code says how to read it, and the handler does so after
+// an operation too.
+func Test_ReadWith_ReplacesTheReadAfterAnOperation(t *testing.T) {
+	t.Parallel()
+	h, _ := newHandlerFor(t, diskSchema(), map[string][]reply{
+		"POST /projects/p/entries": {{200, map[string]any{"name": "op1", "status": "RUNNING"}}},
+		"GET /op1":                 {{200, map[string]any{"name": "op1", "status": "DONE"}}},
+	})
+	reads := 0
+	h.ReadWith(func(context.Context, cloudresource.Scope, string) (map[string]any, error) {
+		reads++
+		return map[string]any{"name": "d"}, nil
+	})
+	ctx := context.Background()
+
+	started, err := h.Send(ctx, cloudresource.UpdateRequest{Scope: testScope, Identifier: "d"}, Call{Path: "projects/{project}/entries", Body: map[string]any{"key": "d"}})
+	require.NoError(t, err)
+	progress, err := h.Progress(ctx, cloudresource.ProgressRequest{Scope: testScope, Identifier: "d", Operation: cloudresource.OperationCreate, Token: started.Token})
+	require.NoError(t, err)
+	require.True(t, progress.Done)
+	require.Equal(t, 1, reads)
+}

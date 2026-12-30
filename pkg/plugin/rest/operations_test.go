@@ -206,3 +206,20 @@ func mustDiff(t *testing.T, from, to map[string]any) jsondiff.Patch {
 	require.NoError(t, err)
 	return patch
 }
+
+// Some APIs, such as Service Networking, answer with only an operation's name while it runs.
+func Test_LongRunning_OperationWithOnlyAName(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "example.googleapis.com", BasePath: "v1", ResourcePath: "projects/{project}/links/{name}", CollectionPath: "projects/{project}/links", Operation: OperationLongRunning}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	h, _ := newHandlerFor(t, s, map[string][]reply{
+		"DELETE /v1/projects/p/links/l": {{200, map[string]any{"name": "operations/o1"}}},
+		"GET /v1/operations/o1":         {{200, map[string]any{"name": "operations/o1", "done": true, "error": map[string]any{"code": 9, "message": "it is in use"}}}},
+	})
+
+	started, err := h.Delete(context.Background(), testScope, "l")
+	require.NoError(t, err)
+	progress, err := h.Progress(context.Background(), cloudresource.ProgressRequest{Scope: testScope, Identifier: "l", Operation: cloudresource.OperationDelete, Token: started.Token})
+	require.NoError(t, err)
+	require.ErrorContains(t, progress.Failure, "it is in use")
+}

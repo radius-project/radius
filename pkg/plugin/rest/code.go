@@ -73,12 +73,16 @@ type Request struct {
 	Method, Host, Path string
 	Query              url.Values
 	Body               any
+
+	// Raw, when set, is the body as it is, with its ContentType, such as a file to upload, instead of Body as JSON.
+	Raw         []byte
+	ContentType string
 }
 
 // Do sends a request with the credential of the operation, and decodes the reply into out, when out is not nil. An error
 // status is an *APIError.
 func (cl *Client) Do(ctx context.Context, request Request, out any) error {
-	return cl.do(ctx, call{method: request.Method, host: request.Host, path: request.Path, query: request.Query, body: request.Body}, out)
+	return cl.do(ctx, call{method: request.Method, host: request.Host, path: request.Path, query: request.Query, body: request.Body, raw: request.Raw, contentType: request.ContentType}, out)
 }
 
 // Failure returns the cloudresource.Failure of a call that failed with err: the cloud rejected it and changed nothing when
@@ -102,6 +106,12 @@ func Changes(request cloudresource.UpdateRequest) (map[string]any, error) {
 		out[field] = target[field]
 	}
 	return out, nil
+}
+
+// ReadWith makes the handler read the resource with read, for a type the API doesn't return at a path of its own, such as an
+// entry of a list. Read returns cloudresource.ErrNotFound when the resource doesn't exist.
+func (h *Handler) ReadWith(read func(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error)) {
+	h.reader = read
 }
 
 // Get reads something the resource refers to, such as projects/{project}/zones/{zone}/machineTypes/e2-micro, with the
