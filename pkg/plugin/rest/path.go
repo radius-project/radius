@@ -145,13 +145,13 @@ func (h *Handler) identifierInName(full string, v values) string {
 }
 
 // path returns a call's path from its template. A type whose API takes the full name in the path, as v1/{+name}, can have
-// a name with slashes, such as a metric's custom.googleapis.com/orders, which stay as they are.
+// a name with slashes, such as a metric's custom.googleapis.com/orders, which stay as they are. A parent's slashes are
+// escaped, since the API couldn't tell where the parent ends.
 func (h *Handler) path(template string, v values) string {
-	escape := url.PathEscape
 	if h.api().FullName {
-		escape = escapeSegments
+		template = strings.ReplaceAll(template, "{name}", escapeSegments(v["name"]))
 	}
-	return strings.TrimPrefix(strings.Trim(h.api().BasePath, "/")+"/"+v.expand(template, escape), "/")
+	return strings.TrimPrefix(strings.Trim(h.api().BasePath, "/")+"/"+v.expand(template, url.PathEscape), "/")
 }
 
 // escapeSegments escapes each segment of a name with slashes. A name with an empty segment, or one of dots, which could

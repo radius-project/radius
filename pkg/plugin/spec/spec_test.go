@@ -176,6 +176,11 @@ const shapesDoc = `{
       "list":   {"httpMethod": "GET",    "path": "{+parent}/dashboards", "flatPath": "projects/{projectsId}/dashboards", "response": {"$ref": "Dashboards"}},
       "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "projects/{projectsId}/dashboards/{dashboardsId}"}
     }},
+    "groups": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "projects/{projectsId}/groups/{groupsId}", "parameters": {"view": {"location": "query", "description": "Optional. Defaults to BASIC.", "enum": ["VIEW_UNSPECIFIED", "GROUP_VIEW_BASIC", "GROUP_VIEW_FULL"]}}, "response": {"$ref": "Group"}},
+      "create": {"httpMethod": "POST",   "path": "{+parent}/groups", "flatPath": "projects/{projectsId}/groups", "parameters": {"groupId": {"location": "query"}}, "request": {"$ref": "Group"}, "response": {"$ref": "Group"}},
+      "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "projects/{projectsId}/groups/{groupsId}"}
+    }},
     "users": {"methods": {
       "get":    {"httpMethod": "GET",    "path": "projects/{project}/users/{name}", "response": {"$ref": "User"}},
       "insert": {"httpMethod": "POST",   "path": "projects/{project}/users", "request": {"$ref": "User"}, "response": {"$ref": "Operation"}},
@@ -205,6 +210,7 @@ const shapesDoc = `{
     "Channel": {"type": "object", "properties": {"name": {"type": "string", "description": "Required. The resource name, projects/{project}/channels/{channel}."}, "deleteTime": {"type": "string", "readOnly": true}}},
     "Dashboard": {"type": "object", "properties": {"name": {"type": "string", "description": "Identifier. The resource name of the dashboard."}, "displayName": {"type": "string"}}},
     "Dashboards": {"type": "object", "properties": {"dashboards": {"type": "array", "items": {"$ref": "Dashboard"}}}},
+    "Group": {"type": "object", "properties": {"name": {"type": "string", "description": "Output only. The name of the group."}, "keyString": {"type": "string"}}},
     "User": {"type": "object", "properties": {"name": {"type": "string"}, "password": {"type": "string", "description": "The password for the user."}, "auth": {"$ref": "Auth"}}},
     "Auth": {"type": "object", "properties": {"sharedSecret": {"type": "string"}, "secretManagerStoredPassword": {"type": "string"}, "secret": {"type": "string", "description": "The name of the secret in Secret Manager."}}},
     "Contacts": {"type": "object", "properties": {"contacts": {"type": "array", "items": {"$ref": "Contact"}}}},
@@ -278,6 +284,12 @@ func Test_Discovery_Shapes(t *testing.T) {
 	// The update and the delete name the resource in the query.
 	require.Equal(t, rest.UpdateAPI{Method: "PUT", Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}, Mask: rest.MaskWhole}, user.API.Update)
 	require.Equal(t, &rest.CallAPI{Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}}, user.API.Delete)
+
+	// A read-only name next to an ID the create takes is the full name, and a read asks for every field.
+	group := build("groups")
+	require.True(t, group.API.FullName)
+	require.Equal(t, &rest.CallAPI{Query: map[string]string{"view": "GROUP_VIEW_FULL"}}, group.API.Read)
+	require.Equal(t, []string{"/properties/keyString"}, group.WriteOnlyProperties)
 
 	// The cloud picks the ID, outside any project.
 	contact := build("contacts")

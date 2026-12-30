@@ -73,8 +73,10 @@ type discoveryMethod struct {
 }
 
 type discoveryParameter struct {
-	Location string `json:"location"`
-	Required bool   `json:"required"`
+	Location    string   `json:"location"`
+	Required    bool     `json:"required"`
+	Description string   `json:"description"`
+	Enum        []string `json:"enum"`
 }
 
 func (m *discoveryMethod) request() string {
@@ -89,6 +91,37 @@ func (m *discoveryMethod) response() string {
 		return ""
 	}
 	return m.Response.Ref
+}
+
+// basicByDefault matches a description that says a read shows only some fields unless it asks for more.
+var basicByDefault = regexp.MustCompile(`(?i)defaults?( view)? (to|is) .{0,40}basic`)
+
+// fullView returns the view that makes a read show every field, or "" when it shows them all without one.
+func fullView(get *discoveryMethod) string {
+	view := get.Parameters["view"]
+	if view == nil || !basicByDefault.MatchString(view.Description) {
+		return ""
+	}
+	for _, value := range view.Enum {
+		if value == "FULL" || strings.HasSuffix(value, "_FULL") || strings.HasPrefix(value, "FULL_") {
+			return value
+		}
+	}
+	return ""
+}
+
+// idParam returns the query parameter that names the resource a create makes, such as topicId, or "" when none does.
+func idParam(create *discoveryMethod, scope []string) string {
+	if create == nil {
+		return ""
+	}
+	for _, name := range sortedKeys(create.Parameters) {
+		lower := strings.ToLower(name)
+		if create.Parameters[name].Location == "query" && scopeParam(name, scope) == "" && strings.HasSuffix(lower, "id") && !notResourceID[lower] {
+			return name
+		}
+	}
+	return ""
 }
 
 // anyParent matches the parent of a path that takes any, such as {v1Id}/{v1Id1}/, which flatPath names after the
@@ -351,9 +384,11 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	api.ResourcePath = resource.path
 	api.Operation, api.LongRunning = calls.operation, calls.longRunning
 	// A path that takes the full resource name, such as v1/{+name}, means the API's name field holds it too, unless its
-	// description says it is only the last part.
+	// description says it is only the last part. A create that takes the last part apart leaves a read-only name with
+	// nothing else to hold.
 	if name := kindSchema.Properties["name"]; name != nil {
-		api.FullName = strings.Contains(calls.get.Path, "{+") && (name.Description == "" || describedFullName(name.Description))
+		apart := idParam(calls.create, scope) != "" && (name.ReadOnly || describedReadOnly(name.Description))
+		api.FullName = strings.Contains(calls.get.Path, "{+") && (name.Description == "" || apart || describedFullName(name.Description))
 	}
 
 	// The fields, and what their descriptions say about them.
@@ -423,6 +458,8 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	api.Gone = goneState(kindSchema)
 	if calls.listed {
 		api.Read = &rest.CallAPI{FromList: true}
+	} else if view := fullView(calls.get); view != "" {
+		api.Read = &rest.CallAPI{Query: map[string]string{"view": view}}
 	}
 
 	if _, fixed := s.Defaults["/properties/name"]; !fixed && !slices.Contains(required, "name") {
@@ -530,7 +567,6 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 		if p.Location != "query" {
 			continue
 		}
-		lower := strings.ToLower(name)
 		switch {
 		case scopeParam(name, scope) != "":
 			if p.Required {
@@ -539,7 +575,7 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 				}
 				api.Create.Query[name] = scopeParam(name, scope)
 			}
-		case api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && api.Create.IDField == "" && strings.HasSuffix(lower, "id") && !notResourceID[lower]:
+		case api.Create.Target == rest.CreateOnCollection && api.Create.IDField == "" && name == idParam(create, scope):
 			api.Create.IDParam = name
 		case p.Required:
 			api.Create.QueryProperties = append(api.Create.QueryProperties, name)

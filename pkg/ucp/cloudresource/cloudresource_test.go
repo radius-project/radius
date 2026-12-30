@@ -489,6 +489,33 @@ func TestWorker_RejectedStepAfterCreateKeepsTheRecord(t *testing.T) {
 	require.False(t, rec.Properties.SteppedOn)
 }
 
+// limited is a handler whose first polls the cloud refuses.
+type limited struct {
+	*testHandler
+	refusals int
+}
+
+func (h *limited) Progress(context.Context, ProgressRequest) (Progress, error) {
+	if h.refusals > 0 {
+		h.refusals--
+		return Progress{}, errors.New("429: too many requests a minute")
+	}
+	return Progress{Done: true}, nil
+}
+
+// Each refused poll makes the next wait longer, so a limit on calls a minute has time to pass.
+func TestWait_LongerAfterEachError(t *testing.T) {
+	previous := PollInterval
+	PollInterval = 2 * time.Millisecond
+	t.Cleanup(func() { PollInterval = previous })
+
+	start := time.Now()
+	progress, err := wait(t.Context(), &limited{testHandler: &testHandler{}, refusals: 4}, ProgressRequest{Operation: OperationUpdate}, nil)
+	require.NoError(t, err)
+	require.True(t, progress.Done)
+	require.GreaterOrEqual(t, time.Since(start), (4+8+16+32)*time.Millisecond)
+}
+
 // expiring is a handler whose credential is refused until a new one is registered.
 type expiring struct {
 	*testHandler

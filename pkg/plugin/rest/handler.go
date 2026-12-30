@@ -683,6 +683,11 @@ func (h *Handler) listIn(ctx context.Context, v values) ([]cloudresource.Resourc
 		for k, value := range api.Create.Query {
 			query.Set(k, v.expand(value, plain))
 		}
+		if api.Read != nil && api.Read.FromList {
+			for k, value := range api.Read.Query {
+				query.Set(k, v.expand(value, plain))
+			}
+		}
 		if paging := api.Paging; paging != nil {
 			query.Set(paging.PageParam, fmt.Sprint(page))
 			if paging.SizeParam != "" && paging.Size > 0 {

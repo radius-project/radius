@@ -17,12 +17,15 @@ limitations under the License.
 package plugintest
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/replay"
 )
 
 func Test_LiveHeader(t *testing.T) {
@@ -43,4 +46,34 @@ func Test_LiveHeader(t *testing.T) {
 			require.Equal(t, tt.want, liveHeader(f))
 		})
 	}
+}
+
+// A saved test can be read again, and holds no secret, no project, and no step without its deploy.
+func Test_LiveSave(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "gcp-keys-key.yaml")
+	l := &live{
+		scenario: &replay.Scenario{
+			Type:  "GCP.Keys/Key",
+			File:  file,
+			Setup: []replay.Setup{{Alias: "topic", Type: "GCP.PubSub/Topic", Deploy: map[string]any{"owner": "projects/987654/users/me"}}},
+			Steps: []replay.Step{{Deploy: map[string]any{}}, {Delete: true}},
+		},
+		cloud:   &folder.Cloud{DisplayName: "GCP", Scope: []string{"projects"}},
+		options: LiveOptions{Scope: map[string]string{"projects": "real-project"}, Hide: map[string]string{"987654": "123456"}},
+		vars:    map[string]string{"run": "run1"},
+	}
+	call := replay.Call{
+		Request: replay.Request{Method: "GET", URL: "https://keys.googleapis.com/v1/projects/real-project/keys/run1"},
+		Reply:   replay.Reply{Status: 200, Body: map[string]any{"owner": "projects/987654", "keyString": "s3cret"}},
+	}
+	require.NoError(t, l.save([][]replay.Call{{call}, {call}}))
+
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	for _, hidden := range []string{"987654", "real-project", "s3cret"} {
+		require.NotContains(t, string(data), hidden)
+	}
+	saved, err := replay.Load(file)
+	require.NoError(t, err)
+	require.NotNil(t, saved.Steps[0].Deploy)
 }

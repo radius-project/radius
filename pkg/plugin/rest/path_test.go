@@ -18,6 +18,7 @@ package rest
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -314,4 +315,32 @@ func Test_Host_OfAPathWithNoLocationIsGlobal(t *testing.T) {
 	t.Parallel()
 	s := &Schema{API: API{Host: "{location}-m.googleapis.com", GlobalHost: "m.googleapis.com", ResourcePath: "projects/{project}/agent"}}
 	require.Equal(t, "m.googleapis.com", NewHandler(s, &Client{}).host(values{"location": "us-central1", "project": "p"}))
+}
+
+func Test_Path_EscapesTheSlashesOfAParent(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{ResourcePath: "metrics/{metric}/overrides/{name}", FullName: true}}
+	require.Equal(t, "metrics/m.googleapis.com%2Fcpus/overrides/a/b", NewHandler(s, &Client{}).path(s.API.ResourcePath, values{"metric": "m.googleapis.com/cpus", "name": "a/b"}))
+}
+
+func Test_ReadFromAList_SendsTheReadsQuery(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/v1/projects/p/tables?view=FULL" {
+			http.Error(w, "unexpected call "+r.URL.RequestURI(), http.StatusTeapot)
+			return
+		}
+		_, _ = w.Write([]byte(`{"tables": [{"name": "projects/p/tables/orders", "tier": "small"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	s := &Schema{API: API{Host: "t.googleapis.com", BasePath: "v1", ResourcePath: "projects/{project}/tables/{name}", CollectionPath: "projects/{project}/tables", FullName: true, ListField: "tables", Read: &CallAPI{FromList: true, Query: map[string]string{"view": "FULL"}}}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.Properties = map[string]any{"name": map[string]any{"type": "string"}, "tier": map[string]any{"type": "string"}}
+	h := NewHandler(s, &Client{Endpoint: server.URL, Auth: func(context.Context) (string, string, error) { return "Authorization", "token", nil }})
+
+	got, err := h.Read(t.Context(), testScope, "orders")
+	require.NoError(t, err)
+	require.Equal(t, "small", got["tier"])
+	_, err = h.Read(t.Context(), testScope, "none")
+	require.ErrorIs(t, err, cloudresource.ErrNotFound)
 }

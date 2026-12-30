@@ -219,8 +219,8 @@ type CallAPI struct {
 	// Body is the call's body, with templates as in paths in its strings.
 	Body map[string]any `json:"body,omitempty"`
 
-	// FromList, on a read, means the API has no call that reads one resource, so the handler looks for it in the
-	// collection's list.
+	// FromList, on a read, means the API has no call that reads one resource, or one that doesn't say when it is gone, so
+	// the handler looks for it in the collection's list. Query is then the list's.
 	FromList bool `json:"fromList,omitempty"`
 }
 

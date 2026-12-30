@@ -95,8 +95,8 @@ type Setup struct {
 
 // Step is a deploy or a delete through Radius, and the calls Radius must make for it.
 type Step struct {
-	// Deploy are the properties to deploy.
-	Deploy map[string]any `json:"deploy,omitempty"`
+	// Deploy are the properties to deploy, which can be none.
+	Deploy map[string]any `json:"deploy,omitzero"`
 
 	// Delete deletes the resource.
 	Delete bool `json:"delete,omitempty"`

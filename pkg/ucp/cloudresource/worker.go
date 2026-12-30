@@ -311,7 +311,8 @@ func wait(ctx context.Context, handler Handler, request ProgressRequest, saveSte
 		default:
 			errorsInARow = 0
 		}
-		if err := sleep(ctx, PollInterval); err != nil {
+		// Wait longer after each error, since a cloud that limits calls a minute refuses the next ones too.
+		if err := sleep(ctx, PollInterval<<errorsInARow); err != nil {
 			return Progress{}, err
 		}
 	}

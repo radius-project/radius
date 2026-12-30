@@ -353,7 +353,7 @@ func describedWriteOnly(description string) bool {
 }
 
 // secretName matches the name of a field that holds a secret, such as password, clientSecret or sharedSecret.
-var secretName = regexp.MustCompile(`(?i)(password|passphrase|private_?key|raw_?key|secret|access_?key|api_?key|signer_?key|webhook_?key|client_?key|(access|refresh|id|sas|security|session)_?token)$|^token$`)
+var secretName = regexp.MustCompile(`(?i)(password|passphrase|private_?key|raw_?key|key_?string|secret|access_?key|api_?key|signer_?key|webhook_?key|client_?key|(access|refresh|id|sas|security|session)_?token)$|^token$`)
 
 // secretNamed matches a field that only names a secret, such as a Secret Manager version.
 var secretNamed = regexp.MustCompile(`(?i)secret ?manager|resource name|fully qualified|name of (the|a) secret|parameter name|\$context`)

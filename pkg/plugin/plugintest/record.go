@@ -170,14 +170,16 @@ func (l *live) save(recorded [][]replay.Call) error {
 	}
 
 	keys := map[string]string{}
-	// The steps can have a hidden value too, such as a project number in a reference.
-	steps, err := json.Marshal(l.scenario.Steps)
+	// The steps and the setup can have a hidden value too, such as a project number in a reference.
+	given, err := json.Marshal(replay.Scenario{Setup: l.scenario.Setup, Steps: l.scenario.Steps})
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(hidden.Replace(string(steps))), &s.Steps); err != nil {
+	shown := replay.Scenario{}
+	if err := json.Unmarshal([]byte(hidden.Replace(string(given))), &shown); err != nil {
 		return err
 	}
+	s.Setup, s.Steps = shown.Setup, shown.Steps
 	for i := range s.Steps {
 		s.Steps[i].Calls = []replay.Call{}
 		for _, c := range collapse(recorded[i]) {
