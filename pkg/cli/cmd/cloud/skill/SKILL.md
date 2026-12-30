@@ -15,6 +15,7 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 - Don't edit `spec/`. In `cloud.yaml`, change only what the person asked for, and the sign-in and scope when the docs show `rad cloud init` got them wrong (step 3).
 - Never ask for a change to Radius, and never wait for one. When files can't describe what a type needs, write Go code in this repo's `code/` (step 8). A contributor only ever changes this repo.
 - Finish every type the person asked for. A type that needs something Radius has no setting for, or that the specs don't describe, gets Go code; that is never a reason to leave it out. Leave a type out only when the cloud itself can't do what Radius needs, and say exactly what is missing.
+- Don't commit, push, or create repos unless the person asks. Leave the changes for them to review. When you run `rad cloud init` again, don't pass `--org`.
 - If the person has an account with the cloud, ask before running anything against it: `rad cloud test --live` creates real resources, which can cost money.
 
 ## Steps
@@ -33,7 +34,7 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 
    When the cloud groups resources in projects, accounts, or anything like them, and the docs say a resource belongs to one, the environment decides which: make it a scope segment and send it with every call that creates or finds the resource. Never rely on a default that comes with the credential, such as an API key's preferred project. The person can't see or choose that default from Radius, and resources would land wherever the key points.
 
-4. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `cloud.yaml` and `rad cloud init`'s output list the calls. Prefer the cloud's own pages to blogs and forums.
+4. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `rad cloud init`'s output lists each type's methods, and the spec in `spec/` has their paths. Prefer the cloud's own pages to blogs and forums.
 
 5. **Write the rules, `fixes/<type>.yaml`.** `fixes/README.md` shows the format. Add a rule when a page says:
    - a field is set by the cloud, output only, or read-only: `readOnlyProperties`

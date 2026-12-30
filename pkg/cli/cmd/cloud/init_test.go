@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,4 +100,64 @@ func Test_Init_WithoutSpecs(t *testing.T) {
 	require.Len(t, loaded.Cloud.Types, 1)
 	require.NotEmpty(t, loaded.Cloud.Credentials)
 	require.Contains(t, logged(out), "Finish the Widgets plugin, and add <the services you need>.")
+}
+
+// Any AI agent finds the skill: Copilot and Codex read .agents/skills, other agents AGENTS.md, and Claude Code
+// CLAUDE.md, which imports AGENTS.md. A person's own AGENTS.md and CLAUDE.md stay as they are.
+func Test_WriteSkill(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, writeSkill(dir))
+	skill, err := os.ReadFile(filepath.Join(dir, ".agents", "skills", "finish-plugin", "SKILL.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(skill), "name: finish-plugin")
+	agents, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(agents), ".agents/skills/finish-plugin/SKILL.md")
+	claude, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	require.NoError(t, err)
+	require.Equal(t, "@AGENTS.md\n", string(claude))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("mine\n"), 0o644))
+	require.NoError(t, writeSkill(dir))
+	agents, err = os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	require.NoError(t, err)
+	require.Equal(t, "mine\n", string(agents))
+}
+
+// Outside a git repo, init makes the folder a repo of its own, and commits nothing. Inside one, it leaves git alone.
+func Test_Init_CreatesARepo(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "plugin-widgets")
+	out := &output.MockOutput{}
+	require.NoError(t, (&InitRunner{Output: out, Name: "widgets", Dir: dir}).Run(t.Context()))
+	require.DirExists(t, filepath.Join(dir, ".git"))
+	require.Contains(t, logged(out), "new git repo")
+	head, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "HEAD").CombinedOutput()
+	require.Error(t, err, "nothing is committed: %s", head)
+
+	inside := filepath.Join(dir, "nested", "plugin-gadgets")
+	out = &output.MockOutput{}
+	require.NoError(t, (&InitRunner{Output: out, Name: "gadgets", Dir: inside}).Run(t.Context()))
+	require.NoDirExists(t, filepath.Join(inside, ".git"))
+	require.NotContains(t, logged(out), "new git repo")
+}
+
+// With specs, init says in plain words what it worked out.
+func Test_Init_Summary(t *testing.T) {
+	spec := filepath.Join(t.TempDir(), "widgets.json")
+	require.NoError(t, os.WriteFile(spec, []byte(widgetDiscovery), 0o644))
+	out := &output.MockOutput{}
+	require.NoError(t, (&InitRunner{Output: out, Name: "widgets", Dir: filepath.Join(t.TempDir(), "plugin-widgets"), Specs: []string{spec}}).Run(t.Context()))
+	text := logged(out)
+	for _, want := range []string{
+		"Resource types: 1, with 2 fields",
+		"API calls:      create, read, update and delete for each type",
+		"Where they go:  a project",
+		"Sign-in:        an access token",
+		"Finish the Widgets plugin, and add <the services you need>.",
+		"your AI agent",
+	} {
+		require.Contains(t, text, want)
+	}
+	require.NotContains(t, text, "Copilot")
 }

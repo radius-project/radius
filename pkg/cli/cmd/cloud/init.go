@@ -66,14 +66,24 @@ leaves out a type that has no test. You can write fixes/ and tests/ by hand.
 Without --spec, init sets up the folder with no types, and prints how to add specs. Give it the links when you have
 them; --spec works the same either way.
 
-init also writes a Copilot skill, .github/skills/finish-plugin, which you can use to have Copilot do it instead. That
-is optional: you start Copilot yourself, it runs on your own Copilot plan, and you review what it writes. Ask it
-"Finish the <cloud> plugin, and add <the services you need>." When the folder has no spec for a service you name,
-Copilot finds the cloud's official spec, shows you the link and why it chose it, and runs init again with --spec. A
-service with no spec gets Go code. rad makes no AI calls, and no rad command starts Copilot.`,
+A new folder outside any git repo becomes a git repo of its own. With --org, init also creates it on GitHub as the
+private repo <org>/plugin-<name>, commits what it wrote, and pushes, with your own gh sign-in and your git identity and
+signing settings. It checks the sign-in, the organization, and that the repo doesn't exist yet before it writes anything.
+It never creates a repo for a folder that already is a plugin's, or is in another repo. Without --org, nothing leaves
+your machine: push the repo to your own account or your company's when you're ready.
+
+init also writes a skill for AI agents, .agents/skills/finish-plugin, with an AGENTS.md that points to it for any agent
+and a CLAUDE.md for Claude Code. It's optional: you start your AI agent yourself, it runs on your own plan with that
+agent, and you review what it writes. Ask it "Finish the <cloud> plugin, and add <the services you need>." When the
+folder has no spec for a service you name, the agent finds the cloud's official spec, shows you the link and why it
+chose it, and runs init again with --spec. A service with no spec gets Go code. rad makes no AI calls, and no rad
+command starts an agent.`,
 		Example: `
-# Set up the AWS plugin's folder, and add the specs later, or have Copilot find them
+# Set up the AWS plugin's folder, and add the specs later, or have your AI agent find them
 rad cloud init aws
+
+# Also create the plugin's private repo, contoso/plugin-gcp, on GitHub
+rad cloud init gcp --org contoso --spec 'https://storage.googleapis.com/$discovery/rest?version=v1'
 
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
@@ -89,6 +99,7 @@ rad cloud init gcp`,
 	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The plugin's repo. Default ./plugin-<name>.")
 	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more. Without it, init sets up the folder with no types.")
 	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
+	cmd.Flags().StringVar(&runner.Org, "org", "", "Also create the plugin's repo on GitHub, as a private repo plugin-<name> in this organization or account, with your gh sign-in.")
 	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
 	return cmd, runner
 }
@@ -102,6 +113,12 @@ type InitRunner struct {
 	Specs     []string
 	Namespace string
 	Scope     []string
+
+	// Org is the GitHub account or organization that gets the plugin's private repo.
+	Org string
+
+	// newRepo is true when the folder isn't in a git repo yet, so init makes it one.
+	newRepo bool
 }
 
 // Validate fills the defaults.
@@ -120,6 +137,9 @@ type leftOut struct {
 
 // Run fills in the folder.
 func (r *InitRunner) Run(ctx context.Context) error {
+	if err := r.checkRepo(ctx); err != nil {
+		return err
+	}
 	// A short name such as gcp or aws is an acronym: GCP. A longer one is a name: Scaleway.
 	display := strings.ToUpper(r.Name)
 	if len(r.Name) > 3 {
@@ -143,7 +163,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		}
 	}
 	if len(sources) == 0 {
-		return r.withoutSpecs(c, isNew)
+		return r.withoutSpecs(ctx, c, isNew)
 	}
 	if err := os.MkdirAll(filepath.Join(r.Dir, "spec"), 0o755); err != nil {
 		return err
@@ -212,8 +232,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	for _, t := range kept {
 		seen[strings.ToLower(t.Type)] = true
 	}
-	r.Output.LogInfo("\nScope: /planes/%s/{planeName}/%s", c.Name, scopePattern(c.Scope))
-	r.Output.LogInfo("\nTypes:")
+	calls := []string{}
 	for i, doc := range docs {
 		names := doc.Names(c.Namespace, c.Scope)
 		for _, candidate := range doc.Candidates {
@@ -240,13 +259,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 			}
 			seen[strings.ToLower(typeName)] = true
 			c.Types = append(c.Types, folder.TypeRef{Type: typeName, Spec: c.Specs[i].File, Resource: candidate.Resource})
-			r.Output.LogInfo("  %-34s %s", typeName, describeCalls(s))
-		}
-	}
-	if len(left) > 0 {
-		r.Output.LogInfo("\nLeft out:")
-		for _, l := range left {
-			r.Output.LogInfo("  %-34s %s (%s)", l.Type, l.Reason, l.Resource)
+			calls = append(calls, fmt.Sprintf("  %-40s %s", typeName, describeCalls(s)))
 		}
 	}
 
@@ -270,15 +283,11 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		return err
 	}
 	secrets := []string{}
+	fields := 0
 	for _, t := range built.Types {
+		fields += len(t.Properties)
 		for _, pointer := range folder.SecretSuspects(t) {
-			secrets = append(secrets, fmt.Sprintf("  %-34s %s", t.TypeName, strings.TrimPrefix(pointer, "/properties/")))
-		}
-	}
-	if len(secrets) > 0 {
-		r.Output.LogInfo("\nThese look like secrets and have no write-only rule, so Radius would store their values. Add a writeOnlyProperties rule to fixes/ for each, or a notSecretProperties rule if the docs say it isn't one:")
-		for _, line := range secrets {
-			r.Output.LogInfo("%s", line)
+			secrets = append(secrets, t.TypeName+" "+strings.TrimPrefix(pointer, "/properties/"))
 		}
 	}
 	untested := 0
@@ -287,15 +296,35 @@ func (r *InitRunner) Run(ctx context.Context) error {
 			untested++
 		}
 	}
-	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
+	r.Output.LogInfo("\nWhat init worked out, all in %s:", filepath.Join(r.Dir, folder.FileName))
+	r.Output.LogInfo("  Resource types: %d, with %d fields", len(built.Types), fields)
+	r.Output.LogInfo("  API calls:      %s", summarizeCalls(built.Types))
+	r.Output.LogInfo("  Where they go:  %s", summarizeScope(c.Scope))
+	r.Output.LogInfo("  Sign-in:        %s", summarizeSignIn(c.Credentials))
+	if len(secrets) == 0 {
+		r.Output.LogInfo("  Secret fields:  none look secret")
+	} else {
+		r.Output.LogInfo("  Secret fields:  %d look secret and need a rule in fixes/: %s", len(secrets), strings.Join(secrets, ", "))
+	}
+	if len(left) > 0 {
+		r.Output.LogInfo("  Left out:       %d resources Radius can't manage yet; cloud.yaml says why", len(left))
+	}
+	r.Output.LogInfo("\nTypes:")
+	for _, line := range calls {
+		r.Output.LogInfo("%s", line)
+	}
+	r.Output.LogInfo("\n%d types have no test yet, and rad cloud publish leaves out a type with no test.", untested)
 	r.Output.LogInfo("Next: check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
+	if err := r.setUpRepo(ctx, c.DisplayName); err != nil {
+		return err
+	}
 	r.printPrompt(c)
 	return nil
 }
 
 // withoutSpecs sets up a folder with no API specs: cloud.yaml with the cloud's name, the READMEs, and the skill,
 // which finds the specs of the services the person names and runs init again with them.
-func (r *InitRunner) withoutSpecs(c *folder.Cloud, isNew bool) error {
+func (r *InitRunner) withoutSpecs(ctx context.Context, c *folder.Cloud, isNew bool) error {
 	if isNew {
 		if err := os.MkdirAll(r.Dir, 0o755); err != nil {
 			return err
@@ -310,6 +339,9 @@ func (r *InitRunner) withoutSpecs(c *folder.Cloud, isNew bool) error {
 	}
 	r.Output.LogInfo("Wrote %s with no API specs yet. Add the specs of the services you need, from the cloud's own site:\n\n  rad cloud init %s --dir %s --spec <URL or file> --spec <another>\n\nThen check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, and run rad cloud test --dir %s.",
 		r.Dir, c.Name, r.Dir, r.Dir)
+	if err := r.setUpRepo(ctx, c.DisplayName); err != nil {
+		return err
+	}
 	r.printPrompt(c)
 	return nil
 }
@@ -330,28 +362,73 @@ func (r *InitRunner) writeGuides() error {
 	return writeSkill(r.Dir)
 }
 
-// printPrompt prints what to ask Copilot, which finds any specs still missing and does the rest with the skill.
+// printPrompt prints what to ask an AI agent, which finds any specs still missing and does the rest with the skill.
 func (r *InitRunner) printPrompt(c *folder.Cloud) {
-	r.Output.LogInfo("\nYou can do this by hand. Or, optionally, open the folder in Copilot yourself and ask, naming the services:\n\n  Finish the %s plugin, and add <the services you need>.\n\nCopilot then uses the skill in %s, on your own Copilot plan, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
-	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
+	r.Output.LogInfo("\nYou can do this by hand. Or, optionally, open the folder with your AI agent and ask, naming the services:\n\n  Finish the %s plugin, and add <the services you need>.\n\nThe agent follows the skill in %s, which AGENTS.md points to. It runs on your own plan with that agent, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Then rad cloud publish builds the plugin's image and its Bicep extension, and rad cloud install runs it in Radius.")
 }
 
-// describeCalls summarizes a type's calls, such as POST b, GET/PATCH/DELETE b/{name}.
+// summarizeCalls says which calls the types have, such as "create, read, update and delete for each type".
+func summarizeCalls(types []*rest.Schema) string {
+	noUpdate, waits := 0, 0
+	for _, t := range types {
+		if t.API.Update.Method == "" {
+			noUpdate++
+		}
+		if t.API.Operation == rest.OperationLongRunning {
+			waits++
+		}
+	}
+	out := "create, read, update and delete for each type"
+	if noUpdate > 0 {
+		out = fmt.Sprintf("create, read and delete for each type, and update for %d of them", len(types)-noUpdate)
+	}
+	if waits > 0 {
+		out += fmt.Sprintf("; %d wait for a long-running operation", waits)
+	}
+	return out
+}
+
+// summarizeScope says where resources go, such as "a project and a region".
+func summarizeScope(scope []string) string {
+	words := []string{}
+	for _, segment := range scope {
+		words = append(words, "a "+strings.ToLower(label(strings.TrimSuffix(segment, "s"))))
+	}
+	if len(words) == 0 {
+		return "nowhere yet: cloud.yaml has no scope"
+	}
+	if len(words) == 1 {
+		return words[0]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+}
+
+// summarizeSignIn says how Radius signs in, such as "an API key in the X-Auth-Token header".
+func summarizeSignIn(credentials []auth.Credential) string {
+	ways := []string{}
+	for _, c := range credentials {
+		switch {
+		case c.Auth == "apiKey" && c.APIKey != nil:
+			ways = append(ways, "an API key in the "+c.APIKey.Header+" header")
+		case c.Auth == "jwtBearer":
+			ways = append(ways, "a service account key, which Radius turns into a token")
+		default:
+			ways = append(ways, "an access token")
+		}
+	}
+	return strings.Join(slices.Compact(ways), ", or ")
+}
+
+// describeCalls summarizes a type's calls, such as POST, GET/PATCH/DELETE, long-running. cloud.yaml's spec has the
+// paths.
 func describeCalls(s *rest.Schema) string {
 	a := s.API
-	create := a.ResourcePath
-	if a.Create.Target == rest.CreateOnCollection {
-		create = a.CollectionPath
-	}
 	methods := "GET"
 	if a.Update.Method != "" {
 		methods += "/" + a.Update.Method
 	}
-	resource := a.ResourcePath
-	if s.ServerAssignedName {
-		resource = strings.TrimSuffix(resource, "{name}") + "{id}"
-	}
-	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, resource)
+	out := fmt.Sprintf("%s, %s/DELETE", a.Create.Method, methods)
 	if a.Operation == rest.OperationLongRunning {
 		out += ", long-running"
 	}
