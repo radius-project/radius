@@ -460,6 +460,22 @@ func Test_registerResourceProviderDirect_SaveErrors(t *testing.T) {
 		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears", "gizmos"}, listedTypes(t, db))
 	})
 
+	t.Run("leaves a type out of both records when the location is too large", func(t *testing.T) {
+		t.Parallel()
+		db := setup(t)
+		client := &interceptingClient{Client: db, saveErr: func(obj *database.Object) error {
+			if location, ok := obj.Data.(*datamodel.Location); ok && len(location.Properties.ResourceTypes) > 3 {
+				return tooLarge
+			}
+			return nil
+		}}
+		require.NoError(t, registerResourceProviderDirect(t.Context(), client, "local", builtInProvider("widgets")))
+		require.ElementsMatch(t, []string{"widgets", "gears", "gizmos"}, listedTypes(t, db))
+
+		register(t, db, builtInProvider("widgets"))
+		require.ElementsMatch(t, []string{"widgets", "gadgets", "gears", "gizmos"}, listedTypes(t, db))
+	})
+
 	t.Run("fails when the built-in types alone are too large", func(t *testing.T) {
 		t.Parallel()
 		db := setup(t)
@@ -536,6 +552,28 @@ func Test_registerResourceProviderDirect_ConcurrentWrites(t *testing.T) {
 		require.Equal(t, map[string]datamodel.LocationAPIVersionConfiguration{"2025-08-01-preview": {}}, location.Properties.ResourceTypes["widgets"].APIVersions)
 		summary := getRecord[datamodel.ResourceProviderSummary](t, db, testSummaryID)
 		require.Equal(t, "built-in type", *summary.Properties.ResourceTypes["widgets"].Description)
+	})
+
+	t.Run("does not list a type that is deleted while it is restored", func(t *testing.T) {
+		t.Parallel()
+		db := inmemory.NewClient()
+		register(t, db, builtInProvider("widgets"))
+		saveUserTypeRecords(t, db, testProviderID, "gadgets")
+		deleted := false
+		replica := &interceptingClient{Client: db, beforeSave: func(saving string) {
+			if saving == testSummaryID && !deleted {
+				// The delete does not change the summary, because it does not list the type yet.
+				deleted = true
+				typeID := testProviderID + "/resourceTypes/gadgets"
+				require.NoError(t, db.Delete(t.Context(), typeID+"/apiVersions/"+testAPIVersion))
+				require.NoError(t, db.Delete(t.Context(), typeID))
+			}
+		}}
+		register(t, replica, builtInProvider("widgets"))
+
+		require.True(t, deleted)
+		summary := getRecord[datamodel.ResourceProviderSummary](t, db, testSummaryID)
+		require.ElementsMatch(t, []string{"widgets"}, slices.Collect(maps.Keys(summary.Properties.ResourceTypes)))
 	})
 
 	t.Run("gives up when a record never stops changing", func(t *testing.T) {

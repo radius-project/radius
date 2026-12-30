@@ -317,7 +317,7 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 
 	// 3. Save Location, before the summary: a type that the summary does not list is what marks it as lost.
 	locationID := rpID + "/locations/" + locationName
-	err = updateResourceTypes(ctx, dbClient, rpID, summaryID, locationID, locationResourceTypes, newLocationEntry,
+	leftOut, err := updateResourceTypes(ctx, dbClient, rpID, summaryID, locationID, nil, locationResourceTypes, newLocationEntry,
 		func(location *datamodel.Location) *map[string]datamodel.LocationResourceTypeConfiguration {
 			location.ID = locationID
 			location.Name = locationName
@@ -330,8 +330,9 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 		return fmt.Errorf("failed to save location %s/%s: %w", rp.Namespace, locationName, err)
 	}
 
-	// 4. Save ResourceProviderSummary
-	err = updateResourceTypes(ctx, dbClient, rpID, summaryID, summaryID, summaryResourceTypes, newSummaryEntry,
+	// 4. Save ResourceProviderSummary, without the types that the location left out: a later start restores a type only
+	// if neither record lists it.
+	_, err = updateResourceTypes(ctx, dbClient, rpID, summaryID, summaryID, leftOut, summaryResourceTypes, newSummaryEntry,
 		func(summary *datamodel.ResourceProviderSummary) *map[string]datamodel.ResourceProviderSummaryPropertiesResourceType {
 			summary.ID = summaryID
 			summary.Name = rp.Namespace
@@ -375,16 +376,18 @@ func newSummaryEntry(resourceType datamodel.ResourceType, apiVersions []datamode
 }
 
 // updateResourceTypes updates the location or summary record with the given id so that it lists the built-in resource
-// types and the ones that users added. update sets the other fields and returns the record's resource types.
+// types and the ones that users added, except for leftOut. update sets the other fields and returns the record's
+// resource types.
 //
 // If the record is too large to store, the largest user types are left out until it fits, because failing would stop
 // UCP on every start. Their own records stay, so a later start lists them again once they fit. Every other error is
-// returned, so that a database problem never removes a user's type.
-func updateResourceTypes[T any, E any](ctx context.Context, dbClient database.Client, rpID string, summaryID string, id string, builtIn map[string]E, newEntry func(datamodel.ResourceType, []datamodel.APIVersion) E, update func(record *T) *map[string]E) error {
-	var leftOut []string
+// returned, so that a database problem never removes a user's type. The result names the types that were left out.
+func updateResourceTypes[T any, E any](ctx context.Context, dbClient database.Client, rpID string, summaryID string, id string, leftOut []string, builtIn map[string]E, newEntry func(datamodel.ResourceType, []datamodel.APIVersion) E, update func(record *T) *map[string]E) ([]string, error) {
 	var tooLarge error
+	var checked bool
 	for {
 		var userTypes map[string]E
+		var restored bool
 		err := updateRecord(ctx, dbClient, id, func(record *T) error {
 			resourceTypes := update(record)
 
@@ -394,9 +397,17 @@ func updateResourceTypes[T any, E any](ctx context.Context, dbClient database.Cl
 				return err
 			}
 			for _, name := range leftOut {
-				delete(userTypes, name)
+				if key, _, ok := findResourceType(userTypes, name); ok {
+					delete(userTypes, key)
+				}
 			}
 
+			restored = false
+			for name := range userTypes {
+				if _, ok := (*resourceTypes)[name]; !ok {
+					restored = true
+				}
+			}
 			*resourceTypes = maps.Clone(builtIn)
 			maps.Copy(*resourceTypes, userTypes)
 			return nil
@@ -406,12 +417,18 @@ func updateResourceTypes[T any, E any](ctx context.Context, dbClient database.Cl
 			leftOut = append(leftOut, largestEntry(userTypes))
 			continue
 		}
+		if err == nil && restored && !checked {
+			// A type deleted since it was read did not change this record, which did not list it yet. Now that it does,
+			// update the record once more to remove the type.
+			checked = true
+			continue
+		}
 
-		if err == nil && len(leftOut) > 0 {
+		if err == nil && tooLarge != nil {
 			ucplog.FromContextOrDiscard(ctx).Error(tooLarge, "Left out resource types that users added, because the record that lists them is too large. Delete some of them or shorten their descriptions and schemas, then restart UCP",
 				"resourceProvider", rpID, "record", id, "resourceTypes", leftOut)
 		}
-		return err
+		return leftOut, err
 	}
 }
 
