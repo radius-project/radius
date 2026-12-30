@@ -260,8 +260,9 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		}
 	}
 	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
-	r.Output.LogInfo("Next: choose how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
-	r.Output.LogInfo("Copilot can do fixes/ and tests/ for you with the skill in %s.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Next: check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
+	r.Output.LogInfo("Copilot can do this for you with the skill in %s: open the folder and ask it to finish the plugin.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
 	return nil
 }
 
@@ -276,9 +277,19 @@ func describeCalls(s *rest.Schema) string {
 	if a.Update.Method != "" {
 		methods += "/" + a.Update.Method
 	}
-	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, a.ResourcePath)
+	resource := a.ResourcePath
+	if s.ServerAssignedName {
+		resource = strings.TrimSuffix(resource, "{name}") + "{id}"
+	}
+	out := fmt.Sprintf("%s %s, %s/DELETE %s", a.Create.Method, create, methods, resource)
 	if a.Operation == rest.OperationLongRunning {
 		out += ", long-running"
+	}
+	if s.ServerAssignedName && a.Find != nil {
+		out += ", the cloud picks the identifier"
+		if a.Find.Field != "" {
+			out += fmt.Sprintf(" (a create whose reply is lost is found by %s)", a.Find.Field)
+		}
 	}
 	return out
 }
@@ -303,14 +314,18 @@ func yamlString(s string) string {
 func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
-		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		// Some sites refuse a request now and then, or Go's default user agent, so download sends its own and tries
-		// a few times.
+		// Some sites' CDNs refuse requests for a while, or ask for a browser check now and then, so download tries
+		// again for about half a minute, waiting longer each time.
 		var last error
-		for attempt := range 3 {
+		for attempt := range 5 {
 			if attempt > 0 {
-				time.Sleep(time.Duration(attempt) * 2 * time.Second)
+				select {
+				case <-ctx.Done():
+					return nil, fmt.Errorf("%w. Download it another way, such as with a browser, and pass the file to --spec", last)
+				case <-time.After(time.Duration(1<<attempt) * time.Second):
+				}
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 			if err != nil {
@@ -327,18 +342,28 @@ func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 			switch {
 			case resp.StatusCode == http.StatusOK && err == nil:
 				return data, nil
+			case resp.StatusCode == http.StatusForbidden && browserCheck(resp, data):
+				last = fmt.Errorf("%s asked for a browser check, which rad can't pass", source)
 			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			default:
 				return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			}
 		}
-		return nil, last
+		return nil, fmt.Errorf("%w. Run rad cloud init again later, or download it another way, such as with a browser, and pass the file to --spec", last)
 	case source != "":
 		return os.ReadFile(source)
 	default:
 		return os.ReadFile(filepath.Join(dir, file))
 	}
+}
+
+// browserCheck reports whether a refusal is a CDN's page that checks for a browser, such as one that runs a script.
+func browserCheck(resp *http.Response, body []byte) bool {
+	if strings.EqualFold(resp.Header.Get("Cdn-Challenge"), "true") || resp.Header.Get("Cf-Mitigated") == "challenge" {
+		return true
+	}
+	return strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") && bytes.Contains(bytes.ToLower(body), []byte("<script"))
 }
 
 var nonName = regexp.MustCompile(`[^a-z0-9]+`)
