@@ -376,3 +376,20 @@ func Test_Update_SendsAValueForADroppedField(t *testing.T) {
 		})
 	}
 }
+
+func Test_Update_DeepMaskNamesTheChangedFields(t *testing.T) {
+	t.Parallel()
+	text := map[string]any{"type": "string"}
+	s := &Schema{API: API{
+		Host: "f.googleapis.com", ResourcePath: "projects/{project}/groups/{name}", CollectionPath: "projects/{project}/groups",
+		Update: UpdateAPI{Mask: MaskInQuery, DeepMask: true},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.Properties = map[string]any{
+		"name": text, "labels": map[string]any{"type": "object", "additionalProperties": text},
+		"bigQuery": map[string]any{"type": "object", "properties": map[string]any{"dense": map[string]any{"type": "boolean"}, "columns": map[string]any{"type": "array", "items": text}}},
+	}
+	h, _ := newHandlerFor(t, s, nil)
+	patch := jsondiff.Patch{{Path: "/labels/team"}, {Path: "/bigQuery/dense"}, {Path: "/bigQuery/columns/0"}, {Path: "/bigQuery/columns/1"}}
+	require.Equal(t, []string{"bigQuery.columns", "bigQuery.dense", "labels"}, h.deepFields(patch, []string{"labels", "bigQuery"}))
+}

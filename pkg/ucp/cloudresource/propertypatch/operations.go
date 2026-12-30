@@ -431,6 +431,13 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 		}
 	}
 
+	// The template can empty an object, such as expirationPolicy: {}, which often means something else than no object.
+	for path := range emptyObjects(desiredStateObject, "") {
+		if !hasPathUnder(flattenedDesiredStateObject, path) && hasPathUnder(flattenedCurrentStateObject, path) && !underAny(path, createOnly) && !overlapsAny(path, hiddenPaths) {
+			flattenedDesiredStateObject[path] = map[string]any{}
+		}
+	}
+
 	// Convert desired patch state back into unflattened object
 	unflattenedDesiredStateObject := UnflattenProperties(flattenedDesiredStateObject)
 

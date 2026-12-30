@@ -305,6 +305,10 @@ type UpdateAPI struct {
 	// Mask is where the update sends its field mask. Empty means MaskInQuery.
 	Mask MaskLocation `json:"mask,omitempty"`
 
+	// DeepMask makes the mask name the changed fields inside an object, such as bigQuery.dense, for an API that ignores or
+	// refuses a mask with only the object.
+	DeepMask bool `json:"deepMask,omitempty"`
+
 	// MaskField is the field of the body that holds the mask with MaskInBody. Default updateMask.
 	MaskField string `json:"maskField,omitempty"`
 

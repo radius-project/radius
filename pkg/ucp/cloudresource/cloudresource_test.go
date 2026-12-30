@@ -588,6 +588,7 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 			"valueType": map[string]any{"type": "string", "enum": []any{"STRING", "BOOL"}},
 			"trigger":   map[string]any{"type": "object", "properties": map[string]any{"onDemand": map[string]any{"type": "object"}, "daily": map[string]any{"type": "object"}}},
 			"source":    map[string]any{"type": "object", "properties": map[string]any{"system": text, "origin": text}},
+			"expiry":    map[string]any{"type": "object", "properties": map[string]any{"ttl": text}},
 		},
 		Definitions:          map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text, "state": text}}},
 		ReadOnlyProperties:   []string{"/properties/http/state"},
@@ -595,10 +596,10 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 	}
 	scope := Scope{PlaneType: "gcp", PlaneName: "gcp", Segments: []resources.ScopeSegment{{Type: "projects", Name: "p"}}}
 	rec := &Record{}
-	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING", "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}}
-	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE", "state": "UP"}, "labels": map[string]any{"a": "b", "added": "x"}, "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}}
+	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING", "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}, "expiry": map[string]any{"ttl": "1d"}}
+	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE", "state": "UP"}, "labels": map[string]any{"a": "b", "added": "x"}, "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}, "expiry": map[string]any{"ttl": "1d"}}
 
-	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING", "trigger": map[string]any{"daily": map[string]any{}}}, nil)
+	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING", "trigger": map[string]any{"daily": map[string]any{}}, "expiry": map[string]any{}}, nil)
 	require.NoError(t, err)
 	// No source had the create-only origin.
 	require.Empty(t, cmp.createOnly)
@@ -606,6 +607,6 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 	for _, op := range cmp.patch {
 		paths = append(paths, op.Type+" "+op.Path)
 	}
-	// The enum's first value, which the cloud leaves out, isn't a change.
-	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a", "remove /source", "remove /trigger/onDemand", "add /trigger/daily"}, paths)
+	// The enum's first value, which the cloud leaves out, isn't a change, and an emptied object stays.
+	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a", "remove /source", "remove /trigger/onDemand", "add /trigger/daily", "remove /expiry/ttl"}, paths)
 }

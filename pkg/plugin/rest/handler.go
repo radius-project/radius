@@ -540,6 +540,10 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	if update.BodyField != "" {
 		body = map[string]any{update.BodyField: resource}
 	}
+	masked := fields
+	if update.DeepMask {
+		masked = h.deepFields(request.Patch, fields)
+	}
 	switch {
 	case update.Mask == MaskNone || update.Mask == MaskWhole:
 	case update.Mask == MaskInBody:
@@ -547,12 +551,33 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 		if maskField == "" {
 			maskField = "updateMask"
 		}
-		body[maskField] = strings.Join(fields, ",")
+		body[maskField] = strings.Join(masked, ",")
 	default:
-		c.query.Set("updateMask", strings.Join(fields, ","))
+		c.query.Set("updateMask", strings.Join(masked, ","))
 	}
 	c.body = body
 	return c
+}
+
+// deepFields returns the dotted paths a patch changes in the top-level fields given, sorted. A list or a map, such as
+// labels, is one field.
+func (h *Handler) deepFields(patch jsondiff.Patch, fields []string) []string {
+	out := []string{}
+	for _, op := range patch {
+		segments := propertypatch.PathSegments(strings.TrimPrefix(op.Path, "/"))
+		if !slices.Contains(fields, segments[0]) {
+			continue
+		}
+		end := 1
+		for end < len(segments) && h.schema.HasFields(segments[:end]) {
+			end++
+		}
+		if path := strings.Join(segments[:end], "."); !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // patchesFields reports whether an update's body has only the fields it changes, rather than the whole resource.

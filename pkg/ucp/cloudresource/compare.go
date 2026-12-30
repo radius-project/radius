@@ -65,7 +65,7 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 	}
 	for _, path := range propertypatch.RemovedEmpty(rec.Properties.LastApplied, desired) {
 		switch {
-		case schema.isMap(propertypatch.PathSegments(path)) || !propertypatch.SetsAt(current, propertypatch.PathSegments(path)):
+		case schema.IsMap(propertypatch.PathSegments(path)) || !propertypatch.SetsAt(current, propertypatch.PathSegments(path)):
 		case underAny(path, schema.CreateOnlyPaths()):
 			createOnly = append(createOnly, path)
 		default:
@@ -135,7 +135,7 @@ func wholeObjects(schema *Schema, desired map[string]any, removed []string) []st
 	for _, path := range removed {
 		segments := propertypatch.PathSegments(path)
 		for i := 1; i < len(segments); i++ {
-			if _, set := valueAt(desired, segments[:i]); !set && schema.hasFields(segments[:i]) {
+			if _, set := valueAt(desired, segments[:i]); !set && schema.HasFields(segments[:i]) {
 				path = propertypatch.JoinPath(segments[:i])
 				break
 			}
