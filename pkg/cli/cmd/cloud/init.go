@@ -505,13 +505,22 @@ api:
 
 Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnlyProperties, and removeRequired take
 entries away. The api block is merged field by field. Every other field replaces the spec's.
+
+Radius works these out from the spec, so they need no fix unless it gets one wrong: a path's parents, field masks, calls
+that change one field, secrets such as passwords, optional names, and resources that a read shows as deleted. A type that
+needs calls in an order, or conditions, gets Go code in code/ instead of more settings.
 `
 
 const testsReadme = `# Tests
 
-Example requests and replies, copied from the cloud's documentation, one scenario per file. rad cloud test deploys
-and deletes through Radius, and a fake answers each call with the next example reply. A call the test doesn't list
-fails it. rad cloud install leaves out a type with no test.
+Requests and replies, one scenario per file: recordings of the real cloud, or examples copied from its documentation.
+To record one, write a file with only its type and steps, and run it against your own account. It costs what the
+resources cost, and deletes them at the end:
+
+    RADIUS_CLOUD_TOKEN_COMMAND="<a command that prints a token>" rad cloud test --live --save --scope <scope> tests/<file>
+
+rad cloud test deploys and deletes through Radius, and a fake answers each call with the next reply. A call the test
+doesn't list fails it. rad cloud install leaves out a type with no test.
 
 Never write an example from this folder's own files: a test then checks the plugin against itself.
 
