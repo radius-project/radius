@@ -19,6 +19,7 @@ package awsapi
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"reflect"
 	"regexp"
 	"slices"
@@ -60,8 +61,11 @@ func PolicyEquivalent(property string, defaultVersion string) func(path string, 
 // canonicalPolicy returns policy in one form for each meaning, as SamePolicy describes, and whether it is a JSON
 // object.
 func canonicalPolicy(policy string, defaultVersion string) (any, bool) {
+	// UseNumber keeps a number as written, so two large integers that differ past float64's precision stay different.
+	decoder := json.NewDecoder(strings.NewReader(policy))
+	decoder.UseNumber()
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(policy), &doc); err != nil || doc == nil {
+	if err := decoder.Decode(&doc); err != nil || doc == nil || decoder.More() {
 		return nil, false
 	}
 	if _, ok := doc["Version"]; !ok && defaultVersion != "" {
@@ -133,9 +137,8 @@ func canonical(v any, partition string, principal bool) any {
 		return out
 	case bool:
 		return canonical(strconv.FormatBool(v), partition, principal)
-	case float64:
-		// FormatFloat, not fmt.Sprint, which writes 1700000000 as 1.7e+09.
-		return canonical(strconv.FormatFloat(v, 'f', -1, 64), partition, principal)
+	case json.Number:
+		return canonical(numberString(v), partition, principal)
 	case string:
 		if principal && accountID.MatchString(v) {
 			return "arn:" + partition + ":iam::" + v + ":root"
@@ -143,6 +146,20 @@ func canonical(v any, partition string, principal bool) any {
 		return v
 	}
 	return v
+}
+
+// numberString returns n as services store a number in a policy, as a string: a whole number exactly, in any size,
+// such as 1e3 as "1000" and 1700000000 as "1700000000", and any other number in its shortest decimal form.
+func numberString(n json.Number) string {
+	r, ok := new(big.Rat).SetString(string(n))
+	if !ok {
+		return string(n)
+	}
+	if r.IsInt() {
+		return r.Num().String()
+	}
+	f, _ := r.Float64()
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 // withAWSPrincipals returns principals with its AWS principals in canonical form, for a policy in partition.
