@@ -65,6 +65,10 @@ const (
 
 	// MaskNone sends no mask: the body is a JSON merge patch of the changed fields.
 	MaskNone MaskLocation = "none"
+
+	// MaskWhole sends no mask and the whole resource, as a PUT does, for an API whose PATCH replaces every field it
+	// gets.
+	MaskWhole MaskLocation = "whole"
 )
 
 // OperationStyle is how an API reports a call that takes time.
@@ -248,6 +252,10 @@ type CreateAPI struct {
 	// instance's clusters.
 	Beside []string `json:"beside,omitempty"`
 
+	// After are properties the create ignores, which are sent once it finishes with their own calls (update.calls), such
+	// as the labels of a Compute Engine address.
+	After []string `json:"after,omitempty"`
+
 	// NoBody is true when the create sends no body, for an API whose path names the resource and takes no body.
 	NoBody bool `json:"noBody,omitempty"`
 
@@ -372,6 +380,11 @@ func (s *Schema) Validate() error {
 	default:
 		return fmt.Errorf("the api block of %s has the unknown create target %q", s.TypeName, a.Create.Target)
 	}
+	for _, field := range a.Create.After {
+		if _, ok := a.Update.Calls[field]; !ok {
+			return fmt.Errorf("the api block of %s sends %s after the create, so it needs update.calls.%s", s.TypeName, field, field)
+		}
+	}
 	for field, c := range a.Update.Calls {
 		if c.Path == "" {
 			return fmt.Errorf("the update call of %s in the api block of %s needs a path", field, s.TypeName)
@@ -381,7 +394,7 @@ func (s *Schema) Validate() error {
 		return fmt.Errorf("the api block of %s needs gone.field and gone.values", s.TypeName)
 	}
 	switch a.Update.Mask {
-	case "", MaskInQuery, MaskInBody, MaskNone:
+	case "", MaskInQuery, MaskInBody, MaskNone, MaskWhole:
 	default:
 		return fmt.Errorf("the api block of %s has the unknown mask location %q", s.TypeName, a.Update.Mask)
 	}

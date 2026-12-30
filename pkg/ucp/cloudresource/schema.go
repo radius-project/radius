@@ -61,6 +61,11 @@ type Schema struct {
 	// by keyed fingerprints (see FingerprintKey).
 	WriteOnlyProperties []string `json:"writeOnlyProperties,omitempty"`
 
+	// ReferenceProperties name other resources, in a form the cloud may return longer than the template wrote it, such as
+	// https://www.googleapis.com/compute/v1/projects/p/global/networks/n for projects/p/global/networks/n. Two forms of
+	// the same reference aren't a change.
+	ReferenceProperties []string `json:"referenceProperties,omitempty"`
+
 	// PropertyTransform maps a property's JSON Pointer to an expression that turns the template's value into the form
 	// the cloud returns, as in CloudFormation schemas, such as "$uppercase(location)" for a bucket location the cloud
 	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/ucp/cloudresource/propertypatch).
@@ -178,7 +183,7 @@ func (s *Schema) Validate() error {
 			return fmt.Errorf("the schema of %s has a default for %q, which is not a top-level property", s.TypeName, pointer)
 		}
 	}
-	for _, list := range [][]string{s.PrimaryIdentifier, s.ReadOnlyProperties, s.CreateOnlyProperties, s.WriteOnlyProperties} {
+	for _, list := range [][]string{s.PrimaryIdentifier, s.ReadOnlyProperties, s.CreateOnlyProperties, s.WriteOnlyProperties, s.ReferenceProperties} {
 		for _, p := range list {
 			if !strings.HasPrefix(p, "/properties/") {
 				return fmt.Errorf("the schema of %s has the path %q, which is not under /properties/", s.TypeName, p)
@@ -213,6 +218,11 @@ func (s *Schema) AutoIncreasedPaths() []string {
 // CreateOnlyPaths returns the create-only paths relative to the properties object.
 func (s *Schema) CreateOnlyPaths() []string {
 	return propertypatch.PropertyPaths(s.CreateOnlyProperties)
+}
+
+// ReferencePaths returns the reference paths relative to the properties object.
+func (s *Schema) ReferencePaths() []string {
+	return propertypatch.PropertyPaths(s.ReferenceProperties)
 }
 
 // WriteOnlyPaths returns the write-only paths relative to the properties object.

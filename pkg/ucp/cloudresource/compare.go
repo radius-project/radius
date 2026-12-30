@@ -49,6 +49,7 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 	if err != nil {
 		return comparison{}, err
 	}
+	desired = withCurrentReferences(desired, current, schema.ReferencePaths())
 
 	removed := []string{}
 	if rec.Properties.LastApplied != nil {

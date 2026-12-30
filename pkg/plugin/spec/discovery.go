@@ -357,7 +357,7 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	}
 
 	// The fields, and what their descriptions say about them.
-	conv := &discoveryConverter{doc: d, definitions: map[string]any{}, readOnly: set{}, writeOnly: set{}, createOnly: set{}}
+	conv := &discoveryConverter{doc: d, definitions: map[string]any{}, readOnly: set{}, writeOnly: set{}, createOnly: set{}, reference: set{}}
 	if calls.create != nil {
 		conv.createID = calls.create.ID
 	}
@@ -409,6 +409,7 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 			api.CollectionPath = collection
 		}
 	}
+	api.Gone = goneState(kindSchema)
 	if calls.listed {
 		api.Read = &rest.CallAPI{FromList: true}
 	}
@@ -460,6 +461,11 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	s.ReadOnlyProperties = conv.readOnly.sorted()
 	s.WriteOnlyProperties = conv.writeOnly.sorted()
 	s.CreateOnlyProperties = conv.createOnly.sorted()
+	for _, pointer := range conv.reference.sorted() {
+		if top := "/properties/" + strings.SplitN(strings.TrimPrefix(pointer, "/properties/"), "/", 2)[0]; !conv.readOnly[pointer] && !conv.readOnly[top] {
+			s.ReferenceProperties = append(s.ReferenceProperties, pointer)
+		}
+	}
 	return s, nil
 }
 
@@ -520,7 +526,7 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 				}
 				api.Create.Query[name] = scopeParam(name, scope)
 			}
-		case api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && api.Create.IDField == "" && strings.HasSuffix(lower, "id") && !strings.HasSuffix(lower, "requestid"):
+		case api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && api.Create.IDField == "" && strings.HasSuffix(lower, "id") && !notResourceID[lower]:
 			api.Create.IDParam = name
 		case p.Required:
 			api.Create.QueryProperties = append(api.Create.QueryProperties, name)
@@ -565,6 +571,32 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 	}
 	return nil
 }
+
+// goneState returns the field that shows a resource the API still returns after a delete, such as deleted, or a state of
+// DELETED, or nil when the resource has none.
+func goneState(kind *discoverySchema) *rest.GoneAPI {
+	if p := kind.Properties["deleted"]; p != nil && p.Type == "boolean" {
+		return &rest.GoneAPI{Field: "deleted", Values: []string{"true"}}
+	}
+	for _, field := range []string{"state", "status", "lifecycleState"} {
+		if kind.Properties[field] == nil {
+			continue
+		}
+		values := []string{}
+		for _, value := range kind.Properties[field].Enum {
+			if value == "DELETED" || value == "SOFT_DELETED" || value == "DELETE_REQUESTED" {
+				values = append(values, value)
+			}
+		}
+		if len(values) > 0 {
+			return &rest.GoneAPI{Field: field, Values: values}
+		}
+	}
+	return nil
+}
+
+// notResourceID are query parameters of a create that end in ID and name something else than the resource.
+var notResourceID = map[string]bool{"requestid": true, "clientrequestid": true, "clientoperationid": true, "operationid": true, "parentid": true}
 
 // allTake reports whether every method there is takes the query parameter.
 func allTake(methods []*discoveryMethod, param string) bool {
@@ -636,8 +668,12 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 	switch {
 	case calls.patch != nil && calls.patch.request() == calls.kind:
 		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskNone
-		if _, ok := calls.patch.Parameters["updateMask"]; ok {
+		switch _, ok := calls.patch.Parameters["updateMask"]; {
+		case ok:
 			api.Update.Mask = rest.MaskInQuery
+		case strings.Contains(calls.patch.Path, "{+"):
+			// An API of this style without a mask replaces every field the body has, with all of its own fields.
+			api.Update.Mask = rest.MaskWhole
 		}
 	case calls.patch != nil && d.fieldOf(calls.patch.request(), calls.kind) != "" && d.Schemas[calls.patch.request()].Properties["updateMask"] != nil:
 		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskInBody
@@ -664,7 +700,8 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 		m := calls.verbs[name]
 		_, path := d.split(m)
 		_, getPath := d.split(calls.get)
-		verb, ok := strings.CutPrefix(path, getPath)
+		// A verb may name the resource's parameter differently, such as addresses/{resource}/setLabels.
+		verb, ok := strings.CutPrefix(paramPattern.ReplaceAllString(path, "{}"), paramPattern.ReplaceAllString(getPath, "{}"))
 		if !ok || m.HTTPMethod != http.MethodPost || len(verb) < 2 || d.Schemas[m.request()] == nil {
 			continue
 		}
@@ -687,6 +724,9 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 		if _, taken := api.Update.Calls[field]; !taken {
 			api.Update.Calls[field] = rest.FieldCallAPI{Path: resource.path + verb, SendBack: sendBack}
 			conv.createOnly.clear("/properties/" + field)
+			if calls.create != nil && describedLater(kind.Properties[field].Description) {
+				api.Create.After = append(api.Create.After, field)
+			}
 		}
 	}
 }
@@ -694,10 +734,10 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 // discoveryConverter turns Discovery schemas into JSON Schemas, collecting the ones they reference as definitions,
 // and the pointers of the fields whose descriptions say they are read-only or immutable.
 type discoveryConverter struct {
-	doc                             *discoveryDocument
-	definitions                     map[string]any
-	readOnly, writeOnly, createOnly set
-	createID                        string
+	doc                                        *discoveryDocument
+	definitions                                map[string]any
+	readOnly, writeOnly, createOnly, reference set
+	createID                                   string
 }
 
 func (c *discoveryConverter) convert(s *discoverySchema) map[string]any {
@@ -771,6 +811,14 @@ func (c *discoveryConverter) rules(s *discoverySchema, pointer string, stack []s
 	}
 	if describedImmutable(s.Description) {
 		c.createOnly.add(pointer)
+	}
+	if describedReference(s.Description) {
+		switch {
+		case s.Type == "string":
+			c.reference.add(pointer)
+		case s.Items != nil && s.Items.Type == "string":
+			c.reference.add(pointer + "/*")
+		}
 	}
 	target := s
 	if s.Ref != "" {

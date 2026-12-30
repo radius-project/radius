@@ -85,6 +85,16 @@ func (h *Handler) canList() bool {
 
 // Read reads the resource.
 func (h *Handler) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	properties, err := h.read(ctx, scope, identifier)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusNotFound {
+		// Such as a credential that may not read the resource: the user can fix it, and trying again doesn't help.
+		return nil, h.client.startFailure(err, true)
+	}
+	return properties, err
+}
+
+func (h *Handler) read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
 	v := h.valuesOf(scope, identifier, nil)
 	if read := h.api().Read; read != nil && read.FromList {
 		return h.readFromList(ctx, v, identifier)
@@ -155,6 +165,9 @@ func (h *Handler) fromAPI(body map[string]any, v values) map[string]any {
 	if full, ok := body["name"].(string); ok && h.api().FullName {
 		properties["id"] = full
 		properties["name"] = full[strings.LastIndex(full, "/")+1:]
+		if v["name"] != "" {
+			properties["name"] = v["name"]
+		}
 	}
 	for _, parent := range h.parents() {
 		properties[parent] = v[parent]
@@ -216,6 +229,15 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 		c.query.Set(api.Create.IDParam, v["name"])
 	}
 	resource := h.toAPI(v, named, request.Properties)
+	later := []savedCall{}
+	for _, field := range api.Create.After {
+		if _, ok := resource[field]; ok {
+			own := api.Update.Calls[field]
+			w := write{call: h.fieldCall(own, v, field, resource), sendBack: own.SendBack, noKey: true}
+			later = append(later, w.save())
+			delete(resource, field)
+		}
+	}
 	if !named {
 		for field, value := range api.Body {
 			setField(resource, field, v.expand(value, plain))
@@ -247,7 +269,12 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
-	return h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "", v)
+	started, err := h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "", v)
+	if err != nil || len(later) == 0 {
+		return started, err
+	}
+	started.Token = step{Operation: started.Token, Then: later, Writes: 1}.next().encode()
+	return started, nil
 }
 
 // start sends a start call and returns the operation to poll, if the response is one.
@@ -319,10 +346,7 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 	for _, w := range writes[1:] {
 		next.Then = append(next.Then, w.save())
 	}
-	if started.Token == "" {
-		next = next.sendNext()
-	}
-	return cloudresource.Started{Token: next.encode()}, nil
+	return cloudresource.Started{Token: next.next().encode()}, nil
 }
 
 // write is one call of an update.
@@ -433,8 +457,9 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	}
 	c := h.callOf(&CallAPI{Method: api.Update.Method, Path: api.Update.Path}, http.MethodPatch, v)
 	var resource map[string]any
+	whole := c.method == http.MethodPut || api.Update.Mask == MaskWhole
 	switch {
-	case c.method == http.MethodPut:
+	case whole:
 		// A PUT replaces the resource, so it sends every field the update leaves it with, not only the changed ones,
 		// and the write-only values the template sets, which Current never has.
 		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
@@ -442,6 +467,10 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 		resource = mergePatch(request.Current, target, fields)
 	default:
 		resource = h.toAPI(v, api.FullName, changed)
+		if _, ok := h.schema.Properties["name"]; ok && !api.FullName && api.NameField == "" && api.Update.BodyField == "" {
+			// Compute Engine's updates check the name in the body, though the mask leaves it out.
+			resource["name"] = v["name"]
+		}
 	}
 	mask := strings.Join(fields, ",")
 	body := map[string]any{}
@@ -451,7 +480,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 		body = resource
 	}
 	switch {
-	case c.method == http.MethodPut || api.Update.Mask == MaskNone:
+	case whole || api.Update.Mask == MaskNone:
 	case api.Update.Mask == MaskInBody:
 		body["updateMask"] = mask
 	default:
@@ -619,7 +648,7 @@ func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRe
 	if request.Operation == cloudresource.OperationCreate && request.Identifier == "" {
 		return cloudresource.Progress{Done: true}, nil
 	}
-	properties, err := h.Read(ctx, request.Scope, request.Identifier)
+	properties, err := h.read(ctx, request.Scope, request.Identifier)
 	switch {
 	case request.Operation == cloudresource.OperationDelete && err == nil:
 		if status := h.api().Status; status != nil && h.api().Operation == OperationStatus {

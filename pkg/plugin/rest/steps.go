@@ -69,6 +69,14 @@ func (s *savedCall) call(host string) call {
 	return call{method: s.Method, host: host, path: s.Path, query: query, body: s.Body}
 }
 
+// next returns the step to take now: poll the operation, or send the next write when there is none.
+func (s step) next() step {
+	if s.Operation == "" {
+		return s.sendNext()
+	}
+	return s
+}
+
 // sendNext returns the step that sends the first of the writes that are left.
 func (s step) sendNext() step {
 	return step{Send: &s.Then[0], Then: s.Then[1:], Writes: s.Writes}

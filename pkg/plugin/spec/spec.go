@@ -352,7 +352,27 @@ func describedRequired(description string) bool {
 // projects/{project}/topics/{topic}.
 func describedFullName(description string) bool {
 	d := strings.ToLower(description)
-	return strings.Contains(d, "/") || strings.Contains(d, "resource name") || strings.Contains(d, "full name") || strings.Contains(d, "fully qualified") || strings.Contains(d, "fully-qualified") || strings.HasPrefix(d, "identifier")
+	if strings.Contains(d, "client-assigned") {
+		return false
+	}
+	return containers.MatchString(d) || strings.Contains(d, "resource name") || strings.Contains(d, "full name") || strings.Contains(d, "fully qualified") || strings.Contains(d, "fully-qualified") || strings.HasPrefix(d, "identifier")
+}
+
+// containers matches a full name's first segments, such as projects/{project} or a literal example of one.
+var containers = regexp.MustCompile(`(projects?|organizations?|folders|billingaccounts|accesspolicies|sites|liens|tagkeys|tagvalues|groups|[a-z]+)/[\[{*$]|projects/|organizations/|folders/|liens/`)
+
+// referenceDescription matches a description that says a field names another resource.
+var referenceDescription = regexp.MustCompile(`(partial url|urls? of (the|an?|one)|urls? for (the|an?)|resource urls?|self[- ]?link|relative (resource )?name|resource names?|fully[- ]qualified name|projects?/[\[{*$a-z]|https://www\.googleapis\.com/compute)`)
+
+// describedReference reports whether a description says a field names another resource.
+func describedReference(description string) bool {
+	return referenceDescription.MatchString(strings.ToLower(first(description, 600)))
+}
+
+// describedLater reports whether a description says a create ignores a field, such as "can only be added or modified by
+// the setLabels method".
+func describedLater(description string) bool {
+	return strings.Contains(strings.ToLower(description), "can only be added")
 }
 
 // describedAssigned reports whether a name field's description says the cloud picks it.
