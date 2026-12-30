@@ -146,8 +146,8 @@ const (
 	ErrorKind_ERROR_KIND_NOT_FOUND ErrorKind = 2
 	// The cloud can't take the call yet because something is busy. It changed nothing.
 	ErrorKind_ERROR_KIND_NOT_READY ErrorKind = 3
-	// The cloud refused the credential, such as an expired token (HTTP 401). A progress step is tried again once a
-	// person registers a new credential.
+	// The cloud refused the credential, such as an expired token (HTTP 401) or a missing permission (HTTP 403). A
+	// progress step is tried again once a person fixes the credential.
 	ErrorKind_ERROR_KIND_CREDENTIAL ErrorKind = 4
 )
 

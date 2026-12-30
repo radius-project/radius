@@ -178,12 +178,13 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		// The cloud refused the credential, such as an expired token: only a new credential helps.
-		return &cloudresource.CredentialError{Err: apiError(resp.StatusCode, data)}
-	}
 	if resp.StatusCode >= 300 {
-		return apiError(resp.StatusCode, data)
+		e := apiError(resp.StatusCode, data)
+		if refusesCredential(e) {
+			// Only a person can fix it, such as by registering a new credential or granting a permission.
+			return &cloudresource.CredentialError{Err: e}
+		}
+		return e
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
@@ -241,4 +242,17 @@ func (cl *Client) startFailure(err error, create bool) error {
 		failure.ClientError, failure.Outcome = true, cloudresource.OutcomeRejected
 	}
 	return failure
+}
+
+// refusesCredential reports whether the cloud refused the credential: a 401, such as an expired token, or a 403 for a
+// missing permission. Some clouds, such as GCP, also answer 403 to too many calls, which waiting fixes.
+func refusesCredential(e *APIError) bool {
+	switch e.StatusCode {
+	case http.StatusUnauthorized:
+		return true
+	case http.StatusForbidden:
+		reason := strings.ToLower(e.Reason + " " + e.Status)
+		return !strings.Contains(reason, "ratelimit") && !strings.Contains(reason, "rate_limit")
+	}
+	return false
 }

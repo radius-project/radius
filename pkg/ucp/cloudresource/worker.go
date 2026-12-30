@@ -170,10 +170,11 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 	stop()
 	var credential *CredentialError
 	if errors.As(err, &credential) && ctx.Err() == nil {
-		// Only a person can fix the credential, so the deploy fails now and says how, instead of waiting in silence.
+		// Only a person can fix the credential or its permissions, so the deploy fails now and says how, instead of
+		// waiting in silence.
 		// The record keeps the cloud's operation and this operation's ID, so the next request resumes polling it.
 		failure := v1.ErrorDetails{Code: v1.CodeInvalid, Target: request.ResourceID, Message: fmt.Sprintf(
-			"Radius couldn't sign in to %s to finish the %s of %q: %v. Register a new credential with rad credential register cloud %s, then deploy again: Radius resumes the same operation.",
+			"%s refused Radius's credential while finishing the %s of %q: %v. Register a new credential with rad credential register cloud %s, or grant it the permission, then deploy again: Radius resumes the same operation.",
 			plane.DisplayName, strings.ToLower(string(op)), id.Name(), err, plane.Type)}
 		err = update(ctx, store, id, request.OperationID, func(rec *Record) bool {
 			rec.Properties.LastError = &failure

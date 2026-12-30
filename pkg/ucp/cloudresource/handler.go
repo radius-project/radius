@@ -64,7 +64,7 @@ func (e *Unreachable) Error() string { return e.Err.Error() }
 func (e *Unreachable) Unwrap() error { return e.Err }
 
 // CredentialError says Radius couldn't sign in to the cloud, or the cloud refused its credential, such as one that
-// expired. A person has to register a new credential; the operation can finish after that.
+// expired or lacks a permission. A person has to fix the credential; the operation can finish after that.
 type CredentialError struct {
 	Err error
 }
