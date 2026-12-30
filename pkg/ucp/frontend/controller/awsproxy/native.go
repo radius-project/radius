@@ -673,6 +673,8 @@ func (e *engine) startDeleteCall(ctx context.Context, r *request, identifier str
 // When UCP reads the resource, it continues by what AWS shows:
 //
 //   - not found: the create never reached AWS, so it is sent again.
+//   - found by the identifier, but not as the create made it (native.CreateChecker): another writer may have made or
+//     changed it, so the request gets 409 and UCP changes nothing.
 //   - still creating: UCP waits for it, as for any create, and returns 409. The caller deploys again when it finishes.
 //     Which attempt's write-only values AWS has is unknown, so the record keeps no fingerprints for them, and the next
 //     deploy sends them.
@@ -710,6 +712,13 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		}
 	}
 	progress, found, unseen, err := createProgress(ctx, r, rec, identifier)
+	if err == nil && found {
+		var made bool
+		made, found, err = madeByCreate(ctx, r, rec, identifier)
+		if err == nil && found && !made {
+			return notMadeByCreate(r, identifier), nil
+		}
+	}
 	switch {
 	case err != nil:
 		return handleError(ctx, r.id, err)
@@ -793,6 +802,27 @@ func createProgress(ctx context.Context, r *request, rec *datamodel.AWSResource,
 	return progress, found, unseen, err
 }
 
+// madeByCreate reports whether the resource AWS has with the identifier is what the record's first create made, for
+// a handler that can tell (native.CreateChecker), and true for any other. found is false when AWS no longer has it.
+func madeByCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (made bool, found bool, err error) {
+	checker, ok := r.handler.(native.CreateChecker)
+	if !ok || r.handler.Options().Recovery != native.RecoverByIdentifier {
+		return true, true, nil
+	}
+	made, err = checker.MadeByCreate(ctx, r.region, identifier, rec.Properties.PendingLastApplied)
+	if errors.Is(err, native.ErrNotFound) {
+		return false, false, nil
+	}
+	return made, err == nil, err
+}
+
+// notMadeByCreate returns the 409 for a PUT that finds, by the identifier of a create that may have reached AWS, a
+// resource that create didn't make (see native.CreateChecker). Another writer may have made or replaced it, so UCP
+// takes nothing and changes nothing.
+func notMadeByCreate(r *request, identifier string) armrpc_rest.Response {
+	return conflict("AWS has the AWS resource %q of type %s, but not as the interrupted create of %q made it, so another writer may have made or changed it, and UCP took nothing. To manage it, delete %q (with rad resource delete, or by removing it from the template), which clears UCP's record without changing AWS, and deploy again, which takes the resource over. Or remove it in AWS and deploy again.", identifier, r.typeName, r.id.Name(), r.id.Name())
+}
+
 // findCreate finds the resource of the record's first create with the handler's Find, for a handler whose Recovery is
 // RecoverBySearch. It returns "" when AWS has no such resource, and for a handler that finds a lost create another
 // way.
@@ -830,6 +860,8 @@ func searches(r *request) bool {
 // Then, by what AWS shows:
 //
 //   - no such resource, or a resource of another product: nothing of the type exists, so only the record is removed.
+//   - found by the identifier, but not as the create made it (native.CreateChecker): another writer may have made or
+//     changed it, so only the record is removed, and the resource stays in AWS.
 //   - still creating: UCP waits for it, as for any create, and returns 409. The caller deletes again when it finishes.
 //   - created, or failed with a resource left: the record gets the identifier, the pending values count as applied,
 //     as for an interrupted update, and the delete continues.
@@ -902,6 +934,16 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 		rec.Properties.AWSIdentifier = identifier
 		keepCreate()
 		return "", notShownYet(r, "Delete", unseen), nil
+	}
+	made, found, err := madeByCreate(ctx, r, rec, identifier)
+	switch {
+	case err != nil:
+		return keep(err)
+	case !found:
+		return removed()
+	case !made:
+		ucplog.FromContextOrDiscard(ctx).Info("Left the AWS resource an interrupted create didn't make", "alias", r.id.Name(), "awsIdentifier", identifier)
+		return removed()
 	}
 	rec.Properties.AWSIdentifier = identifier
 	if !progress.Done {

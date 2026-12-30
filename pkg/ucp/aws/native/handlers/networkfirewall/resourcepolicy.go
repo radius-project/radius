@@ -255,6 +255,12 @@ func (h *ResourcePolicy) List(ctx context.Context, region string) ([]native.Reso
 	return nil, fmt.Errorf("the AWS type %s can't be listed", resourcePolicyType)
 }
 
+// MadeByCreate reports whether the policy AWS has is the one a create of properties put, as
+// awsapi.PolicyMadeByCreate does (native.CreateChecker).
+func (h *ResourcePolicy) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	return awsapi.PolicyMadeByCreate(ctx, properties, defaultPolicyVersion, func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })
+}
+
 // Progress reports the progress of an operation, as awsapi.PolicyProgress does.
 func (h *ResourcePolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	return awsapi.PolicyProgress(ctx, op, func(ctx context.Context) (map[string]any, error) { return h.Read(ctx, region, identifier) })

@@ -323,6 +323,12 @@ func (h *AccessGrantsInstanceResourcePolicy) List(ctx context.Context, region st
 	return nil, fmt.Errorf("the AWS type %s can't be listed", grantsPolicyType)
 }
 
+// MadeByCreate reports whether the policy AWS has is the one a create of properties put, as
+// awsapi.PolicyMadeByCreate does (native.CreateChecker).
+func (h *AccessGrantsInstanceResourcePolicy) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	return awsapi.PolicyMadeByCreate(ctx, properties, grantsPolicyVersion, func(ctx context.Context) (map[string]any, error) { return h.get(ctx, region, identifier) })
+}
+
 // Progress reports the progress of an operation, as awsapi.PolicyProgress does.
 func (h *AccessGrantsInstanceResourcePolicy) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	return awsapi.PolicyProgress(ctx, op, func(ctx context.Context) (map[string]any, error) { return h.get(ctx, region, identifier) })

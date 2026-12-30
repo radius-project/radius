@@ -278,6 +278,18 @@ type IdentifierResolver interface {
 	ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error)
 }
 
+// CreateChecker is implemented by a handler whose Options().Recovery is RecoverByIdentifier and whose identifier names
+// something another writer can make or replace with the same identifier, such as the resource policy of a resource.
+// Finding a resource by the identifier then doesn't show that a create made it. Before UCP takes a resource it finds
+// by the identifier of a create that may have reached AWS, one UCP lost or whose outcome is unknown, as that create's,
+// it calls MadeByCreate with the create's properties, without write-only values. When it returns false, a PUT gets 409
+// and changes nothing, and a DELETE removes only the record and leaves the resource in AWS.
+type CreateChecker interface {
+	// MadeByCreate reports whether the resource AWS has with the identifier is what a create of properties made, such
+	// as a policy that means the same as the create's. It returns ErrNotFound when AWS has no such resource.
+	MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error)
+}
+
 // Finder is implemented by a handler whose Options().Recovery is RecoverBySearch.
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when AWS has none. It finds

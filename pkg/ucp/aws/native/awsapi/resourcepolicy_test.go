@@ -19,6 +19,7 @@ package awsapi
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,4 +112,22 @@ func Test_ARNInRegion(t *testing.T) {
 	requireRejected(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "thing/a", "us-west-2"), `ResourceArn "thing/a" of an AWS::X::Policy must be an ARN`)
 	requireRejected(t, ARNInRegion("AWS::X::Policy", "ResourceArn", "arn:aws:x:us-east-1:123456789012:thing/a", "us-west-2"),
 		`ResourceArn "arn:aws:x:us-east-1:123456789012:thing/a" of an AWS::X::Policy names a resource in us-east-1, but the deployment is in us-west-2`)
+}
+
+func Test_PolicyMadeByCreate(t *testing.T) {
+	const put = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":"x:Get","Resource":"*"}]}`
+	properties := map[string]any{"ResourceArn": "arn:aws:x:us-west-2:111122223333:thing/a", "Policy": put}
+	read := func(policy string, err error) func(context.Context) (map[string]any, error) {
+		return func(context.Context) (map[string]any, error) { return map[string]any{"Policy": policy}, err }
+	}
+	made, err := PolicyMadeByCreate(t.Context(), properties, "", read(`{"Statement":[{"Resource":"*","Action":["x:Get"],"Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Effect":"Allow"}],"Version":"2012-10-17"}`, nil))
+	require.NoError(t, err)
+	require.True(t, made, "the policy AWS stores in another form is the create's")
+
+	made, err = PolicyMadeByCreate(t.Context(), properties, "", read(strings.Replace(put, "x:Get", "x:Delete", 1), nil))
+	require.NoError(t, err)
+	require.False(t, made, "another writer's policy isn't the create's")
+
+	_, err = PolicyMadeByCreate(t.Context(), properties, "", read("", native.ErrNotFound))
+	require.ErrorIs(t, err, native.ErrNotFound)
 }

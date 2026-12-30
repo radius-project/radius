@@ -54,6 +54,18 @@ func ConfirmPolicy(ctx context.Context, wait Pause, what string, policy string, 
 	})
 }
 
+// PolicyMadeByCreate is MadeByCreate (native.CreateChecker) of a resource policy whose create puts the template's
+// policy: AWS has the create's policy when read shows one that means the same as properties' Policy, as SamePolicy says
+// with defaultVersion. A put replaces any policy, so another writer's policy, put before or after a create whose answer
+// UCP lost, is the create's only when it means the same.
+func PolicyMadeByCreate(ctx context.Context, properties map[string]any, defaultVersion string, read func(context.Context) (map[string]any, error)) (bool, error) {
+	got, err := read(ctx)
+	if err != nil {
+		return false, err
+	}
+	return SamePolicy(String(properties, "Policy"), String(got, "Policy"), defaultVersion), nil
+}
+
 // PolicyProgress is the Progress of a resource policy whose create and update put the policy and wait, with
 // ConfirmPolicy, until a read shows it. A create is done once read finds the policy, reading once, so UCP reads again
 // while AWS may not show a new one yet (native.Options.CreateVisibility). An update is done, because it waited, and a
