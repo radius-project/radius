@@ -32,11 +32,13 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
+	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/authz/token"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/hosting"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -58,6 +60,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 // Service implements the hosting.Service interface for the UCP frontend API.
@@ -228,18 +231,25 @@ func commonHTTPMiddleware(next http.Handler) http.Handler {
 	return middleware.RemoveRemoteAddr(next)
 }
 
-// configureDefaultPlanes reads the configuration file specified by the env var to configure default planes into UCP
+// configureDefaultPlanes saves the planes in the configuration. It runs on every start, so the planes usually exist
+// already, and other copies of UCP can be starting at the same time.
 func (s *Service) configureDefaultPlanes(ctx context.Context) error {
 	for _, plane := range s.options.Config.Initialization.Planes {
 		err := s.createPlane(ctx, plane)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to configure default plane %s: %w", plane.ID, err)
 		}
 	}
 
 	return nil
 }
 
+// maxPlaneAttempts bounds the retries of createPlane. Each retry follows a save by another copy of UCP that is starting
+// or by an API request, so the bound is only reached under sustained contention.
+const maxPlaneAttempts = 16
+
+// createPlane saves plane unless the stored plane already has its settings. If the stored plane changes before it is
+// saved, createPlane reads it again and starts over.
 func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 	body, err := json.Marshal(plane)
 	if err != nil {
@@ -271,6 +281,7 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 			armrpc_controller.ResourceOptions[datamodel.AWSPlane]{
 				RequestConverter:  converter.AWSPlaneDataModelFromVersioned,
 				ResponseConverter: converter.AWSPlaneDataModelToVersioned,
+				UpdateFilters:     []armrpc_controller.UpdateFilter[datamodel.AWSPlane]{skipUnchangedPlane},
 			})
 
 	case "azure":
@@ -278,6 +289,7 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 			armrpc_controller.ResourceOptions[datamodel.AzurePlane]{
 				RequestConverter:  converter.AzurePlaneDataModelFromVersioned,
 				ResponseConverter: converter.AzurePlaneDataModelToVersioned,
+				UpdateFilters:     []armrpc_controller.UpdateFilter[datamodel.AzurePlane]{skipUnchangedPlane},
 			})
 
 	case "radius":
@@ -285,6 +297,7 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 			armrpc_controller.ResourceOptions[datamodel.RadiusPlane]{
 				RequestConverter:  converter.RadiusPlaneDataModelFromVersioned,
 				ResponseConverter: converter.RadiusPlaneDataModelToVersioned,
+				UpdateFilters:     []armrpc_controller.UpdateFilter[datamodel.RadiusPlane]{skipUnchangedPlane},
 			})
 
 	default:
@@ -294,8 +307,20 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 		return err
 	}
 
+	for range maxPlaneAttempts {
+		err = s.putPlane(ctx, ctrl, plane.ID, body)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return err
+		}
+	}
+
+	return fmt.Errorf("the plane kept changing while it was being saved: %w", err)
+}
+
+// putPlane sends a PUT request for the plane to ctrl.
+func (s *Service) putPlane(ctx context.Context, ctrl armrpc_controller.Controller, planeID string, body []byte) error {
 	// Using the latest API version to make a request to configure the default planes
-	url := fmt.Sprintf("%s?api-version=%s", plane.ID, versions.DefaultAPIVersion)
+	url := fmt.Sprintf("%s?api-version=%s", planeID, versions.DefaultAPIVersion)
 	request, err := http.NewRequest(http.MethodPut, url, bytes.NewBuffer(body))
 	if err != nil {
 		return err
@@ -316,6 +341,31 @@ func (s *Service) createPlane(ctx context.Context, plane ucp.Plane) error {
 	}
 
 	return nil
+}
+
+// skipUnchangedPlane is an update filter that ends the request without a save if the stored plane already has the
+// settings in the configuration. Copies of UCP that start together then don't change the plane under each other.
+//
+// If copies have different settings, as in an upgrade, the last one to save the plane wins. Nothing records which
+// settings are newer.
+func skipUnchangedPlane[P interface {
+	*T
+	v1.ResourceDataModel
+}, T any](_ context.Context, newPlane *T, oldPlane *T, _ *armrpc_controller.Options) (rest.Response, error) {
+	if oldPlane == nil {
+		return nil, nil
+	}
+
+	// Compare the stored plane to what a save would store. A save clears CreatedAPIVersion, which is not a setting.
+	saved := *newPlane
+	base := P(&saved).GetBaseResource()
+	base.CreatedAPIVersion = P(oldPlane).GetBaseResource().CreatedAPIVersion
+	base.SetProvisioningState(v1.ProvisioningStateSucceeded)
+	if !equality.Semantic.DeepEqual(&saved, oldPlane) {
+		return nil, nil
+	}
+
+	return rest.NewNoContentResponse(), nil
 }
 
 // listenAndServe serves the API that the Kubernetes API server aggregates. When the authorization mode is not off,
