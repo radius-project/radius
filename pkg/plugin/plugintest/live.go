@@ -312,6 +312,8 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 			for try := 0; len(kept) > 0 && try < keptTries; try++ {
 				time.Sleep(3 * time.Second)
 				kept = l.host.kept(ctx, id, before, last, step.Keeps)
+				// The recording needs the read that shows the new value.
+				recorded[i] = l.proxy.calls()
 			}
 			problems = append(problems, kept...)
 		}

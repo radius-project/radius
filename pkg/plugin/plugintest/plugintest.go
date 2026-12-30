@@ -259,6 +259,13 @@ func (h *host) run(ctx context.Context, def *folder.Plugin, s *replay.Scenario, 
 		case step.Fails == "" && err != nil:
 			problems = append(problems, err.Error())
 		}
+		if !step.Delete {
+			properties := replay.Substitute(step.Deploy, vars).(map[string]any)
+			if err == nil && step.Fails == "" {
+				problems = append(problems, h.kept(ctx, id, last, properties, step.Keeps)...)
+			}
+			last = properties
+		}
 		problems = append(problems, f.Failures()...)
 		if unused := f.Unused(s, i); len(unused) > 0 {
 			problems = append(problems, "Radius didn't make the calls "+strings.Join(unused, ", "))
@@ -267,13 +274,6 @@ func (h *host) run(ctx context.Context, def *folder.Plugin, s *replay.Scenario, 
 			if err := h.want(ctx, id, replay.Substitute(step.Want, vars).(map[string]any)); err != nil {
 				problems = append(problems, err.Error())
 			}
-		}
-		if !step.Delete {
-			properties := replay.Substitute(step.Deploy, vars).(map[string]any)
-			if len(problems) == 0 && step.Fails == "" {
-				problems = append(problems, h.kept(ctx, id, last, properties, step.Keeps)...)
-			}
-			last = properties
 		}
 		result := Result{Type: s.Type, Test: filepath.Base(s.File), Step: name}
 		if len(problems) > 0 {

@@ -518,8 +518,9 @@ func difference(path string, want any, got any, vars map[string]string) string {
 			break
 		}
 		for _, k := range slices.Sorted(maps.Keys(w)) {
-			at := strings.TrimPrefix(path+"."+k, ".")
-			gv, present := g[k]
+			name := substitute(k, vars)
+			at := strings.TrimPrefix(path+"."+name, ".")
+			gv, present := g[name]
 			if w[k] == nil {
 				if present && gv != nil {
 					return fmt.Sprintf("the call has %s: %s, and the example says it doesn't", at, asJSON(gv))
