@@ -55,7 +55,7 @@ const testImage = "localhost:5000/plugin-widgets@sha256:0123456789abcdef01234567
 func Test_WriteCloudFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "clouds", "widgets.yaml")
 	pack := recipePack{Repository: "https://github.com/contoso/recipes", Path: "recipe-packs/widgets.bicep", Commit: "0123456789abcdef0123456789abcdef01234567"}
-	require.NoError(t, writeCloudFile(path, testPlugin, testImage, "localhost:5000/plugin-widgets:dev", pack))
+	require.NoError(t, writeCloudFile(path, testPlugin, testImage, "br:localhost:5000/plugin-widgets/bicep:dev", "localhost:5000/plugin-widgets:dev", pack))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, `# Written by rad cloud publish localhost:5000/plugin-widgets:dev. Run it again to update this file. It never holds a credential.
@@ -95,10 +95,11 @@ recipePack:
   repository: https://github.com/contoso/recipes
   path: recipe-packs/widgets.bicep
   commit: 0123456789abcdef0123456789abcdef01234567
+bicepExtension: br:localhost:5000/plugin-widgets/bicep:dev
 `, string(data))
 
 	// Without a recipe pack, the file says to fill it in.
-	require.NoError(t, writeCloudFile(path, testPlugin, testImage, "x", recipePack{}))
+	require.NoError(t, writeCloudFile(path, testPlugin, testImage, "", "x", recipePack{}))
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "# Fill in recipePack")
@@ -107,7 +108,7 @@ recipePack:
 	// A link could send the write somewhere else.
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "elsewhere.yaml"), path))
-	require.ErrorContains(t, writeCloudFile(path, testPlugin, testImage, "x", pack), "isn't a regular file")
+	require.ErrorContains(t, writeCloudFile(path, testPlugin, testImage, "", "x", pack), "isn't a regular file")
 }
 
 func Test_ParseRecipePack(t *testing.T) {

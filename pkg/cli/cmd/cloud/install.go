@@ -20,15 +20,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -41,7 +37,6 @@ import (
 	k8s "k8s.io/client-go/kubernetes"
 
 	"github.com/radius-project/radius/pkg/cli"
-	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
@@ -50,9 +45,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/workspaces"
 	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/image"
-	"github.com/radius-project/radius/pkg/plugin/rest"
 	"github.com/radius-project/radius/pkg/plugin/server"
-	"github.com/radius-project/radius/pkg/process"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/frontend/cloudplane"
 )
@@ -64,11 +57,12 @@ func NewInstallCommand(factory framework.Factory) (*cobra.Command, framework.Run
 	runner := &InstallRunner{Output: factory.GetOutput(), ConfigHolder: factory.GetConfigHolder()}
 	cmd := &cobra.Command{
 		Use:   "install <image>",
-		Short: "Run a plugin, and add its types to Radius and Bicep",
-		Long: `Run a plugin, and add its types to Radius and Bicep.
+		Short: "Run a plugin in its own pod, and add its types to Radius",
+		Long: `Run a plugin in its own pod, and add its types to Radius.
 
-rad cloud install runs the plugin's image in its own pod in radius-system, asks Radius to add the types the plugin
-serves, and writes the Bicep extension for them. Radius stores the types, so a plugin that is down fails only its own
+rad cloud install runs the plugin's image in its own pod in radius-system, and asks Radius to add the types the plugin
+serves. It prints the Bicep extension that rad cloud publish pushed next to the image, which apps name in
+bicepconfig.json to use the cloud's types directly. Radius stores the types, so a plugin that is down fails only its own
 cloud's deploys. The plugin leaves out a type with no test. Radius refuses a plugin that asks for something it doesn't
 support, a name or namespace already in use, and an image that drops a type, or changes how a type's resources are
 identified, while that type has resources. New types, rules, and calls are allowed. If Radius refuses the new image,
@@ -85,7 +79,6 @@ rad cloud install localhost:5000/plugin-gcp:dev --plain-http --env RADIUS_PLUGIN
 		RunE: framework.RunCommand(runner),
 	}
 	commonflags.AddWorkspaceFlag(cmd)
-	cmd.Flags().StringVar(&runner.Extension, "extension", "", "Where to write the Bicep extension, a file or br:<registry>/<path>:<tag>. Default ./<name>.tgz.")
 	cmd.Flags().StringArrayVar(&runner.Env, "env", nil, "An environment variable of the plugin's pod, NAME=VALUE. Repeat it for more.")
 	cmd.Flags().BoolVar(&runner.PlainHTTP, "plain-http", false, "Read the image over plain HTTP, for a local registry.")
 	return cmd, runner
@@ -97,7 +90,6 @@ type InstallRunner struct {
 	ConfigHolder *framework.ConfigHolder
 	Workspace    *workspaces.Workspace
 
-	Extension string
 	Env       []string
 	PlainHTTP bool
 
@@ -117,46 +109,38 @@ func (r *InstallRunner) Validate(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-// Run runs the plugin, installs it in Radius, and writes the Bicep extension.
+// Run runs the plugin and installs it in Radius.
 func (r *InstallRunner) Run(ctx context.Context) error {
-	def, err := r.install(ctx)
+	def, types, bicepExtension, err := r.install(ctx)
 	if err != nil {
 		return err
 	}
-	if r.Extension == "" {
-		r.Extension = def.Name + ".tgz"
+	extension := fmt.Sprintf("Its Bicep extension, for apps that use the cloud's types directly, goes in bicepconfig.json:\n\n  \"extensions\": { \"%s\": \"%s\" }", def.Name, bicepExtension)
+	if bicepExtension == "" {
+		extension = "The image doesn't say where its Bicep extension is: publish it again with this rad's rad cloud publish, which pushes the extension next to the image."
 	}
-	if err := writeExtension(ctx, def, r.Extension); err != nil {
-		return err
-	}
-	types := []string{}
-	for _, t := range def.Types {
-		types = append(types, t.TypeName)
-	}
-	sort.Strings(types)
-	r.Output.LogInfo(`Installed the %[1]s plugin with %[5]d types: %[6]s.
+	r.Output.LogInfo(`Installed the %[1]s plugin with %[4]d types: %[5]s. It runs in its own pod in %[7]s.
 
-Add its Bicep extension to bicepconfig.json:
+%[8]s
 
-  "extensions": { "%[2]s": "%[3]s" }
+Give an environment a scope, and register a credential:
 
-then give an environment a scope, and register a credential:
-
-  rad env update <env> --cloud-scope %[2]s=%[4]s
-%[7]s`, def.DisplayName, def.Name, r.Extension, scopePattern(def.Scope), len(types), strings.Join(types, ", "), registerHint(def))
+  rad env update <env> --cloud-scope %[2]s=%[3]s
+%[6]s`, def.DisplayName, def.Name, scopePattern(def.Scope), len(types), strings.Join(types, ", "), registerHint(def), radiusNamespace, extension)
 	return nil
 }
 
-// install runs the plugin's pod and installs it in Radius, and returns what Radius installed.
-func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, error) {
-	name, byDigest, err := image.Inspect(ctx, r.image, r.PlainHTTP)
+// install runs the plugin's pod and installs it in Radius, and returns what Radius installed, the names of its types,
+// and where the plugin's Bicep extension is.
+func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, []string, string, error) {
+	name, byDigest, labels, err := image.Inspect(ctx, r.image, r.PlainHTTP)
 	if err != nil {
-		return nil, clierrors.MessageWithCause(err, "Failed to read the plugin's image")
+		return nil, nil, "", clierrors.MessageWithCause(err, "Failed to read the plugin's image")
 	}
 	kubeContext, _ := r.Workspace.KubernetesContext()
 	client, _, err := kubernetes.NewClientset(kubeContext)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	deploymentName := "plugin-" + name
 	previous := ""
@@ -166,7 +150,7 @@ func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, error) {
 
 	r.Output.LogInfo("Running the %s plugin (%s) in %s...", name, byDigest, radiusNamespace)
 	if err := r.deploy(ctx, client, name, byDigest); err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	endpoint := fmt.Sprintf("%s.%s:%d", deploymentName, radiusNamespace, server.DefaultPort)
 
@@ -179,7 +163,7 @@ func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, error) {
 				r.Output.LogInfo("Failed to go back to the previous image: %v", rollbackErr)
 			}
 		}
-		return nil, err
+		return nil, nil, "", err
 	}
 	def := installed.Plugin
 	types := []string{}
@@ -187,10 +171,7 @@ func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, error) {
 		types = append(types, typeName)
 	}
 	sort.Strings(types)
-	if def.Types, err = r.fetchTypes(ctx, name, types); err != nil {
-		return nil, err
-	}
-	return def, nil
+	return def, types, labels[image.LabelBicep], nil
 }
 
 // registerHint returns the command that registers each kind of credential the plugin takes, with its fields.
@@ -345,51 +326,6 @@ func (r *InstallRunner) register(ctx context.Context, name string, img string, e
 	return installed.Properties.Installed, nil
 }
 
-// fetchTypes reads the plugin's types from Radius, a few at a time.
-func (r *InstallRunner) fetchTypes(ctx context.Context, plugin string, names []string) ([]*rest.Schema, error) {
-	connection, err := r.Workspace.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*rest.Schema, len(names))
-	errs := make([]error, len(names))
-	work := make(chan int)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range work {
-				url := strings.TrimSuffix(connection.Endpoint(), "/") + cloudplane.TypeID(plugin, names[i]) + "?api-version=2023-10-01-preview"
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-				if err != nil {
-					errs[i] = err
-					continue
-				}
-				resp, err := connection.Client().Do(req)
-				if err != nil {
-					errs[i] = err
-					continue
-				}
-				body, _ := io.ReadAll(resp.Body)
-				resp.Body.Close()
-				record := cloudplane.TypeResource{}
-				if resp.StatusCode >= 300 || json.Unmarshal(body, &record) != nil || record.Properties.Schema == nil {
-					errs[i] = fmt.Errorf("failed to read the type %s from Radius: %s", names[i], errorMessage(body))
-					continue
-				}
-				out[i] = record.Properties.Schema
-			}
-		}()
-	}
-	for i := range names {
-		work <- i
-	}
-	close(work)
-	wg.Wait()
-	return out, errors.Join(errs...)
-}
-
 func errorMessage(body []byte) string {
 	parsed := struct {
 		Error struct {
@@ -400,39 +336,4 @@ func errorMessage(body []byte) string {
 		return parsed.Error.Message
 	}
 	return strings.TrimSpace(string(body))
-}
-
-// writeExtension publishes the Bicep extension of the plugin's types to target.
-func writeExtension(ctx context.Context, def *folder.Plugin, target string) error {
-	files, err := def.BicepFiles()
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "rad-cloud-extension-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	for path, data := range files {
-		full := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(full, data, 0o644); err != nil {
-			return err
-		}
-	}
-	bicepPath, err := bicep.GetBicepFilePath()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := process.CommandContext(ctx, bicepPath, "publish-extension", filepath.Join(dir, "index.json"), "--target", target, "--force")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return clierrors.MessageWithCause(err, "Failed to create the Bicep extension: %s", strings.TrimSpace(stderr.String()))
-	}
-	return nil
 }

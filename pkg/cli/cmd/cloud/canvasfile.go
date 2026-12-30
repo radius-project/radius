@@ -85,6 +85,10 @@ type cloudFile struct {
 	Types       []string     `yaml:"types"`
 	Credentials []*yaml.Node `yaml:"credentials"`
 	RecipePack  recipePack   `yaml:"recipePack"`
+
+	// BicepExtension is where the Bicep extension of the cloud's types is, such as
+	// br:ghcr.io/contoso/plugin-gcp/bicep:0.1.0.
+	BicepExtension string `yaml:"bicepExtension,omitempty"`
 }
 
 // recipePack is where the cloud's recipe pack is: a Bicep file in a git repository, at a commit.
@@ -152,8 +156,8 @@ func blockStyle(node *yaml.Node) {
 
 // writeCloudFile writes the cloud's description to path, replacing an earlier one. source is the image as the person
 // named it, for the file's first line.
-func writeCloudFile(path string, def *folder.Plugin, byDigest string, source string, pack recipePack) error {
-	file := cloudFile{Name: def.Name, DisplayName: def.DisplayName, Namespace: def.Namespace, Scope: def.Scope, ConsoleURL: def.ConsoleURL, Image: byDigest, Types: []string{}, RecipePack: pack}
+func writeCloudFile(path string, def *folder.Plugin, byDigest string, bicepExtension string, source string, pack recipePack) error {
+	file := cloudFile{Name: def.Name, DisplayName: def.DisplayName, Namespace: def.Namespace, Scope: def.Scope, ConsoleURL: def.ConsoleURL, Image: byDigest, Types: []string{}, RecipePack: pack, BicepExtension: bicepExtension}
 	for _, t := range def.Types {
 		file.Types = append(file.Types, t.TypeName)
 	}

@@ -44,9 +44,14 @@ The image is a public distroless image plus the binary and the repo's cloud.yaml
 plugin with only files, --base names an image that already holds the binary, which skips the build. It signs in to the
 registry as docker does.
 
+It also builds the Bicep extension of the types the image serves, those with a test, and pushes it next to the image
+with the same tag, such as ghcr.io/contoso/plugin-gcp/bicep:0.1.0 for ghcr.io/contoso/plugin-gcp:0.1.0. People who
+write apps name it in bicepconfig.json to use the cloud's types directly, without installing the plugin. The image's
+io.radapp.plugin.bicep label says where it is.
+
 With --canvas-file, it also writes the cloud's description, which tools such as the Radius Canvas read to offer the
-cloud: cloud.yaml's settings, the image by digest, the types the plugin serves (those with a test), each credential
-kind's field labels and which fields are secret, and the recipe pack from --recipe-pack. It never holds a credential's
+cloud: cloud.yaml's settings, the image by digest, the types the plugin serves (those with a test), the Bicep
+extension, each credential kind's field labels and which fields are secret, and the recipe pack from --recipe-pack. It never holds a credential's
 values. Add it to the tool's repo in a pull request, such as extensions/radius/clouds/<name>.yaml in
 radius-project/ai-extensions.`,
 		Example: `
@@ -55,6 +60,9 @@ rad cloud publish ghcr.io/contoso/plugin-gcp:0.1.0
 
 # Publish for one platform, to a local registry over plain HTTP
 rad cloud publish localhost:5000/plugin-gcp:dev --platform linux/arm64 --plain-http
+
+# Publish, and let the GitHub repo contoso/plugin-gcp's workflows read the package
+rad cloud publish ghcr.io/contoso/plugin-gcp:0.1.0 --label org.opencontainers.image.source=https://github.com/contoso/plugin-gcp
 
 # Publish, and write the description the Radius Canvas reads, with the recipe pack at a commit
 rad cloud publish ghcr.io/contoso/plugin-gcp:0.1.0 --canvas-file ../ai-extensions/extensions/radius/clouds/gcp.yaml \
@@ -66,6 +74,7 @@ rad cloud publish ghcr.io/contoso/plugin-gcp:0.1.0 --canvas-file ../ai-extension
 	cmd.Flags().StringVar(&runner.Base, "base", "", "A plugin base image, which holds the binary of a plugin with only files. Default: build the binary.")
 	cmd.Flags().StringSliceVar(&runner.Platforms, "platform", []string{"linux/amd64", "linux/arm64"}, "The platforms to build.")
 	cmd.Flags().BoolVar(&runner.PlainHTTP, "plain-http", false, "Pull and push over plain HTTP, for a local registry.")
+	cmd.Flags().StringArrayVar(&runner.Labels, "label", nil, "A label of the image, and an annotation of the Bicep extension, KEY=VALUE. Repeat for more.")
 	cmd.Flags().StringVar(&runner.CanvasFile, "canvas-file", "", "Also write the cloud's description for the Radius Canvas to this file.")
 	cmd.Flags().StringVar(&runner.RecipePack, "recipe-pack", "", "With --canvas-file, the cloud's recipe pack, <repository>//<path>@<commit>.")
 	return cmd, runner
@@ -79,6 +88,9 @@ type PublishRunner struct {
 	Platforms []string
 	PlainHTTP bool
 
+	// Labels are more labels of the image, KEY=VALUE.
+	Labels []string
+
 	// CanvasFile is where to write the cloud's description, and RecipePack its recipe pack.
 	CanvasFile string
 	RecipePack string
@@ -86,6 +98,9 @@ type PublishRunner struct {
 	image string
 	repo  *folder.Folder
 	pack  recipePack
+
+	labels map[string]string
+	bicep  string
 }
 
 // Validate reads the repo.
@@ -96,6 +111,18 @@ func (r *PublishRunner) Validate(cmd *cobra.Command, args []string) error {
 		return clierrors.MessageWithCause(err, "Failed to read the plugin's repo")
 	}
 	r.repo = loaded
+	r.bicep = image.BicepExtensionRef(r.image)
+	if r.bicep == "" {
+		return clierrors.Message("Give the image a tag, such as %s:0.1.0. Its Bicep extension gets the same tag.", r.image)
+	}
+	r.labels = map[string]string{}
+	for _, l := range r.Labels {
+		key, value, ok := strings.Cut(l, "=")
+		if !ok || key == "" {
+			return clierrors.Message("--label takes KEY=VALUE, not %q.", l)
+		}
+		r.labels[key] = value
+	}
 	if r.RecipePack != "" {
 		if r.CanvasFile == "" {
 			return clierrors.Message("--recipe-pack goes in the file --canvas-file writes, so it needs --canvas-file.")
@@ -118,28 +145,7 @@ func (r *PublishRunner) Run(ctx context.Context) error {
 	if report.Failed() > 0 {
 		return clierrors.Message("%d of %d steps failed, so the plugin isn't published.", report.Failed(), len(report.Results))
 	}
-	r.Output.LogInfo("Building %s for %s...", r.image, strings.Join(r.Platforms, ", "))
-	pushed, err := image.Publish(ctx, image.Options{
-		Dir: r.Dir, Name: r.repo.Cloud.Name, Ref: r.image, Base: r.Base, Platforms: r.Platforms, Insecure: r.PlainHTTP,
-	})
-	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to publish the %s plugin", r.repo.Cloud.DisplayName)
-	}
-	r.Output.LogInfo("Published %s.\nInstall it with:\n\n  rad cloud install %s", pushed, pushed)
-	if r.CanvasFile != "" {
-		if err := r.writeCanvasFile(pushed); err != nil {
-			return clierrors.MessageWithCause(err, "Published the image, but failed to write %s", r.CanvasFile)
-		}
-		r.Output.LogInfo("\nWrote %s. Add it to the Radius Canvas's repo in a pull request.", r.CanvasFile)
-		if r.pack.Commit == "" {
-			r.Output.LogInfo("Fill in its recipePack first, or run publish again with --recipe-pack.")
-		}
-	}
-	return nil
-}
-
-// writeCanvasFile writes the cloud's description, with the types the plugin serves: those with a test.
-func (r *PublishRunner) writeCanvasFile(byDigest string) error {
+	// The image and its Bicep extension both have the types with a test, which the plugin serves.
 	built, err := r.repo.Build()
 	if err != nil {
 		return err
@@ -149,5 +155,36 @@ func (r *PublishRunner) writeCanvasFile(byDigest string) error {
 		return err
 	}
 	def, _ := built.WithoutUntested(tests)
-	return writeCloudFile(r.CanvasFile, def, byDigest, r.image, r.pack)
+	bicepFiles, err := def.BicepFiles()
+	if err != nil {
+		return clierrors.MessageWithCause(err, "Failed to make the Bicep types of the %s plugin", r.repo.Cloud.DisplayName)
+	}
+
+	r.Output.LogInfo("Building %s for %s...", r.image, strings.Join(r.Platforms, ", "))
+	labels := map[string]string{image.LabelBicep: "br:" + r.bicep}
+	for k, v := range r.labels {
+		labels[k] = v
+	}
+	pushed, err := image.Publish(ctx, image.Options{
+		Dir: r.Dir, Name: r.repo.Cloud.Name, Ref: r.image, Base: r.Base, Platforms: r.Platforms, Insecure: r.PlainHTTP, Labels: labels,
+	})
+	if err != nil {
+		return clierrors.MessageWithCause(err, "Failed to publish the %s plugin", r.repo.Cloud.DisplayName)
+	}
+	r.Output.LogInfo("Published %s.", pushed)
+	r.Output.LogInfo("Pushing the Bicep extension of its %d types to %s...", len(def.Types), r.bicep)
+	if _, err := image.PublishBicepExtension(ctx, r.bicep, bicepFiles, r.PlainHTTP, r.labels); err != nil {
+		return clierrors.MessageWithCause(err, "Published the image, but failed to push its Bicep extension")
+	}
+	r.Output.LogInfo("Published the Bicep extension. Apps that use the cloud's types directly name it in bicepconfig.json:\n\n  \"extensions\": { \"%s\": \"br:%s\" }\n\nInstall the plugin in Radius with:\n\n  rad cloud install %s", r.repo.Cloud.Name, r.bicep, pushed)
+	if r.CanvasFile != "" {
+		if err := writeCloudFile(r.CanvasFile, def, pushed, "br:"+r.bicep, r.image, r.pack); err != nil {
+			return clierrors.MessageWithCause(err, "Published the image, but failed to write %s", r.CanvasFile)
+		}
+		r.Output.LogInfo("\nWrote %s. Add it to the Radius Canvas's repo in a pull request.", r.CanvasFile)
+		if r.pack.Commit == "" {
+			r.Output.LogInfo("Fill in its recipePack first, or run publish again with --recipe-pack.")
+		}
+	}
+	return nil
 }

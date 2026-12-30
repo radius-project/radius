@@ -55,6 +55,10 @@ const (
 	LabelName     = "io.radapp.plugin.name"
 	LabelProtocol = "io.radapp.plugin.protocol"
 
+	// LabelBicep holds where rad cloud publish pushed the plugin's Bicep extension, such as
+	// br:ghcr.io/contoso/plugin-gcp/bicep:0.1.0.
+	LabelBicep = "io.radapp.plugin.bicep"
+
 	// BinaryPath is where the image holds the plugin binary, and FilesDir its files.
 	BinaryPath = "/plugin/plugin"
 	FilesDir   = "/plugin/files"
@@ -84,6 +88,9 @@ type Options struct {
 
 	// Insecure pulls and pushes over plain HTTP.
 	Insecure bool
+
+	// Labels are more labels of the image, such as org.opencontainers.image.source.
+	Labels map[string]string
 }
 
 func refOptions(insecure bool) []name.Option {
@@ -149,6 +156,9 @@ func Publish(ctx context.Context, options Options) (string, error) {
 		if config.Config.Labels == nil {
 			config.Config.Labels = map[string]string{}
 		}
+		for k, v := range options.Labels {
+			config.Config.Labels[k] = v
+		}
 		config.Config.Labels[LabelName] = options.Name
 		config.Config.Labels[LabelProtocol] = protocol.Version
 		config.Config.Entrypoint = []string{BinaryPath}
@@ -186,44 +196,44 @@ func Publish(ctx context.Context, options Options) (string, error) {
 }
 
 // Inspect reads an image's plugin name and protocol version, and returns the image by digest, so a cluster runs
-// exactly what was inspected.
-func Inspect(ctx context.Context, image string, insecure bool) (pluginName string, byDigest string, err error) {
+// exactly what was inspected, and the image's labels.
+func Inspect(ctx context.Context, image string, insecure bool) (pluginName string, byDigest string, labels map[string]string, err error) {
 	ref, err := name.ParseReference(image, refOptions(insecure)...)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	descriptor, err := remote.Get(ref, remoteOptions(ctx)...)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to read the image %s: %w", image, err)
+		return "", "", nil, fmt.Errorf("failed to read the image %s: %w", image, err)
 	}
 	var img v1.Image
 	if descriptor.MediaType.IsIndex() {
 		index, err := descriptor.ImageIndex()
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		manifest, err := index.IndexManifest()
 		if err != nil || len(manifest.Manifests) == 0 {
-			return "", "", fmt.Errorf("the image %s has no images", image)
+			return "", "", nil, fmt.Errorf("the image %s has no images", image)
 		}
 		if img, err = index.Image(manifest.Manifests[0].Digest); err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 	} else if img, err = descriptor.Image(); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	config, err := img.ConfigFile()
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	pluginName = config.Config.Labels[LabelName]
 	if pluginName == "" {
-		return "", "", fmt.Errorf("the image %s isn't a plugin: it has no %s label. Build it with rad cloud publish", image, LabelName)
+		return "", "", nil, fmt.Errorf("the image %s isn't a plugin: it has no %s label. Build it with rad cloud publish", image, LabelName)
 	}
 	if v := config.Config.Labels[LabelProtocol]; v != protocol.Version {
-		return "", "", fmt.Errorf("the plugin in %s speaks protocol %q, and this rad speaks %q", image, v, protocol.Version)
+		return "", "", nil, fmt.Errorf("the plugin in %s speaks protocol %q, and this rad speaks %q", image, v, protocol.Version)
 	}
-	return pluginName, ref.Context().Digest(descriptor.Digest.String()).String(), nil
+	return pluginName, ref.Context().Digest(descriptor.Digest.String()).String(), config.Config.Labels, nil
 }
 
 // filesLayer is a layer with the repo's cloud.yaml, spec/, fixes/, and tests/ under FilesDir, and the schema file of
