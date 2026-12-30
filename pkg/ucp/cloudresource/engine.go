@@ -355,7 +355,7 @@ func (e *Engine) update(ctx context.Context, r *request, rec *Record, etag strin
 		deploy.fingerprints.Partial = true
 	}
 
-	cmp, err := compare(rec, r.schema(), current, properties, deploy.fingerprints)
+	cmp, err := compare(rec, r.scope, r.schema(), current, properties, deploy.fingerprints)
 	if err != nil {
 		return nil, err
 	}

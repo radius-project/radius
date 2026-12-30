@@ -540,6 +540,10 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 	if all := []*discoveryMethod{create, calls.patch, calls.update, calls.delete}; allTake(all, "requestId") {
 		api.RequestIDParam = "requestId"
 	}
+	if name := d.Schemas[calls.kind].Properties["name"]; api.Create.IDParam != "" && api.FullName && name != nil && describedRequired(name.Description) {
+		// Some APIs, such as Eventarc, want the full name in the body too, though the ID is a parameter.
+		api.Body = map[string]string{"name": api.ResourcePath}
+	}
 	if api.Create.Target == rest.CreateOnResource || api.Create.IDParam != "" || api.Create.IDField != "" {
 		return nil
 	}
@@ -591,6 +595,9 @@ func goneState(kind *discoverySchema) *rest.GoneAPI {
 		if len(values) > 0 {
 			return &rest.GoneAPI{Field: field, Values: values}
 		}
+	}
+	if p := kind.Properties["deleteTime"]; p != nil && p.ReadOnly {
+		return &rest.GoneAPI{Field: "deleteTime"}
 	}
 	return nil
 }

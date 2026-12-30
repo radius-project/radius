@@ -156,6 +156,8 @@ func New(options Options) (*Plugin, error) {
 		var handler cloudresource.Handler = rest.NewHandler(s, client)
 		if f := code[strings.ToLower(s.TypeName)]; f != nil {
 			handler = f(s, client)
+		} else if s.API.Host == "" {
+			return nil, fmt.Errorf("the type %s has no API calls, so the plugin needs Go code that registers it", s.TypeName)
 		}
 		p.types[strings.ToLower(s.TypeName)] = &cloudresource.Type{Schema: &s.Schema, Handler: handler}
 	}

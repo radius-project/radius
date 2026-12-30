@@ -333,7 +333,7 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 		unchanged := ownsSame(owned, k, stored[k])
 		fields := listFields{
 			writeOnly: writeOnly,
-			awsOwned:  func(path []string) bool { return unchanged || !setsAt(applied, path) },
+			awsOwned:  func(path []string) bool { return unchanged || !SetsAt(applied, path) },
 		}
 		if filled, ok := rules.fillAt(k, list, current, desiredStateObject, fields); ok {
 			flattenedDesiredStateObject[k] = filled
@@ -445,15 +445,15 @@ func decodedLastApplied(lastApplied map[string]any) (map[string]any, error) {
 	return decoded, nil
 }
 
-// setsAt reports whether obj has a value at the path given by segments. A "*" segment stands for every item of a list,
+// SetsAt reports whether obj has a value at the path given by segments. A "*" segment stands for every item of a list,
 // and for the key "*" of an object.
-func setsAt(obj any, segments []string) bool {
+func SetsAt(obj any, segments []string) bool {
 	if len(segments) == 0 {
 		return obj != nil
 	}
 	if list, ok := obj.([]any); ok && segments[0] == "*" {
 		for _, item := range list {
-			if setsAt(item, segments[1:]) {
+			if SetsAt(item, segments[1:]) {
 				return true
 			}
 		}
@@ -461,7 +461,7 @@ func setsAt(obj any, segments []string) bool {
 	}
 	m, _ := obj.(map[string]any)
 	v, ok := m[segments[0]]
-	return ok && setsAt(v, segments[1:])
+	return ok && SetsAt(v, segments[1:])
 }
 
 // setsAny reports whether flattened has a key at, under, or over path.

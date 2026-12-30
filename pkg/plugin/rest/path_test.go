@@ -160,6 +160,20 @@ func Test_Update_SendsAFieldsOwnCallThenTheRestWithAFreshFingerprint(t *testing.
 	t.Fatal("the update didn't finish")
 }
 
+func Test_Read_TreatsADeleteTimeAsNotFound(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "apikeys.googleapis.com", ResourcePath: "projects/{project}/keys/{name}", CollectionPath: "projects/{project}/keys", Gone: &GoneAPI{Field: "deleteTime"}}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	h, _ := newHandlerFor(t, s, map[string][]reply{
+		"GET /projects/p/keys/k": {{200, map[string]any{"uid": "1"}}, {200, map[string]any{"uid": "1", "deleteTime": "2026-12-29T00:00:00Z"}}},
+	})
+
+	_, err := h.Read(context.Background(), testScope, "k")
+	require.NoError(t, err)
+	_, err = h.Read(context.Background(), testScope, "k")
+	require.ErrorIs(t, err, cloudresource.ErrNotFound)
+}
+
 func Test_Read_TreatsAGoneStateAsNotFound(t *testing.T) {
 	t.Parallel()
 	s := &Schema{API: API{
@@ -184,4 +198,38 @@ func Test_Read_TreatsAGoneStateAsNotFound(t *testing.T) {
 	_, err = h.Delete(ctx, testScope, "run.googleapis.com")
 	require.NoError(t, err)
 	require.Len(t, fake.bodies["POST /projects/p/services/run.googleapis.com:disable"], 1)
+}
+
+func Test_Update_RefusesToSaveAWriteOnlyValueForALaterCall(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		settings map[string]any
+		refused  bool
+	}{
+		"the deploy sets it":   {settings: map[string]any{"size": 2, "password": "x"}, refused: true},
+		"the deploy leaves it": {settings: map[string]any{"size": 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := diskSchema()
+			s.WriteOnlyProperties = []string{"/properties/settings/password"}
+			h, fake := newHandlerFor(t, s, map[string][]reply{
+				"POST /projects/p/disks/d/setLabels": {{200, map[string]any{"name": "op1", "status": "RUNNING"}}},
+			})
+			labels := map[string]any{"a": "b"}
+
+			_, err := h.Update(context.Background(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "d",
+				Current: map[string]any{"name": "d", "settings": map[string]any{"size": 1}, "fingerprint": "f1", "labelFingerprint": "l1"},
+				Desired: map[string]any{"name": "d", "settings": tt.settings, "labels": labels},
+				Patch:   jsondiff.Patch{{Type: "add", Path: "/labels", Value: labels}, {Type: "replace", Path: "/settings/size", Value: 2}},
+			})
+			if tt.refused {
+				require.ErrorContains(t, err, "doesn't save between steps")
+				require.Empty(t, fake.bodies["POST /projects/p/disks/d/setLabels"], "nothing is sent")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, fake.bodies["POST /projects/p/disks/d/setLabels"], 1)
+		})
+	}
 }

@@ -22,18 +22,44 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 )
 
-// withCurrentReferences returns desired with each reference at paths written as current has it, when both name the same
-// resource, so the comparison doesn't take the form for a change.
-func withCurrentReferences(desired map[string]any, current map[string]any, paths []string) map[string]any {
-	if len(paths) == 0 {
-		return desired
-	}
+// withCurrentReferences returns desired with each reference written as current has it, when both name the same resource,
+// so the comparison doesn't take the form for a change. A value is a reference when the schema says so with paths, or
+// when it is a full name that starts with the scope's first segment, such as projects/p/secrets/s.
+func withCurrentReferences(desired map[string]any, current map[string]any, paths []string, scope Scope) map[string]any {
 	out := map[string]any{}
 	_ = convert(desired, &out)
 	for _, path := range paths {
 		alignReference(out, current, propertypatch.PathSegments(path))
 	}
+	if len(scope.Segments) > 0 {
+		alignFullNames(out, current, scope.Segments[0].Type+"/")
+	}
 	return out
+}
+
+// alignFullNames returns desired with the full names under it, which start with prefix, aligned to current's. It changes
+// objects and lists in place.
+func alignFullNames(desired any, current any, prefix string) any {
+	switch d := desired.(type) {
+	case string:
+		c, ok := current.(string)
+		if ok && (strings.HasPrefix(d, prefix) || strings.HasPrefix(c, prefix)) && sameReference(d, c) {
+			return c
+		}
+	case map[string]any:
+		c, _ := current.(map[string]any)
+		for key := range d {
+			d[key] = alignFullNames(d[key], c[key], prefix)
+		}
+	case []any:
+		c, _ := current.([]any)
+		for i := range d {
+			if i < len(c) {
+				d[i] = alignFullNames(d[i], c[i], prefix)
+			}
+		}
+	}
+	return desired
 }
 
 // alignReference returns desired with the references at segments under it aligned to current's. It changes objects and

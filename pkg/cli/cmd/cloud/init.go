@@ -189,18 +189,29 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	}
 
 	// A person may rename a type in cloud.yaml, such as GCP.SQL/DatabaseInstance to GCP.SQL/Instance; keep it.
-	named := map[string]string{}
+	// A type with a schema of its own, or one a person fixed, stays as it is.
+	named, fixed := map[string]string{}, map[string]bool{}
+	kept := []folder.TypeRef{}
 	for _, t := range c.Types {
 		named[t.Spec+"#"+t.Resource] = t.Type
+		if t.Schema != "" || t.Fixed {
+			kept, fixed[t.Spec+"#"+t.Resource] = append(kept, t), true
+		}
 	}
-	c.Types = nil
+	c.Types = kept
 	left := []leftOut{}
 	seen := map[string]bool{}
+	for _, t := range kept {
+		seen[strings.ToLower(t.Type)] = true
+	}
 	r.Output.LogInfo("\nScope: /planes/%s/{planeName}/%s", c.Name, scopePattern(c.Scope))
 	r.Output.LogInfo("\nTypes:")
 	for i, doc := range docs {
 		names := doc.Names(c.Namespace, c.Scope)
 		for _, candidate := range doc.Candidates {
+			if fixed[c.Specs[i].File+"#"+candidate.Resource] {
+				continue
+			}
 			typeName := names[candidate.Resource]
 			if name, ok := named[c.Specs[i].File+"#"+candidate.Resource]; ok {
 				typeName = name
@@ -447,7 +458,14 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	}
 	b.WriteString("\n# The types to include. Delete a line to leave a type out.\ntypes:\n")
 	for _, t := range c.Types {
-		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, yamlString(t.Resource))
+		switch {
+		case t.Schema != "":
+			fmt.Fprintf(&b, "  - {type: %s, schema: %s}\n", t.Type, t.Schema)
+		case t.Fixed:
+			fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s, fixed: true}\n", t.Type, t.Spec, yamlString(t.Resource))
+		default:
+			fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, yamlString(t.Resource))
+		}
 	}
 	if len(left) > 0 {
 		b.WriteString("\n# Left out, because Radius doesn't support them yet:\n")
