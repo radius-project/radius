@@ -33,6 +33,9 @@ import (
 
 // Test_Replay_CustomRoutingListener creates a listener, finds it by its accelerator and port ranges, widens its port
 // ranges, and deletes it, against AWS's responses. Each change leaves the accelerator IN_PROGRESS until AWS deploys it.
+// Find sends the create again with the create's client token, which AWS answers with the listener. With another token,
+// as for a listener another writer made with the same values, AWS refuses the create with InvalidPortRangeException,
+// so Find returns a conflict. That Find runs with the delete permissions, as for a DELETE of a lost create.
 func Test_Replay_CustomRoutingListener(t *testing.T) {
 	s := awsreplay.New(t, "testdata/customroutinglistener.json")
 	h := NewCustomRoutingListener(globalaccelerator.NewFromConfig(s.Config(t.Context())))
@@ -48,7 +51,16 @@ func Test_Replay_CustomRoutingListener(t *testing.T) {
 			found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: token, FromRecord: true})
 			end()
 			require.NoError(t, err)
-			require.Equal(t, identifier, found, "Find finds the listener by its port ranges")
+			require.Equal(t, identifier, found, "Find finds the listener by its port ranges, and AWS returns it for the create's token")
+
+			end = s.Scope(listenerType, "delete")
+			found, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: uuid.NewString(), FromRecord: true})
+			end()
+			require.Empty(t, found, "a listener another writer made is never adopted")
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.True(t, failure.Conflict, "AWS refused the create sent again: %v", err)
+			require.Contains(t, failure.Message, codeInvalidPortRange)
 		},
 		created: func(t *testing.T, got map[string]any) { nativetest.RequireSubset(t, properties, got) },
 		updated: func(t *testing.T, got map[string]any) { nativetest.RequireSubset(t, update, got) },

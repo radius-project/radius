@@ -142,6 +142,13 @@ func conflict(format string, args ...any) error {
 	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Conflict: true, Outcome: native.OutcomeRejected}
 }
 
+// notMadeByCreate returns the conflict of a lost create's search that found a resource with the create's values, when
+// AWS refused the create sent again with its client token, so the create didn't make it. UCP answers a PUT with 409,
+// and a DELETE removes only the record, leaving the resource in AWS.
+func notMadeByCreate(format string, args ...any) error {
+	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Conflict: true, NotMadeByCreate: true, Outcome: native.OutcomeRejected}
+}
+
 // checkArn returns a rejected client failure when identifier isn't an ARN of the form pattern, so it is never sent.
 func checkArn(typeName string, what string, identifier string, pattern *regexp.Regexp) error {
 	if len(identifier) > maxArn || !pattern.MatchString(identifier) {

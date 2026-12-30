@@ -60,9 +60,10 @@ var (
 // CustomRoutingEndpointGroup serves AWS::GlobalAccelerator::CustomRoutingEndpointGroup: the endpoints of a custom
 // routing listener in one Region, which are VPC subnets, and the destination ports of their EC2 instances. AWS makes it
 // with CreateCustomRoutingEndpointGroup and assigns its identifier, EndpointGroupArn. A listener has at most one
-// endpoint group in a Region, so Find looks for the group of the create's listener in its Region
-// (native.RecoverBySearch). AWS has no call that changes the destination ports, so they and the listener and Region
-// are create-only, and the endpoints change with AddCustomRoutingEndpoints and RemoveCustomRoutingEndpoints.
+// endpoint group in a Region, so Find looks for the group of the create's listener in its Region, and sends the create
+// again to learn whether the create made it (native.RecoverBySearch). AWS has no call that changes the destination
+// ports, so they and the listener and Region are create-only, and the endpoints change with AddCustomRoutingEndpoints
+// and RemoveCustomRoutingEndpoints.
 //
 // Which destinations of an endpoint take traffic isn't part of this type. AllowCustomRoutingTraffic and
 // DenyCustomRoutingTraffic change it address by address on top of earlier calls, and AWS reports it only as one port
@@ -87,6 +88,7 @@ func (h *CustomRoutingEndpointGroup) Options() native.Options {
 	return native.Options{
 		List:          native.ListNone,
 		Recovery:      native.RecoverBySearch,
+		FindMayCreate: true,
 		CreateTimeout: timeout,
 		UpdateTimeout: timeout,
 		DeleteTimeout: timeout,
@@ -472,32 +474,34 @@ func (h *CustomRoutingEndpointGroup) Create(ctx context.Context, request native.
 	if err != nil {
 		return "", err
 	}
-	destinations := []types.CustomRoutingDestinationConfiguration{}
-	for _, d := range t.destinations {
-		protocols := []types.CustomRoutingProtocol{}
-		for _, p := range d.protocols {
-			protocols = append(protocols, types.CustomRoutingProtocol(p))
-		}
-		destinations = append(destinations, types.CustomRoutingDestinationConfiguration{FromPort: aws.Int32(d.FromPort), ToPort: aws.Int32(d.ToPort), Protocols: protocols})
-	}
-	out, err := h.api.CreateCustomRoutingEndpointGroup(ctx, &globalaccelerator.CreateCustomRoutingEndpointGroupInput{
-		ListenerArn:               aws.String(t.listener),
-		EndpointGroupRegion:       aws.String(t.region),
-		DestinationConfigurations: destinations,
-		IdempotencyToken:          aws.String(request.ClientToken),
-	}, inAPIRegion)
+	g, err := h.create(ctx, t.listener, t.region, sentDestinations(request.Properties), request.ClientToken)
 	if err != nil {
 		return "", startError(err)
 	}
-	arn := aws.ToString(out.EndpointGroup.EndpointGroupArn)
-	if arn == "" {
-		return "", fmt.Errorf("AWS created a custom routing endpoint group of %q but returned no ARN", t.listener)
-	}
-	have := groupEndpoints(out.EndpointGroup)
+	arn := aws.ToString(g.EndpointGroupArn)
+	have := groupEndpoints(g)
 	if err := h.changeEndpoints(ctx, arn, have, t.endpoints, have); err != nil {
 		return arn, partly(startError(err))
 	}
 	return arn, nil
+}
+
+// create sends CreateCustomRoutingEndpointGroup with the values and the client token as the idempotency token. It
+// returns the group, or AWS's error as it is.
+func (h *CustomRoutingEndpointGroup) create(ctx context.Context, listener string, region string, destinations []types.CustomRoutingDestinationConfiguration, token string) (*types.CustomRoutingEndpointGroup, error) {
+	out, err := h.api.CreateCustomRoutingEndpointGroup(ctx, &globalaccelerator.CreateCustomRoutingEndpointGroupInput{
+		ListenerArn:               aws.String(listener),
+		EndpointGroupRegion:       aws.String(region),
+		DestinationConfigurations: destinations,
+		IdempotencyToken:          aws.String(token),
+	}, inAPIRegion)
+	if err != nil {
+		return nil, err
+	}
+	if aws.ToString(out.EndpointGroup.EndpointGroupArn) == "" {
+		return nil, fmt.Errorf("AWS created a custom routing endpoint group of %q but returned no ARN", listener)
+	}
+	return out.EndpointGroup, nil
 }
 
 // Update changes the group's endpoints to the template's, reading them first so it adds and removes only what
@@ -532,27 +536,36 @@ func (h *CustomRoutingEndpointGroup) Delete(ctx context.Context, region string, 
 	return startError(err, codeEndpointGroupNotFound)
 }
 
-// sameDestinations reports whether the group has the destinations of properties, in any order. It reads properties
-// leniently, as a lost create sent them: a record saved before UCP rejected "" can have empty protocols, which AWS
-// never took, so a destination whose protocols are all empty matches on its ports alone.
-func sameDestinations(g *types.CustomRoutingEndpointGroup, properties map[string]any) bool {
+// sentDestinations returns the DestinationConfigurations of properties as a create sent them, in their order. It reads
+// them leniently: a record saved before UCP rejected "" can have empty protocols, which the create left out.
+func sentDestinations(properties map[string]any) []types.CustomRoutingDestinationConfiguration {
+	out := []types.CustomRoutingDestinationConfiguration{}
 	list, _ := properties["DestinationConfigurations"].([]any)
-	if len(list) != len(g.DestinationDescriptions) {
-		return false
-	}
-	have := slices.Clone(g.DestinationDescriptions)
 	for _, item := range list {
 		m, _ := item.(map[string]any)
 		from, _ := portOf(m["FromPort"])
 		to, _ := portOf(m["ToPort"])
-		protocols := slices.Sorted(slices.Values(slices.DeleteFunc(awsapi.Strings(m, "Protocols"), func(p string) bool { return p == "" })))
-		i := slices.IndexFunc(have, func(d types.CustomRoutingDestinationDescription) bool {
-			got := []string{}
-			for _, p := range d.Protocols {
-				got = append(got, string(p))
+		protocols := []types.CustomRoutingProtocol{}
+		for _, p := range awsapi.Strings(m, "Protocols") {
+			if p != "" {
+				protocols = append(protocols, types.CustomRoutingProtocol(p))
 			}
-			slices.Sort(got)
-			return aws.ToInt32(d.FromPort) == from && aws.ToInt32(d.ToPort) == to && (len(protocols) == 0 || slices.Equal(got, protocols))
+		}
+		out = append(out, types.CustomRoutingDestinationConfiguration{FromPort: aws.Int32(from), ToPort: aws.Int32(to), Protocols: protocols})
+	}
+	return out
+}
+
+// sameDestinations reports whether the group has the destinations, in any order. A destination without protocols,
+// read from a record that saved them as "", matches on its ports alone.
+func sameDestinations(g *types.CustomRoutingEndpointGroup, destinations []types.CustomRoutingDestinationConfiguration) bool {
+	if len(destinations) != len(g.DestinationDescriptions) {
+		return false
+	}
+	have := slices.Clone(g.DestinationDescriptions)
+	for _, want := range destinations {
+		i := slices.IndexFunc(have, func(d types.CustomRoutingDestinationDescription) bool {
+			return samePorts(d, want) && (len(want.Protocols) == 0 || slices.Equal(sortedProtocols(d), slices.Sorted(slices.Values(want.Protocols))))
 		})
 		if i < 0 {
 			return false
@@ -560,6 +573,21 @@ func sameDestinations(g *types.CustomRoutingEndpointGroup, properties map[string
 		have = append(have[:i], have[i+1:]...)
 	}
 	return true
+}
+
+// samePorts reports whether the group's destination d has the ports of want.
+func samePorts(d types.CustomRoutingDestinationDescription, want types.CustomRoutingDestinationConfiguration) bool {
+	return aws.ToInt32(d.FromPort) == aws.ToInt32(want.FromPort) && aws.ToInt32(d.ToPort) == aws.ToInt32(want.ToPort)
+}
+
+// sortedProtocols returns the protocols of the group's destination d, sorted.
+func sortedProtocols(d types.CustomRoutingDestinationDescription) []types.CustomRoutingProtocol {
+	out := []types.CustomRoutingProtocol{}
+	for _, p := range d.Protocols {
+		out = append(out, types.CustomRoutingProtocol(p))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // endpointIDsOf returns the subnets of the EndpointConfigurations of properties, read leniently.
@@ -578,18 +606,22 @@ func (h *CustomRoutingEndpointGroup) List(ctx context.Context, region string) ([
 	return nil, fmt.Errorf("the AWS type %s can't be listed", endpointGroupType)
 }
 
-// Find returns the endpoint group of the create's listener in the create's Region with the create's destinations, or
-// "" when AWS has none. A listener has at most one group in a Region. A group that also has endpoints the create
-// doesn't list may be the create's, with endpoints added outside Radius, so it is a conflict rather than adopted. It
-// reads the values leniently, as the create sent them, so a value UCP rejects now but saved before, such as an empty
-// endpoint ID, doesn't stop it.
+// Find returns the endpoint group of a lost create, or "" when AWS has none. It looks for the group of the create's
+// listener in the create's Region with the create's destinations. A listener has at most one group in a Region. A
+// group that also has endpoints the create doesn't list may be the create's, with endpoints added outside Radius, so it
+// is a conflict rather than adopted. It reads the values leniently, as the create sent them, so a value UCP rejects
+// now but saved before, such as an empty endpoint ID, doesn't stop it.
+//
+// The same values don't show that the create made the group: another writer can make one with them. So Find sends the
+// create again with the lost create's values and client token, which AWS keeps as the create's idempotency token (see
+// owned). That may create the group (Options.FindMayCreate), but only when AWS no longer has the one Find found.
 func (h *CustomRoutingEndpointGroup) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	listener, region := awsapi.String(request.Properties, "ListenerArn"), awsapi.String(request.Properties, "EndpointGroupRegion")
 	if len(listener) > maxArn || !listenerArnPattern.MatchString(listener) {
 		// AWS took no create without a listener, so it has no group of this create.
 		return "", nil
 	}
-	found := []string{}
+	found := []types.CustomRoutingEndpointGroup{}
 	pages := globalaccelerator.NewListCustomRoutingEndpointGroupsPaginator(h.api, &globalaccelerator.ListCustomRoutingEndpointGroupsInput{ListenerArn: aws.String(listener)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx, inAPIRegion)
@@ -601,7 +633,7 @@ func (h *CustomRoutingEndpointGroup) Find(ctx context.Context, request native.Cr
 		}
 		for i := range page.EndpointGroups {
 			g := &page.EndpointGroups[i]
-			if aws.ToString(g.EndpointGroupRegion) != region || !sameDestinations(g, request.Properties) {
+			if aws.ToString(g.EndpointGroupRegion) != region || !sameDestinations(g, sentDestinations(request.Properties)) {
 				// AWS keeps one group of a listener in a Region and has no call that changes its destinations, so a
 				// group with other destinations was never the create's.
 				continue
@@ -613,16 +645,59 @@ func (h *CustomRoutingEndpointGroup) Find(ctx context.Context, request native.Cr
 					"create doesn't list (%s), so UCP can't tell whether the interrupted create made it, and adopted nothing. Delete that group, or "+
 					"remove those endpoints, then retry", arn, listener, region, strings.Join(extra, ", "))
 			}
-			found = append(found, arn)
+			found = append(found, *g)
 		}
 	}
 	switch len(found) {
 	case 0:
 		return "", nil
 	case 1:
-		return found[0], nil
+		return h.owned(ctx, &found[0], request)
 	}
-	return "", awsapi.Ambiguous("custom routing endpoint groups", found)
+	arns := []string{}
+	for _, g := range found {
+		arns = append(arns, aws.ToString(g.EndpointGroupArn))
+	}
+	return "", awsapi.Ambiguous("custom routing endpoint groups", arns)
+}
+
+// owned sends the create of a lost create again, with its values and client token, once Find found the group with
+// those values, and returns the group the create made. A destination the record has without protocols gets the
+// group's: the token, not the values, shows whose group it is.
+//
+//   - The create made the group: AWS returns it for the token.
+//   - Another writer made the group: AWS keeps one group of a listener in a Region, and answers
+//     EndpointGroupAlreadyExistsException, so owned returns a conflict that says the create didn't make it
+//     (native.Failure.NotMadeByCreate): a PUT gets 409, and a DELETE removes only the record.
+//     AWS doesn't say how long it keeps a token, and a group the create made whose token AWS no longer keeps gets the
+//     same answer, which is the safe one.
+//   - AWS deleted the group since the search: AWS makes the group now, as the create's, so owned returns it, and UCP
+//     manages it under the record. A deleted listener or accelerator took its groups with it, so AWS has none of the
+//     create.
+func (h *CustomRoutingEndpointGroup) owned(ctx context.Context, found *types.CustomRoutingEndpointGroup, request native.CreateRequest) (string, error) {
+	destinations := sentDestinations(request.Properties)
+	for i, d := range destinations {
+		if len(d.Protocols) == 0 {
+			j := slices.IndexFunc(found.DestinationDescriptions, func(have types.CustomRoutingDestinationDescription) bool { return samePorts(have, d) })
+			for _, p := range found.DestinationDescriptions[j].Protocols {
+				destinations[i].Protocols = append(destinations[i].Protocols, types.CustomRoutingProtocol(p))
+			}
+		}
+	}
+	arn := aws.ToString(found.EndpointGroupArn)
+	g, err := h.create(ctx, awsapi.String(request.Properties, "ListenerArn"), awsapi.String(request.Properties, "EndpointGroupRegion"), destinations, request.ClientToken)
+	switch {
+	case awsapi.HasCode(err, codeGroupExists):
+		return "", notMadeByCreate("AWS has the custom routing endpoint group %q with the interrupted create's listener, Region, and destinations, but "+
+			"AWS refused that create sent again with its client token: %s. Another writer made the group, or AWS no longer keeps the token, so "+
+			"UCP can't tell whether the interrupted create made it, and adopted nothing. Delete that group in AWS and retry, or delete this resource, which "+
+			"removes only UCP's record and leaves the group in AWS, and deploy it with another listener or Region", arn, err.Error())
+	case awsapi.HasCode(err, codeListenerNotFound, codeAcceleratorNotFound):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return aws.ToString(g.EndpointGroupArn), nil
 }
 
 // Progress reads the endpoint group. A create or update is done once AWS reports its accelerator DEPLOYED, and a

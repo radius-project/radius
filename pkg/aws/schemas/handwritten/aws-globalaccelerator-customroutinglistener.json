@@ -78,7 +78,8 @@
         "globalaccelerator:DescribeCustomRoutingAccelerator",
         "globalaccelerator:DescribeCustomRoutingListener",
         "globalaccelerator:ListCustomRoutingEndpointGroups",
-        "globalaccelerator:ListCustomRoutingListeners"
+        "globalaccelerator:ListCustomRoutingListeners",
+        "globalaccelerator:CreateCustomRoutingListener"
       ],
       "timeoutInMinutes": 30
     }

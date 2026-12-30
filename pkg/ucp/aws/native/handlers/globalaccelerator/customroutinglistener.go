@@ -44,9 +44,9 @@ var (
 // accelerator takes connections on, made with CreateCustomRoutingListener. Its identifier is ListenerArn, which AWS
 // assigns. AWS scopes the create's idempotency token to the call's values, and AWS can't tag a listener, so Find looks
 // for the listener of the accelerator with the create's port ranges, which no other listener of the accelerator can
-// overlap (native.RecoverBySearch). UpdateCustomRoutingListener only widens the port ranges, and the accelerator is
-// create-only. AWS deletes a listener only once its endpoint groups are deleted, so Delete waits for them
-// (native.NotReady).
+// overlap, and sends the create again to learn whether the create made it (native.RecoverBySearch).
+// UpdateCustomRoutingListener only widens the port ranges, and the accelerator is create-only. AWS deletes a listener
+// only once its endpoint groups are deleted, so Delete waits for them (native.NotReady).
 type CustomRoutingListener struct {
 	api API
 }
@@ -66,6 +66,7 @@ func (h *CustomRoutingListener) Options() native.Options {
 	return native.Options{
 		List:          native.ListNone,
 		Recovery:      native.RecoverBySearch,
+		FindMayCreate: true,
 		CreateTimeout: timeout,
 		UpdateTimeout: timeout,
 		DeleteTimeout: timeout,
@@ -159,13 +160,20 @@ func (h *CustomRoutingListener) Create(ctx context.Context, request native.Creat
 	if err != nil {
 		return "", err
 	}
+	arn, err := h.create(ctx, acceleratorArn, ranges, request.ClientToken)
+	return arn, startError(err)
+}
+
+// create sends CreateCustomRoutingListener with the values and the client token as the idempotency token, and returns
+// the listener's ARN, or AWS's error as it is.
+func (h *CustomRoutingListener) create(ctx context.Context, acceleratorArn string, ranges []portRange, token string) (string, error) {
 	out, err := h.api.CreateCustomRoutingListener(ctx, &globalaccelerator.CreateCustomRoutingListenerInput{
 		AcceleratorArn:   aws.String(acceleratorArn),
 		PortRanges:       sdkRanges(ranges),
-		IdempotencyToken: aws.String(request.ClientToken),
+		IdempotencyToken: aws.String(token),
 	}, inAPIRegion)
 	if err != nil {
-		return "", startError(err)
+		return "", err
 	}
 	arn := aws.ToString(out.Listener.ListenerArn)
 	if arn == "" {
@@ -245,11 +253,15 @@ func (h *CustomRoutingListener) List(ctx context.Context, region string) ([]nati
 	return nil, fmt.Errorf("the AWS type %s can't be listed", listenerType)
 }
 
-// Find returns the listener of the create's accelerator with exactly the create's port ranges, or "" when AWS has
-// none. A listener whose ranges include the create's but aren't the same may be the create's, widened outside Radius,
-// so it is a conflict rather than adopted. Any other listener of the accelerator can't overlap the create's ranges, as
-// AWS refuses that, so it isn't the create's.
-// Listeners of one accelerator can't overlap, so at most one has them.
+// Find returns the listener of a lost create, or "" when AWS has none. It looks for the listener of the create's
+// accelerator with exactly the create's port ranges. Listeners of one accelerator can't overlap, so at most one has
+// them, and any other listener isn't the create's. A listener whose ranges include the create's but aren't the same may
+// be the create's, widened outside Radius, so it is a conflict rather than adopted.
+//
+// The same ranges don't show that the create made the listener: another writer can make one with the same values. So
+// Find sends the create again with the lost create's values and client token, which AWS keeps as the create's
+// idempotency token (see owned). That may create the listener (Options.FindMayCreate), but only when AWS no longer has
+// the one Find found.
 func (h *CustomRoutingListener) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	acceleratorArn, ranges, err := checkListener(request.Properties)
 	if err != nil {
@@ -285,9 +297,34 @@ func (h *CustomRoutingListener) Find(ctx context.Context, request native.CreateR
 	case 0:
 		return "", nil
 	case 1:
-		return found[0], nil
+		return h.owned(ctx, found[0], acceleratorArn, ranges, request.ClientToken)
 	}
 	return "", awsapi.Ambiguous("custom routing listeners", found)
+}
+
+// owned sends the create of a lost create again, with its values and client token, once Find found the listener arn
+// with those values, and returns the listener the create made:
+//
+//   - The create made arn: AWS returns arn for the token.
+//   - Another writer made arn: AWS can't make a second listener with the same ports, and answers
+//     InvalidPortRangeException, so owned returns a conflict that says the create didn't make it
+//     (native.Failure.NotMadeByCreate): a PUT gets 409, and a DELETE removes only the record. AWS doesn't
+//     say how long it keeps a token, and a listener the create made whose token AWS no longer keeps gets the same
+//     answer, which is the safe one.
+//   - AWS deleted arn since the search: AWS makes the listener now, as the create's, so owned returns it, and UCP
+//     manages it under the record. A deleted accelerator took its listeners with it, so AWS has none of the create.
+func (h *CustomRoutingListener) owned(ctx context.Context, arn string, acceleratorArn string, ranges []portRange, token string) (string, error) {
+	made, err := h.create(ctx, acceleratorArn, ranges, token)
+	switch {
+	case awsapi.HasCode(err, codeInvalidPortRange):
+		return "", notMadeByCreate("AWS has the custom routing listener %q of %q with the interrupted create's port ranges %s, but AWS refused that create "+
+			"sent again with its client token: %s. Another writer made the listener, or AWS no longer keeps the token, so UCP can't tell whether "+
+			"the interrupted create made it, and adopted nothing. Delete that listener in AWS and retry, or delete this resource, which "+
+			"removes only UCP's record and leaves the listener in AWS, and deploy it with other port ranges", arn, acceleratorArn, rangesText(ranges), err.Error())
+	case awsapi.HasCode(err, codeAcceleratorNotFound):
+		return "", nil
+	}
+	return made, err
 }
 
 // Progress reads the listener. A create or update is done once AWS reports its accelerator DEPLOYED, and a delete

@@ -36,7 +36,10 @@ import (
 // Test_Replay_CustomRoutingEndpointGroup creates an endpoint group with one subnet, finds it by its listener and
 // Region, replaces the subnet with the other one, and deletes the group, against AWS's responses. The listener has no
 // room for both subnets, so AWS answers the add of the new subnet with LimitExceededException, and the update removes
-// the old one first, then adds the new one.
+// the old one first, then adds the new one. Find sends the create again with the create's client token, which AWS
+// answers with the group. With another token, as for a group another writer made with the same values, AWS refuses
+// the create with EndpointGroupAlreadyExistsException, so Find returns a conflict. That Find runs with the delete
+// permissions, as for a DELETE of a lost create.
 func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
 	s := awsreplay.New(t, "testdata/customroutingendpointgroup.json")
 	h := NewCustomRoutingEndpointGroup(globalaccelerator.NewFromConfig(s.Config(t.Context())))
@@ -62,7 +65,16 @@ func Test_Replay_CustomRoutingEndpointGroup(t *testing.T) {
 			found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: token, FromRecord: true})
 			end()
 			require.NoError(t, err)
-			require.Equal(t, identifier, found, "Find finds the group by its listener and Region")
+			require.Equal(t, identifier, found, "Find finds the group by its listener and Region, and AWS returns it for the create's token")
+
+			end = s.Scope(endpointGroupType, "delete")
+			found, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: uuid.NewString(), FromRecord: true})
+			end()
+			require.Empty(t, found, "a group another writer made is never adopted")
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.True(t, failure.Conflict, "AWS refused the create sent again: %v", err)
+			require.Contains(t, failure.Message, codeGroupExists)
 		},
 		created: func(t *testing.T, got map[string]any) { nativetest.RequireSubset(t, properties, got) },
 		updated: func(t *testing.T, got map[string]any) {

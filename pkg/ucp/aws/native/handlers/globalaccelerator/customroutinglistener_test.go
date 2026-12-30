@@ -172,6 +172,26 @@ func Test_CustomRoutingListener_Delete(t *testing.T) {
 	require.ErrorIs(t, h.Delete(t.Context(), testRegion, testListenerArn), native.ErrNotFound)
 }
 
+// deletedAfterSearch removes the resource arn of typeName once a list returns, as when it is deleted between Find's search
+// and the create it sends again.
+type deletedAfterSearch struct {
+	*fake
+	typeName string
+	arn      string
+}
+
+func (g *deletedAfterSearch) ListCustomRoutingListeners(ctx context.Context, in *globalaccelerator.ListCustomRoutingListenersInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.ListCustomRoutingListenersOutput, error) {
+	out, err := g.fake.ListCustomRoutingListeners(ctx, in, opts...)
+	g.store.Remove(g.typeName, g.arn)
+	return out, err
+}
+
+func (g *deletedAfterSearch) ListCustomRoutingEndpointGroups(ctx context.Context, in *globalaccelerator.ListCustomRoutingEndpointGroupsInput, opts ...func(*globalaccelerator.Options)) (*globalaccelerator.ListCustomRoutingEndpointGroupsOutput, error) {
+	out, err := g.fake.ListCustomRoutingEndpointGroups(ctx, in, opts...)
+	g.store.Remove(g.typeName, g.arn)
+	return out, err
+}
+
 // groupAfterList adds an endpoint group to the listener once the list before the delete shows none.
 type groupAfterList struct {
 	*fake
@@ -187,37 +207,72 @@ func (g *groupAfterList) ListCustomRoutingEndpointGroups(ctx context.Context, in
 func Test_CustomRoutingListener_FindProgress(t *testing.T) {
 	api := newSeeded()
 	h := NewCustomRoutingListener(api)
-	found, err := h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"PortRanges": portRanges(5000, 5999)})})
+	find := func(h *CustomRoutingListener, properties map[string]any, token string) (string, error) {
+		return h.Find(t.Context(), native.CreateRequest{Properties: properties, ClientToken: token, FromRecord: true})
+	}
+	arn, err := h.Create(t.Context(), native.CreateRequest{Properties: listenerProps(nil), ClientToken: "t"})
 	require.NoError(t, err)
-	require.Equal(t, testListenerArn, found)
-	found, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"PortRanges": portRanges(7000, 7010)})})
+	found, err := find(h, listenerProps(nil), "t")
+	require.NoError(t, err)
+	require.Equal(t, arn, found, "AWS returns the create's listener for its token")
+
+	creates := api.calls["CreateCustomRoutingListener"]
+	found, err = find(h, listenerProps(map[string]any{"PortRanges": portRanges(5000, 5999)}), "t")
+	require.Empty(t, found, "a listener with the create's values that another writer made is never adopted")
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Conflict, "AWS refused the create sent again, so it is a conflict: %v", err)
+	require.Contains(t, failure.Message, testListenerArn)
+	require.Contains(t, failure.Message, codeInvalidPortRange)
+	require.True(t, failure.NotMadeByCreate, "AWS showed the create didn't make it, so a DELETE removes only the record")
+	require.Equal(t, creates+1, api.calls["CreateCustomRoutingListener"], "Find sent the create again")
+	require.Len(t, api.store.List(listenerType), 2, "AWS has no new listener")
+
+	found, err = find(h, listenerProps(map[string]any{"PortRanges": portRanges(7200, 7210)}), "t")
 	require.NoError(t, err)
 	require.Empty(t, found, "a listener whose ranges don't include the create's isn't the create's")
-	found, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"PortRanges": portRanges(5000, 5498, 5500, 5998)})})
+	found, err = find(h, listenerProps(map[string]any{"PortRanges": portRanges(5000, 5498, 5500, 5998)}), "t")
 	require.Empty(t, found, "a listener whose ranges include the create's but aren't the same is never adopted")
-	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict, "it may be the create's, widened outside Radius, so it is a conflict: %v", err)
 	require.Contains(t, failure.Message, testListenerArn)
 	require.Contains(t, failure.Message, "port ranges 5000-5999 include the create's 5000-5498, 5500-5998 but")
-	found, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"AcceleratorArn": missingAccelerator})})
+	require.False(t, failure.NotMadeByCreate, "it may be the create's, so a DELETE keeps the record")
+	require.Equal(t, creates+1, api.calls["CreateCustomRoutingListener"], "only a listener with the create's ranges gets the create sent again")
+	found, err = find(h, listenerProps(map[string]any{"AcceleratorArn": missingAccelerator}), "t")
 	require.NoError(t, err)
 	require.Empty(t, found)
-	found, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"AcceleratorArn": ""}), FromRecord: true})
+	found, err = find(h, listenerProps(map[string]any{"AcceleratorArn": ""}), "t")
 	require.NoError(t, err)
 	require.Empty(t, found, "AWS took no create without an accelerator")
-	api.store.Put(listenerType, testListenerArn+"x", api.store.Resource(listenerType, testListenerArn))
-	_, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(map[string]any{"PortRanges": portRanges(5000, 5999)})})
+
+	api.errs["CreateCustomRoutingListener"] = throttle
+	_, err = find(h, listenerProps(nil), "t")
+	require.ErrorContains(t, err, "ThrottlingException", "a create sent again that fails otherwise leaves the outcome unknown")
+	delete(api.errs, "CreateCustomRoutingListener")
+
+	found, err = find(NewCustomRoutingListener(&deletedAfterSearch{fake: api, typeName: listenerType, arn: testListenerArn}), listenerProps(map[string]any{"PortRanges": portRanges(5000, 5999)}), "t")
+	require.NoError(t, err)
+	require.NotEqual(t, testListenerArn, found, "AWS deleted the listener Find found, so the create sent again made one")
+	require.NotNil(t, api.store.Resource(listenerType, found), "the create's listener, which UCP manages under the record")
+
+	api.store.Put(listenerType, arn+"x", api.store.Resource(listenerType, arn))
+	_, err = find(h, listenerProps(nil), "t")
 	require.ErrorContains(t, err, "can't tell which one")
+	api.store.Remove(listenerType, arn+"x")
+	found, err = find(NewCustomRoutingListener(&deletedAfterSearch{fake: api, typeName: acceleratorType, arn: testAcceleratorArn}), listenerProps(nil), "t")
+	require.NoError(t, err)
+	require.Empty(t, found, "a deleted accelerator took its listeners with it")
+	seedAccelerator(api.store)
 	api.errs["ListCustomRoutingListeners"] = throttle
-	_, err = h.Find(t.Context(), native.CreateRequest{Properties: listenerProps(nil)})
+	_, err = find(h, listenerProps(nil), "t")
 	require.ErrorContains(t, err, "ThrottlingException")
 
 	api.changed(testAcceleratorArn)
-	progress, err := h.Progress(t.Context(), testRegion, testListenerArn, native.OperationUpdate)
+	progress, err := h.Progress(t.Context(), testRegion, arn, native.OperationUpdate)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "IN_PROGRESS", Waiting: statusDeployed}, progress, "a change is done once the accelerator is deployed")
 	api.store.Remove(acceleratorType, testAcceleratorArn)
-	_, err = h.Progress(t.Context(), testRegion, testListenerArn, native.OperationUpdate)
+	_, err = h.Progress(t.Context(), testRegion, arn, native.OperationUpdate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 }

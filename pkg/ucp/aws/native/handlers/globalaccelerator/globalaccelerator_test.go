@@ -18,6 +18,7 @@ package globalaccelerator
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 const (
@@ -109,4 +111,54 @@ func with(properties map[string]any, changes map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// Test_AnotherWritersMatchOfALostCreate loses a first create before it reaches AWS, then another writer makes a
+// resource with the create's values. Find finds it, and the create it sends again with the record's client token shows
+// the create didn't make it: a PUT gets 409, and a DELETE removes only the record, and AWS keeps the resource.
+func Test_AnotherWritersMatchOfALostCreate(t *testing.T) {
+	for _, tc := range []struct {
+		typeName   string
+		schema     string
+		identifier string
+		properties map[string]any
+		seed       func(store *awsfake.CloudControl)
+		newHandler func(api API) native.Handler
+	}{
+		{listenerType, "aws-globalaccelerator-customroutinglistener", "ListenerArn", listenerProps(nil), seedAccelerator, func(api API) native.Handler { return NewCustomRoutingListener(api) }},
+		{endpointGroupType, "aws-globalaccelerator-customroutingendpointgroup", "EndpointGroupArn", groupProps(nil), seed, func(api API) native.Handler { return NewCustomRoutingEndpointGroup(api) }},
+	} {
+		t.Run(tc.typeName, func(t *testing.T) {
+			var api *fake
+			d := nativetest.NewDeployment(t, nativetest.Suite{
+				TypeName:    tc.typeName,
+				Schema:      readSchema(t, tc.schema+".json"),
+				Metadata:    readSchema(t, tc.schema+".metadata.json"),
+				HandWritten: true,
+				NewHandler: func(store *awsfake.CloudControl) native.Handler {
+					tc.seed(store)
+					api = newFake(store)
+					return tc.newHandler(api)
+				},
+				IdentifierProperty: tc.identifier,
+				Properties:         tc.properties,
+			})
+			api.failer.FailOn(0, errors.New("connection reset before AWS got the call"), false)
+			status, identifier := d.Put(tc.properties)
+			require.GreaterOrEqual(t, status, http.StatusInternalServerError, "the create's outcome is unknown")
+			require.Empty(t, identifier)
+			other, err := tc.newHandler(api).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: tc.properties, ClientToken: "another writer"})
+			require.NoError(t, err)
+
+			status, _ = d.Put(tc.properties)
+			require.Equal(t, http.StatusConflict, status, "the resource isn't the lost create's")
+			require.Equal(t, []string{other}, api.store.List(tc.typeName), "AWS has only the other writer's resource")
+
+			require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, d.Delete())
+			require.Equal(t, []string{other}, api.store.List(tc.typeName), "the DELETE leaves the other writer's resource in AWS")
+			status, identifier = d.Put(tc.properties)
+			require.Equal(t, http.StatusBadRequest, status, "the DELETE removed the record, so a deploy is a new create, which AWS refuses")
+			require.Empty(t, identifier)
+		})
+	}
 }
