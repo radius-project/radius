@@ -49,6 +49,10 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 	if err != nil {
 		return comparison{}, err
 	}
+	if changed := changedAtCreate(schema, rec.Properties.Fingerprints, fingerprints); len(changed) > 0 {
+		return comparison{createOnly: changed}, nil
+	}
+	desired = withoutPaths(desired, schema.setAtCreatePaths())
 	desired = withCurrentReferences(desired, current, schema.ReferencePaths())
 
 	removed := []string{}

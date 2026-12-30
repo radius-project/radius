@@ -317,3 +317,59 @@ func TestSchema_DefaultsAndPlaneWideIdentity(t *testing.T) {
 	schema.Defaults = map[string]string{"/properties/a/b": "x"}
 	require.ErrorContains(t, schema.Validate(), "not a top-level property")
 }
+
+// A value the cloud takes only at create, and never returns, isn't a change after a failed update, when UCP no longer
+// knows its fingerprint. A template that really changes it is refused.
+func TestCompare_ValuesSetAtCreate(t *testing.T) {
+	schema := &Schema{
+		TypeName: "GCP.Test/VM", PrimaryIdentifier: []string{"/properties/name"},
+		Properties:           map[string]any{"name": map[string]any{"type": "string"}, "disks": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}},
+		WriteOnlyProperties:  []string{"/properties/disks/*/initializeParams"},
+		CreateOnlyProperties: []string{"/properties/disks/*/initializeParams"},
+	}
+	key, err := NewFingerprintKey(bytes.Repeat([]byte{1}, MinFingerprintKeyLength))
+	require.NoError(t, err)
+	template := func(image string) map[string]any {
+		return map[string]any{"name": "vm", "disks": []any{map[string]any{"boot": true, "initializeParams": map[string]any{"sourceImage": image}}}}
+	}
+	prints := func(image string) *Fingerprints {
+		f, err := fingerprintsOf(key, testID, schema, template(image))
+		require.NoError(t, err)
+		return f
+	}
+	current := map[string]any{"name": "vm", "disks": []any{map[string]any{"boot": true, "source": "disk-1"}}}
+	rec := &Record{}
+	rec.Properties.LastApplied = map[string]any{"name": "vm", "disks": []any{map[string]any{"boot": true}}}
+
+	for name, last := range map[string]*Fingerprints{"known": prints("debian-12"), "lost": {KeyID: key.ID(), Digests: map[string]string{}, Partial: true}} {
+		rec.Properties.Fingerprints = last
+		cmp, err := compare(rec, schema, current, template("debian-12"), prints("debian-12"))
+		require.NoError(t, err, name)
+		require.Empty(t, cmp.patch, name)
+		require.Empty(t, cmp.createOnly, name)
+	}
+
+	rec.Properties.Fingerprints = prints("debian-12")
+	cmp, err := compare(rec, schema, current, template("debian-13"), prints("debian-13"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"disks/*/initializeParams"}, cmp.createOnly)
+}
+
+func TestSameReference(t *testing.T) {
+	const url = "https://www.googleapis.com/compute/v1/projects/p/global/networks/n"
+	for _, tt := range []struct {
+		a, b string
+		same bool
+	}{
+		{"projects/p/global/networks/n", url, true},
+		{"global/networks/n", url, true},
+		{"projects/p/secrets/s", "projects/123/secrets/s", true},
+		{"projects/q/global/networks/n", url, false},
+		{"projects/p/global/networks/other", url, false},
+		{"projects/p/zones/1", "projects/p/zones/2", false},
+		{"", url, false},
+	} {
+		require.Equal(t, tt.same, sameReference(tt.a, tt.b), tt.a)
+		require.Equal(t, tt.same, sameReference(tt.b, tt.a), tt.a)
+	}
+}

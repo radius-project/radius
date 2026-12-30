@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -109,6 +110,17 @@ func fingerprintsOf(key *FingerprintKey, resourceID string, schema *Schema, prop
 		}
 		digests[path] = digest
 	}
+	for _, path := range schema.setAtCreatePaths() {
+		values := valuesAt(properties, propertypatch.PathSegments(path))
+		if len(values) == 0 || key == nil {
+			continue
+		}
+		digest, err := key.Fingerprint(resourceID, path, values)
+		if err != nil {
+			return nil, err
+		}
+		digests[path] = digest
+	}
 	if len(digests) == 0 {
 		return nil, nil
 	}
@@ -126,6 +138,58 @@ func writeOnlyRoots(schema *Schema) []string {
 		root := propertypatch.JoinPath(segments)
 		if root != "" && !slices.Contains(out, root) {
 			out = append(out, root)
+		}
+	}
+	return out
+}
+
+// setAtCreatePaths returns the paths of values the cloud takes only when it creates the resource and never returns, such
+// as disks/*/initializeParams of a VM. No update can change them.
+func (s *Schema) setAtCreatePaths() []string {
+	createOnly := s.CreateOnlyPaths()
+	out := []string{}
+	for _, path := range s.WriteOnlyPaths() {
+		if slices.Contains(createOnly, path) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// changedAtCreate returns the paths from setAtCreatePaths whose value isn't what the last deploy set. A value whose
+// last fingerprint UCP doesn't have, such as after a failed update, counts as unchanged, because the update can't have
+// changed it.
+func changedAtCreate(schema *Schema, previous *Fingerprints, current *Fingerprints) []string {
+	if previous == nil || current == nil || previous.KeyID != current.KeyID {
+		return nil
+	}
+	out := []string{}
+	for _, path := range schema.setAtCreatePaths() {
+		if before, now := previous.Digests[path], current.Digests[path]; before != "" && now != "" && before != now {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// valuesAt returns the values at segments, where * is every item of a list or map in order.
+func valuesAt(value any, segments []string) []any {
+	if len(segments) == 0 {
+		return []any{value}
+	}
+	out := []any{}
+	switch v := value.(type) {
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if segments[0] == "*" || segments[0] == key {
+				out = append(out, valuesAt(v[key], segments[1:])...)
+			}
+		}
+	case []any:
+		if segments[0] == "*" {
+			for _, item := range v {
+				out = append(out, valuesAt(item, segments[1:])...)
+			}
 		}
 	}
 	return out
