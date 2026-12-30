@@ -28,6 +28,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
+	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
@@ -192,6 +193,76 @@ func TestDefaultAsyncPut_RequestCancelledAfterSave(t *testing.T) {
 	stored := &TestResourceDataModel{}
 	require.NoError(t, obj.As(stored))
 	require.Equal(t, v1.ProvisioningStateFailed, stored.ProvisioningState())
+}
+
+// A conditional request must not replace a resource that another request saved after this one read it.
+func TestDefaultAsyncPut_ConditionalRequestLosesRace(t *testing.T) {
+	tests := []struct {
+		name string
+		// exists is whether the resource exists when the request reads it.
+		exists  bool
+		headers func(etag string) (name string, value string)
+		// conditionHolds is whether the condition is still true after the other request saved the resource.
+		conditionHolds bool
+	}{
+		{name: "create", headers: func(string) (string, string) { return v1.IfNoneMatch, "*" }},
+		{name: "update of a version", exists: true, headers: func(etag string) (string, string) { return v1.IfMatch, etag }},
+		{name: "update of any version", exists: true, headers: func(string) (string, string) { return v1.IfMatch, "*" }, conditionHolds: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reqModel, resource, _ := loadTestResurce()
+			req, err := rpctest.NewHTTPRequestFromJSON(t.Context(), http.MethodPut, resourceTestHeaderFile, reqModel)
+			require.NoError(t, err)
+			id := v1.ARMRequestContextFromContext(rpctest.NewARMRequestContext(req)).ResourceID.String()
+
+			db := inmemory.NewClient()
+			save := func() string {
+				obj := &database.Object{Metadata: database.Metadata{ID: id}, Data: resource}
+				require.NoError(t, db.Save(t.Context(), obj))
+				return obj.ETag
+			}
+			etag := ""
+			if tt.exists {
+				resource.SetProvisioningState(v1.ProvisioningStateSucceeded)
+				etag = save()
+			}
+			name, value := tt.headers(etag)
+			req.Header.Set(name, value)
+			ctx := rpctest.NewARMRequestContext(req)
+
+			winner := ""
+			ctl, err := NewDefaultAsyncPut(ctrl.Options{
+				DatabaseClient: db,
+				StatusManager:  statusmanager.New(db, queueinmemory.NewNamedQueue(t.Name()), "West US"),
+			}, ctrl.ResourceOptions[TestResourceDataModel]{
+				RequestConverter:  testResourceDataModelFromVersioned,
+				ResponseConverter: testResourceDataModelToVersioned,
+				UpdateFilters: []ctrl.UpdateFilter[TestResourceDataModel]{
+					func(context.Context, *TestResourceDataModel, *TestResourceDataModel, *ctrl.Options) (rest.Response, error) {
+						winner = save()
+						return nil, nil
+					},
+				},
+			})
+			require.NoError(t, err)
+
+			w := httptest.NewRecorder()
+			resp, err := ctl.Run(ctx, w, req)
+			if tt.conditionHolds {
+				require.ErrorIs(t, err, &database.ErrConcurrency{})
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, resp.Apply(ctx, w, req))
+				require.Equal(t, http.StatusPreconditionFailed, w.Result().StatusCode)
+			}
+
+			obj, err := db.Get(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, winner, obj.ETag)
+		})
+	}
 }
 
 // cancelAfterFirstSave cancels the request after the first save. Like the Kubernetes and PostgreSQL clients,

@@ -84,7 +84,21 @@ func resourceProviderSummaryIDFromRequest(request *ctrl.Request) (resources.ID, 
 }
 
 // updateResourceProviderSummaryWithETag updates the summary with the provided function and saves it to the database client.
+//
+// All types of a namespace share one summary, so a save that loses a race with another writer, such as UCP startup or
+// the registration of a sibling type, reads the summary and runs update again.
 func updateResourceProviderSummaryWithETag(ctx context.Context, client database.Client, summaryID resources.ID, policy summaryNotFoundPolicy, update func(summary *datamodel.ResourceProviderSummary) error) error {
+	for attempt := 0; attempt < maxSummaryAttempts; attempt++ {
+		err := tryUpdateResourceProviderSummary(ctx, client, summaryID, policy, update)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return err
+		}
+	}
+
+	return fmt.Errorf("summary %s kept changing during update: %w", summaryID, &database.ErrConcurrency{})
+}
+
+func tryUpdateResourceProviderSummary(ctx context.Context, client database.Client, summaryID resources.ID, policy summaryNotFoundPolicy, update func(summary *datamodel.ResourceProviderSummary) error) error {
 	// There are a few cases here:
 	// 1. The summary does not exist and we are allowed to create it (in the resource provider).
 	// 2. The summary does not exist and we are not allowed to create it (in the child-types of resource provider).
@@ -121,14 +135,14 @@ func updateResourceProviderSummaryWithETag(ctx context.Context, client database.
 		return err
 	}
 
-	// Now we can save. Use the ETag if the resource already existed.
-	options := []database.SaveOptions{}
+	// Now we can save, unless another writer changed or created the summary since we read it.
+	var option database.SaveOptions = database.WithCreateOnly()
 	if obj.ETag != "" {
-		options = append(options, database.WithETag(obj.ETag))
+		option = database.WithETag(obj.ETag)
 	}
 
 	obj.Data = summary
-	err = client.Save(ctx, obj, options...)
+	err = client.Save(ctx, obj, option)
 	if err != nil {
 		return err
 	}
