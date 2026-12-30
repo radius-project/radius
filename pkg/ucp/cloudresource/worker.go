@@ -44,6 +44,9 @@ var PollInterval = 5 * time.Second
 // maxProgressErrors is how many Progress calls in a row may fail before the worker requeues the operation.
 const maxProgressErrors = 5
 
+// UnreachableWait is how long the worker waits before it polls again a handler that wasn't reachable.
+var UnreachableWait = time.Second
+
 // maxSaveAttempts is how often the worker retries a save that loses a race with another write before it requeues.
 const maxSaveAttempts = 3
 
@@ -251,11 +254,21 @@ func wait(ctx context.Context, handler Handler, request ProgressRequest, saveSte
 			return Progress{Done: true, Failure: &Failure{Message: fmt.Sprintf("The resource %q no longer exists.", request.Identifier), Outcome: OutcomeUnknown}}, nil
 		case err != nil:
 			var failure *Failure
+			var unreachable *Unreachable
 			if errors.As(err, &failure) {
 				return Progress{Done: true, Failure: failure}, nil
 			}
 			if ctx.Err() != nil {
 				return Progress{}, ctx.Err()
+			}
+			if errors.As(err, &unreachable) {
+				// The handler's backend, such as a plugin's pod, is restarting. Wait for it until the operation's
+				// deadline, without counting it as the cloud failing.
+				ucplog.FromContextOrDiscard(ctx).Info("Waiting for the cloud operation's handler to be reachable", "reason", err.Error())
+				if err := sleep(ctx, max(PollInterval, UnreachableWait)); err != nil {
+					return Progress{}, err
+				}
+				continue
 			}
 			errorsInARow++
 			if errorsInARow >= maxProgressErrors {

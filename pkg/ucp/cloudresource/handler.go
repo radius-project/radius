@@ -50,6 +50,19 @@ func (e *NotReady) Error() string {
 	return e.Reason
 }
 
+// Unreachable is returned, or wrapped, by a handler whose calls go through something that isn't reachable now, such
+// as a plugin's pod that is restarting. The cloud wasn't asked, so UCP's worker keeps waiting for the operation
+// rather than giving up on it.
+type Unreachable struct {
+	Err error
+}
+
+// Error returns the reason.
+func (e *Unreachable) Error() string { return e.Err.Error() }
+
+// Unwrap returns the reason.
+func (e *Unreachable) Unwrap() error { return e.Err }
+
 // Handler serves one resource type of a cloud through the cloud's API. Properties use the names in the type's
 // Schema. Every call takes the Scope of the request, such as a GCP project and location.
 //
