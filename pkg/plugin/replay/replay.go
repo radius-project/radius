@@ -596,7 +596,7 @@ func substituteAll(v any, vars map[string]string) any {
 	case map[string]any:
 		out := map[string]any{}
 		for k, val := range x {
-			out[k] = substituteAll(val, vars)
+			out[substitute(k, vars)] = substituteAll(val, vars)
 		}
 		return out
 	case []any:

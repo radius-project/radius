@@ -152,7 +152,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		if err != nil {
 			return clierrors.MessageWithCause(err, "Failed to read %s", s.URL)
 		}
-		doc.PathDefaults, doc.Host = c.PathDefaults, s.Host
+		doc.PathDefaults, doc.Host, doc.GlobalHost = c.PathDefaults, s.Host, s.GlobalHost
 		if s.File == "" {
 			s.File = "spec/" + specFileName(data, doc)
 		}
@@ -328,6 +328,9 @@ func yamlString(s string) string {
 // fetch reads a spec from a URL or a file. With no URL, it reads the file already in the folder.
 func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 	switch {
+	case source == "":
+		// A spec that is written in the repo, not downloaded.
+		return os.ReadFile(filepath.Join(dir, file))
 	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

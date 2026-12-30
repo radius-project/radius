@@ -140,6 +140,10 @@ func (h *Handler) identifierInName(full string, v values) string {
 	}
 	for i, name := range names {
 		in[name] = found[i+1]
+		if parent, err := url.PathUnescape(found[i+1]); err == nil && name != "name" {
+			// A parent with a slash, such as a metric, is escaped in the full name.
+			in[name] = parent
+		}
 	}
 	return h.identifier(in, in["name"])
 }

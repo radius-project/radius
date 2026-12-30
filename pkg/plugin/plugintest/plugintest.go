@@ -509,7 +509,7 @@ func (h *host) want(ctx context.Context, id string, want map[string]any) error {
 // kept returns a problem for each value the last deploy set and this one doesn't that the cloud still has, except those
 // at allowed. An API that ignores the change leaves the next deploy with nothing to do, so nothing else shows it.
 func (h *host) kept(ctx context.Context, id string, last map[string]any, properties map[string]any, allowed []string) []string {
-	if len(propertypatch.RemovedPaths(last, properties)) == 0 {
+	if len(propertypatch.RemovedPaths(last, properties)) == 0 && len(propertypatch.RemovedEmpty(last, properties)) == 0 {
 		return nil
 	}
 	resp, err := h.send(ctx, http.MethodGet, id, nil)
@@ -523,9 +523,15 @@ func (h *host) kept(ctx context.Context, id string, last map[string]any, propert
 func stillThere(last map[string]any, properties map[string]any, shown map[string]any, allowed []string) []string {
 	before, now := propertypatch.FlattenProperties(last), propertypatch.FlattenProperties(shown)
 	out := []string{}
+	for _, path := range propertypatch.RemovedEmpty(last, properties) {
+		if dotted := strings.ReplaceAll(path, "/", "."); propertypatch.SetsAt(shown, propertypatch.PathSegments(path)) && !slices.Contains(allowed, dotted) {
+			out = append(out, fmt.Sprintf("the template dropped %s, but the cloud still has it", dotted))
+		}
+	}
 	for _, path := range propertypatch.RemovedPaths(last, properties) {
 		dotted := strings.ReplaceAll(path, "/", ".")
-		if value, still := now[path]; still && fmt.Sprint(value) == fmt.Sprint(before[path]) && !slices.Contains(allowed, dotted) {
+		// The cloud may have added fields to the items of a list.
+		if value, still := now[path]; still && subset("", before[path], value) == nil && !slices.Contains(allowed, dotted) {
 			out = append(out, fmt.Sprintf("the template dropped %s, but the cloud still has %v. If the cloud has no way to clear it, or that is its default, list it in the step's keeps", dotted, value))
 		}
 	}

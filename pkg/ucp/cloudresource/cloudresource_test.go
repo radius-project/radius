@@ -586,21 +586,26 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 		Properties: map[string]any{
 			"name": text, "labels": map[string]any{"type": "object", "additionalProperties": text}, "http": map[string]any{"$ref": "#/definitions/Http"},
 			"valueType": map[string]any{"type": "string", "enum": []any{"STRING", "BOOL"}},
+			"trigger":   map[string]any{"type": "object", "properties": map[string]any{"onDemand": map[string]any{"type": "object"}, "daily": map[string]any{"type": "object"}}},
+			"source":    map[string]any{"type": "object", "properties": map[string]any{"system": text, "origin": text}},
 		},
-		Definitions:        map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text, "state": text}}},
-		ReadOnlyProperties: []string{"/properties/http/state"},
+		Definitions:          map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text, "state": text}}},
+		ReadOnlyProperties:   []string{"/properties/http/state"},
+		CreateOnlyProperties: []string{"/properties/source/origin"},
 	}
 	scope := Scope{PlaneType: "gcp", PlaneName: "gcp", Segments: []resources.ScopeSegment{{Type: "projects", Name: "p"}}}
 	rec := &Record{}
-	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING"}
-	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE", "state": "UP"}, "labels": map[string]any{"a": "b", "added": "x"}}
+	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING", "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}}
+	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE", "state": "UP"}, "labels": map[string]any{"a": "b", "added": "x"}, "trigger": map[string]any{"onDemand": map[string]any{}}, "source": map[string]any{"system": "s"}}
 
-	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING"}, nil)
+	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING", "trigger": map[string]any{"daily": map[string]any{}}}, nil)
 	require.NoError(t, err)
+	// No source had the create-only origin.
+	require.Empty(t, cmp.createOnly)
 	paths := []string{}
 	for _, op := range cmp.patch {
 		paths = append(paths, op.Type+" "+op.Path)
 	}
 	// The enum's first value, which the cloud leaves out, isn't a change.
-	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a"}, paths)
+	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a", "remove /source", "remove /trigger/onDemand", "add /trigger/daily"}, paths)
 }

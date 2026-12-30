@@ -89,6 +89,34 @@ func Test_Send_StepsSurviveARestartAndTheLastCallIsAlwaysSent(t *testing.T) {
 	}
 }
 
+// A read may still show a resource after its delete, so the step is sent again, and a 404 then means it is gone.
+func Test_Send_ADeleteSentAgainFindsNothing(t *testing.T) {
+	t.Parallel()
+	shown := map[string]any{"name": "d"}
+	h, _ := newHandlerFor(t, diskSchema(), map[string][]reply{
+		"PATCH /projects/p/disks/d":  {{200, shown}},
+		"DELETE /projects/p/disks/d": {{200, map[string]any{}}, {404, map[string]any{}}},
+		"GET /projects/p/disks/d":    {{200, shown}, {404, map[string]any{}}},
+	})
+	path := "projects/{project}/disks/{name}"
+	started, err := h.Send(t.Context(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "d"}, Call{Method: "PATCH", Path: path, Body: map[string]any{"disabled": true}}, Call{Method: "DELETE", Path: path})
+	require.NoError(t, err)
+
+	request := cloudresource.ProgressRequest{Scope: testScope, Identifier: "d", Operation: cloudresource.OperationDelete, Token: started.Token}
+	for range 5 {
+		progress, err := h.Progress(t.Context(), request)
+		if err != nil {
+			require.ErrorIs(t, err, cloudresource.ErrNotFound)
+			return
+		}
+		require.Nil(t, progress.Failure)
+		if progress.Next != "" {
+			request.Token = progress.Next
+		}
+	}
+	t.Fatal("the delete didn't finish")
+}
+
 func Test_Changes_GivesTheNewValueOfEachChangedField(t *testing.T) {
 	t.Parallel()
 	changed, err := Changes(cloudresource.UpdateRequest{

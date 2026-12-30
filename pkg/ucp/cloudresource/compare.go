@@ -63,6 +63,15 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 	if err != nil {
 		return comparison{}, err
 	}
+	for _, path := range propertypatch.RemovedEmpty(rec.Properties.LastApplied, desired) {
+		switch {
+		case schema.isMap(propertypatch.PathSegments(path)) || !propertypatch.SetsAt(current, propertypatch.PathSegments(path)):
+		case underAny(path, schema.CreateOnlyPaths()):
+			createOnly = append(createOnly, path)
+		default:
+			removed = append(removed, path)
+		}
+	}
 	if len(createOnly) > 0 {
 		return comparison{createOnly: createOnly}, nil
 	}
@@ -103,7 +112,12 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 	for _, op := range kept {
 		path := strings.TrimPrefix(op.Path, "/")
 		for _, p := range schema.CreateOnlyPaths() {
-			if (path == p || strings.HasPrefix(path, p+"/") || strings.HasPrefix(p, path+"/")) && !slices.Contains(result.createOnly, p) {
+			inside, holds := strings.CutPrefix(p, path+"/")
+			if holds {
+				// The change holds a create-only property only when the object that goes or the one that comes has it.
+				holds = propertypatch.SetsAt(current, propertypatch.PathSegments(p)) || propertypatch.SetsAt(op.Value, propertypatch.PathSegments(inside))
+			}
+			if (path == p || strings.HasPrefix(path, p+"/") || holds) && !slices.Contains(result.createOnly, p) {
 				result.createOnly = append(result.createOnly, p)
 			}
 		}

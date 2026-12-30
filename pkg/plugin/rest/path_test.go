@@ -320,7 +320,11 @@ func Test_Host_OfAPathWithNoLocationIsGlobal(t *testing.T) {
 func Test_Path_EscapesTheSlashesOfAParent(t *testing.T) {
 	t.Parallel()
 	s := &Schema{API: API{ResourcePath: "metrics/{metric}/overrides/{name}", FullName: true}}
-	require.Equal(t, "metrics/m.googleapis.com%2Fcpus/overrides/a/b", NewHandler(s, &Client{}).path(s.API.ResourcePath, values{"metric": "m.googleapis.com/cpus", "name": "a/b"}))
+	s.PrimaryIdentifier = []string{"/properties/metric", "/properties/name"}
+	h, v := NewHandler(s, &Client{}), values{"metric": "m.googleapis.com/cpus", "name": "a/b"}
+	path := h.path(s.API.ResourcePath, v)
+	require.Equal(t, "metrics/m.googleapis.com%2Fcpus/overrides/a/b", path)
+	require.Equal(t, "m.googleapis.com/cpus|a/b", h.identifierInName(path, v))
 }
 
 func Test_ReadFromAList_SendsTheReadsQuery(t *testing.T) {

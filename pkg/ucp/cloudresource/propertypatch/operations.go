@@ -590,6 +590,19 @@ func RemovedPaths(lastApplied map[string]any, desired map[string]any) []string {
 	return out
 }
 
+// RemovedEmpty returns the paths of the empty objects of lastApplied where desired sets nothing, which RemovedPaths leaves
+// out. An empty object can be a choice, such as trigger: {onDemand: {}}.
+func RemovedEmpty(lastApplied map[string]any, desired map[string]any) []string {
+	out := []string{}
+	for path := range emptyObjects(lastApplied, "") {
+		if !SetsAt(desired, PathSegments(path)) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // RemovedCreateOnly returns the create-only properties among removed that the current state still has. AWS cannot
 // clear them, so the template has to keep setting them. Removed paths are relative to the properties object, like the
 // keys of FlattenProperties, and the result is sorted.

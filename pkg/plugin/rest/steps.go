@@ -236,6 +236,10 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 			return cloudresource.Progress{State: "busy with another operation", Waiting: "the cloud to take the next write"}, "", false, nil
 		case err != nil:
 			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && c.method == http.MethodDelete && request.Operation == cloudresource.OperationDelete {
+				// It was sent before, and a read still showed the resource then.
+				return cloudresource.Progress{}, "", true, nil
+			}
 			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
 				// An earlier write of the operation applied, so the operation applied part of the change.
 				return s.failed(&cloudresource.Failure{Message: h.client.cloud() + " returned " + apiErr.Error(), ClientError: apiErr.StatusCode != http.StatusConflict, Conflict: apiErr.StatusCode == http.StatusConflict, Outcome: cloudresource.OutcomePartial}), "", false, nil
