@@ -59,6 +59,9 @@ type LiveOptions struct {
 	// does, so the run shows whether Radius finds what the create made.
 	DropReplies bool
 
+	// Pause is how long to wait between steps, for an API whose reads show an old value for some time after a write.
+	Pause time.Duration
+
 	// Save writes the recorded calls to the test's file.
 	Save bool
 
@@ -266,6 +269,9 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 	last, before := map[string]any{}, map[string]any{}
 	recorded := [][]replay.Call{}
 	for i, step := range s.Steps {
+		if i > 0 {
+			time.Sleep(l.options.Pause)
+		}
 		l.proxy.record(l.options.DropReplies && i == 0)
 		name, problems, stepErr := fmt.Sprintf("step %d: deploy", i+1), []string{}, error(nil)
 		if step.Delete {
@@ -301,7 +307,13 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 			}
 		}
 		if len(problems) == 0 && !step.Delete && step.Fails == "" {
-			problems = append(problems, l.host.kept(ctx, id, before, last, step.Keeps)...)
+			kept := l.host.kept(ctx, id, before, last, step.Keeps)
+			// A read may show an old value for some time after a write.
+			for try := 0; len(kept) > 0 && try < keptTries; try++ {
+				time.Sleep(3 * time.Second)
+				kept = l.host.kept(ctx, id, before, last, step.Keeps)
+			}
+			problems = append(problems, kept...)
 		}
 		if len(problems) == 0 && step.Delete && !l.stays {
 			problems = append(problems, l.left(ctx, id, last)...)
@@ -315,6 +327,9 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 	}
 	return results, nil
 }
+
+// keptTries is how many more times a live run reads a resource that still shows a value the template dropped.
+const keptTries = 5
 
 // readsWithPost matches a POST that only reads, such as projects/p/topics/t:getIamPolicy.
 var readsWithPost = regexp.MustCompile(`[:/]get[A-Za-z]*$`)

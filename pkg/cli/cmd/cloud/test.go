@@ -70,6 +70,7 @@ rad cloud test --live --save --scope projects=my-project,locations=us-central1 t
 	cmd.Flags().BoolVar(&runner.Live, "live", false, "Run the test files against the real cloud. It costs what the resources cost.")
 	cmd.Flags().BoolVar(&runner.Save, "save", false, "With --live, write the real requests and replies to the test files.")
 	cmd.Flags().BoolVar(&runner.DropReplies, "drop-replies", false, "With --live, lose the reply of each test's first create, and check that Radius finds what it made.")
+	cmd.Flags().DurationVar(&runner.Pause, "pause", 0, "With --live, how long to wait between steps, for an API whose reads show an old value for some time after a write.")
 	cmd.Flags().StringToStringVar(&runner.Scope, "scope", nil, "With --live, the scope's values, such as projects=my-project,locations=us-central1.")
 	cmd.Flags().StringToStringVar(&runner.Hide, "hide", nil, "With --save, values to leave out of the test files and what to write instead, such as a project number.")
 	return cmd, runner
@@ -84,6 +85,7 @@ type TestRunner struct {
 
 	// Live runs Files against the real cloud, in Scope.
 	Live, Save, DropReplies bool
+	Pause                   time.Duration
 	Scope, Hide             map[string]string
 	Files                   []string
 }
@@ -141,7 +143,7 @@ func token() func(ctx context.Context) (string, error) {
 func (r *TestRunner) runLive(ctx context.Context) error {
 	report := &plugintest.Report{}
 	options := plugintest.LiveOptions{
-		Token: token(), Scope: r.Scope, Timeout: r.Timeout, Hide: r.Hide, DropReplies: r.DropReplies, Save: r.Save,
+		Token: token(), Scope: r.Scope, Timeout: r.Timeout, Hide: r.Hide, DropReplies: r.DropReplies, Pause: r.Pause, Save: r.Save,
 		Logf: func(format string, args ...any) { r.Output.LogInfo("      "+format, args...) },
 	}
 	for _, file := range r.Files {
