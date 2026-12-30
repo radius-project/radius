@@ -39,11 +39,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -354,7 +356,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, t := range f.tracks {
 		if t.next < len(t.calls) {
 			c := t.calls[t.next].Request
-			expected = append(expected, fmt.Sprintf("%s %s (%s)", c.Method, substitute(c.URL, t.vars), filepath.Base(t.scenario.File)))
+			example := fmt.Sprintf("%s %s (%s)", c.Method, substitute(c.URL, t.vars), filepath.Base(t.scenario.File))
+			withoutBody := Request{Method: c.Method, URL: c.URL}
+			if vars, ok := match(withoutBody, r.Method, host, r.URL, body, t.vars); ok {
+				example += ", whose body differs: " + difference("", c.Body, body, vars)
+			}
+			expected = append(expected, example)
 		}
 	}
 	message := fmt.Sprintf("unexpected call %s %s", r.Method, actual)
@@ -458,7 +465,7 @@ func match(example Request, method, host string, actual *url.URL, body map[strin
 			return nil, false
 		}
 	}
-	if !subset(example.Body, body, bound) {
+	if difference("", example.Body, body, bound) != "" {
 		return nil, false
 	}
 	return bound, true
@@ -494,48 +501,69 @@ func matchString(pattern, actual string, vars map[string]string) bool {
 	return true
 }
 
-// subset reports whether every value of want is in got: objects key by key, arrays item by item, strings with
-// variables, and numbers as numbers.
-func subset(want any, got any, vars map[string]string) bool {
+// difference returns the first value of want that isn't in got, or an empty string when all are: objects key by key,
+// arrays item by item, strings with variables, and numbers as numbers.
+func difference(path string, want any, got any, vars map[string]string) string {
+	same := true
 	switch w := want.(type) {
 	case nil:
-		return true
 	case map[string]any:
 		g, ok := got.(map[string]any)
 		if !ok {
-			return len(w) == 0
+			same = len(w) == 0
+			break
 		}
-		for k, v := range w {
+		for _, k := range slices.Sorted(maps.Keys(w)) {
+			at := strings.TrimPrefix(path+"."+k, ".")
 			gv, present := g[k]
-			if v == nil {
+			if w[k] == nil {
 				if present && gv != nil {
-					return false
+					return fmt.Sprintf("the call has %s: %s, and the example says it doesn't", at, asJSON(gv))
 				}
 				continue
 			}
-			if !present || !subset(v, gv, vars) {
-				return false
+			if !present {
+				return fmt.Sprintf("the call has no %s, and the example has %s", at, asJSON(substituteAll(w[k], vars)))
+			}
+			if d := difference(at, w[k], gv, vars); d != "" {
+				return d
 			}
 		}
-		return true
 	case []any:
 		g, ok := got.([]any)
 		if !ok || len(g) != len(w) {
-			return false
+			same = false
+			break
 		}
 		for i := range w {
-			if !subset(w[i], g[i], vars) {
-				return false
+			if d := difference(fmt.Sprintf("%s[%d]", path, i), w[i], g[i], vars); d != "" {
+				return d
 			}
 		}
-		return true
 	case string:
 		g, ok := got.(string)
-		return ok && matchString(w, g, vars)
+		same = ok && matchString(w, g, vars)
 	case float64, int, int64:
-		return fmt.Sprint(toFloat(w)) == fmt.Sprint(toFloat(got))
+		same = fmt.Sprint(toFloat(w)) == fmt.Sprint(toFloat(got))
+	default:
+		same = fmt.Sprint(want) == fmt.Sprint(got)
 	}
-	return fmt.Sprint(want) == fmt.Sprint(got)
+	if same {
+		return ""
+	}
+	return fmt.Sprintf("the call has %s: %s, and the example has %s", path, asJSON(got), asJSON(substituteAll(want, vars)))
+}
+
+// asJSON returns a value as short JSON for a message.
+func asJSON(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	if len(data) > 200 {
+		return string(data[:200]) + "..."
+	}
+	return string(data)
 }
 
 func toFloat(v any) any {

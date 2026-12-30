@@ -309,3 +309,9 @@ func Test_Paths_KeepTheSlashesOfAFullName(t *testing.T) {
 		})
 	}
 }
+
+func Test_Host_OfAPathWithNoLocationIsGlobal(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "{location}-m.googleapis.com", GlobalHost: "m.googleapis.com", ResourcePath: "projects/{project}/agent"}}
+	require.Equal(t, "m.googleapis.com", NewHandler(s, &Client{}).host(values{"location": "us-central1", "project": "p"}))
+}

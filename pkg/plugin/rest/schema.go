@@ -94,8 +94,8 @@ type API struct {
 	// to the provider's endpoint override.
 	Host string `json:"host"`
 
-	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location,
-	// such as {location}-aiplatform.googleapis.com.
+	// GlobalHost, when set, is the host of the resources in the global location or in none, for an API whose Host has
+	// a location, such as {location}-aiplatform.googleapis.com.
 	GlobalHost string `json:"globalHost,omitempty"`
 
 	// BasePath is the path prefix of every call, such as v1.

@@ -74,11 +74,11 @@ func Test_Fake_RepliesInOrderWithVariables(t *testing.T) {
 func Test_Fake_UnexpectedCallFails(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name, method, path, body string
+		name, method, path, body, message string
 	}{
-		{"another project", http.MethodPut, "/v1/projects/other/topics/t", `{}`},
-		{"a field the example says is absent", http.MethodPut, "/v1/projects/p1/topics/t", `{"labels": {"a": "b"}}`},
-		{"out of order", http.MethodGet, "/v1/projects/p1/topics/t", ""},
+		{"another project", http.MethodPut, "/v1/projects/other/topics/t", `{}`, "unexpected call PUT /v1/projects/other/topics/t"},
+		{"a field the example says is absent", http.MethodPut, "/v1/projects/p1/topics/t", `{"labels": {"a": "b"}}`, `whose body differs: the call has labels: {"a":"b"}, and the example says it doesn't`},
+		{"out of order", http.MethodGet, "/v1/projects/p1/topics/t", "", "unexpected call GET /v1/projects/p1/topics/t"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,7 +90,9 @@ func Test_Fake_UnexpectedCallFails(t *testing.T) {
 
 			status, _ := call(t, f, tc.method, tc.path, tc.body)
 			require.Equal(t, http.StatusNotImplemented, status)
-			require.Len(t, f.Failures(), 1)
+			failures := f.Failures()
+			require.Len(t, failures, 1)
+			require.Contains(t, failures[0], tc.message)
 			require.Len(t, f.Unused(s, 0), 2)
 		})
 	}

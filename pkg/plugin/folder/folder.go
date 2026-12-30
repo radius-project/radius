@@ -96,7 +96,7 @@ type Spec struct {
 	// {location}-aiplatform.googleapis.com.
 	Host string `json:"host,omitempty"`
 
-	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location.
+	// GlobalHost, when set, is the host of the resources in the global location or in none, for an API whose Host has a location.
 	GlobalHost string `json:"globalHost,omitempty"`
 }
 

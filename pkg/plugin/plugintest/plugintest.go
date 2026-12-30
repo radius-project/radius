@@ -111,39 +111,109 @@ func Run(ctx context.Context, folder *folder.Folder, options Options) (*Report, 
 		return report, nil
 	}
 
-	fake := &swappable{}
-	fakeURL, stopFake, err := serve(fake)
-	if err != nil {
-		return nil, err
-	}
-	defer stopFake()
-
-	endpoint, stopPlugin, err := StartPlugin(ctx, folder.Dir, fakeURL)
-	if err != nil {
-		return nil, err
-	}
-	defer stopPlugin()
-
-	host, err := start(ctx, def.Name, fakeToken, fakePollInterval)
-	if err != nil {
-		return nil, err
-	}
-	defer host.stop()
-	if err := host.install(ctx, def.Name, endpoint); err != nil {
-		return nil, fmt.Errorf("UCP refused the plugin: %w", err)
-	}
-
+	files := []testFile{}
 	for _, t := range tested.Types {
-		for _, file := range tests[strings.ToLower(t.TypeName)] {
-			s, err := replay.Load(file)
-			if err != nil {
-				report.Results = append(report.Results, Result{Type: t.TypeName, Test: filepath.Base(file), Step: "read", Error: err})
-				continue
-			}
-			report.Results = append(report.Results, host.run(ctx, def, s, fake, options)...)
+		for _, path := range tests[strings.ToLower(t.TypeName)] {
+			files = append(files, testFile{typeName: t.TypeName, path: path})
 		}
 	}
+	// Starting a shard takes a few seconds, so a few tests share one.
+	shards := make([]*shard, min(maxShards, 1+len(files)/testsPerShard))
+	for i := range shards {
+		mine := []testFile{}
+		for k := i; k < len(files); k += len(shards) {
+			mine = append(mine, files[k])
+		}
+		if shards[i], err = startShard(ctx, folder, def, mine); err != nil {
+			return nil, err
+		}
+		defer shards[i].stop()
+	}
+	// Results are in the order of files, whichever shard finishes first.
+	results := make([][]Result, len(files))
+	var wg sync.WaitGroup
+	for i, s := range shards {
+		wg.Go(func() {
+			for k, file := range s.files {
+				results[i+k*len(shards)] = s.run(ctx, def, file, options)
+			}
+		})
+	}
+	wg.Wait()
+	for _, r := range results {
+		report.Results = append(report.Results, r...)
+	}
 	return report, nil
+}
+
+const (
+	// maxShards is how many tests run at once. Each shard is a plugin and a UCP of its own.
+	maxShards = 6
+
+	testsPerShard = 10
+)
+
+type testFile struct{ typeName, path string }
+
+// shard runs some of the tests, one after another, with a fake, a plugin with only their types, and a UCP of its own.
+type shard struct {
+	files []testFile
+	fake  *swappable
+	host  *host
+	stops []func()
+}
+
+func startShard(ctx context.Context, f *folder.Folder, def *folder.Plugin, files []testFile) (*shard, error) {
+	s := &shard{files: files, fake: &swappable{}}
+	types := []string{}
+	for _, file := range files {
+		types = append(types, file.typeName)
+	}
+	if err := s.start(ctx, f, def, types); err != nil {
+		s.stop()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *shard) start(ctx context.Context, f *folder.Folder, def *folder.Plugin, types []string) error {
+	fakeURL, stopFake, err := serve(s.fake)
+	if err != nil {
+		return err
+	}
+	s.stops = append(s.stops, stopFake)
+	dir, err := only(f, types)
+	if err != nil {
+		return err
+	}
+	s.stops = append(s.stops, func() { _ = os.RemoveAll(dir) })
+	endpoint, stopPlugin, err := startLivePlugin(ctx, f.Dir, def.Name, dir, fakeURL)
+	if err != nil {
+		return err
+	}
+	s.stops = append(s.stops, stopPlugin)
+	if s.host, err = start(ctx, def.Name, fakeToken, fakePollInterval); err != nil {
+		return err
+	}
+	s.stops = append(s.stops, s.host.stop)
+	if err := s.host.install(ctx, def.Name, endpoint); err != nil {
+		return fmt.Errorf("UCP refused the plugin: %w", err)
+	}
+	return nil
+}
+
+func (s *shard) stop() {
+	for i := len(s.stops) - 1; i >= 0; i-- {
+		s.stops[i]()
+	}
+}
+
+func (s *shard) run(ctx context.Context, def *folder.Plugin, file testFile, options Options) []Result {
+	scenario, err := replay.Load(file.path)
+	if err != nil {
+		return []Result{{Type: file.typeName, Test: filepath.Base(file.path), Step: "read", Error: err}}
+	}
+	return s.host.run(ctx, def, scenario, s.fake, options)
 }
 
 // run runs one test's steps, and stops at the first that fails.
@@ -269,11 +339,12 @@ func start(ctx context.Context, cloud string, staticToken string, pollInterval t
 	cfg := &ucp.Config{
 		Database:    databaseprovider.Options{Provider: databaseprovider.TypeInMemory},
 		Environment: hostoptions.EnvironmentOptions{Name: "test", RoleLocation: v1.LocationGlobal},
-		Queue:       queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: "ucp"},
-		Secrets:     secretprovider.SecretProviderOptions{Provider: secretprovider.TypeInMemorySecret},
-		Server:      hostoptions.ServerOptions{Host: "localhost", Port: port},
-		UCP:         config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{Endpoint: baseURL}},
-		Plugins:     ucp.PluginsConfig{StaticTokens: map[string]string{cloud: staticToken}},
+		// In-memory queues with the same name are one queue, and each UCP needs its own.
+		Queue:   queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: filepath.Base(dir)},
+		Secrets: secretprovider.SecretProviderOptions{Provider: secretprovider.TypeInMemorySecret},
+		Server:  hostoptions.ServerOptions{Host: "localhost", Port: port},
+		UCP:     config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{Endpoint: baseURL}},
+		Plugins: ucp.PluginsConfig{StaticTokens: map[string]string{cloud: staticToken}},
 	}
 	cfg.AWS.FingerprintKeyFile = keyFile
 	cfg.SHA256Migration.Disabled = true

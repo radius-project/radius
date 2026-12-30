@@ -56,7 +56,7 @@ type Document struct {
 	// Host, when set, replaces the host the spec gives, such as {location}-aiplatform.googleapis.com.
 	Host string
 
-	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location.
+	// GlobalHost, when set, is the host of the resources in the global location or in none, for an API whose Host has a location.
 	GlobalHost string
 
 	// Credentials are the ways to sign in the spec's security schemes describe, such as an API key in a header.

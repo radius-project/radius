@@ -168,7 +168,7 @@ func escapeSegments(name string) string {
 }
 
 func (h *Handler) host(v values) string {
-	if h.api().GlobalHost != "" && v["location"] == "global" {
+	if h.api().GlobalHost != "" && (v["location"] == "global" || !strings.Contains(h.api().ResourcePath, "{location}")) {
 		return h.api().GlobalHost
 	}
 	return v.expand(h.api().Host, plain)
