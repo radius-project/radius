@@ -58,10 +58,13 @@ supports is left out, and init says why.
 Run it again to download the specs again and refresh the list of types. It keeps cloud.yaml's other settings, and
 never changes fixes/ or tests/.
 
-What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
-leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
-out a type that has no test. init also writes a Copilot skill, .github/skills/finish-plugin, that can fill
-in fixes/ and tests/ from the cloud's documentation for a person to review.`,
+What's left for a person: checking how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the
+specs leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install
+leaves out a type that has no test. You can write fixes/ and tests/ by hand.
+
+init also writes a Copilot skill, .github/skills/finish-plugin, which you can use to have Copilot do it instead. That
+is optional: you start Copilot yourself, it runs on your own Copilot plan, and you review what it writes. rad makes
+no AI calls, and no rad command starts Copilot.`,
 		Example: `
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
@@ -261,7 +264,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	}
 	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
 	r.Output.LogInfo("Next: check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
-	r.Output.LogInfo("Copilot can do this for you with the skill in %s: open the folder and ask it to finish the plugin.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("You can write these by hand. Or, optionally, open the folder in Copilot yourself and ask it to finish the plugin: it uses the skill in %s and your own Copilot plan, and you review what it writes. rad makes no AI calls.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
 	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
 	return nil
 }
