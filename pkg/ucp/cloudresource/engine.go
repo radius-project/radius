@@ -92,7 +92,10 @@ func (e *Engine) begin(ctx context.Context, httpReq *http.Request) (*request, ar
 	if err != nil {
 		return nil, e.badRequest("%s", err.Error())
 	}
-	typ := e.plane.Registry.Get(id.Type())
+	typ, err := e.plane.Registry.Lookup(ctx, id.Type())
+	if err != nil {
+		return nil, armrpc_rest.NewInternalServerErrorARMResponse(v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeInternal, Message: fmt.Sprintf("UCP failed to load the %s resource type %s: %s", e.cloud(), id.Type(), err.Error())}})
+	}
 	if typ == nil {
 		return nil, e.badRequest("UCP doesn't support the %s resource type %s.", e.cloud(), id.Type())
 	}

@@ -14,7 +14,6 @@ package protocol
 
 import (
 	context "context"
-
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -27,6 +26,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	Plugin_Describe_FullMethodName = "/radius.plugin.v1.Plugin/Describe"
+	Plugin_GetType_FullMethodName  = "/radius.plugin.v1.Plugin/GetType"
 	Plugin_Read_FullMethodName     = "/radius.plugin.v1.Plugin/Read"
 	Plugin_List_FullMethodName     = "/radius.plugin.v1.Plugin/List"
 	Plugin_Create_FullMethodName   = "/radius.plugin.v1.Plugin/Create"
@@ -42,9 +42,12 @@ const (
 //
 // Plugin is the service every plugin serves. Radius sets a deadline on every call.
 type PluginClient interface {
-	// Describe returns the plugin's settings and the types it serves. Radius calls it when the plugin is installed and
-	// stores the answer, so it can check a template and compare properties without the plugin.
+	// Describe returns the plugin's settings and the names of the types it serves. Radius calls it when the plugin is
+	// installed, then GetType for each type, and stores the answers, so it can check a template and compare properties
+	// without the plugin. A cloud can have a thousand types and megabytes of schemas, so they come one at a time.
 	Describe(ctx context.Context, in *DescribeRequest, opts ...grpc.CallOption) (*DescribeResponse, error)
+	// GetType returns one type's schema and options.
+	GetType(ctx context.Context, in *GetTypeRequest, opts ...grpc.CallOption) (*Type, error)
 	// Read returns a resource's properties.
 	Read(ctx context.Context, in *ReadRequest, opts ...grpc.CallOption) (*ReadResponse, error)
 	// List returns every resource of a type in a scope.
@@ -73,6 +76,16 @@ func (c *pluginClient) Describe(ctx context.Context, in *DescribeRequest, opts .
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DescribeResponse)
 	err := c.cc.Invoke(ctx, Plugin_Describe_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginClient) GetType(ctx context.Context, in *GetTypeRequest, opts ...grpc.CallOption) (*Type, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Type)
+	err := c.cc.Invoke(ctx, Plugin_GetType_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,9 +168,12 @@ func (c *pluginClient) Find(ctx context.Context, in *FindRequest, opts ...grpc.C
 //
 // Plugin is the service every plugin serves. Radius sets a deadline on every call.
 type PluginServer interface {
-	// Describe returns the plugin's settings and the types it serves. Radius calls it when the plugin is installed and
-	// stores the answer, so it can check a template and compare properties without the plugin.
+	// Describe returns the plugin's settings and the names of the types it serves. Radius calls it when the plugin is
+	// installed, then GetType for each type, and stores the answers, so it can check a template and compare properties
+	// without the plugin. A cloud can have a thousand types and megabytes of schemas, so they come one at a time.
 	Describe(context.Context, *DescribeRequest) (*DescribeResponse, error)
+	// GetType returns one type's schema and options.
+	GetType(context.Context, *GetTypeRequest) (*Type, error)
 	// Read returns a resource's properties.
 	Read(context.Context, *ReadRequest) (*ReadResponse, error)
 	// List returns every resource of a type in a scope.
@@ -184,6 +200,9 @@ type UnimplementedPluginServer struct{}
 
 func (UnimplementedPluginServer) Describe(context.Context, *DescribeRequest) (*DescribeResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Describe not implemented")
+}
+func (UnimplementedPluginServer) GetType(context.Context, *GetTypeRequest) (*Type, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetType not implemented")
 }
 func (UnimplementedPluginServer) Read(context.Context, *ReadRequest) (*ReadResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Read not implemented")
@@ -241,6 +260,24 @@ func _Plugin_Describe_Handler(srv interface{}, ctx context.Context, dec func(int
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PluginServer).Describe(ctx, req.(*DescribeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Plugin_GetType_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTypeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServer).GetType(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Plugin_GetType_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServer).GetType(ctx, req.(*GetTypeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -381,6 +418,10 @@ var Plugin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Describe",
 			Handler:    _Plugin_Describe_Handler,
+		},
+		{
+			MethodName: "GetType",
+			Handler:    _Plugin_GetType_Handler,
 		},
 		{
 			MethodName: "Read",

@@ -20,12 +20,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -47,6 +50,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/workspaces"
 	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/image"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 	"github.com/radius-project/radius/pkg/plugin/server"
 	"github.com/radius-project/radius/pkg/process"
 	"github.com/radius-project/radius/pkg/to"
@@ -151,12 +155,16 @@ func (r *InstallRunner) Run(ctx context.Context) error {
 		return err
 	}
 	def := installed.Plugin
-	if err := writeExtension(ctx, def, r.Extension); err != nil {
+	types := []string{}
+	for typeName := range installed.Types {
+		types = append(types, typeName)
+	}
+	sort.Strings(types)
+	if def.Types, err = r.fetchTypes(ctx, name, types); err != nil {
 		return err
 	}
-	types := []string{}
-	for _, t := range def.Types {
-		types = append(types, t.TypeName)
+	if err := writeExtension(ctx, def, r.Extension); err != nil {
+		return err
 	}
 	r.Output.LogInfo(`Installed the %[1]s plugin with %[5]d types: %[6]s.
 
@@ -302,6 +310,51 @@ func (r *InstallRunner) register(ctx context.Context, name string, img string, e
 		return nil, clierrors.Message("Radius installed the %s plugin, but its answer has no types: %s", name, strings.TrimSpace(string(answer)))
 	}
 	return installed.Properties.Installed, nil
+}
+
+// fetchTypes reads the plugin's types from Radius, a few at a time.
+func (r *InstallRunner) fetchTypes(ctx context.Context, plugin string, names []string) ([]*rest.Schema, error) {
+	connection, err := r.Workspace.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*rest.Schema, len(names))
+	errs := make([]error, len(names))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				url := strings.TrimSuffix(connection.Endpoint(), "/") + cloudplane.TypeID(plugin, names[i]) + "?api-version=2023-10-01-preview"
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				resp, err := connection.Client().Do(req)
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				record := cloudplane.TypeResource{}
+				if resp.StatusCode >= 300 || json.Unmarshal(body, &record) != nil || record.Properties.Schema == nil {
+					errs[i] = fmt.Errorf("failed to read the type %s from Radius: %s", names[i], errorMessage(body))
+					continue
+				}
+				out[i] = record.Properties.Schema
+			}
+		}()
+	}
+	for i := range names {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	return out, errors.Join(errs...)
 }
 
 func errorMessage(body []byte) string {

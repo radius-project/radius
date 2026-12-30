@@ -123,7 +123,10 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 		// The cloud isn't installed now, so the operation waits for it to be installed again.
 		return requeue(ctx, fmt.Errorf("no installed cloud serves %s", id.String())), nil
 	}
-	typ := plane.Registry.Get(id.Type())
+	typ, err := plane.Registry.Lookup(ctx, id.Type())
+	if err != nil {
+		return requeue(ctx, err), nil
+	}
 	if typ == nil {
 		return ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInvalid, Message: fmt.Sprintf("UCP doesn't support the %s resource type %s.", plane.DisplayName, id.Type())}), nil
 	}

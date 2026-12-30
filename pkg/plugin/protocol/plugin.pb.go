@@ -13,13 +13,12 @@
 package protocol
 
 import (
-	reflect "reflect"
-	sync "sync"
-	unsafe "unsafe"
-
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
+	reflect "reflect"
+	sync "sync"
+	unsafe "unsafe"
 )
 
 const (
@@ -293,9 +292,9 @@ func (x *DescribeRequest) GetProtocolVersion() string {
 type DescribeResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The protocol version the plugin speaks. Radius refuses a plugin that speaks another.
-	ProtocolVersion string    `protobuf:"bytes,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	Settings        *Settings `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
-	Types           []*Type   `protobuf:"bytes,3,rep,name=types,proto3" json:"types,omitempty"`
+	ProtocolVersion string         `protobuf:"bytes,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	Settings        *Settings      `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
+	Types           []*TypeSummary `protobuf:"bytes,3,rep,name=types,proto3" json:"types,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -344,11 +343,109 @@ func (x *DescribeResponse) GetSettings() *Settings {
 	return nil
 }
 
-func (x *DescribeResponse) GetTypes() []*Type {
+func (x *DescribeResponse) GetTypes() []*TypeSummary {
 	if x != nil {
 		return x.Types
 	}
 	return nil
+}
+
+// TypeSummary names a type and the digest of its schema and options, so Radius can tell which types changed without
+// fetching them.
+type TypeSummary struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Digest        string                 `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TypeSummary) Reset() {
+	*x = TypeSummary{}
+	mi := &file_plugin_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TypeSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TypeSummary) ProtoMessage() {}
+
+func (x *TypeSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_plugin_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TypeSummary.ProtoReflect.Descriptor instead.
+func (*TypeSummary) Descriptor() ([]byte, []int) {
+	return file_plugin_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TypeSummary) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TypeSummary) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+type GetTypeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetTypeRequest) Reset() {
+	*x = GetTypeRequest{}
+	mi := &file_plugin_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTypeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTypeRequest) ProtoMessage() {}
+
+func (x *GetTypeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_plugin_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetTypeRequest.ProtoReflect.Descriptor instead.
+func (*GetTypeRequest) Descriptor() ([]byte, []int) {
+	return file_plugin_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GetTypeRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
 }
 
 // Settings are the plugin's cloud-wide settings, from its cloud.yaml.
@@ -373,7 +470,7 @@ type Settings struct {
 
 func (x *Settings) Reset() {
 	*x = Settings{}
-	mi := &file_plugin_proto_msgTypes[2]
+	mi := &file_plugin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -385,7 +482,7 @@ func (x *Settings) String() string {
 func (*Settings) ProtoMessage() {}
 
 func (x *Settings) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[2]
+	mi := &file_plugin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -398,7 +495,7 @@ func (x *Settings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Settings.ProtoReflect.Descriptor instead.
 func (*Settings) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{2}
+	return file_plugin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Settings) GetName() string {
@@ -462,7 +559,7 @@ type Terraform struct {
 
 func (x *Terraform) Reset() {
 	*x = Terraform{}
-	mi := &file_plugin_proto_msgTypes[3]
+	mi := &file_plugin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -474,7 +571,7 @@ func (x *Terraform) String() string {
 func (*Terraform) ProtoMessage() {}
 
 func (x *Terraform) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[3]
+	mi := &file_plugin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -487,7 +584,7 @@ func (x *Terraform) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Terraform.ProtoReflect.Descriptor instead.
 func (*Terraform) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{3}
+	return file_plugin_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Terraform) GetSource() string {
@@ -515,15 +612,17 @@ func (x *Terraform) GetConfig() map[string]string {
 type Type struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The type's schema as JSON: its properties and their rules, such as read-only and create-only fields.
-	SchemaJson    []byte   `protobuf:"bytes,1,opt,name=schema_json,json=schemaJson,proto3" json:"schema_json,omitempty"`
-	Options       *Options `protobuf:"bytes,2,opt,name=options,proto3" json:"options,omitempty"`
+	SchemaJson []byte   `protobuf:"bytes,1,opt,name=schema_json,json=schemaJson,proto3" json:"schema_json,omitempty"`
+	Options    *Options `protobuf:"bytes,2,opt,name=options,proto3" json:"options,omitempty"`
+	// The digest TypeSummary gives.
+	Digest        string `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Type) Reset() {
 	*x = Type{}
-	mi := &file_plugin_proto_msgTypes[4]
+	mi := &file_plugin_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -535,7 +634,7 @@ func (x *Type) String() string {
 func (*Type) ProtoMessage() {}
 
 func (x *Type) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[4]
+	mi := &file_plugin_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -548,7 +647,7 @@ func (x *Type) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Type.ProtoReflect.Descriptor instead.
 func (*Type) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{4}
+	return file_plugin_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Type) GetSchemaJson() []byte {
@@ -563,6 +662,13 @@ func (x *Type) GetOptions() *Options {
 		return x.Options
 	}
 	return nil
+}
+
+func (x *Type) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
 }
 
 // Options say how Radius uses a type.
@@ -583,7 +689,7 @@ type Options struct {
 
 func (x *Options) Reset() {
 	*x = Options{}
-	mi := &file_plugin_proto_msgTypes[5]
+	mi := &file_plugin_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -595,7 +701,7 @@ func (x *Options) String() string {
 func (*Options) ProtoMessage() {}
 
 func (x *Options) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[5]
+	mi := &file_plugin_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -608,7 +714,7 @@ func (x *Options) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Options.ProtoReflect.Descriptor instead.
 func (*Options) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{5}
+	return file_plugin_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Options) GetList() bool {
@@ -670,7 +776,7 @@ type Call struct {
 
 func (x *Call) Reset() {
 	*x = Call{}
-	mi := &file_plugin_proto_msgTypes[6]
+	mi := &file_plugin_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -682,7 +788,7 @@ func (x *Call) String() string {
 func (*Call) ProtoMessage() {}
 
 func (x *Call) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[6]
+	mi := &file_plugin_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -695,7 +801,7 @@ func (x *Call) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Call.ProtoReflect.Descriptor instead.
 func (*Call) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{6}
+	return file_plugin_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Call) GetTypeName() string {
@@ -738,7 +844,7 @@ type Scope struct {
 
 func (x *Scope) Reset() {
 	*x = Scope{}
-	mi := &file_plugin_proto_msgTypes[7]
+	mi := &file_plugin_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -750,7 +856,7 @@ func (x *Scope) String() string {
 func (*Scope) ProtoMessage() {}
 
 func (x *Scope) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[7]
+	mi := &file_plugin_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -763,7 +869,7 @@ func (x *Scope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Scope.ProtoReflect.Descriptor instead.
 func (*Scope) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{7}
+	return file_plugin_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Scope) GetPlaneType() string {
@@ -799,7 +905,7 @@ type Segment struct {
 
 func (x *Segment) Reset() {
 	*x = Segment{}
-	mi := &file_plugin_proto_msgTypes[8]
+	mi := &file_plugin_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -811,7 +917,7 @@ func (x *Segment) String() string {
 func (*Segment) ProtoMessage() {}
 
 func (x *Segment) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[8]
+	mi := &file_plugin_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -824,7 +930,7 @@ func (x *Segment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment.ProtoReflect.Descriptor instead.
 func (*Segment) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{8}
+	return file_plugin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Segment) GetType() string {
@@ -851,7 +957,7 @@ type ReadRequest struct {
 
 func (x *ReadRequest) Reset() {
 	*x = ReadRequest{}
-	mi := &file_plugin_proto_msgTypes[9]
+	mi := &file_plugin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -863,7 +969,7 @@ func (x *ReadRequest) String() string {
 func (*ReadRequest) ProtoMessage() {}
 
 func (x *ReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[9]
+	mi := &file_plugin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -876,7 +982,7 @@ func (x *ReadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRequest.ProtoReflect.Descriptor instead.
 func (*ReadRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{9}
+	return file_plugin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ReadRequest) GetCall() *Call {
@@ -907,7 +1013,7 @@ type ReadResponse struct {
 
 func (x *ReadResponse) Reset() {
 	*x = ReadResponse{}
-	mi := &file_plugin_proto_msgTypes[10]
+	mi := &file_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -919,7 +1025,7 @@ func (x *ReadResponse) String() string {
 func (*ReadResponse) ProtoMessage() {}
 
 func (x *ReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[10]
+	mi := &file_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -932,7 +1038,7 @@ func (x *ReadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadResponse.ProtoReflect.Descriptor instead.
 func (*ReadResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{10}
+	return file_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ReadResponse) GetExists() bool {
@@ -965,7 +1071,7 @@ type ListRequest struct {
 
 func (x *ListRequest) Reset() {
 	*x = ListRequest{}
-	mi := &file_plugin_proto_msgTypes[11]
+	mi := &file_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -977,7 +1083,7 @@ func (x *ListRequest) String() string {
 func (*ListRequest) ProtoMessage() {}
 
 func (x *ListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[11]
+	mi := &file_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -990,7 +1096,7 @@ func (x *ListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRequest.ProtoReflect.Descriptor instead.
 func (*ListRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{11}
+	return file_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListRequest) GetCall() *Call {
@@ -1010,7 +1116,7 @@ type ListResponse struct {
 
 func (x *ListResponse) Reset() {
 	*x = ListResponse{}
-	mi := &file_plugin_proto_msgTypes[12]
+	mi := &file_plugin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1022,7 +1128,7 @@ func (x *ListResponse) String() string {
 func (*ListResponse) ProtoMessage() {}
 
 func (x *ListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[12]
+	mi := &file_plugin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1035,7 +1141,7 @@ func (x *ListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListResponse.ProtoReflect.Descriptor instead.
 func (*ListResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{12}
+	return file_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListResponse) GetResources() []*Resource {
@@ -1062,7 +1168,7 @@ type Resource struct {
 
 func (x *Resource) Reset() {
 	*x = Resource{}
-	mi := &file_plugin_proto_msgTypes[13]
+	mi := &file_plugin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1074,7 +1180,7 @@ func (x *Resource) String() string {
 func (*Resource) ProtoMessage() {}
 
 func (x *Resource) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[13]
+	mi := &file_plugin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1087,7 +1193,7 @@ func (x *Resource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Resource.ProtoReflect.Descriptor instead.
 func (*Resource) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{13}
+	return file_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Resource) GetIdentifier() string {
@@ -1122,7 +1228,7 @@ type CreateRequest struct {
 
 func (x *CreateRequest) Reset() {
 	*x = CreateRequest{}
-	mi := &file_plugin_proto_msgTypes[14]
+	mi := &file_plugin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1134,7 +1240,7 @@ func (x *CreateRequest) String() string {
 func (*CreateRequest) ProtoMessage() {}
 
 func (x *CreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[14]
+	mi := &file_plugin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1147,7 +1253,7 @@ func (x *CreateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRequest.ProtoReflect.Descriptor instead.
 func (*CreateRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{14}
+	return file_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CreateRequest) GetCall() *Call {
@@ -1203,7 +1309,7 @@ type UpdateRequest struct {
 
 func (x *UpdateRequest) Reset() {
 	*x = UpdateRequest{}
-	mi := &file_plugin_proto_msgTypes[15]
+	mi := &file_plugin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1215,7 +1321,7 @@ func (x *UpdateRequest) String() string {
 func (*UpdateRequest) ProtoMessage() {}
 
 func (x *UpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[15]
+	mi := &file_plugin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1228,7 +1334,7 @@ func (x *UpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{15}
+	return file_plugin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *UpdateRequest) GetCall() *Call {
@@ -1283,7 +1389,7 @@ type DeleteRequest struct {
 
 func (x *DeleteRequest) Reset() {
 	*x = DeleteRequest{}
-	mi := &file_plugin_proto_msgTypes[16]
+	mi := &file_plugin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1401,7 @@ func (x *DeleteRequest) String() string {
 func (*DeleteRequest) ProtoMessage() {}
 
 func (x *DeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[16]
+	mi := &file_plugin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1414,7 @@ func (x *DeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{16}
+	return file_plugin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeleteRequest) GetCall() *Call {
@@ -1342,7 +1448,7 @@ type ProgressRequest struct {
 
 func (x *ProgressRequest) Reset() {
 	*x = ProgressRequest{}
-	mi := &file_plugin_proto_msgTypes[17]
+	mi := &file_plugin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1354,7 +1460,7 @@ func (x *ProgressRequest) String() string {
 func (*ProgressRequest) ProtoMessage() {}
 
 func (x *ProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[17]
+	mi := &file_plugin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1367,7 +1473,7 @@ func (x *ProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProgressRequest.ProtoReflect.Descriptor instead.
 func (*ProgressRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{17}
+	return file_plugin_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ProgressRequest) GetCall() *Call {
@@ -1434,7 +1540,7 @@ type StepResponse struct {
 
 func (x *StepResponse) Reset() {
 	*x = StepResponse{}
-	mi := &file_plugin_proto_msgTypes[18]
+	mi := &file_plugin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1446,7 +1552,7 @@ func (x *StepResponse) String() string {
 func (*StepResponse) ProtoMessage() {}
 
 func (x *StepResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[18]
+	mi := &file_plugin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1459,7 +1565,7 @@ func (x *StepResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepResponse.ProtoReflect.Descriptor instead.
 func (*StepResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{18}
+	return file_plugin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *StepResponse) GetDone() bool {
@@ -1524,7 +1630,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_plugin_proto_msgTypes[19]
+	mi := &file_plugin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1536,7 +1642,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[19]
+	mi := &file_plugin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1549,7 +1655,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{19}
+	return file_plugin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Error) GetKind() ErrorKind {
@@ -1609,7 +1715,7 @@ type FindRequest struct {
 
 func (x *FindRequest) Reset() {
 	*x = FindRequest{}
-	mi := &file_plugin_proto_msgTypes[20]
+	mi := &file_plugin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1621,7 +1727,7 @@ func (x *FindRequest) String() string {
 func (*FindRequest) ProtoMessage() {}
 
 func (x *FindRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[20]
+	mi := &file_plugin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1634,7 +1740,7 @@ func (x *FindRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindRequest.ProtoReflect.Descriptor instead.
 func (*FindRequest) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{20}
+	return file_plugin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *FindRequest) GetCall() *Call {
@@ -1676,7 +1782,7 @@ type FindResponse struct {
 
 func (x *FindResponse) Reset() {
 	*x = FindResponse{}
-	mi := &file_plugin_proto_msgTypes[21]
+	mi := &file_plugin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1688,7 +1794,7 @@ func (x *FindResponse) String() string {
 func (*FindResponse) ProtoMessage() {}
 
 func (x *FindResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plugin_proto_msgTypes[21]
+	mi := &file_plugin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1701,7 +1807,7 @@ func (x *FindResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindResponse.ProtoReflect.Descriptor instead.
 func (*FindResponse) Descriptor() ([]byte, []int) {
-	return file_plugin_proto_rawDescGZIP(), []int{21}
+	return file_plugin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *FindResponse) GetIdentifier() string {
@@ -1724,11 +1830,16 @@ const file_plugin_proto_rawDesc = "" +
 	"\n" +
 	"\fplugin.proto\x12\x10radius.plugin.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"<\n" +
 	"\x0fDescribeRequest\x12)\n" +
-	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\"\xa3\x01\n" +
+	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\"\xaa\x01\n" +
 	"\x10DescribeResponse\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x126\n" +
-	"\bsettings\x18\x02 \x01(\v2\x1a.radius.plugin.v1.SettingsR\bsettings\x12,\n" +
-	"\x05types\x18\x03 \x03(\v2\x16.radius.plugin.v1.TypeR\x05types\"\x8d\x02\n" +
+	"\bsettings\x18\x02 \x01(\v2\x1a.radius.plugin.v1.SettingsR\bsettings\x123\n" +
+	"\x05types\x18\x03 \x03(\v2\x1d.radius.plugin.v1.TypeSummaryR\x05types\"9\n" +
+	"\vTypeSummary\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
+	"\x06digest\x18\x02 \x01(\tR\x06digest\"$\n" +
+	"\x0eGetTypeRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"\x8d\x02\n" +
 	"\bSettings\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1c\n" +
@@ -1744,11 +1855,12 @@ const file_plugin_proto_rawDesc = "" +
 	"\x06config\x18\x03 \x03(\v2'.radius.plugin.v1.Terraform.ConfigEntryR\x06config\x1a9\n" +
 	"\vConfigEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\\\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"t\n" +
 	"\x04Type\x12\x1f\n" +
 	"\vschema_json\x18\x01 \x01(\fR\n" +
 	"schemaJson\x123\n" +
-	"\aoptions\x18\x02 \x01(\v2\x19.radius.plugin.v1.OptionsR\aoptions\"\xb3\x02\n" +
+	"\aoptions\x18\x02 \x01(\v2\x19.radius.plugin.v1.OptionsR\aoptions\x12\x16\n" +
+	"\x06digest\x18\x03 \x01(\tR\x06digest\"\xb3\x02\n" +
 	"\aOptions\x12\x12\n" +
 	"\x04list\x18\x01 \x01(\bR\x04list\x126\n" +
 	"\brecovery\x18\x02 \x01(\x0e2\x1a.radius.plugin.v1.RecoveryR\brecovery\x124\n" +
@@ -1871,9 +1983,10 @@ const file_plugin_proto_rawDesc = "" +
 	"\x0fOUTCOME_UNKNOWN\x10\x00\x12\x14\n" +
 	"\x10OUTCOME_REJECTED\x10\x01\x12\x13\n" +
 	"\x0fOUTCOME_PARTIAL\x10\x02\x12\x13\n" +
-	"\x0fOUTCOME_APPLIED\x10\x032\xe0\x04\n" +
+	"\x0fOUTCOME_APPLIED\x10\x032\xa5\x05\n" +
 	"\x06Plugin\x12Q\n" +
-	"\bDescribe\x12!.radius.plugin.v1.DescribeRequest\x1a\".radius.plugin.v1.DescribeResponse\x12E\n" +
+	"\bDescribe\x12!.radius.plugin.v1.DescribeRequest\x1a\".radius.plugin.v1.DescribeResponse\x12C\n" +
+	"\aGetType\x12 .radius.plugin.v1.GetTypeRequest\x1a\x16.radius.plugin.v1.Type\x12E\n" +
 	"\x04Read\x12\x1d.radius.plugin.v1.ReadRequest\x1a\x1e.radius.plugin.v1.ReadResponse\x12E\n" +
 	"\x04List\x12\x1d.radius.plugin.v1.ListRequest\x1a\x1e.radius.plugin.v1.ListResponse\x12I\n" +
 	"\x06Create\x12\x1f.radius.plugin.v1.CreateRequest\x1a\x1e.radius.plugin.v1.StepResponse\x12I\n" +
@@ -1895,7 +2008,7 @@ func file_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_plugin_proto_goTypes = []any{
 	(Recovery)(0),                 // 0: radius.plugin.v1.Recovery
 	(Operation)(0),                // 1: radius.plugin.v1.Operation
@@ -1903,73 +2016,77 @@ var file_plugin_proto_goTypes = []any{
 	(Outcome)(0),                  // 3: radius.plugin.v1.Outcome
 	(*DescribeRequest)(nil),       // 4: radius.plugin.v1.DescribeRequest
 	(*DescribeResponse)(nil),      // 5: radius.plugin.v1.DescribeResponse
-	(*Settings)(nil),              // 6: radius.plugin.v1.Settings
-	(*Terraform)(nil),             // 7: radius.plugin.v1.Terraform
-	(*Type)(nil),                  // 8: radius.plugin.v1.Type
-	(*Options)(nil),               // 9: radius.plugin.v1.Options
-	(*Call)(nil),                  // 10: radius.plugin.v1.Call
-	(*Scope)(nil),                 // 11: radius.plugin.v1.Scope
-	(*Segment)(nil),               // 12: radius.plugin.v1.Segment
-	(*ReadRequest)(nil),           // 13: radius.plugin.v1.ReadRequest
-	(*ReadResponse)(nil),          // 14: radius.plugin.v1.ReadResponse
-	(*ListRequest)(nil),           // 15: radius.plugin.v1.ListRequest
-	(*ListResponse)(nil),          // 16: radius.plugin.v1.ListResponse
-	(*Resource)(nil),              // 17: radius.plugin.v1.Resource
-	(*CreateRequest)(nil),         // 18: radius.plugin.v1.CreateRequest
-	(*UpdateRequest)(nil),         // 19: radius.plugin.v1.UpdateRequest
-	(*DeleteRequest)(nil),         // 20: radius.plugin.v1.DeleteRequest
-	(*ProgressRequest)(nil),       // 21: radius.plugin.v1.ProgressRequest
-	(*StepResponse)(nil),          // 22: radius.plugin.v1.StepResponse
-	(*Error)(nil),                 // 23: radius.plugin.v1.Error
-	(*FindRequest)(nil),           // 24: radius.plugin.v1.FindRequest
-	(*FindResponse)(nil),          // 25: radius.plugin.v1.FindResponse
-	nil,                           // 26: radius.plugin.v1.Terraform.ConfigEntry
-	(*timestamppb.Timestamp)(nil), // 27: google.protobuf.Timestamp
+	(*TypeSummary)(nil),           // 6: radius.plugin.v1.TypeSummary
+	(*GetTypeRequest)(nil),        // 7: radius.plugin.v1.GetTypeRequest
+	(*Settings)(nil),              // 8: radius.plugin.v1.Settings
+	(*Terraform)(nil),             // 9: radius.plugin.v1.Terraform
+	(*Type)(nil),                  // 10: radius.plugin.v1.Type
+	(*Options)(nil),               // 11: radius.plugin.v1.Options
+	(*Call)(nil),                  // 12: radius.plugin.v1.Call
+	(*Scope)(nil),                 // 13: radius.plugin.v1.Scope
+	(*Segment)(nil),               // 14: radius.plugin.v1.Segment
+	(*ReadRequest)(nil),           // 15: radius.plugin.v1.ReadRequest
+	(*ReadResponse)(nil),          // 16: radius.plugin.v1.ReadResponse
+	(*ListRequest)(nil),           // 17: radius.plugin.v1.ListRequest
+	(*ListResponse)(nil),          // 18: radius.plugin.v1.ListResponse
+	(*Resource)(nil),              // 19: radius.plugin.v1.Resource
+	(*CreateRequest)(nil),         // 20: radius.plugin.v1.CreateRequest
+	(*UpdateRequest)(nil),         // 21: radius.plugin.v1.UpdateRequest
+	(*DeleteRequest)(nil),         // 22: radius.plugin.v1.DeleteRequest
+	(*ProgressRequest)(nil),       // 23: radius.plugin.v1.ProgressRequest
+	(*StepResponse)(nil),          // 24: radius.plugin.v1.StepResponse
+	(*Error)(nil),                 // 25: radius.plugin.v1.Error
+	(*FindRequest)(nil),           // 26: radius.plugin.v1.FindRequest
+	(*FindResponse)(nil),          // 27: radius.plugin.v1.FindResponse
+	nil,                           // 28: radius.plugin.v1.Terraform.ConfigEntry
+	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
 }
 var file_plugin_proto_depIdxs = []int32{
-	6,  // 0: radius.plugin.v1.DescribeResponse.settings:type_name -> radius.plugin.v1.Settings
-	8,  // 1: radius.plugin.v1.DescribeResponse.types:type_name -> radius.plugin.v1.Type
-	7,  // 2: radius.plugin.v1.Settings.terraform:type_name -> radius.plugin.v1.Terraform
-	26, // 3: radius.plugin.v1.Terraform.config:type_name -> radius.plugin.v1.Terraform.ConfigEntry
-	9,  // 4: radius.plugin.v1.Type.options:type_name -> radius.plugin.v1.Options
+	8,  // 0: radius.plugin.v1.DescribeResponse.settings:type_name -> radius.plugin.v1.Settings
+	6,  // 1: radius.plugin.v1.DescribeResponse.types:type_name -> radius.plugin.v1.TypeSummary
+	9,  // 2: radius.plugin.v1.Settings.terraform:type_name -> radius.plugin.v1.Terraform
+	28, // 3: radius.plugin.v1.Terraform.config:type_name -> radius.plugin.v1.Terraform.ConfigEntry
+	11, // 4: radius.plugin.v1.Type.options:type_name -> radius.plugin.v1.Options
 	0,  // 5: radius.plugin.v1.Options.recovery:type_name -> radius.plugin.v1.Recovery
-	11, // 6: radius.plugin.v1.Call.scope:type_name -> radius.plugin.v1.Scope
-	12, // 7: radius.plugin.v1.Scope.segments:type_name -> radius.plugin.v1.Segment
-	10, // 8: radius.plugin.v1.ReadRequest.call:type_name -> radius.plugin.v1.Call
-	23, // 9: radius.plugin.v1.ReadResponse.error:type_name -> radius.plugin.v1.Error
-	10, // 10: radius.plugin.v1.ListRequest.call:type_name -> radius.plugin.v1.Call
-	17, // 11: radius.plugin.v1.ListResponse.resources:type_name -> radius.plugin.v1.Resource
-	23, // 12: radius.plugin.v1.ListResponse.error:type_name -> radius.plugin.v1.Error
-	10, // 13: radius.plugin.v1.CreateRequest.call:type_name -> radius.plugin.v1.Call
-	10, // 14: radius.plugin.v1.UpdateRequest.call:type_name -> radius.plugin.v1.Call
-	10, // 15: radius.plugin.v1.DeleteRequest.call:type_name -> radius.plugin.v1.Call
-	10, // 16: radius.plugin.v1.ProgressRequest.call:type_name -> radius.plugin.v1.Call
+	13, // 6: radius.plugin.v1.Call.scope:type_name -> radius.plugin.v1.Scope
+	14, // 7: radius.plugin.v1.Scope.segments:type_name -> radius.plugin.v1.Segment
+	12, // 8: radius.plugin.v1.ReadRequest.call:type_name -> radius.plugin.v1.Call
+	25, // 9: radius.plugin.v1.ReadResponse.error:type_name -> radius.plugin.v1.Error
+	12, // 10: radius.plugin.v1.ListRequest.call:type_name -> radius.plugin.v1.Call
+	19, // 11: radius.plugin.v1.ListResponse.resources:type_name -> radius.plugin.v1.Resource
+	25, // 12: radius.plugin.v1.ListResponse.error:type_name -> radius.plugin.v1.Error
+	12, // 13: radius.plugin.v1.CreateRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 14: radius.plugin.v1.UpdateRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 15: radius.plugin.v1.DeleteRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 16: radius.plugin.v1.ProgressRequest.call:type_name -> radius.plugin.v1.Call
 	1,  // 17: radius.plugin.v1.ProgressRequest.operation:type_name -> radius.plugin.v1.Operation
-	27, // 18: radius.plugin.v1.ProgressRequest.since:type_name -> google.protobuf.Timestamp
-	23, // 19: radius.plugin.v1.StepResponse.error:type_name -> radius.plugin.v1.Error
+	29, // 18: radius.plugin.v1.ProgressRequest.since:type_name -> google.protobuf.Timestamp
+	25, // 19: radius.plugin.v1.StepResponse.error:type_name -> radius.plugin.v1.Error
 	2,  // 20: radius.plugin.v1.Error.kind:type_name -> radius.plugin.v1.ErrorKind
 	3,  // 21: radius.plugin.v1.Error.outcome:type_name -> radius.plugin.v1.Outcome
-	10, // 22: radius.plugin.v1.FindRequest.call:type_name -> radius.plugin.v1.Call
-	27, // 23: radius.plugin.v1.FindRequest.intent_at:type_name -> google.protobuf.Timestamp
-	23, // 24: radius.plugin.v1.FindResponse.error:type_name -> radius.plugin.v1.Error
+	12, // 22: radius.plugin.v1.FindRequest.call:type_name -> radius.plugin.v1.Call
+	29, // 23: radius.plugin.v1.FindRequest.intent_at:type_name -> google.protobuf.Timestamp
+	25, // 24: radius.plugin.v1.FindResponse.error:type_name -> radius.plugin.v1.Error
 	4,  // 25: radius.plugin.v1.Plugin.Describe:input_type -> radius.plugin.v1.DescribeRequest
-	13, // 26: radius.plugin.v1.Plugin.Read:input_type -> radius.plugin.v1.ReadRequest
-	15, // 27: radius.plugin.v1.Plugin.List:input_type -> radius.plugin.v1.ListRequest
-	18, // 28: radius.plugin.v1.Plugin.Create:input_type -> radius.plugin.v1.CreateRequest
-	19, // 29: radius.plugin.v1.Plugin.Update:input_type -> radius.plugin.v1.UpdateRequest
-	20, // 30: radius.plugin.v1.Plugin.Delete:input_type -> radius.plugin.v1.DeleteRequest
-	21, // 31: radius.plugin.v1.Plugin.Progress:input_type -> radius.plugin.v1.ProgressRequest
-	24, // 32: radius.plugin.v1.Plugin.Find:input_type -> radius.plugin.v1.FindRequest
-	5,  // 33: radius.plugin.v1.Plugin.Describe:output_type -> radius.plugin.v1.DescribeResponse
-	14, // 34: radius.plugin.v1.Plugin.Read:output_type -> radius.plugin.v1.ReadResponse
-	16, // 35: radius.plugin.v1.Plugin.List:output_type -> radius.plugin.v1.ListResponse
-	22, // 36: radius.plugin.v1.Plugin.Create:output_type -> radius.plugin.v1.StepResponse
-	22, // 37: radius.plugin.v1.Plugin.Update:output_type -> radius.plugin.v1.StepResponse
-	22, // 38: radius.plugin.v1.Plugin.Delete:output_type -> radius.plugin.v1.StepResponse
-	22, // 39: radius.plugin.v1.Plugin.Progress:output_type -> radius.plugin.v1.StepResponse
-	25, // 40: radius.plugin.v1.Plugin.Find:output_type -> radius.plugin.v1.FindResponse
-	33, // [33:41] is the sub-list for method output_type
-	25, // [25:33] is the sub-list for method input_type
+	7,  // 26: radius.plugin.v1.Plugin.GetType:input_type -> radius.plugin.v1.GetTypeRequest
+	15, // 27: radius.plugin.v1.Plugin.Read:input_type -> radius.plugin.v1.ReadRequest
+	17, // 28: radius.plugin.v1.Plugin.List:input_type -> radius.plugin.v1.ListRequest
+	20, // 29: radius.plugin.v1.Plugin.Create:input_type -> radius.plugin.v1.CreateRequest
+	21, // 30: radius.plugin.v1.Plugin.Update:input_type -> radius.plugin.v1.UpdateRequest
+	22, // 31: radius.plugin.v1.Plugin.Delete:input_type -> radius.plugin.v1.DeleteRequest
+	23, // 32: radius.plugin.v1.Plugin.Progress:input_type -> radius.plugin.v1.ProgressRequest
+	26, // 33: radius.plugin.v1.Plugin.Find:input_type -> radius.plugin.v1.FindRequest
+	5,  // 34: radius.plugin.v1.Plugin.Describe:output_type -> radius.plugin.v1.DescribeResponse
+	10, // 35: radius.plugin.v1.Plugin.GetType:output_type -> radius.plugin.v1.Type
+	16, // 36: radius.plugin.v1.Plugin.Read:output_type -> radius.plugin.v1.ReadResponse
+	18, // 37: radius.plugin.v1.Plugin.List:output_type -> radius.plugin.v1.ListResponse
+	24, // 38: radius.plugin.v1.Plugin.Create:output_type -> radius.plugin.v1.StepResponse
+	24, // 39: radius.plugin.v1.Plugin.Update:output_type -> radius.plugin.v1.StepResponse
+	24, // 40: radius.plugin.v1.Plugin.Delete:output_type -> radius.plugin.v1.StepResponse
+	24, // 41: radius.plugin.v1.Plugin.Progress:output_type -> radius.plugin.v1.StepResponse
+	27, // 42: radius.plugin.v1.Plugin.Find:output_type -> radius.plugin.v1.FindResponse
+	34, // [34:43] is the sub-list for method output_type
+	25, // [25:34] is the sub-list for method input_type
 	25, // [25:25] is the sub-list for extension type_name
 	25, // [25:25] is the sub-list for extension extendee
 	0,  // [0:25] is the sub-list for field type_name
@@ -1986,7 +2103,7 @@ func file_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plugin_proto_rawDesc), len(file_plugin_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   23,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

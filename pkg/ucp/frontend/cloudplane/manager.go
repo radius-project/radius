@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +37,6 @@ import (
 	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/client"
 	"github.com/radius-project/radius/pkg/plugin/folder"
-	"github.com/radius-project/radius/pkg/plugin/protocol"
-	"github.com/radius-project/radius/pkg/plugin/rest"
 	"github.com/radius-project/radius/pkg/ucp"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
@@ -130,10 +129,14 @@ type PluginProperties struct {
 	ProvisioningState string       `json:"provisioningState,omitempty"`
 }
 
-// Installed is what a plugin described: its settings and types, and how UCP uses each type.
+// Installed is what a plugin described: its settings, and its types' names and digests. Each type's schema and
+// options are in a record of their own (TypeResource).
 type Installed struct {
-	Plugin  *folder.Plugin               `json:"plugin"`
-	Options map[string]*protocol.Options `json:"options,omitempty"`
+	// Plugin holds the plugin's settings. Its Types are empty.
+	Plugin *folder.Plugin `json:"plugin"`
+
+	// Types are the digests of the plugin's types, by type name.
+	Types map[string]string `json:"types"`
 
 	image string
 }
@@ -170,7 +173,7 @@ func (m *Manager) load(ctx context.Context) error {
 			_ = c.conn.Close()
 			c = old
 		} else {
-			logger.Info("Serving the cloud", "cloud", c.def.Name, "plugin", resource.Properties.Image, "types", len(c.def.Types))
+			logger.Info("Serving the cloud", "cloud", c.def.Name, "plugin", resource.Properties.Image, "types", len(c.installed.Types))
 		}
 		loaded[c.def.Name] = c
 	}
@@ -247,19 +250,25 @@ func (m *Manager) build(ctx context.Context, properties PluginProperties) (*clou
 		}
 		return tokens.Header(auth.WithCredential(ctx, credential))
 	}
-	types := []*cloudresource.Type{}
-	for _, s := range def.Types {
-		options := cloudresource.Options{}
-		if o := installed.Options[s.TypeName]; o != nil {
-			options = o.ToOptions()
+	// Types are loaded when a call first needs them, from their stored records.
+	registry := cloudresource.NewLazyRegistry(func(ctx context.Context, typeName string) (*cloudresource.Type, error) {
+		name := canonicalName(installed.Types, typeName)
+		if name == "" {
+			return nil, nil
 		}
-		types = append(types, &cloudresource.Type{Schema: &s.Schema, Handler: client.NewHandler(conn, &s.Schema, options, signIn)})
-	}
-	registry, err := cloudresource.NewRegistry(types...)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
+		t, err := m.loadType(ctx, def.Name, name)
+		if err != nil {
+			return nil, err
+		}
+		if t == nil || t.Schema == nil {
+			return nil, fmt.Errorf("UCP has no stored schema for %s: install the %s plugin again", name, def.Name)
+		}
+		options := cloudresource.Options{}
+		if t.Options != nil {
+			options = t.Options.ToOptions()
+		}
+		return &cloudresource.Type{Schema: &t.Schema.Schema, Handler: client.NewHandler(conn, &t.Schema.Schema, options, signIn)}, nil
+	})
 	c := &cloud{def: def, installed: installed, raw: raw, conn: conn, Plane: &cloudresource.Plane{
 		Type:           def.Name,
 		DisplayName:    def.DisplayName,
@@ -274,16 +283,16 @@ func (m *Manager) build(ctx context.Context, properties PluginProperties) (*clou
 	return c, nil
 }
 
-// describe asks the plugin at endpoint what it serves.
-func describe(ctx context.Context, endpoint string, name string) (*Installed, error) {
+// describe asks the plugin at endpoint what it serves: its settings, then each type.
+func describe(ctx context.Context, endpoint string, name string) (*Installed, []*TypeProperties, error) {
 	conn, err := client.Dial(endpoint, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	response, err := conn.Describe(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	settings := response.GetSettings()
 	def := &folder.Plugin{
@@ -292,22 +301,28 @@ func describe(ctx context.Context, endpoint string, name string) (*Installed, er
 	}
 	if len(settings.GetCredentialsJson()) > 0 {
 		if err := json.Unmarshal(settings.GetCredentialsJson(), &def.Credentials); err != nil {
-			return nil, fmt.Errorf("the plugin described credentials UCP can't read: %w", err)
+			return nil, nil, fmt.Errorf("the plugin described credentials UCP can't read: %w", err)
 		}
 	}
 	if tf := settings.GetTerraform(); tf != nil && tf.GetSource() != "" {
 		def.Terraform = &folder.Terraform{Source: tf.GetSource(), Version: tf.GetVersion(), Config: tf.GetConfig()}
 	}
-	installed := &Installed{Plugin: def, Options: map[string]*protocol.Options{}}
-	for _, t := range response.GetTypes() {
-		s := &rest.Schema{}
-		if err := json.Unmarshal(t.GetSchemaJson(), s); err != nil {
-			return nil, fmt.Errorf("the plugin described a type UCP can't read: %w", err)
-		}
-		def.Types = append(def.Types, s)
-		installed.Options[s.TypeName] = t.GetOptions()
+	types, err := fetchTypes(ctx, conn, def.Name, response.GetTypes())
+	if err != nil {
+		return nil, nil, err
 	}
-	return installed, nil
+	installed := &Installed{Plugin: def, Types: map[string]string{}}
+	for _, t := range types {
+		installed.Types[t.TypeName] = t.Digest
+		def.Types = append(def.Types, t.Schema)
+	}
+	// Check every type now, then keep only the settings: the types go in records of their own.
+	err = def.Validate()
+	def.Types = nil
+	if err != nil {
+		return nil, nil, err
+	}
+	return installed, types, nil
 }
 
 // Register registers GET, PUT, and DELETE of /planes/radius/{planeName}/providers/System.Cloud/plugins/{name}, and
@@ -316,6 +331,7 @@ func (m *Manager) Register(ctx context.Context, router chi.Router) error {
 	base := m.options.Config.Server.PathBase + "/planes/radius/{planeName}/providers/" + PluginResourceType
 	router.Get(base, m.list)
 	router.Get(base+"/{pluginName}", m.show)
+	router.Get(base+"/{pluginName}/types/{typeKey}", m.showType)
 	router.Put(base+"/{pluginName}", m.install)
 	router.Delete(base+"/{pluginName}", m.remove)
 	return nil
@@ -344,6 +360,7 @@ func (m *Manager) show(w http.ResponseWriter, r *http.Request) {
 
 func resource(c *cloud) PluginResource {
 	info := c.def.Info()
+	info.Types = sortedNames(c.installed.Types)
 	return PluginResource{ID: PluginID(c.def.Name), Name: c.def.Name, Type: PluginResourceType,
 		Properties: PluginProperties{Image: c.installed.image, Endpoint: c.conn.Target, Info: &info, ProvisioningState: string(v1.ProvisioningStateSucceeded)}}
 }
@@ -364,9 +381,9 @@ func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, v1.CodeInvalid, fmt.Sprintf("the body must give the plugin's image and endpoint: %v", err))
 		return
 	}
-	installed, err := describe(ctx, body.Properties.Endpoint, name)
+	installed, types, err := describe(ctx, body.Properties.Endpoint, name)
 	if err != nil {
-		fail(w, http.StatusBadGateway, v1.CodeInternal, err.Error())
+		fail(w, http.StatusBadRequest, v1.CodeInvalid, err.Error())
 		return
 	}
 	installed.image = body.Properties.Image
@@ -394,7 +411,15 @@ func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 	current := m.clouds[name]
 	m.mu.RUnlock()
 	if current != nil && !bytes.Equal(current.raw, c.raw) {
-		count, err := m.countResources(ctx, current.def)
+		// Types the new image changes or drops can't have resources; new types and unchanged ones can.
+		changed := []string{}
+		for typeName, digest := range current.installed.Types {
+			if installed.Types[typeName] != digest {
+				changed = append(changed, typeName)
+			}
+		}
+		sort.Strings(changed)
+		count, err := m.countResources(ctx, changed)
 		if err != nil {
 			_ = c.conn.Close()
 			fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
@@ -402,9 +427,18 @@ func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 		}
 		if count > 0 {
 			_ = c.conn.Close()
-			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't change its types while %d of its resources exist. Delete them first, or install an image that describes the same types", name, count))
+			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't change or drop the types %s while %d of their resources exist. Delete them first, or install an image that keeps those types the same", name, strings.Join(changed, ", "), count))
 			return
 		}
+	}
+	var previous map[string]string
+	if current != nil {
+		previous = current.installed.Types
+	}
+	if err := m.saveTypes(ctx, name, types, previous); err != nil {
+		_ = c.conn.Close()
+		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
+		return
 	}
 	if err := m.save(ctx, properties); err != nil {
 		_ = c.conn.Close()
@@ -417,7 +451,7 @@ func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 	if current != nil {
 		_ = current.conn.Close()
 	}
-	ucplog.FromContextOrDiscard(ctx).Info("Installed the plugin", "cloud", name, "image", body.Properties.Image, "endpoint", body.Properties.Endpoint, "types", len(def.Types))
+	ucplog.FromContextOrDiscard(ctx).Info("Installed the plugin", "cloud", name, "image", body.Properties.Image, "endpoint", body.Properties.Endpoint, "types", len(installed.Types))
 	status := http.StatusOK
 	if current == nil {
 		status = http.StatusCreated
@@ -435,13 +469,17 @@ func (m *Manager) remove(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	count, err := m.countResources(ctx, c.def)
+	count, err := m.countResources(ctx, sortedNames(c.installed.Types))
 	if err != nil {
 		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 		return
 	}
 	if count > 0 {
 		fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't be removed while %d of its resources exist", name, count))
+		return
+	}
+	if err := m.deleteTypes(ctx, name, c.installed.Types); err != nil {
+		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 		return
 	}
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
@@ -491,16 +529,16 @@ func (m *Manager) checkNamespace(ctx context.Context, def *folder.Plugin) (int, 
 }
 
 // countResources returns how many records of the cloud's types exist, in any plane name and scope.
-func (m *Manager) countResources(ctx context.Context, def *folder.Plugin) (int, error) {
+func (m *Manager) countResources(ctx context.Context, typeNames []string) (int, error) {
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	for _, t := range def.Types {
+	for _, typeName := range typeNames {
 		// A cloud's resources can be in any of its planes, such as /planes/gcp/gcp and /planes/gcp/dev, and the type
 		// names the cloud, so the query covers every plane. /planes/gcp is no scope: it has no plane name.
-		result, err := db.Query(ctx, database.Query{RootScope: "/planes", ScopeRecursive: true, ResourceType: t.TypeName})
+		result, err := db.Query(ctx, database.Query{RootScope: "/planes", ScopeRecursive: true, ResourceType: typeName})
 		if err != nil {
 			return 0, err
 		}

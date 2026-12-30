@@ -30,6 +30,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -40,8 +42,11 @@ import (
 	"sync"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/radius-project/radius/pkg/plugin/folder"
@@ -98,6 +103,9 @@ type Options struct {
 
 	// Logf logs each call. nil means no logs.
 	Logf func(format string, args ...any)
+
+	// IncludeUntested serves types that have no test too, for tests of Radius itself.
+	IncludeUntested bool
 }
 
 // Plugin serves a plugin's types.
@@ -126,7 +134,10 @@ func New(options Options) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	built, untested := built.WithoutUntested(tests)
+	untested := []string{}
+	if !options.IncludeUntested {
+		built, untested = built.WithoutUntested(tests)
+	}
 	client := &rest.Client{Endpoint: options.Endpoint, CloudName: built.DisplayName, Auth: rest.ContextAuth}
 	p := &Plugin{plugin: built, types: map[string]*cloudresource.Type{}, untested: untested, logf: options.Logf}
 	registeredMu.Lock()
@@ -212,7 +223,7 @@ func (p *Plugin) handler(ctx context.Context, call *protocol.Call) (context.Cont
 	return ctx, t.Handler, nil
 }
 
-// Describe returns the plugin's settings and types.
+// Describe returns the plugin's settings and the names and digests of its types.
 func (p *Plugin) Describe(ctx context.Context, request *protocol.DescribeRequest) (*protocol.DescribeResponse, error) {
 	credentials, err := json.Marshal(p.plugin.Credentials)
 	if err != nil {
@@ -231,16 +242,41 @@ func (p *Plugin) Describe(ctx context.Context, request *protocol.DescribeRequest
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		t := p.types[name]
-		schema := p.plugin.Type(t.Schema.TypeName)
-		data, err := json.Marshal(schema)
+	for _, key := range names {
+		t, err := p.typeMessage(key)
 		if err != nil {
 			return nil, err
 		}
-		response.Types = append(response.Types, &protocol.Type{SchemaJson: data, Options: protocol.OptionsOf(t.Handler.Options())})
+		response.Types = append(response.Types, &protocol.TypeSummary{Name: p.types[key].Schema.TypeName, Digest: t.GetDigest()})
 	}
 	return response, nil
+}
+
+// GetType returns one type's schema and options.
+func (p *Plugin) GetType(ctx context.Context, request *protocol.GetTypeRequest) (*protocol.Type, error) {
+	key := strings.ToLower(request.GetName())
+	if p.types[key] == nil {
+		return nil, status.Errorf(codes.NotFound, "the %s plugin has no type %s", p.plugin.DisplayName, request.GetName())
+	}
+	return p.typeMessage(key)
+}
+
+// typeMessage returns the message of a type, with the digest of its schema and options.
+func (p *Plugin) typeMessage(key string) (*protocol.Type, error) {
+	t := p.types[key]
+	data, err := json.Marshal(p.plugin.Type(t.Schema.TypeName))
+	if err != nil {
+		return nil, err
+	}
+	options := protocol.OptionsOf(t.Handler.Options())
+	optionsJSON, err := proto.MarshalOptions{Deterministic: true}.Marshal(options)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.New()
+	sum.Write(data)
+	sum.Write(optionsJSON)
+	return &protocol.Type{SchemaJson: data, Options: options, Digest: hex.EncodeToString(sum.Sum(nil))}, nil
 }
 
 // Read reads a resource.
