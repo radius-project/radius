@@ -237,7 +237,9 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				// Keep what the call sends, such as an update's patch, for the next attempt.
 				rec.Properties.StartState = records.StartWaiting
 				rec.Properties.StartReason = reason
-				rec.Properties.StartChanged = changedAWS(err)
+				// A call that changed AWS stays changed: a later attempt AWS throttled or can't take yet changed nothing,
+				// but doesn't undo it.
+				rec.Properties.StartChanged = rec.Properties.StartChanged || changedAWS(err)
 				rec.Properties.StartHolder = ""
 				rec.Properties.StartRenewal = 0
 			})

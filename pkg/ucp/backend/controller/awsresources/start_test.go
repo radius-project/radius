@@ -439,6 +439,19 @@ func Test_Run_WaitingStart(t *testing.T) {
 		require.NotEmpty(t, f.fake.Calls())
 	})
 
+	t.Run("ReadyTimeout passes after a call that changed AWS, then throttles", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationDelete)
+		f.fake.Opts.ReadyTimeout = 5 * time.Minute
+		f.fake.SetBusy(1)
+		f.fake.SetBusyChanged(true)
+		f.fake.Errors["Delete"] = nativefake.ClientError("ThrottlingException", "Rate exceeded")
+		stepClock(t, time.Minute)
+		result := f.run(v1.OperationDelete, f.db)
+		require.Equal(t, `UCP waited 5m0s for AWS to take the delete of the AWS resource "app-native", because AWS limited the rate of calls. AWS has applied part of it. Deploy again.`, result.Error.Message,
+			"a throttled attempt after the call that changed AWS doesn't clear what the worker saved")
+		require.Greater(t, len(f.fake.Calls()), 2, "the worker sent the delete again after the throttles")
+	})
+
 	t.Run("an update the worker may have sent before it stopped", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
 		stepClock(t, records.StaleAfter)
