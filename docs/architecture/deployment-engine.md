@@ -669,7 +669,7 @@ Start with `Submitting Bicep recipe deployment` in the resource provider logs. F
 
 In Enforce mode only, use `deploymentId` to find `Bound Bicep recipe deployment to engine operation` in the UCP logs. Resource ID casing can differ between these logs. `recipeResourceId` identifies the resource that owns the recipe. In UCP, `resourceId`, when present, identifies the request target. `Bicep recipe deployment dispatch finished` gives the HTTP status when the engine responded, or distinguishes a request that was not sent from one whose outcome is unknown.
 
-Use `recordId` and `operationId` from the binding log to find `Deployment engine lease result` in UCP. Compare the claim, release, and completion results by `attemptId` and `generation`. Use `traceId` to match service logs when the services share a trace. These events do not log lease proofs or deployment contents. The engine's execution registry is in memory. UCP does not see its attachments, and the engine's duplicate-attachment error does not identify the sequence or the operations involved.
+Use `recordId` and `operationId` from the binding log to find `Deployment engine lease result` in UCP. Compare the claim, release, and completion results by `attemptId` and `generation`. Use `traceId` to match service logs when the services share a trace. These events do not log lease proofs or deployment contents. The engine's execution registry is in memory, and UCP does not see its attachments. [Deployment engine PR #780](https://github.com/radius-project/deployment-engine/pull/780) adds a warning that identifies the sequence, the operation already bound to it, and the operation whose attachment was rejected.
 
 ### DeploymentProcessor vs. Deployment Engine
 
