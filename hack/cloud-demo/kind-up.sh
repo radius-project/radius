@@ -33,6 +33,9 @@ read -r -a IMAGES <<< "${IMAGES:-ucpd applications-rp dynamic-rp controller pre-
 readonly IMAGES
 readonly CONTEXT="kind-${CLUSTER}"
 readonly GCP_DIR="${GCP_DIR:-${REPO_ROOT}/../plugin-gcp}"
+# More plugins' repos whose tests the fake serves, and whose plugins get a static token, separated by spaces.
+read -r -a EXTRA_PLUGINS <<< "${EXTRA_PLUGINS:-}"
+readonly EXTRA_PLUGINS
 readonly SKIP_RADIUS_IMAGES="${SKIP_RADIUS_IMAGES:-}"
 readonly BUILD="${REPO_ROOT}/dist/cloud-demo"
 ARCH="$(docker info --format '{{.Architecture}}')"
@@ -101,6 +104,12 @@ mkdir -p "${BUILD}/fake"
 GOOS=linux GOARCH="${ARCH}" CGO_ENABLED=0 go build -o "${BUILD}/fake/cloud-fake" ./hack/cloud-demo/fake
 cp hack/cloud-demo/fake/Dockerfile "${BUILD}/fake/"
 cp -R "${GCP_DIR}/tests" "${BUILD}/fake/tests"
+tokens=(--set ucp.pluginStaticTokens.gcp=fake-token)
+for dir in "${EXTRA_PLUGINS[@]}"; do
+  name="$(sed -n 's/^name: *//p' "${dir}/cloud.yaml")"
+  cp "${dir}"/tests/*.yaml "${BUILD}/fake/tests/"
+  tokens+=(--set "ucp.pluginStaticTokens.${name}=fake-token")
+done
 docker build --platform "linux/${ARCH}" -t "${REGISTRY}/cloud-fake:${TAG}" "${BUILD}/fake"
 docker push "${REGISTRY}/cloud-fake:${TAG}"
 kubectl --context "${CONTEXT}" create namespace radius-system --dry-run=client -o yaml | kubectl --context "${CONTEXT}" apply -f -
@@ -111,7 +120,7 @@ kubectl --context "${CONTEXT}" rollout status deployment -n radius-system cloud-
 echo "==> rad CLI"
 go build -o "${BUILD}/rad" ./cmd/rad
 
-echo "==> Install Radius, with a static token for the GCP plugin, whose calls go to the fake"
+echo "==> Install Radius, with a static token for each plugin, whose calls go to the fake"
 reinstall=()
 if helm --kube-context "${CONTEXT}" status radius -n radius-system > /dev/null 2>&1; then
   reinstall=(--reinstall)
@@ -122,7 +131,7 @@ fi
   --set de.image="${REGISTRY}/deployment-engine" \
   --set de.tag="${TAG}" \
   --set dashboard.enabled=false \
-  --set ucp.pluginStaticTokens.gcp=fake-token
+  "${tokens[@]}"
 if [[ -z "${SKIP_RADIUS_IMAGES}" && ${#reinstall[@]} -gt 0 ]]; then
   kubectl --context "${CONTEXT}" rollout restart deployment -n radius-system ucp applications-rp dynamic-rp controller bicep-de
 fi
