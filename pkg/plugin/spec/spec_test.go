@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/plugin/rest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // A trimmed Cloud SQL Admin API Discovery document: instances return an operation with a status field, caches have
@@ -86,8 +87,10 @@ func Test_Discovery_InfersCallsAndOperation(t *testing.T) {
 	}, s.API)
 	require.Contains(t, s.ReadOnlyProperties, "/properties/createTime")
 
-	_, err = doc.Build("GCP", doc.Find("caches"), []string{"projects"})
-	require.ErrorContains(t, err, "the API has no delete")
+	// The cloud keeps a resource it can't delete, so deleting it from Radius only forgets it.
+	cache, err := doc.Build("GCP", doc.Find("caches"), []string{"projects"})
+	require.NoError(t, err)
+	require.Equal(t, cloudresource.OnDeleteNothing, cache.Metadata.OnDelete)
 	_, err = doc.Build("GCP", doc.Find("exports"), []string{"projects"})
 	require.ErrorContains(t, err, "reports progress in a way Radius doesn't support yet")
 }
@@ -130,4 +133,115 @@ func Test_OpenAPI_InfersCalls(t *testing.T) {
 	require.Equal(t, "projects/{project}/buckets/{name}", s.API.ResourcePath)
 	require.Equal(t, "projects/{project}/buckets", s.API.CollectionPath)
 	require.Contains(t, s.ReadOnlyProperties, "/properties/createdAt")
+}
+
+// Resources with the shapes Google's APIs have besides a plain collection.
+const shapesDoc = `{
+  "discoveryVersion": "v1", "title": "Compute Engine API", "rootUrl": "https://compute.googleapis.com/", "servicePath": "compute/v1/",
+  "resources": {
+    "disks": {"methods": {
+      "get":       {"httpMethod": "GET",    "path": "projects/{project}/zones/{zone}/disks/{disk}", "response": {"$ref": "Disk"}},
+      "insert":    {"httpMethod": "POST",   "path": "projects/{project}/zones/{zone}/disks", "request": {"$ref": "Disk"}, "response": {"$ref": "Operation"}},
+      "delete":    {"httpMethod": "DELETE", "path": "projects/{project}/zones/{zone}/disks/{disk}", "response": {"$ref": "Operation"}},
+      "setLabels": {"httpMethod": "POST",   "path": "projects/{project}/zones/{zone}/disks/{disk}/setLabels", "request": {"$ref": "SetLabels"}, "response": {"$ref": "Operation"}}
+    }},
+    "subnets": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "projects/{project}/regions/{region}/subnets/{subnet}", "response": {"$ref": "Subnet"}},
+      "insert": {"httpMethod": "POST",   "path": "projects/{project}/regions/{region}/subnets", "request": {"$ref": "Subnet"}, "response": {"$ref": "Operation"}},
+      "patch":  {"httpMethod": "PATCH",  "path": "projects/{project}/regions/{region}/subnets/{subnet}", "request": {"$ref": "Subnet"}, "response": {"$ref": "Operation"}},
+      "delete": {"httpMethod": "DELETE", "path": "projects/{project}/regions/{region}/subnets/{subnet}", "response": {"$ref": "Operation"}}
+    }},
+    "clusters": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "projects/{project}/clusters/{clusterId}", "response": {"$ref": "Cluster"}},
+      "create": {"httpMethod": "POST",   "path": "projects/{project}/clusters", "request": {"$ref": "CreateCluster"}, "response": {"$ref": "Operation"}},
+      "delete": {"httpMethod": "DELETE", "path": "projects/{project}/clusters/{clusterId}", "response": {"$ref": "Operation"}}
+    }},
+    "tables": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "projects/{projectId}/datasets/{datasetId}/tables/{tableId}", "response": {"$ref": "Table"}},
+      "insert": {"httpMethod": "POST",   "path": "projects/{projectId}/datasets/{datasetId}/tables", "request": {"$ref": "Table"}, "response": {"$ref": "Table"}},
+      "delete": {"httpMethod": "DELETE", "path": "projects/{projectId}/datasets/{datasetId}/tables/{tableId}"}
+    }},
+    "projects": {"methods": {
+      "getSettings":    {"httpMethod": "GET",   "path": "projects/{projectId}/settings", "response": {"$ref": "Settings"}},
+      "updateSettings": {"httpMethod": "PATCH", "path": "projects/{projectId}/settings", "parameters": {"updateMask": {"location": "query"}}, "request": {"$ref": "Settings"}, "response": {"$ref": "Settings"}}
+    }},
+    "contacts": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "organizations/{organizationsId}/contacts/{contactsId}", "response": {"$ref": "Contact"}},
+      "create": {"httpMethod": "POST",   "path": "{+parent}/contacts", "flatPath": "organizations/{organizationsId}/contacts", "request": {"$ref": "Contact"}, "response": {"$ref": "Contact"}},
+      "list":   {"httpMethod": "GET",    "path": "{+parent}/contacts", "flatPath": "organizations/{organizationsId}/contacts", "response": {"$ref": "Contacts"}},
+      "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "organizations/{organizationsId}/contacts/{contactsId}"}
+    }}
+  },
+  "schemas": {
+    "Disk": {"type": "object", "properties": {
+      "name": {"type": "string"}, "sizeGb": {"type": "string"}, "zone": {"type": "string", "description": "[Output Only] URL of the zone."},
+      "labels": {"type": "object", "additionalProperties": {"type": "string"}}, "labelFingerprint": {"type": "string"}
+    }},
+    "SetLabels": {"type": "object", "properties": {"labels": {"type": "object", "additionalProperties": {"type": "string"}}, "labelFingerprint": {"type": "string"}}},
+    "Subnet": {"type": "object", "properties": {"name": {"type": "string"}, "fingerprint": {"type": "string"}, "region": {"type": "string", "description": "URL of the region."}}},
+    "Cluster": {"type": "object", "properties": {"state": {"type": "string"}}},
+    "CreateCluster": {"type": "object", "properties": {"parent": {"type": "string"}, "clusterId": {"type": "string"}, "cluster": {"$ref": "Cluster"}, "nodes": {"type": "integer"}}},
+    "Table": {"type": "object", "properties": {"tableReference": {"$ref": "TableReference"}, "location": {"type": "string"}}},
+    "TableReference": {"type": "object", "properties": {"projectId": {"type": "string"}, "datasetId": {"type": "string"}, "tableId": {"type": "string"}}},
+    "Settings": {"type": "object", "properties": {"mode": {"type": "string"}}},
+    "Contact": {"type": "object", "properties": {"name": {"type": "string", "description": "Output only. The resource name, organizations/{organization}/contacts/{contact}."}, "displayName": {"type": "string"}, "createTime": {"type": "string"}}},
+    "Contacts": {"type": "object", "properties": {"contacts": {"type": "array", "items": {"$ref": "Contact"}}}},
+    "Operation": {"type": "object", "properties": {"name": {"type": "string"}, "selfLink": {"type": "string"}, "status": {"type": "string", "enum": ["PENDING", "DONE"]}}}
+  }
+}`
+
+func Test_Discovery_Shapes(t *testing.T) {
+	t.Parallel()
+	doc, err := Read([]byte(shapesDoc), "")
+	require.NoError(t, err)
+	doc.PathDefaults = map[string]string{"region": "{location}"}
+	build := func(resource string) *rest.Schema {
+		s, err := doc.Build("GCP", doc.Find(resource), []string{"projects", "locations"})
+		require.NoError(t, err, resource)
+		require.NoError(t, s.Validate(), resource)
+		return s
+	}
+
+	// A path parameter that isn't the scope is a property the template sets, even when the cloud shows it as a URL.
+	disk := build("disks")
+	require.Equal(t, "projects/{project}/zones/{zone}/disks/{name}", disk.API.ResourcePath)
+	require.Equal(t, []string{"/properties/zone", "/properties/name"}, disk.PrimaryIdentifier)
+	require.Equal(t, []string{"name", "zone"}, disk.Required)
+	require.NotContains(t, disk.ReadOnlyProperties, "/properties/zone")
+	require.Equal(t, cloudresource.IdentityScopeProject, disk.Metadata.IdentityScope)
+	// With no patch, only a field with a call of its own can change.
+	require.Equal(t, map[string]rest.FieldCallAPI{"labels": {Path: "projects/{project}/zones/{zone}/disks/{name}/setLabels", SendBack: []string{"labelFingerprint"}}}, disk.API.Update.Calls)
+	require.Contains(t, disk.CreateOnlyProperties, "/properties/sizeGb")
+	require.NotContains(t, disk.CreateOnlyProperties, "/properties/labels")
+
+	// The region defaults to the environment's location, and an update repeats the fingerprint.
+	subnet := build("subnets")
+	require.Equal(t, map[string]string{"/properties/region": "{location}"}, subnet.Defaults)
+	require.Equal(t, []string{"name"}, subnet.Required)
+	require.Equal(t, []string{"fingerprint"}, subnet.API.Update.SendBack)
+
+	// The create wraps the resource, with its ID and other options next to it.
+	cluster := build("clusters")
+	require.Equal(t, rest.CreateAPI{Method: "POST", Target: rest.CreateOnCollection, BodyField: "cluster", IDField: "clusterId", Beside: []string{"nodes"}}, cluster.API.Create)
+	require.Contains(t, cluster.WriteOnlyProperties, "/properties/nodes")
+
+	// The ID is in a reference that repeats the path.
+	table := build("tables")
+	require.Equal(t, "tableReference.tableId", table.API.NameField)
+	require.Equal(t, map[string]string{"tableReference.projectId": "{project}", "tableReference.datasetId": "{dataset}"}, table.API.Body)
+	require.Contains(t, table.ReadOnlyProperties, "/properties/tableReference")
+
+	// A setting always exists.
+	settings := build("projects.settings")
+	require.Equal(t, rest.CreateNever, settings.API.Create.Target)
+	require.Equal(t, cloudresource.OnDeleteNothing, settings.Metadata.OnDelete)
+	require.Equal(t, map[string]string{"/properties/name": "settings"}, settings.Defaults)
+	require.Empty(t, settings.Required)
+
+	// The cloud picks the ID, outside any project.
+	contact := build("contacts")
+	require.True(t, contact.ServerAssignedName)
+	require.Equal(t, &rest.FindAPI{Field: "displayName", CreatedField: "createTime"}, contact.API.Find)
+	require.Equal(t, []string{"organization"}, contact.Required)
+	require.Equal(t, cloudresource.IdentityScopePlane, contact.Metadata.IdentityScope)
 }

@@ -38,20 +38,23 @@ func (h *Handler) Find(ctx context.Context, request cloudresource.CreateRequest)
 	if find == nil {
 		return "", fmt.Errorf("the type %s has no find setting", h.schema.TypeName)
 	}
-	want, ok := request.Properties[find.Field]
-	if !ok || want == nil {
-		return "", fmt.Errorf("the template doesn't set %s, which finds the resource", find.Field)
+	var want any
+	if find.Field != "" {
+		if want = request.Properties[find.Field]; want == nil {
+			return "", fmt.Errorf("the template doesn't set %s, which finds the resource", find.Field)
+		}
 	}
-	resources, err := h.List(ctx, request.Scope)
+	resources, err := h.listIn(ctx, h.valuesOf(request.Scope, "", request.Properties))
 	if err != nil {
 		return "", err
 	}
 	after, unsure := []string{}, 0
 	for _, r := range resources {
-		if fmt.Sprint(r.Properties[find.Field]) != fmt.Sprint(want) {
+		if find.Field != "" && fmt.Sprint(r.Properties[find.Field]) != fmt.Sprint(want) {
 			continue
 		}
-		created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(r.Properties[find.CreatedField]))
+		createdAt, _ := fieldAt(r.Properties, find.CreatedField)
+		created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(createdAt))
 		switch {
 		case err != nil || request.IntentAt.IsZero():
 			unsure++
@@ -68,6 +71,9 @@ func (h *Handler) Find(ctx context.Context, request cloudresource.CreateRequest)
 		return "", nil
 	case len(after) == 1 && unsure == 0:
 		return after[0], nil
+	}
+	if find.Field == "" {
+		return "", fmt.Errorf("%d resources may be the create's", len(after)+unsure)
 	}
 	return "", fmt.Errorf("%d resources have %s %q and may be the create's", len(after)+unsure, find.Field, fmt.Sprint(want))
 }

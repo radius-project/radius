@@ -134,12 +134,14 @@ func Test_StatusOperation_DoneWithErrorsFails(t *testing.T) {
 	require.Contains(t, progress.Failure.Message, "INVALID_INSTANCE_PROPERTY: The instance property is invalid.")
 }
 
-func Test_StatusOperation_LinkOnAnotherHostRefused(t *testing.T) {
+func Test_StatusOperation_LinkOnAnotherHostIsReadOnTheAPIsHost(t *testing.T) {
 	t.Parallel()
 	h, _ := newTestHandler(t, sqlAPI, nil)
 
-	_, err := h.Progress(context.Background(), cloudresource.ProgressRequest{Scope: testScope, Identifier: "db", Operation: cloudresource.OperationDelete, Token: "https://attacker.example.com/v1/projects/p/operations/op1"})
-	require.ErrorContains(t, err, "not on the API's host")
+	c, err := h.operationCall(h.valuesOf(testScope, "db", nil), "https://attacker.example.com/v1/projects/p/operations/op1?alt=json")
+	require.NoError(t, err)
+	require.Equal(t, "sqladmin.googleapis.com", c.host)
+	require.Equal(t, "v1/projects/p/operations/op1", c.path)
 }
 
 func Test_LongRunning_LostOperationReadsTheResource(t *testing.T) {

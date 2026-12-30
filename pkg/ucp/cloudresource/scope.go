@@ -91,6 +91,11 @@ func (s Scope) Through(segmentType string) string {
 	return s.String()
 }
 
+// Plane returns the plane's UCP ID, such as /planes/gcp/gcp.
+func (s Scope) Plane() string {
+	return resources.MakeUCPID(s.all()[:1], nil, nil)
+}
+
 func (s Scope) all() []resources.ScopeSegment {
 	return append([]resources.ScopeSegment{{Type: s.PlaneType, Name: s.PlaneName}}, s.Segments...)
 }

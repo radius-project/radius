@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/radius-project/radius/pkg/plugin/rest"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // Google's Discovery format: https://developers.google.com/discovery/v1/reference/apis.
@@ -90,6 +91,10 @@ func (m *discoveryMethod) response() string {
 	return m.Response.Ref
 }
 
+// anyParent matches the parent of a path that takes any, such as {v1Id}/{v1Id1}/, which flatPath names after the
+// version.
+var anyParent = regexp.MustCompile(`\{v\d+[a-z0-9]*Id\}/\{v\d+[a-z0-9]*Id1\}/`)
+
 var versionSegment = regexp.MustCompile(`^v\d+[a-z0-9]*$`)
 
 // split returns a method's base path and its path under it, from flatPath, whose parameters name each segment.
@@ -98,7 +103,8 @@ func (d *discoveryDocument) split(m *discoveryMethod) (string, string) {
 	if path == "" {
 		path = m.Path
 	}
-	path = strings.TrimPrefix(path, "/")
+	// A path that takes any parent, such as v1/{+parent}/services, has no names for it. Radius's parent is a project.
+	path = anyParent.ReplaceAllString(strings.TrimPrefix(path, "/"), "projects/{projectsId}/")
 	if base := strings.Trim(d.ServicePath, "/"); base != "" {
 		return base, path
 	}
@@ -130,14 +136,14 @@ func readDiscovery(data []byte, service string) (*Document, error) {
 		for _, key := range keys {
 			r := resources[key]
 			full := strings.TrimPrefix(prefix+"."+key, ".")
-			if c := d.candidate(full, key, r); c != nil {
+			if c := d.candidate(doc, full, key, r); c != nil {
 				doc.Candidates = append(doc.Candidates, c)
 			}
+			doc.Candidates = append(doc.Candidates, d.settings(doc, full, r)...)
 			walk(full, r.Resources)
 		}
 	}
 	walk("", d.Resources)
-	markNested(doc.Candidates)
 	return doc, nil
 }
 
@@ -183,100 +189,323 @@ func (d *discoveryDocument) isEmpty(ref string) bool {
 	return ref == "" || d.Schemas[ref] == nil || len(d.Schemas[ref].Properties) == 0
 }
 
+// discoveryCalls are the calls the reader picked for a resource.
+type discoveryCalls struct {
+	get, create, patch, update, delete *discoveryMethod
+
+	// kind is the schema of the resource, and wrapper the field of the create's body that holds it, if one does.
+	kind, wrapper string
+
+	// verbs are the resource's other calls, by name, such as setLabels.
+	verbs map[string]*discoveryMethod
+
+	// listed is true when the resource can be read only from its collection's list.
+	listed bool
+
+	operation   rest.OperationStyle
+	longRunning *rest.LongRunningAPI
+}
+
 // candidate returns the resource whose get returns a schema, or nil when the collection has no get.
-func (d *discoveryDocument) candidate(full, key string, r *discoveryResource) *Candidate {
+func (d *discoveryDocument) candidate(doc *Document, full, key string, r *discoveryResource) *Candidate {
 	get := r.Methods["get"]
-	if get == nil || get.response() == "" || d.Schemas[get.response()] == nil || len(d.Schemas[get.response()].Properties) == 0 {
+	if get == nil {
+		return d.listed(doc, full, key, r)
+	}
+	if get.response() == "" || d.Schemas[get.response()] == nil || len(d.Schemas[get.response()].Properties) == 0 {
 		return nil
 	}
-	kind := get.response()
+	calls := &discoveryCalls{get: get, create: r.Methods["create"], patch: r.Methods["patch"], update: r.Methods["update"], delete: r.Methods["delete"], kind: get.response(), verbs: r.Methods}
+	if calls.create == nil {
+		calls.create = r.Methods["insert"]
+	}
 	_, getPath := d.split(get)
-	c := &Candidate{Kind: kindFromSchema(kind, key), Resource: full, ScopeSegments: scopeSegmentsOf(getPath), path: getPath}
-	create := r.Methods["create"]
-	if create == nil {
-		create = r.Methods["insert"]
+	c := &Candidate{Kind: kindFromSchema(calls.kind, key), Collection: kindName(key), Resource: full, ScopeSegments: scopeSegmentsOf(getPath), path: getPath}
+	d.pick(doc, c, calls)
+	return c
+}
+
+// listed returns the resource of a collection the API lists but can't read one at a time, or nil when it isn't one.
+func (d *discoveryDocument) listed(doc *Document, full, key string, r *discoveryResource) *Candidate {
+	list, create, del := r.Methods["list"], r.Methods["create"], r.Methods["delete"]
+	if list == nil || create == nil || del == nil || d.Schemas[list.response()] == nil {
+		return nil
 	}
-	del := r.Methods["delete"]
-	style := rest.OperationNone
-	switch {
-	case create == nil:
-		c.Reason = "the API has no create"
-	case del == nil:
-		c.Reason = "the API has no delete"
-	case create.request() == "":
-		c.Reason = "its create takes no resource in the body"
-	case create.request() != kind:
-		c.Reason = fmt.Sprintf("its create takes a %s, not the resource", create.request())
-	}
-	if c.Reason != "" {
+	for _, name := range sortedKeys(d.Schemas[list.response()].Properties) {
+		p := d.Schemas[list.response()].Properties[name]
+		if p.Type != "array" || p.Items == nil || d.Schemas[p.Items.Ref] == nil || (create.request() != p.Items.Ref && d.fieldOf(create.request(), p.Items.Ref) == "") {
+			continue
+		}
+		_, path := d.split(del)
+		calls := &discoveryCalls{get: del, create: create, patch: r.Methods["patch"], update: r.Methods["update"], delete: del, kind: p.Items.Ref, verbs: r.Methods, listed: true}
+		c := &Candidate{Kind: kindFromSchema(calls.kind, key), Collection: kindName(key), Resource: full, ScopeSegments: scopeSegmentsOf(path), path: path}
+		d.pick(doc, c, calls)
 		return c
 	}
-	var longRunning *rest.LongRunningAPI
-	for _, m := range []*discoveryMethod{create, r.Methods["patch"], r.Methods["update"], del} {
+	return nil
+}
+
+// settings returns the resources a collection reads and updates with calls named after them, such as getSettings and
+// updateSettings.
+func (d *discoveryDocument) settings(doc *Document, full string, r *discoveryResource) []*Candidate {
+	out := []*Candidate{}
+	for _, name := range sortedKeys(r.Methods) {
+		what, ok := strings.CutPrefix(name, "get")
+		get := r.Methods[name]
+		if !ok || what == "" || get.HTTPMethod != http.MethodGet || d.isEmpty(get.response()) {
+			continue
+		}
+		update := r.Methods["update"+what]
+		if update == nil {
+			update = r.Methods["set"+what]
+		}
+		if update == nil || update.request() != get.response() {
+			continue
+		}
+		_, path := d.split(get)
+		resource := full + "." + strings.ToLower(what[:1]) + what[1:]
+		c := &Candidate{Kind: kindFromSchema(get.response(), what), Collection: what, Resource: resource, ScopeSegments: scopeSegmentsOf(path), path: path}
+		calls := &discoveryCalls{get: get, delete: r.Methods["delete"+what], kind: get.response()}
+		if update.HTTPMethod == http.MethodPut {
+			calls.update = update
+		} else {
+			calls.patch = update
+		}
+		d.pick(doc, c, calls)
+		out = append(out, c)
+	}
+	return out
+}
+
+// pick works out how a candidate is created and how its calls report progress, or the reason it doesn't fit.
+func (d *discoveryDocument) pick(doc *Document, c *Candidate, calls *discoveryCalls) {
+	calls.operation = rest.OperationNone
+	switch create := calls.create; {
+	case create == nil && calls.patch.request() != calls.kind && calls.update.request() != calls.kind:
+		c.Reason = "the API has no create and no update"
+	case create == nil:
+		// It always exists, so a deploy only updates it.
+	case create.request() == "":
+		c.Reason = "its create takes no resource in the body"
+	case create.request() != calls.kind:
+		if calls.wrapper = d.fieldOf(create.request(), calls.kind); calls.wrapper == "" {
+			c.Reason = fmt.Sprintf("its create takes a %s, not the resource", create.request())
+		}
+	}
+	c.build = func(typeName string, scope []string) (*rest.Schema, error) {
+		return d.build(doc, typeName, calls, scope)
+	}
+	for _, m := range []*discoveryMethod{calls.create, calls.patch, calls.update, calls.delete} {
 		if m == nil {
 			continue
 		}
 		ref := m.response()
-		if ref == kind || d.isEmpty(ref) {
+		if ref == calls.kind || d.isEmpty(ref) {
 			continue
 		}
 		lr, ok := d.operation(ref)
-		if !ok {
+		switch {
+		case ok:
+			calls.operation, calls.longRunning = rest.OperationLongRunning, lr
+		case m == calls.create && d.fieldOf(ref, calls.kind) == "" && c.Reason == "":
 			c.Reason = fmt.Sprintf("its %s returns a %s, which reports progress in a way Radius doesn't support yet", m.HTTPMethod, ref)
-			return c
 		}
-		style, longRunning = rest.OperationLongRunning, lr
 	}
-	c.build = func(typeName string, scope []string) (*rest.Schema, error) {
-		s, err := d.build(typeName, kind, r, create, del, style, scope)
-		if s != nil {
-			s.API.LongRunning = longRunning
-		}
-		return s, err
-	}
-	return c
 }
 
-func (d *discoveryDocument) build(typeName, kind string, r *discoveryResource, create, del *discoveryMethod, style rest.OperationStyle, scope []string) (*rest.Schema, error) {
-	get := r.Methods["get"]
-	base, getPath := d.split(get)
-	nameParam := lastParam(getPath)
-	resourcePath, err := template(getPath, nameParam, scope)
+// fieldOf returns the field of a schema that holds another, such as cluster for CreateClusterRequest and Cluster.
+func (d *discoveryDocument) fieldOf(ref, kind string) string {
+	if d.Schemas[ref] == nil {
+		return ""
+	}
+	for _, name := range sortedKeys(d.Schemas[ref].Properties) {
+		if d.Schemas[ref].Properties[name].Ref == kind {
+			return name
+		}
+	}
+	return ""
+}
+
+func (d *discoveryDocument) build(doc *Document, typeName string, calls *discoveryCalls, scope []string) (*rest.Schema, error) {
+	kindSchema := d.Schemas[calls.kind]
+	base, getPath := d.split(calls.get)
+	nameParam := ownParam(getPath)
+	if strings.Contains(getPath, "{name}") {
+		// The name isn't always last, such as rrsets/{name}/{type}.
+		nameParam = "name"
+	}
+	resource, err := template(getPath, nameParam, scope, doc.PathDefaults)
 	if err != nil {
 		return nil, err
 	}
 	s := &rest.Schema{}
 	s.TypeName = typeName
-	s.Description = firstLine(d.Schemas[kind].Description)
+	s.Description = firstLine(kindSchema.Description)
 	s.PrimaryIdentifier = []string{"/properties/name"}
 	api := &s.API
 	api.Host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(d.RootURL, "https://"), "http://"), "/")
-	api.BasePath = base
-	api.ResourcePath = resourcePath
-	api.Operation = style
-	// A path that takes the full resource name, such as v1/{+name}, means the API's name field holds it too.
-	api.FullName = strings.Contains(get.Path, "{+")
-
-	_, createPath := d.split(create)
-	collectionTemplate := ""
-	if i := strings.LastIndex(resourcePath, "/"); i >= 0 {
-		collectionTemplate = resourcePath[:i]
+	if doc.Host != "" {
+		api.Host = doc.Host
 	}
-	createTemplate, err := template(createPath, nameParam, scope)
+	api.BasePath = base
+	api.ResourcePath = resource.path
+	api.Operation, api.LongRunning = calls.operation, calls.longRunning
+	// A path that takes the full resource name, such as v1/{+name}, means the API's name field holds it too, unless its
+	// description says it is only the last part.
+	if name := kindSchema.Properties["name"]; name != nil {
+		api.FullName = strings.Contains(calls.get.Path, "{+") && describedFullName(name.Description)
+	}
+
+	// The fields, and what their descriptions say about them.
+	conv := &discoveryConverter{doc: d, definitions: map[string]any{}, readOnly: set{}, writeOnly: set{}, createOnly: set{}}
+	if calls.create != nil {
+		conv.createID = calls.create.ID
+	}
+	properties := map[string]any{}
+	required := []string{}
+	for _, name := range sortedKeys(kindSchema.Properties) {
+		p := kindSchema.Properties[name]
+		properties[name] = conv.convert(p)
+		conv.rules(p, "/properties/"+name, []string{})
+		if describedRequired(p.Description) || (conv.createID != "" && slices.Contains(p.Annotations.Required, conv.createID)) {
+			required = append(required, name)
+		}
+	}
+
+	collection := ""
+	if i := strings.LastIndex(resource.path, "/"); i >= 0 {
+		collection = resource.path[:i]
+	}
+	switch {
+	case calls.create == nil:
+		api.Create.Target = rest.CreateNever
+		if calls.delete == nil {
+			s.Metadata.OnDelete = cloudresource.OnDeleteNothing
+		}
+		if nameParam == "" {
+			// A resource with a fixed path has a fixed name too, its last part, such as settings.
+			s.Defaults = map[string]string{"/properties/name": resource.path[strings.LastIndex(resource.path, "/")+1:]}
+		}
+	default:
+		if err := d.readCreate(s, calls, collection, nameParam, scope, doc.PathDefaults, properties, conv); err != nil {
+			return nil, err
+		}
+		if calls.delete == nil {
+			// The cloud keeps it, such as a KMS key ring, so deleting it from Radius only forgets it.
+			s.Metadata.OnDelete = cloudresource.OnDeleteNothing
+		}
+	}
+	d.repeatPath(s, kindSchema, nameParam, resource, scope, conv)
+	d.readUpdate(s, calls, resource, scope, doc.PathDefaults, conv)
+
+	if list := calls.verbs["list"]; list != nil && d.Schemas[list.response()] != nil {
+		for _, field := range sortedKeys(d.Schemas[list.response()].Properties) {
+			p := d.Schemas[list.response()].Properties[field]
+			if p.Type == "array" && p.Items != nil && p.Items.Ref == calls.kind {
+				api.ListField = field
+			}
+		}
+		if api.CollectionPath == "" {
+			api.CollectionPath = collection
+		}
+	}
+	if calls.listed {
+		api.Read = &rest.CallAPI{FromList: true}
+	}
+
+	if _, fixed := s.Defaults["/properties/name"]; !fixed && !slices.Contains(required, "name") {
+		required = append(required, "name")
+	}
+	if properties["name"] == nil || api.NameField != "" {
+		properties["name"] = map[string]any{"type": "string", "description": "The resource's name."}
+	}
+	conv.readOnly.clear("/properties/name")
+	conv.createOnly.add("/properties/name")
+	if api.FullName {
+		// The handler shows the full resource name in id, which other resources reference.
+		if properties["id"] == nil {
+			properties["id"] = map[string]any{"type": "string", "description": "The resource's full name, such as projects/p/topics/t."}
+		}
+		conv.readOnly.add("/properties/id")
+	}
+	required = addParents(s, resource, properties, required)
+	for _, p := range resource.parents {
+		conv.readOnly.clear("/properties/" + p.property)
+		conv.createOnly.add("/properties/" + p.property)
+	}
+	s.Metadata.IdentityScope = identityScope(resource.path, scope)
+	if s.ServerAssignedName {
+		conv.readOnly.add("/properties/name")
+		required = slices.DeleteFunc(required, func(name string) bool { return name == "name" })
+	}
+	if api.Update.Method == "" {
+		for name := range properties {
+			if _, ok := api.Update.Calls[name]; !ok {
+				conv.createOnly.add("/properties/" + name)
+			}
+		}
+	}
+	for pointer, on := range conv.readOnly {
+		if on {
+			conv.createOnly[pointer] = false
+		}
+	}
+	required = slices.DeleteFunc(required, func(name string) bool { return conv.readOnly["/properties/"+name] })
+	s.Properties = properties
+	if len(conv.definitions) > 0 {
+		s.Definitions = conv.definitions
+	}
+	slices.Sort(required)
+	s.Required = slices.Compact(required)
+	s.ReadOnlyProperties = conv.readOnly.sorted()
+	s.WriteOnlyProperties = conv.writeOnly.sorted()
+	s.CreateOnlyProperties = conv.createOnly.sorted()
+	return s, nil
+}
+
+// readCreate works out where the create goes, and where it puts the resource and its name.
+func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, collection, nameParam string, scope []string, defaults map[string]string, properties map[string]any, conv *discoveryConverter) error {
+	api, create := &s.API, calls.create
+	_, createPath := d.split(create)
+	path, err := template(createPath, nameParam, scope, defaults)
 	if err != nil {
-		return nil, fmt.Errorf("its create: %w", err)
+		return fmt.Errorf("its create: %w", err)
 	}
 	api.Create.Method = create.HTTPMethod
-	switch createTemplate {
-	case resourcePath:
+	switch path.path {
+	case api.ResourcePath:
 		api.Create.Target = rest.CreateOnResource
-	case collectionTemplate:
+	case collection:
 		api.Create.Target = rest.CreateOnCollection
-		api.CollectionPath = collectionTemplate
+		api.CollectionPath = collection
 	default:
-		return nil, fmt.Errorf("its create goes to %s, not the resource or its collection", createPath)
+		for _, p := range path.parents {
+			if !strings.Contains(api.ResourcePath, "{"+p.property+"}") {
+				return fmt.Errorf("its create goes to %s, which needs %s", createPath, p.property)
+			}
+		}
+		api.Create.Target, api.Create.Path = rest.CreateOnCollection, path.path
 	}
-	kindSchema := d.Schemas[kind]
+
+	// Fields next to a wrapped resource: its name, and options such as a Bigtable instance's clusters.
+	if calls.wrapper != "" {
+		api.Create.BodyField = calls.wrapper
+		request := d.Schemas[create.request()]
+		for _, name := range sortedKeys(request.Properties) {
+			p := request.Properties[name]
+			switch {
+			case name == calls.wrapper || name == "parent" || scopeParam(name, scope) != "" || propertyName(name) == "zone" || strings.EqualFold(name, "requestId") || name == "validateOnly" || describedDeprecated(p.Description):
+			case api.Create.IDField == "" && p.Type == "string" && strings.HasSuffix(name, "Id"):
+				api.Create.IDField = name
+			case properties[name] == nil:
+				properties[name] = conv.convert(p)
+				conv.createOnly.add("/properties/" + name)
+				conv.writeOnly.add("/properties/" + name)
+				api.Create.Beside = append(api.Create.Beside, name)
+			}
+		}
+	}
+
 	for _, name := range sortedKeys(create.Parameters) {
 		p := create.Parameters[name]
 		if p.Location != "query" {
@@ -291,97 +520,175 @@ func (d *discoveryDocument) build(typeName, kind string, r *discoveryResource, c
 				}
 				api.Create.Query[name] = scopeParam(name, scope)
 			}
-		case api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && strings.HasSuffix(lower, "id") && lower != "requestid":
+		case api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && api.Create.IDField == "" && strings.HasSuffix(lower, "id") && !strings.HasSuffix(lower, "requestid"):
 			api.Create.IDParam = name
 		case p.Required:
-			return nil, fmt.Errorf("its create needs the query parameter %s, which Radius can't fill", name)
-		}
-	}
-	if api.Create.Target == rest.CreateOnCollection && api.Create.IDParam == "" && kindSchema.Properties["name"] == nil {
-		return nil, fmt.Errorf("the cloud picks the resource's name, which Radius doesn't support yet")
-	}
-
-	// An update is a PATCH, with a field mask or as a merge patch, or a PUT of the whole resource.
-	if patch := r.Methods["patch"]; patch != nil {
-		api.Update.Method = http.MethodPatch
-		api.Update.Mask = rest.MaskNone
-		if _, ok := patch.Parameters["updateMask"]; ok {
-			api.Update.Mask = rest.MaskInQuery
-		} else if request := d.Schemas[patch.request()]; patch.request() != kind && request != nil {
-			if request.Properties["updateMask"] == nil {
-				return nil, fmt.Errorf("its patch takes a %s, which isn't the resource", patch.request())
+			api.Create.QueryProperties = append(api.Create.QueryProperties, name)
+			if properties[name] == nil {
+				properties[name] = map[string]any{"type": "string", "description": "An option of the create."}
+				conv.writeOnly.add("/properties/" + name)
 			}
-			api.Update.Mask = rest.MaskInBody
-			for _, field := range sortedKeys(request.Properties) {
-				if request.Properties[field].Ref == kind {
-					api.Update.BodyField = field
-				}
-			}
-		}
-	} else if update := r.Methods["update"]; update != nil && update.request() == kind {
-		api.Update.Method = http.MethodPut
-		api.Update.Mask = rest.MaskNone
-	}
-
-	if list := r.Methods["list"]; list != nil && d.Schemas[list.response()] != nil {
-		for _, field := range sortedKeys(d.Schemas[list.response()].Properties) {
-			p := d.Schemas[list.response()].Properties[field]
-			if p.Type == "array" && p.Items != nil && p.Items.Ref == kind {
-				api.ListField = field
-			}
-		}
-		if api.CollectionPath == "" {
-			api.CollectionPath = collectionTemplate
-		}
-	}
-
-	// The fields, and what their descriptions say about them.
-	conv := &discoveryConverter{doc: d, definitions: map[string]any{}, readOnly: set{}, writeOnly: set{}, createOnly: set{}, createID: create.ID}
-	properties := map[string]any{}
-	required := []string{}
-	for _, name := range sortedKeys(kindSchema.Properties) {
-		p := kindSchema.Properties[name]
-		properties[name] = conv.convert(p)
-		conv.rules(p, "/properties/"+name, []string{})
-		if describedRequired(p.Description) || slices.Contains(p.Annotations.Required, create.ID) {
-			required = append(required, name)
-		}
-	}
-	if !slices.Contains(required, "name") {
-		required = append(required, "name")
-	}
-	if properties["name"] == nil {
-		properties["name"] = map[string]any{"type": "string", "description": "The resource's name."}
-	}
-	conv.readOnly["/properties/name"] = false
-	if api.FullName {
-		// The handler shows the full resource name in id, which other resources reference.
-		if properties["id"] == nil {
-			properties["id"] = map[string]any{"type": "string", "description": "The resource's full name, such as projects/p/topics/t."}
-		}
-		conv.readOnly.add("/properties/id")
-	}
-	conv.createOnly.add("/properties/name")
-	if api.Update.Method == "" {
-		for name := range properties {
 			conv.createOnly.add("/properties/" + name)
 		}
 	}
-	for pointer, on := range conv.readOnly {
-		if on {
-			conv.createOnly[pointer] = false
+	if all := []*discoveryMethod{create, calls.patch, calls.update, calls.delete}; allTake(all, "requestId") {
+		api.RequestIDParam = "requestId"
+	}
+	if api.Create.Target == rest.CreateOnResource || api.Create.IDParam != "" || api.Create.IDField != "" {
+		return nil
+	}
+
+	kind := d.Schemas[calls.kind]
+	name := kind.Properties["name"]
+	switch {
+	case name != nil && !(describedAssigned(name) && api.FullName):
+	case name == nil && d.nameField(kind, calls.get, nameParam) != "":
+		api.NameField = d.nameField(kind, calls.get, nameParam)
+	default:
+		// The cloud picks the name. A create whose reply is lost is found by the display name it was made with.
+		s.ServerAssignedName = true
+		find := &rest.FindAPI{}
+		for _, field := range []string{"displayName", "title", "description"} {
+			if kind.Properties[field] != nil && find.Field == "" {
+				find.Field = field
+			}
+		}
+		for _, field := range []string{"createTime", "creationTime", "creationTimestamp"} {
+			if kind.Properties[field] != nil && find.CreatedField == "" {
+				find.CreatedField = field
+			}
+		}
+		if kind.Properties["creationRecord"] != nil && find.CreatedField == "" {
+			find.CreatedField = "creationRecord.mutateTime"
+		}
+		api.Find = find
+	}
+	return nil
+}
+
+// allTake reports whether every method there is takes the query parameter.
+func allTake(methods []*discoveryMethod, param string) bool {
+	for _, m := range methods {
+		if m == nil {
+			continue
+		}
+		if _, ok := m.Parameters[param]; !ok {
+			return false
 		}
 	}
-	s.Properties = properties
-	if len(conv.definitions) > 0 {
-		s.Definitions = conv.definitions
+	return true
+}
+
+// nameField returns the field that holds the resource's own name, when that isn't name: the one its path parameter is
+// named after, such as clusterName, or datasetReference.datasetId.
+func (d *discoveryDocument) nameField(kind *discoverySchema, get *discoveryMethod, nameParam string) string {
+	// flatPath names a parameter after its collection, such as datasetsId, and path after the field, datasetId.
+	for _, param := range []string{nameParam, lastParam(get.Path)} {
+		if kind.Properties[param] != nil {
+			return param
+		}
+		for _, field := range sortedKeys(kind.Properties) {
+			if strings.HasSuffix(field, "Reference") && d.resolve(kind.Properties[field]).Properties[param] != nil {
+				return field + "." + param
+			}
+		}
 	}
-	slices.Sort(required)
-	s.Required = required
-	s.ReadOnlyProperties = conv.readOnly.sorted()
-	s.WriteOnlyProperties = conv.writeOnly.sorted()
-	s.CreateOnlyProperties = conv.createOnly.sorted()
-	return s, nil
+	return ""
+}
+
+// repeatPath finds the fields of a resource that repeat its path, such as projectId or datasetReference.projectId. The
+// handler fills them in, so a template doesn't set them.
+func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, nameParam string, resource resourceTemplate, scope []string, conv *discoveryConverter) {
+	repeat := func(prefix string, fields map[string]*discoverySchema) {
+		for _, field := range sortedKeys(fields) {
+			value := scopeParam(field, scope)
+			for _, p := range resource.parents {
+				if p.param == field || (p.property == propertyName(field) && paramSuffix.MatchString(field)) {
+					value = "{" + p.property + "}"
+				}
+			}
+			if value == "" || field == nameParam || prefix+field == s.API.NameField || fields[field].Type != "string" || conv.readOnly["/properties/"+field] || !strings.Contains(resource.path, value) {
+				continue
+			}
+			if s.API.Body == nil {
+				s.API.Body = map[string]string{}
+			}
+			s.API.Body[prefix+field] = value
+			if prefix == "" {
+				conv.readOnly.add("/properties/" + field)
+			}
+		}
+	}
+	repeat("", kind.Properties)
+	if reference, _, ok := strings.Cut(s.API.NameField, "."); ok {
+		repeat(reference+".", d.resolve(kind.Properties[reference]).Properties)
+		conv.readOnly.add("/properties/" + reference)
+	} else if s.API.NameField != "" {
+		conv.readOnly.add("/properties/" + s.API.NameField)
+	}
+}
+
+// readUpdate works out how the resource changes: a PATCH, with a field mask or as a merge patch, or a PUT of the whole
+// resource, and the fields that have a call of their own.
+func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, scope []string, defaults map[string]string, conv *discoveryConverter) {
+	api, kind := &s.API, d.Schemas[calls.kind]
+	method := calls.patch
+	switch {
+	case calls.patch != nil && calls.patch.request() == calls.kind:
+		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskNone
+		if _, ok := calls.patch.Parameters["updateMask"]; ok {
+			api.Update.Mask = rest.MaskInQuery
+		}
+	case calls.patch != nil && d.fieldOf(calls.patch.request(), calls.kind) != "" && d.Schemas[calls.patch.request()].Properties["updateMask"] != nil:
+		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskInBody
+		api.Update.BodyField = d.fieldOf(calls.patch.request(), calls.kind)
+	case calls.update != nil && calls.update.request() == calls.kind:
+		method = calls.update
+		api.Update.Method, api.Update.Mask = calls.update.HTTPMethod, rest.MaskNone
+		if _, ok := calls.update.Parameters["updateMask"]; ok && calls.update.HTTPMethod != http.MethodPut {
+			api.Update.Mask = rest.MaskInQuery
+		}
+	}
+	if api.Update.Method != "" {
+		_, path := d.split(method)
+		if t, err := template(path, ownParam(path), scope, defaults); err == nil && t.path != api.ResourcePath {
+			api.Update.Path = t.path
+		}
+		if kind.Properties["fingerprint"] != nil {
+			api.Update.SendBack = []string{"fingerprint"}
+		}
+	}
+
+	// A call on the resource whose body is one of its fields, such as setLabels, changes that field.
+	for _, name := range sortedKeys(calls.verbs) {
+		m := calls.verbs[name]
+		_, path := d.split(m)
+		_, getPath := d.split(calls.get)
+		verb, ok := strings.CutPrefix(path, getPath)
+		if !ok || m.HTTPMethod != http.MethodPost || len(verb) < 2 || d.Schemas[m.request()] == nil {
+			continue
+		}
+		field, sendBack := "", []string{}
+		fields := 0
+		for _, p := range sortedKeys(d.Schemas[m.request()].Properties) {
+			switch {
+			case strings.HasSuffix(strings.ToLower(p), "fingerprint") && kind.Properties[p] != nil:
+				sendBack = append(sendBack, p)
+			default:
+				field, fields = p, fields+1
+			}
+		}
+		if fields != 1 || kind.Properties[field] == nil || conv.readOnly["/properties/"+field] {
+			continue
+		}
+		if api.Update.Calls == nil {
+			api.Update.Calls = map[string]rest.FieldCallAPI{}
+		}
+		if _, taken := api.Update.Calls[field]; !taken {
+			api.Update.Calls[field] = rest.FieldCallAPI{Path: resource.path + verb, SendBack: sendBack}
+			conv.createOnly.clear("/properties/" + field)
+		}
+	}
 }
 
 // discoveryConverter turns Discovery schemas into JSON Schemas, collecting the ones they reference as definitions,

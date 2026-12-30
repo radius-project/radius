@@ -113,7 +113,7 @@ func (s *Store) Touch(ctx context.Context, id resources.ID) error {
 // FindByIdentifier returns the resource ID of another alias whose record has the identifier, for the same type as id,
 // in the type's identity scope, or "" when there is none. UCP calls it before it takes over a resource or creates one
 // whose identifier the properties give, so two aliases never manage the same cloud resource. With an identity scope
-// such as project, the search covers every location of id's project.
+// such as project, the search covers every location of id's project, and with plane, every project.
 func (s *Store) FindByIdentifier(ctx context.Context, id resources.ID, scope Scope, identifier string, identityScope IdentityScope) (string, error) {
 	if identifier == "" {
 		return "", nil
@@ -125,6 +125,8 @@ func (s *Store) FindByIdentifier(ctx context.Context, id resources.ID, scope Sco
 	}
 	if segment := identityScope.SegmentType(); segment != "" {
 		query.RootScope, query.ScopeRecursive = scope.Through(segment), true
+	} else if identityScope == IdentityScopePlane {
+		query.RootScope, query.ScopeRecursive = scope.Plane(), true
 	}
 	token := ""
 	for {

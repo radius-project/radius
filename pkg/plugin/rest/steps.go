@@ -37,8 +37,8 @@ type step struct {
 	// Operation is the cloud's operation to poll.
 	Operation string `json:"operation,omitempty"`
 
-	// Then is the write to send once Operation finishes.
-	Then *savedCall `json:"then,omitempty"`
+	// Then are the writes to send, one at a time, once Operation finishes.
+	Then []savedCall `json:"then,omitempty"`
 
 	// Send is the write to send now.
 	Send *savedCall `json:"send,omitempty"`
@@ -53,10 +53,12 @@ type savedCall struct {
 	Path   string     `json:"path"`
 	Query  url.Values `json:"query,omitempty"`
 	Body   any        `json:"body,omitempty"`
-}
 
-func saveCall(c call) *savedCall {
-	return &savedCall{Method: c.method, Path: c.path, Query: c.query, Body: c.body}
+	// SendBack are fields the call repeats from the resource as it is when the call is sent.
+	SendBack []string `json:"sendBack,omitempty"`
+
+	// NoKey is true when the call takes no idempotency key.
+	NoKey bool `json:"noKey,omitempty"`
 }
 
 func (s *savedCall) call(host string) call {
@@ -65,6 +67,11 @@ func (s *savedCall) call(host string) call {
 		query[k] = append([]string{}, v...)
 	}
 	return call{method: s.Method, host: host, path: s.Path, query: query, body: s.Body}
+}
+
+// sendNext returns the step that sends the first of the writes that are left.
+func (s step) sendNext() step {
+	return step{Send: &s.Then[0], Then: s.Then[1:], Writes: s.Writes}
 }
 
 func (s step) encode() string {
@@ -173,7 +180,19 @@ func (h *Handler) busyNotReady() error {
 // the next step. done is true when the operation's calls are all made, and the resource's state decides the rest.
 func (h *Handler) progressStep(ctx context.Context, request cloudresource.ProgressRequest, s step) (progress cloudresource.Progress, identifier string, done bool, err error) {
 	if s.Send != nil {
-		c := h.withKey(s.Send.call(h.host(request.Scope)), requestKey(request.RequestKey, s.Writes))
+		c := s.Send.call(h.host(h.valuesOf(request.Scope, request.Identifier, nil)))
+		if !s.Send.NoKey {
+			c = h.withKey(c, requestKey(request.RequestKey, s.Writes))
+		}
+		if len(s.Send.SendBack) > 0 {
+			current, err := h.Read(ctx, request.Scope, request.Identifier)
+			if err != nil {
+				return cloudresource.Progress{}, "", false, err
+			}
+			if err := h.sendBack(&c, s.Send.SendBack, current); err != nil {
+				return cloudresource.Progress{}, "", false, err
+			}
+		}
 		response := map[string]any{}
 		err := h.send(ctx, c, &response)
 		var busy *errBusy
@@ -195,8 +214,12 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 				return cloudresource.Progress{Done: true, Failure: failure}, "", false, nil
 			}
 			if token != "" {
-				return cloudresource.Progress{Next: step{Operation: token, Writes: s.Writes + 1}.encode(), State: "sent", Waiting: "done"}, "", false, nil
+				return cloudresource.Progress{Next: step{Operation: token, Then: s.Then, Writes: s.Writes + 1}.encode(), State: "sent", Waiting: "done"}, "", false, nil
 			}
+		}
+		if len(s.Then) > 0 {
+			next := step{Then: s.Then, Writes: s.Writes + 1}.sendNext()
+			return cloudresource.Progress{Next: next.encode(), State: "sent", Waiting: "the next write"}, "", false, nil
 		}
 		return cloudresource.Progress{}, "", true, nil
 	}
@@ -209,8 +232,8 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 	case err != nil || !progress.Done || progress.Failure != nil:
 		return progress, "", false, err
 	}
-	if s.Then != nil {
-		return cloudresource.Progress{Next: step{Send: s.Then, Writes: s.Writes}.encode(), State: "the first write finished", Waiting: "the next write"}, progress.Identifier, false, nil
+	if len(s.Then) > 0 {
+		return cloudresource.Progress{Next: s.sendNext().encode(), State: "the last write finished", Waiting: "the next write"}, "", false, nil
 	}
 	return progress, progress.Identifier, true, nil
 }

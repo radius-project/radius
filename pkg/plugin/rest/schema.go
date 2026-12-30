@@ -48,6 +48,9 @@ const (
 
 	// CreateOnResource sends the create to the resource's own path, such as PUT v2/project/p/region/r/bucket/b.
 	CreateOnResource CreateTarget = "resource"
+
+	// CreateNever means the resource always exists, such as a project's settings, so a deploy only updates it.
+	CreateNever CreateTarget = "never"
 )
 
 // MaskLocation is where an update sends its field mask.
@@ -100,9 +103,14 @@ type API struct {
 	// handler then shows the identifier in properties.name and the full path in properties.id.
 	FullName bool `json:"fullName,omitempty"`
 
-	// NameField is the field of the API's resource that holds the identifier. Default name. The handler shows it in
-	// the property the primary identifier names.
+	// NameField is the field of the API's resource that holds its own name, such as clusterName, or a dotted path,
+	// such as datasetReference.datasetId. Default name. The handler shows it in the last property of the primary
+	// identifier.
 	NameField string `json:"nameField,omitempty"`
+
+	// Body are more fields of the API's resource that repeat its path, by dotted path, with templates as in paths,
+	// such as datasetReference.projectId: "{project}". The handler sends them, so a template doesn't set them.
+	Body map[string]string `json:"body,omitempty"`
 
 	// ResponseField, when set, is the field of a read response that holds the resource, such as bucket for
 	// {"bucket": {...}, "project": "p"}.
@@ -113,6 +121,16 @@ type API struct {
 
 	// Update says how an update is sent.
 	Update UpdateAPI `json:"update,omitempty"`
+
+	// Read, when set, is how the resource is read. Empty means GET on ResourcePath.
+	Read *CallAPI `json:"read,omitempty"`
+
+	// Delete, when set, is how the resource is deleted. Empty means DELETE on ResourcePath.
+	Delete *CallAPI `json:"delete,omitempty"`
+
+	// Gone says how a read shows a resource that no longer exists, for an API that keeps returning it, such as a
+	// disabled service or a deleted role.
+	Gone *GoneAPI `json:"gone,omitempty"`
 
 	// Operation is how the API reports a call that takes time. Empty means OperationNone.
 	Operation OperationStyle `json:"operation,omitempty"`
@@ -168,12 +186,39 @@ type BusyAPI struct {
 
 // FindAPI finds a create's resource by listing the scope and matching a field.
 type FindAPI struct {
-	// Field is the property the template sets that the create's resource has too, such as name.
-	Field string `json:"field"`
+	// Field is the property the template sets that the create's resource has too, such as displayName. Empty means the
+	// type has none, so every resource in the collection may be the create's.
+	Field string `json:"field,omitempty"`
 
-	// CreatedField is the property that holds when the cloud made the resource, in RFC 3339, such as created_at. A
-	// resource made before UCP saved its intent to create isn't the lost create's.
-	CreatedField string `json:"createdField"`
+	// CreatedField is the property that holds when the cloud made the resource, in RFC 3339, such as created_at, or a
+	// dotted path. A resource made before UCP saved its intent to create isn't the lost create's. Empty means the type
+	// doesn't say, so every match may be the create's.
+	CreatedField string `json:"createdField,omitempty"`
+}
+
+// CallAPI is a call that isn't the API's usual one, such as POST {path}:disable.
+type CallAPI struct {
+	// Method is the HTTP method. Empty means the usual one.
+	Method string `json:"method,omitempty"`
+
+	// Path is the call's path relative to BasePath, with templates as in ResourcePath. Empty means ResourcePath.
+	Path string `json:"path,omitempty"`
+
+	// Query are the call's query parameters, with templates as in paths.
+	Query map[string]string `json:"query,omitempty"`
+
+	// Body is the call's body.
+	Body map[string]any `json:"body,omitempty"`
+
+	// FromList, on a read, means the API has no call that reads one resource, so the handler looks for it in the
+	// collection's list.
+	FromList bool `json:"fromList,omitempty"`
+}
+
+// GoneAPI is a field whose value means the resource no longer exists, such as state: DELETED.
+type GoneAPI struct {
+	Field  string   `json:"field"`
+	Values []string `json:"values"`
 }
 
 // CreateAPI says how a create is sent.
@@ -184,9 +229,24 @@ type CreateAPI struct {
 	// Target is where the create goes. Empty means CreateOnCollection.
 	Target CreateTarget `json:"target,omitempty"`
 
-	// IDParam is the query parameter that carries the identifier on a create on the collection. Empty means the
-	// identifier goes in the body's name field.
+	// Path, when set, is the create's path relative to BasePath, for an API whose create is neither on the collection
+	// nor on the resource, such as services/{name}:enable.
+	Path string `json:"path,omitempty"`
+
+	// IDParam is the query parameter that carries the resource's name on a create on the collection. Empty means the
+	// name goes in the body's name field.
 	IDParam string `json:"idParam,omitempty"`
+
+	// BodyField, when set, is the field of the create's body that holds the resource, such as cluster for
+	// {"cluster": {...}}.
+	BodyField string `json:"bodyField,omitempty"`
+
+	// IDField, when set, is the field next to BodyField that holds the resource's name, such as instanceId.
+	IDField string `json:"idField,omitempty"`
+
+	// Beside are properties the create sends next to BodyField rather than in the resource, such as a Bigtable
+	// instance's clusters.
+	Beside []string `json:"beside,omitempty"`
 
 	// NoBody is true when the create sends no body, for an API whose path names the resource and takes no body.
 	NoBody bool `json:"noBody,omitempty"`
@@ -209,11 +269,37 @@ type UpdateAPI struct {
 	// Method is the HTTP method. Empty means PATCH.
 	Method string `json:"method,omitempty"`
 
+	// Path, when set, is the update's path relative to BasePath. Empty means ResourcePath.
+	Path string `json:"path,omitempty"`
+
+	// SendBack are fields the update must repeat from the resource as it is now, such as fingerprint, which the API
+	// uses to refuse an update made from an old copy.
+	SendBack []string `json:"sendBack,omitempty"`
+
+	// Calls are top-level fields the API changes with a call of their own, such as labels with setLabels. An update
+	// that changes several fields sends one call at a time, and the other fields last.
+	Calls map[string]FieldCallAPI `json:"calls,omitempty"`
+
 	// Mask is where the update sends its field mask. Empty means MaskInQuery.
 	Mask MaskLocation `json:"mask,omitempty"`
 
 	// BodyField, when set, wraps the resource in the request body under this field.
 	BodyField string `json:"bodyField,omitempty"`
+}
+
+// FieldCallAPI is the call that changes one field: a body of {field: value}.
+type FieldCallAPI struct {
+	// Method is the HTTP method. Empty means POST.
+	Method string `json:"method,omitempty"`
+
+	// Path is the call's path relative to BasePath, such as projects/{project}/global/addresses/{name}/setLabels.
+	Path string `json:"path"`
+
+	// BodyField is the field of the body that takes the value. Empty means the field's own name.
+	BodyField string `json:"bodyField,omitempty"`
+
+	// SendBack are fields the call must repeat from the resource as it is now, such as labelFingerprint.
+	SendBack []string `json:"sendBack,omitempty"`
 }
 
 // StatusAPI says where a resource shows the progress of an operation.
@@ -273,17 +359,26 @@ func (s *Schema) Validate() error {
 	if a.Host == "" || a.ResourcePath == "" {
 		return fmt.Errorf("the api block of %s needs host and resourcePath", s.TypeName)
 	}
-	if !strings.Contains(a.ResourcePath, "{name}") {
+	if !strings.Contains(a.ResourcePath, "{name}") && a.Create.Target != CreateNever {
 		return fmt.Errorf("the resourcePath of %s must hold {name}", s.TypeName)
 	}
 	switch a.Create.Target {
+	case CreateNever:
 	case "", CreateOnCollection:
-		if a.CollectionPath == "" {
+		if a.CollectionPath == "" && a.Create.Path == "" {
 			return fmt.Errorf("the api block of %s needs collectionPath to create on the collection", s.TypeName)
 		}
 	case CreateOnResource:
 	default:
 		return fmt.Errorf("the api block of %s has the unknown create target %q", s.TypeName, a.Create.Target)
+	}
+	for field, c := range a.Update.Calls {
+		if c.Path == "" {
+			return fmt.Errorf("the update call of %s in the api block of %s needs a path", field, s.TypeName)
+		}
+	}
+	if a.Gone != nil && (a.Gone.Field == "" || len(a.Gone.Values) == 0) {
+		return fmt.Errorf("the api block of %s needs gone.field and gone.values", s.TypeName)
 	}
 	switch a.Update.Mask {
 	case "", MaskInQuery, MaskInBody, MaskNone:
@@ -302,8 +397,11 @@ func (s *Schema) Validate() error {
 	default:
 		return fmt.Errorf("the api block of %s has the unknown operation style %q", s.TypeName, a.Operation)
 	}
-	if s.ServerAssignedName && (a.Find == nil || a.Find.Field == "" || a.Find.CreatedField == "" || a.ListField == "") {
-		return fmt.Errorf("the cloud picks the identifier of %s, so its api block needs find.field, find.createdField, and listField to find a create whose reply was lost", s.TypeName)
+	if s.ServerAssignedName && (a.Find == nil || a.ListField == "") {
+		return fmt.Errorf("the cloud picks the identifier of %s, so its api block needs find and listField to find a create whose reply was lost", s.TypeName)
+	}
+	if a.Read != nil && a.Read.FromList && a.ListField == "" {
+		return fmt.Errorf("the api block of %s needs listField to read it from a list", s.TypeName)
 	}
 	if a.WaitAfterCreate != "" {
 		if _, err := time.ParseDuration(a.WaitAfterCreate); err != nil {
