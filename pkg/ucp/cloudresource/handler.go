@@ -63,6 +63,18 @@ func (e *Unreachable) Error() string { return e.Err.Error() }
 // Unwrap returns the reason.
 func (e *Unreachable) Unwrap() error { return e.Err }
 
+// CredentialError says Radius couldn't sign in to the cloud, or the cloud refused its credential, such as one that
+// expired. A person has to register a new credential; the operation can finish after that.
+type CredentialError struct {
+	Err error
+}
+
+// Error returns the reason.
+func (e *CredentialError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the reason.
+func (e *CredentialError) Unwrap() error { return e.Err }
+
 // Handler serves one resource type of a cloud through the cloud's API. Properties use the names in the type's
 // Schema. Every call takes the Scope of the request, such as a GCP project and location.
 //

@@ -168,6 +168,25 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 		Since:      since,
 	}, saveStep)
 	stop()
+	var credential *CredentialError
+	if errors.As(err, &credential) && ctx.Err() == nil {
+		// Only a person can fix the credential, so the deploy fails now and says how, instead of waiting in silence.
+		// The record keeps the cloud's operation and this operation's ID, so the next request resumes polling it.
+		failure := v1.ErrorDetails{Code: v1.CodeInvalid, Target: request.ResourceID, Message: fmt.Sprintf(
+			"Radius couldn't sign in to %s to finish the %s of %q: %v. Register a new credential with rad credential register cloud %s, then deploy again: Radius resumes the same operation.",
+			plane.DisplayName, strings.ToLower(string(op)), id.Name(), err, plane.Type)}
+		err = update(ctx, store, id, request.OperationID, func(rec *Record) bool {
+			rec.Properties.LastError = &failure
+			rec.SetProvisioningState(v1.ProvisioningStateFailed)
+			return false
+		})
+		if errors.Is(err, errSuperseded) {
+			return superseded(id), nil
+		} else if err != nil {
+			return requeue(ctx, err), nil
+		}
+		return ctrl.NewFailedResult(failure), nil
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			// UCP is stopping, or the operation timed out. The record keeps the operation, so it is polled again.
@@ -266,6 +285,10 @@ func wait(ctx context.Context, handler Handler, request ProgressRequest, saveSte
 			var unreachable *Unreachable
 			if errors.As(err, &failure) {
 				return Progress{Done: true, Failure: failure}, nil
+			}
+			var credential *CredentialError
+			if errors.As(err, &credential) {
+				return Progress{}, err
 			}
 			if ctx.Err() != nil {
 				return Progress{}, ctx.Err()

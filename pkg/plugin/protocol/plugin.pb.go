@@ -146,6 +146,9 @@ const (
 	ErrorKind_ERROR_KIND_NOT_FOUND ErrorKind = 2
 	// The cloud can't take the call yet because something is busy. It changed nothing.
 	ErrorKind_ERROR_KIND_NOT_READY ErrorKind = 3
+	// The cloud refused the credential, such as an expired token (HTTP 401). A progress step is tried again once a
+	// person registers a new credential.
+	ErrorKind_ERROR_KIND_CREDENTIAL ErrorKind = 4
 )
 
 // Enum value maps for ErrorKind.
@@ -155,12 +158,14 @@ var (
 		1: "ERROR_KIND_FAILURE",
 		2: "ERROR_KIND_NOT_FOUND",
 		3: "ERROR_KIND_NOT_READY",
+		4: "ERROR_KIND_CREDENTIAL",
 	}
 	ErrorKind_value = map[string]int32{
 		"ERROR_KIND_UNSPECIFIED": 0,
 		"ERROR_KIND_FAILURE":     1,
 		"ERROR_KIND_NOT_FOUND":   2,
 		"ERROR_KIND_NOT_READY":   3,
+		"ERROR_KIND_CREDENTIAL":  4,
 	}
 )
 
@@ -1973,12 +1978,13 @@ const file_plugin_proto_rawDesc = "" +
 	"\x15OPERATION_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10OPERATION_CREATE\x10\x01\x12\x14\n" +
 	"\x10OPERATION_UPDATE\x10\x02\x12\x14\n" +
-	"\x10OPERATION_DELETE\x10\x03*s\n" +
+	"\x10OPERATION_DELETE\x10\x03*\x8e\x01\n" +
 	"\tErrorKind\x12\x1a\n" +
 	"\x16ERROR_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12ERROR_KIND_FAILURE\x10\x01\x12\x18\n" +
 	"\x14ERROR_KIND_NOT_FOUND\x10\x02\x12\x18\n" +
-	"\x14ERROR_KIND_NOT_READY\x10\x03*^\n" +
+	"\x14ERROR_KIND_NOT_READY\x10\x03\x12\x19\n" +
+	"\x15ERROR_KIND_CREDENTIAL\x10\x04*^\n" +
 	"\aOutcome\x12\x13\n" +
 	"\x0fOUTCOME_UNKNOWN\x10\x00\x12\x14\n" +
 	"\x10OUTCOME_REJECTED\x10\x01\x12\x13\n" +

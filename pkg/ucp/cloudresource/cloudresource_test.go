@@ -19,6 +19,7 @@ package cloudresource
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -480,4 +481,66 @@ func TestWorker_RejectedStepAfterCreateKeepsTheRecord(t *testing.T) {
 	require.NoError(t, err, "the record must stay, because the cloud made the resource")
 	require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
 	require.False(t, rec.Properties.SteppedOn)
+}
+
+// expiring is a handler whose credential is refused until a new one is registered.
+type expiring struct {
+	*testHandler
+	renewed atomic.Bool
+}
+
+func (h *expiring) Progress(ctx context.Context, request ProgressRequest) (Progress, error) {
+	if !h.renewed.Load() {
+		return Progress{}, &CredentialError{Err: errors.New("401 Unauthorized: the token expired")}
+	}
+	return h.testHandler.Progress(ctx, request)
+}
+
+// A credential the cloud refuses while Radius polls fails the deploy with a message that says what to do. The record
+// keeps the cloud's operation, and the next deploy, after a new credential, resumes it rather than creating again.
+func TestWorker_CredentialErrorFailsAndResumes(t *testing.T) {
+	previous := PollInterval
+	PollInterval = time.Millisecond
+	t.Cleanup(func() { PollInterval = previous })
+
+	h := &expiring{testHandler: &testHandler{exists: map[string]map[string]any{}}}
+	h.done.Store(true)
+	plane := testPlane(t, h.testHandler)
+	registry, err := NewRegistry(&Type{Schema: testSchema, Handler: h})
+	require.NoError(t, err)
+	plane.Registry = registry
+	db := inmemory.NewClient()
+	sm := &queued{}
+	e := NewEngine(plane, db, sm, "")
+	run := func(op *v1.ARMRequestContext) ctrl.Result {
+		res, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).
+			Run(t.Context(), &ctrl.Request{ResourceID: testID, OperationID: op.OperationID})
+		require.NoError(t, err)
+		return res
+	}
+
+	w := put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	res := run(sm.ops[0])
+	require.NotNil(t, res.Error)
+	require.Contains(t, res.Error.Message, "rad credential register cloud gcp")
+
+	id, _ := resources.ParseResource(testID)
+	rec, _, err := NewStore(db).Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+	require.Equal(t, "op-1", rec.Properties.OperationToken)
+
+	h.renewed.Store(true)
+	w = put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Less(t, w.Code, 300, w.Body.String())
+	require.Len(t, sm.ops, 2)
+	require.Equal(t, sm.ops[0].OperationID, sm.ops[1].OperationID)
+	res = run(sm.ops[1])
+	require.Nil(t, res.Error)
+	rec, _, err = NewStore(db).Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, v1.ProvisioningStateSucceeded, rec.ProvisioningState())
+	require.Nil(t, rec.Properties.LastError)
+	require.Equal(t, 1, h.creates)
 }

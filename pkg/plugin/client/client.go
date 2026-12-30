@@ -144,7 +144,7 @@ func (h *Handler) call(ctx context.Context, scope cloudresource.Scope) (context.
 	if h.auth != nil {
 		header, value, err := h.auth(ctx, scope)
 		if err != nil {
-			return ctx, func() {}, nil, err
+			return ctx, func() {}, nil, &cloudresource.CredentialError{Err: err}
 		}
 		call.AuthHeader, call.AccessToken = header, value
 	}
