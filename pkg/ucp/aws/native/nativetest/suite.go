@@ -250,6 +250,12 @@ type Suite struct {
 	// again once the connection is deleted, so a deploy after a delete outside Radius gets 400 the same way.
 	CreateFails bool
 
+	// Replace, for a handler that can tell whether what AWS has is what a create made (native.CreateChecker) and whose
+	// every property is create-only, so no Update can stand for another writer, changes the resource with the
+	// identifier in store as another writer would, such as by removing it and adding it again with other create-only
+	// values. The cases with another writer use it instead of Update with Changed.
+	Replace func(store *awsfake.CloudControl, identifier string)
+
 	// API records each AWS call the handler makes, by the name of its AWS SDK client method, such as
 	// CreateDBCluster: the call's page in AWS's API reference and the rules AWS documents for it, which the fake must
 	// enforce. It is nil for a handler that makes no AWS SDK calls, such as nativefake's.
@@ -1230,9 +1236,9 @@ func (s Suite) lostCreateDelete(t *testing.T, reached bool) {
 }
 
 // lostCreateReplaced loses a create that reached AWS, then has another writer change what AWS has under its identifier
-// to Changed, for a handler that can tell whether what AWS has is what a create made (native.CreateChecker). The
-// create didn't make what AWS has now, so a PUT gets 409 and a DELETE removes only the record, and neither changes
-// AWS.
+// to Changed, or as Replace does, for a handler that can tell whether what AWS has is what a create made
+// (native.CreateChecker). The create didn't make what AWS has now, so a PUT gets 409 and a DELETE removes only the
+// record, and neither changes AWS.
 func (s Suite) lostCreateReplaced(t *testing.T, method string) {
 	if _, ok := s.NewHandler(awsfake.NewCloudControl()).(native.CreateChecker); !ok {
 		t.Skip("the handler can't tell whether a create made what AWS has under its identifier")
@@ -1243,11 +1249,15 @@ func (s Suite) lostCreateReplaced(t *testing.T, method string) {
 	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
 	identifier := h.record().Properties.AWSIdentifier
 	require.NotEmpty(t, identifier, "UCP saves the identifier before the create")
-	current := h.stored()
-	patch, err := patchOf(current, s.Changed)
-	require.NoError(t, err)
-	require.NoError(t, h.handler.Handler.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: s.Changed, Patch: patch}),
-		"another writer changes the resource")
+	if s.Replace != nil {
+		s.Replace(h.cc, identifier)
+	} else {
+		current := h.stored()
+		patch, err := patchOf(current, s.Changed)
+		require.NoError(t, err)
+		require.NoError(t, h.handler.Handler.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: s.Changed, Patch: patch}),
+			"another writer changes the resource")
+	}
 	replaced := h.stored()
 	before := h.record()
 	h.handler.reset()

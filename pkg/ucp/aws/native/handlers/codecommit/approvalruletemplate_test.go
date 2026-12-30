@@ -319,6 +319,33 @@ func Test_ApprovalRuleTemplate_Create(t *testing.T) {
 	require.False(t, errors.As(err, new(*native.Failure)))
 }
 
+// Test_ApprovalRuleTemplate_MadeByCreate checks that a lost create's template is the create's only with the create's
+// content, as JSON, and description.
+func Test_ApprovalRuleTemplate_MadeByCreate(t *testing.T) {
+	h := NewApprovalRuleTemplate(newTemplateAPI())
+	_, err := h.MadeByCreate(t.Context(), testRegion, testName, testTemplate)
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(testTemplate, map[string]any{"ApprovalRuleTemplateDescription": nil})})
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		made       bool
+	}{
+		"the create's values":  {properties: with(testTemplate, map[string]any{"ApprovalRuleTemplateDescription": nil}), made: true},
+		"an empty description": {properties: with(testTemplate, map[string]any{"ApprovalRuleTemplateDescription": ""}), made: true},
+		"the content with whitespace and keys in another order": {properties: with(testTemplate, map[string]any{"ApprovalRuleTemplateDescription": nil, "ApprovalRuleTemplateContent": `{ "Statements": [{"NumberOfApprovalsNeeded": 1, "Type": "Approvers"}], "Version": "2018-11-08" }`}), made: true},
+		"another description": {properties: testTemplate},
+		"other content":       {properties: with(testTemplate, map[string]any{"ApprovalRuleTemplateDescription": nil, "ApprovalRuleTemplateContent": `{"Version":"2018-11-08","Statements":[{"Type":"Approvers","NumberOfApprovalsNeeded":2}]}`})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := h.MadeByCreate(t.Context(), testRegion, testName, tc.properties)
+			require.NoError(t, err)
+			require.Equal(t, tc.made, made)
+		})
+	}
+}
+
 // Test_ApprovalRuleTemplate_NameTakenBeforeCreate checks a deploy whose name another client takes after UCP read AWS
 // by it and before the create: AWS rejects the create, so the deploy gets 400 and UCP keeps no record, and a delete of
 // the alias never touches the other client's template.

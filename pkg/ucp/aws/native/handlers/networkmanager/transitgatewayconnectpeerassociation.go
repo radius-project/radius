@@ -59,6 +59,7 @@ var (
 	_ native.Handler           = (*TransitGatewayConnectPeerAssociation)(nil)
 	_ native.IdentifierEncoder = (*TransitGatewayConnectPeerAssociation)(nil)
 	_ native.Validator         = (*TransitGatewayConnectPeerAssociation)(nil)
+	_ native.CreateChecker     = (*TransitGatewayConnectPeerAssociation)(nil)
 
 	// managerRegion sets the Region of a Network Manager call. Network Manager is a global service: the SDK's endpoint
 	// rules send a call in any Region of a partition to the partition's home Region, us-west-2 for the aws partition,
@@ -415,6 +416,19 @@ func (h *TransitGatewayConnectPeerAssociation) registrationPending(ctx context.C
 		ClientError: true,
 		Outcome:     native.OutcomeRejected,
 	}
+}
+
+// MadeByCreate reports whether the association AWS has is what a create of properties made: one with the create's
+// device and link (native.CreateChecker). AWS answers an association of a Connect peer that has one with another
+// device or link with ValidationException, so an association another writer made with another device or link, before
+// or after a create whose answer UCP lost, isn't the create's.
+func (h *TransitGatewayConnectPeerAssociation) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	return awsapi.String(got, "DeviceId") == awsapi.String(properties, "DeviceId") &&
+		awsapi.String(got, "LinkId") == awsapi.String(properties, "LinkId"), nil
 }
 
 // Update changes nothing: AWS has no call that changes an association, so it rejects a change of the device or link,

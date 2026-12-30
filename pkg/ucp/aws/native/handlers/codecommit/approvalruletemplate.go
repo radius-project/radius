@@ -76,6 +76,7 @@ var (
 	_ native.Handler           = (*ApprovalRuleTemplate)(nil)
 	_ native.IdentifierEncoder = (*ApprovalRuleTemplate)(nil)
 	_ native.Validator         = (*ApprovalRuleTemplate)(nil)
+	_ native.CreateChecker     = (*ApprovalRuleTemplate)(nil)
 
 	inRegion = awsapi.InRegion[codecommit.Options]
 
@@ -306,6 +307,18 @@ func (h *ApprovalRuleTemplate) Read(ctx context.Context, region string, identifi
 		return nil, err
 	}
 	return templateProperties(template), nil
+}
+
+// MadeByCreate reports whether the template AWS has is what a create of properties made: one with the create's content,
+// compared as JSON, and description (native.CreateChecker). Another writer can make a template with the name, or
+// change its content or description, before or after a create whose answer UCP lost.
+func (h *ApprovalRuleTemplate) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	return templateEquivalent("ApprovalRuleTemplateContent", properties["ApprovalRuleTemplateContent"], got["ApprovalRuleTemplateContent"]) &&
+		awsapi.String(properties, "ApprovalRuleTemplateDescription") == awsapi.String(got, "ApprovalRuleTemplateDescription"), nil
 }
 
 // templateExisted is the failure of a create AWS answers with a name another template has, after an earlier attempt

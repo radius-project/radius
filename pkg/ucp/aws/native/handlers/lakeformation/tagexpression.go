@@ -52,6 +52,7 @@ var (
 	_ native.IdentifierEncoder  = (*TagExpression)(nil)
 	_ native.IdentifierResolver = (*TagExpression)(nil)
 	_ native.Validator          = (*TagExpression)(nil)
+	_ native.CreateChecker      = (*TagExpression)(nil)
 )
 
 const (
@@ -399,6 +400,36 @@ func (h *TagExpression) Create(ctx context.Context, request native.CreateRequest
 		return identifier, err
 	}
 	return identifier, nil
+}
+
+// MadeByCreate reports whether the expression AWS has is what a create of properties made: one with the create's
+// Expression, each key with the same values in any order, and Description (native.CreateChecker). Another writer can
+// make an expression with the name, or replace its expression or description, before or after a create whose answer
+// UCP lost.
+func (h *TagExpression) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	want, err := expressionOf(properties)
+	if err != nil {
+		return false, err
+	}
+	// Read encoded AWS's expression, so it always decodes.
+	have, _ := expressionOf(got)
+	return sameExpression(want, have) && awsapi.String(properties, "Description") == awsapi.String(got, "Description"), nil
+}
+
+// sameExpression reports whether a and b have the same keys, each with the same values, in any order.
+func sameExpression(a []types.LFTag, b []types.LFTag) bool {
+	values := func(tags []types.LFTag) map[string][]string {
+		out := map[string][]string{}
+		for _, tag := range tags {
+			out[aws.ToString(tag.TagKey)] = slices.Sorted(slices.Values(tag.TagValues))
+		}
+		return out
+	}
+	return len(a) == len(b) && maps.EqualFunc(values(a), values(b), slices.Equal)
 }
 
 // optionalString returns the string property name of properties, or nil when the template leaves it out.

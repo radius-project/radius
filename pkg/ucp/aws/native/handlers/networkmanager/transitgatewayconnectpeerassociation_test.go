@@ -131,8 +131,37 @@ func Test_Suite_TransitGatewayConnectPeerAssociation(t *testing.T) {
 		Busy: func(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
 			return handler.(*TransitGatewayConnectPeerAssociation).api.(*peerAssocFake).hold(properties["TransitGatewayConnectPeerArn"].(string))
 		},
+		// Another writer removes the association and makes it again with another device and no link.
+		Replace: func(store *awsfake.CloudControl, identifier string) {
+			store.Put(peerAssocType, identifier, assocProps(map[string]any{"DeviceId": testOtherDevice, "LinkId": nil}))
+		},
 		API: peerAssocAPI,
 	})
+}
+
+// Test_TransitGatewayConnectPeerAssociation_MadeByCreate checks that a lost create's association is the create's only
+// with the create's device and link.
+func Test_TransitGatewayConnectPeerAssociation_MadeByCreate(t *testing.T) {
+	h, _ := newTestHandler()
+	_, err := h.MadeByCreate(t.Context(), testRegion, testID, assocProps(nil))
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: assocProps(nil)})
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		made       bool
+	}{
+		"the create's device and link": {properties: assocProps(nil), made: true},
+		"another device":               {properties: assocProps(map[string]any{"DeviceId": testOtherDevice})},
+		"no link":                      {properties: assocProps(map[string]any{"LinkId": nil})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := h.MadeByCreate(t.Context(), testRegion, testID, tc.properties)
+			require.NoError(t, err)
+			require.Equal(t, tc.made, made)
+		})
+	}
 }
 
 func Test_TransitGatewayConnectPeerAssociation_Identifier(t *testing.T) {

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
@@ -183,8 +184,16 @@ func Test_TagExpression_Create(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expressionProps(map[string]any{"CatalogId": account}), properties)
 
-	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: expressionProps(nil)})
+	id, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: expressionProps(nil)})
 	require.Contains(t, requireTagFailure(t, err, native.OutcomeRejected, true), "already exists", "an expression made in the meantime is AWS's answer")
+	require.Empty(t, id, "AWS answered the only attempt, so the expression is another writer's")
+
+	// After an attempt that may have reached AWS, the expression may be the one it made.
+	api.errs["CreateLFTagExpression"] = &awsretry.MaxAttemptsError{Attempt: 2, Err: clientError("AlreadyExistsException")}
+	id, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: expressionProps(nil)})
+	require.Contains(t, requireTagFailure(t, err, native.OutcomeUnknown, false), "an earlier attempt may have reached AWS")
+	require.Equal(t, tagExpressionTestName, id)
+	delete(api.errs, "CreateLFTagExpression")
 
 	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: expressionProps(map[string]any{"Name": "other", "Expression": []any{lfTag("missing", "x")}})})
 	require.ErrorContains(t, err, notFoundCode)
@@ -225,6 +234,38 @@ func Test_TagExpression_Create(t *testing.T) {
 	properties, err = h.Read(ctx, region, id)
 	require.NoError(t, err)
 	require.NotContains(t, properties, "Description")
+}
+
+// Test_TagExpression_MadeByCreate checks that a lost create's expression is the create's only with the create's
+// expression, in any order, and description.
+func Test_TagExpression_MadeByCreate(t *testing.T) {
+	h, _ := newTagExpression()
+	_, err := h.MadeByCreate(t.Context(), region, tagExpressionTestName, expressionProps(nil))
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: expressionProps(map[string]any{
+		"Description": nil,
+		"Expression":  []any{lfTag(testTagKey2, "gold"), lfTag(testTagKey, "ops", "sales")},
+	})})
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		changes map[string]any
+		made    bool
+	}{
+		"the create's values":              {changes: map[string]any{"Description": nil, "Expression": []any{lfTag(testTagKey2, "gold"), lfTag(testTagKey, "ops", "sales")}}, made: true},
+		"keys and values in another order": {changes: map[string]any{"Description": "", "Expression": []any{lfTag(testTagKey, "sales", "ops"), lfTag(testTagKey2, "gold")}}, made: true},
+		"another description":              {changes: map[string]any{"Expression": []any{lfTag(testTagKey2, "gold"), lfTag(testTagKey, "ops", "sales")}}},
+		"another value":                    {changes: map[string]any{"Description": nil, "Expression": []any{lfTag(testTagKey2, "gold"), lfTag(testTagKey, "sales")}}},
+		"another key":                      {changes: map[string]any{"Description": nil, "Expression": []any{lfTag(testTagKey, "ops", "sales")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := h.MadeByCreate(t.Context(), region, tagExpressionTestName, expressionProps(tc.changes))
+			require.NoError(t, err)
+			require.Equal(t, tc.made, made)
+		})
+	}
+	_, err = h.MadeByCreate(t.Context(), region, tagExpressionTestName, expressionProps(map[string]any{"Expression": "team"}))
+	require.ErrorContains(t, err, "failed to read the properties")
 }
 
 func Test_TagExpression_Update(t *testing.T) {
