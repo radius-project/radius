@@ -342,6 +342,13 @@ func describedReadOnly(description string) bool {
 	return strings.HasPrefix(d, "output only") || strings.Contains(d, "[output only]") || strings.Contains(d, "output only.")
 }
 
+// describedWriteOnly reports whether a description says the cloud takes the field and never returns it, as Google's do
+// with Input only.
+func describedWriteOnly(description string) bool {
+	d := strings.ToLower(strings.TrimSpace(first(description, 400)))
+	return strings.HasPrefix(d, "input only") || strings.HasPrefix(d, "[input only]") || strings.Contains(d, ". input only.") || strings.Contains(d, "[input only]")
+}
+
 // describedImmutable reports whether a description says the field can't change after create.
 func describedImmutable(description string) bool {
 	return strings.Contains(strings.ToLower(first(description, 400)), "immutable")

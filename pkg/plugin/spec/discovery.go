@@ -462,7 +462,7 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	s.WriteOnlyProperties = conv.writeOnly.sorted()
 	s.CreateOnlyProperties = conv.createOnly.sorted()
 	for _, pointer := range conv.reference.sorted() {
-		if top := "/properties/" + strings.SplitN(strings.TrimPrefix(pointer, "/properties/"), "/", 2)[0]; !conv.readOnly[pointer] && !conv.readOnly[top] {
+		if top := "/properties/" + strings.SplitN(strings.TrimPrefix(pointer, "/properties/"), "/", 2)[0]; !conv.readOnly[pointer] && !conv.readOnly[top] && top != "/properties/name" {
 			s.ReferenceProperties = append(s.ReferenceProperties, pointer)
 		}
 	}
@@ -595,6 +595,10 @@ func goneState(kind *discoverySchema) *rest.GoneAPI {
 	return nil
 }
 
+// setsField matches a call that gives a field a new value, such as setLabels or resize, and not one that adds to it, such
+// as addResourcePolicies.
+var setsField = regexp.MustCompile(`^(set|resize|expand)`)
+
 // notResourceID are query parameters of a create that end in ID and name something else than the resource.
 var notResourceID = map[string]bool{"requestid": true, "clientrequestid": true, "clientoperationid": true, "operationid": true, "parentid": true}
 
@@ -702,7 +706,7 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 		_, getPath := d.split(calls.get)
 		// A verb may name the resource's parameter differently, such as addresses/{resource}/setLabels.
 		verb, ok := strings.CutPrefix(paramPattern.ReplaceAllString(path, "{}"), paramPattern.ReplaceAllString(getPath, "{}"))
-		if !ok || m.HTTPMethod != http.MethodPost || len(verb) < 2 || d.Schemas[m.request()] == nil {
+		if !ok || !setsField.MatchString(name) || m.HTTPMethod != http.MethodPost || len(verb) < 2 || d.Schemas[m.request()] == nil {
 			continue
 		}
 		field, sendBack := "", []string{}
@@ -811,6 +815,9 @@ func (c *discoveryConverter) rules(s *discoverySchema, pointer string, stack []s
 	}
 	if describedImmutable(s.Description) {
 		c.createOnly.add(pointer)
+	}
+	if describedWriteOnly(s.Description) {
+		c.writeOnly.add(pointer)
 	}
 	if describedReference(s.Description) {
 		switch {

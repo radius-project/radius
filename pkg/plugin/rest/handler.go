@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
@@ -233,7 +234,7 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	for _, field := range api.Create.After {
 		if _, ok := resource[field]; ok {
 			own := api.Update.Calls[field]
-			w := write{call: h.fieldCall(own, v, field, resource), sendBack: own.SendBack, noKey: true}
+			w := write{call: h.fieldCall(own, v, field, resource), sendBack: sameFields(own.SendBack), noKey: true}
 			later = append(later, w.save())
 			delete(resource, field)
 		}
@@ -310,25 +311,21 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool,
 // (api.update.alone), then each field with a call of its own (api.update.calls), and then the rest. UCP saves each
 // later write as a step, so a plugin that stops between two of them loses nothing.
 func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateRequest) (cloudresource.Started, error) {
-	target, err := h.patched(request)
+	target, err := patched(request)
 	if err != nil {
 		return cloudresource.Started{}, err
 	}
-	fields := []string{}
-	for _, op := range request.Patch {
-		field := strings.SplitN(strings.TrimPrefix(op.Path, "/"), "/", 2)[0]
-		field = strings.NewReplacer("~1", "/", "~0", "~").Replace(field)
-		if field != "" && !slices.Contains(fields, field) {
-			fields = append(fields, field)
-		}
-	}
-	slices.Sort(fields)
+	fields := changedFields(request.Patch)
 	if len(fields) == 0 {
 		return cloudresource.Started{}, nil
 	}
 
-	writes := h.writes(request, target, fields)
-	if err := h.checkSaved(writes[1:], fields[0]); err != nil {
+	return h.sendAll(ctx, request, h.writes(request, target, fields))
+}
+
+// sendAll sends the first write of an update, and returns the step that sends the rest.
+func (h *Handler) sendAll(ctx context.Context, request cloudresource.UpdateRequest, writes []write) (cloudresource.Started, error) {
+	if err := h.checkSaved(writes[1:]); err != nil {
 		return cloudresource.Started{}, err
 	}
 	first := writes[0].call
@@ -354,15 +351,28 @@ type write struct {
 	call   call
 	fields []string
 
-	// sendBack are fields the call repeats from the resource as it is when the call is sent.
-	sendBack []string
+	// sendBack are fields of the body the call repeats from the resource as it is when the call is sent, by the
+	// resource's field.
+	sendBack map[string]string
 
-	// noKey is true when the call takes no idempotency key.
-	noKey bool
+	// noKey is true when the call takes no idempotency key, and always when it is sent even after an earlier one failed.
+	noKey, always bool
 }
 
 func (w write) save() savedCall {
-	return savedCall{Method: w.call.method, Path: w.call.path, Query: w.call.query, Body: w.call.body, SendBack: w.sendBack, NoKey: w.noKey}
+	return savedCall{Method: w.call.method, Path: w.call.path, Query: w.call.query, Body: w.call.body, SendBack: w.sendBack, NoKey: w.noKey, Always: w.always}
+}
+
+// sameFields returns fields that a body and the resource name the same.
+func sameFields(fields []string) map[string]string {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, field := range fields {
+		out[field] = field
+	}
+	return out
 }
 
 // writes returns the calls that set fields to their target values, in order.
@@ -375,7 +385,7 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		own, ok := update.Calls[f]
 		switch {
 		case ok:
-			out = append(out, write{call: h.fieldCall(own, v, f, target), fields: []string{f}, sendBack: own.SendBack, noKey: true})
+			out = append(out, write{call: h.fieldCall(own, v, f, target), fields: []string{f}, sendBack: sameFields(own.SendBack), noKey: true})
 		case slices.Contains(update.Alone, f) && update.Method != http.MethodPut:
 			alone = append(alone, f)
 		default:
@@ -383,16 +393,16 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		}
 	}
 	if len(alone) > 0 {
-		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, sendBack: update.SendBack}}, out...)
+		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, sendBack: sameFields(update.SendBack)}}, out...)
 	}
 	if len(rest) > 0 {
-		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, sendBack: update.SendBack})
+		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, sendBack: sameFields(update.SendBack)})
 	}
 	return out
 }
 
 // checkSaved refuses an update whose later writes hold a write-only value, because UCP saves them on its records.
-func (h *Handler) checkSaved(later []write, first string) error {
+func (h *Handler) checkSaved(later []write) error {
 	for _, w := range later {
 		for _, f := range w.fields {
 			for _, path := range h.schema.WriteOnlyPaths() {
@@ -423,22 +433,22 @@ func (h *Handler) fieldCall(own FieldCallAPI, v values, field string, target map
 }
 
 // sendBack sets the fields a call repeats from the resource as it is now.
-func (h *Handler) sendBack(c *call, fields []string, current map[string]any) error {
+func (h *Handler) sendBack(c *call, fields map[string]string, current map[string]any) error {
 	if len(fields) == 0 {
 		return nil
 	}
 	body, ok := c.body.(map[string]any)
 	if !ok {
-		return fmt.Errorf("the update of %s has no body to send %s back in", h.schema.TypeName, strings.Join(fields, ", "))
+		return fmt.Errorf("an update of %s has no body to send fields back in", h.schema.TypeName)
 	}
 	if field := h.api().Update.BodyField; field != "" {
 		if inner, ok := body[field].(map[string]any); ok {
 			body = inner
 		}
 	}
-	for _, field := range fields {
+	for bodyField, field := range fields {
 		if value, ok := fieldAt(current, field); ok {
-			setField(body, field, value)
+			setField(body, bodyField, value)
 		}
 	}
 	return nil
@@ -490,23 +500,51 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	return c
 }
 
-// withWriteOnly returns target with the template's top-level write-only values from desired.
+// withWriteOnly returns target with the template's write-only values from desired, which a read never returns.
 func (h *Handler) withWriteOnly(target map[string]any, desired map[string]any) map[string]any {
 	out := map[string]any{}
-	for k, v := range target {
-		out[k] = v
-	}
+	data, _ := json.Marshal(target)
+	_ = json.Unmarshal(data, &out)
 	for _, path := range h.schema.WriteOnlyPaths() {
-		field := strings.SplitN(path, "/", 2)[0]
-		if v, ok := desired[field]; ok {
-			out[field] = v
-		}
+		copyValue(out, desired, propertypatch.PathSegments(path))
 	}
 	return out
 }
 
+// copyValue copies the values at segments, where * is every item of a list or map, from one object to another that has
+// the same objects and lists on the way.
+func copyValue(to any, from any, segments []string) {
+	switch f := from.(type) {
+	case map[string]any:
+		t, ok := to.(map[string]any)
+		if !ok {
+			return
+		}
+		for key, value := range f {
+			if segments[0] != "*" && segments[0] != key {
+				continue
+			}
+			if len(segments) == 1 {
+				t[key] = value
+			} else {
+				copyValue(t[key], value, segments[1:])
+			}
+		}
+	case []any:
+		t, ok := to.([]any)
+		if !ok || segments[0] != "*" || len(segments) == 1 {
+			return
+		}
+		for i := range f {
+			if i < len(t) {
+				copyValue(t[i], f[i], segments[1:])
+			}
+		}
+	}
+}
+
 // patched returns Current with Patch applied.
-func (h *Handler) patched(request cloudresource.UpdateRequest) (map[string]any, error) {
+func patched(request cloudresource.UpdateRequest) (map[string]any, error) {
 	current, _ := json.Marshal(request.Current)
 	ops, _ := json.Marshal(request.Patch)
 	patch, err := jsonpatch.DecodePatch(ops)
@@ -514,11 +552,25 @@ func (h *Handler) patched(request cloudresource.UpdateRequest) (map[string]any, 
 		current, err = patch.Apply(current)
 	}
 	if err != nil {
-		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what " + h.client.cloud() + " has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
+		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what the cloud has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
 	}
 	out := map[string]any{}
 	_ = json.Unmarshal(current, &out)
 	return out, nil
+}
+
+// changedFields returns the top-level fields a patch changes, in order.
+func changedFields(patch jsondiff.Patch) []string {
+	fields := []string{}
+	for _, op := range patch {
+		field := strings.SplitN(strings.TrimPrefix(op.Path, "/"), "/", 2)[0]
+		field = strings.NewReplacer("~1", "/", "~0", "~").Replace(field)
+		if field != "" && !slices.Contains(fields, field) {
+			fields = append(fields, field)
+		}
+	}
+	slices.Sort(fields)
+	return fields
 }
 
 // mergePatch returns a JSON merge patch (RFC 7386) of fields from current to target.

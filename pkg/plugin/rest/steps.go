@@ -45,6 +45,10 @@ type step struct {
 
 	// Writes is how many writes the operation sent before this step, which tells the request keys of writes apart.
 	Writes int `json:"writes,omitempty"`
+
+	// Failure is why an earlier write failed, while the writes that are sent anyway are still to go. The operation
+	// reports it once they are done.
+	Failure *cloudresource.Failure `json:"failure,omitempty"`
 }
 
 // savedCall is a call a step keeps. It never holds write-only values, because UCP saves steps on its records.
@@ -54,8 +58,12 @@ type savedCall struct {
 	Query  url.Values `json:"query,omitempty"`
 	Body   any        `json:"body,omitempty"`
 
-	// SendBack are fields the call repeats from the resource as it is when the call is sent.
-	SendBack []string `json:"sendBack,omitempty"`
+	// SendBack are fields of the body the call repeats from the resource as it is when the call is sent, by the
+	// resource's field, a dotted path.
+	SendBack map[string]string `json:"sendBack,omitempty"`
+
+	// Always is true when the call is sent even after an earlier one failed.
+	Always bool `json:"always,omitempty"`
 
 	// NoKey is true when the call takes no idempotency key.
 	NoKey bool `json:"noKey,omitempty"`
@@ -79,7 +87,26 @@ func (s step) next() step {
 
 // sendNext returns the step that sends the first of the writes that are left.
 func (s step) sendNext() step {
-	return step{Send: &s.Then[0], Then: s.Then[1:], Writes: s.Writes}
+	return step{Send: &s.Then[0], Then: s.Then[1:], Writes: s.Writes, Failure: s.Failure}
+}
+
+// failed returns the progress of an operation whose write failed: the writes that are always sent come next, and the
+// failure is reported after them. The first failure is the one that counts.
+func (s step) failed(failure *cloudresource.Failure) cloudresource.Progress {
+	if s.Failure != nil {
+		failure = s.Failure
+	}
+	always := []savedCall{}
+	for _, c := range s.Then {
+		if c.Always {
+			always = append(always, c)
+		}
+	}
+	if len(always) == 0 {
+		return cloudresource.Progress{Done: true, Failure: failure}
+	}
+	next := step{Then: always, Writes: s.Writes + 1, Failure: failure}.sendNext()
+	return cloudresource.Progress{Next: next.encode(), State: "a write failed", Waiting: "the writes that follow it"}
 }
 
 func (s step) encode() string {
@@ -211,7 +238,7 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 			var apiErr *APIError
 			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
 				// An earlier write of the operation applied, so the operation applied part of the change.
-				return cloudresource.Progress{Done: true, Failure: &cloudresource.Failure{Message: h.client.cloud() + " returned " + apiErr.Error(), ClientError: apiErr.StatusCode != http.StatusConflict, Conflict: apiErr.StatusCode == http.StatusConflict, Outcome: cloudresource.OutcomePartial}}, "", false, nil
+				return s.failed(&cloudresource.Failure{Message: h.client.cloud() + " returned " + apiErr.Error(), ClientError: apiErr.StatusCode != http.StatusConflict, Conflict: apiErr.StatusCode == http.StatusConflict, Outcome: cloudresource.OutcomePartial}), "", false, nil
 			}
 			return cloudresource.Progress{}, "", false, err
 		}
@@ -219,15 +246,18 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 			_, token, failure := h.longRunningStarted(response)
 			if failure != nil {
 				failure.Outcome = cloudresource.OutcomePartial
-				return cloudresource.Progress{Done: true, Failure: failure}, "", false, nil
+				return s.failed(failure), "", false, nil
 			}
 			if token != "" {
-				return cloudresource.Progress{Next: step{Operation: token, Then: s.Then, Writes: s.Writes + 1}.encode(), State: "sent", Waiting: "done"}, "", false, nil
+				return cloudresource.Progress{Next: step{Operation: token, Then: s.Then, Writes: s.Writes + 1, Failure: s.Failure}.encode(), State: "sent", Waiting: "done"}, "", false, nil
 			}
 		}
 		if len(s.Then) > 0 {
-			next := step{Then: s.Then, Writes: s.Writes + 1}.sendNext()
+			next := step{Then: s.Then, Writes: s.Writes + 1, Failure: s.Failure}.sendNext()
 			return cloudresource.Progress{Next: next.encode(), State: "sent", Waiting: "the next write"}, "", false, nil
+		}
+		if s.Failure != nil {
+			return s.failed(s.Failure), "", false, nil
 		}
 		return cloudresource.Progress{}, "", true, nil
 	}
@@ -237,11 +267,20 @@ func (h *Handler) progressStep(ctx context.Context, request cloudresource.Progre
 	switch {
 	case errors.Is(err, errOperationGone):
 		// The cloud no longer says how the operation went, so the resource does.
-	case err != nil || !progress.Done || progress.Failure != nil:
+	case err == nil && progress.Failure != nil:
+		if s.Writes > 0 && progress.Failure.Outcome == cloudresource.OutcomeRejected {
+			// The cloud rejected this write, but an earlier one applied.
+			progress.Failure.Outcome = cloudresource.OutcomePartial
+		}
+		return s.failed(progress.Failure), "", false, nil
+	case err != nil || !progress.Done:
 		return progress, "", false, err
 	}
 	if len(s.Then) > 0 {
 		return cloudresource.Progress{Next: s.sendNext().encode(), State: "the last write finished", Waiting: "the next write"}, "", false, nil
+	}
+	if s.Failure != nil {
+		return s.failed(s.Failure), "", false, nil
 	}
 	return progress, progress.Identifier, true, nil
 }
