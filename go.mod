@@ -123,6 +123,7 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stern/stern v1.35.0
 	github.com/stretchr/testify v1.12.1
+	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af
 	github.com/wI2L/jsondiff v0.7.1
 	github.com/yuin/gopher-lua v1.1.2
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
@@ -146,6 +147,7 @@ require (
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
+	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v4 v4.3.2
 	k8s.io/api v0.37.3
 	k8s.io/apiextensions-apiserver v0.37.3
@@ -367,7 +369,6 @@ require (
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
-	gopkg.in/yaml.v3 v3.0.1
 	gotest.tools/gotestsum v1.13.0 // indirect
 	k8s.io/code-generator v0.37.3 // indirect
 	k8s.io/component-base v0.37.3 // indirect

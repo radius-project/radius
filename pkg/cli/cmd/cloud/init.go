@@ -464,7 +464,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 		{"# The scope segments after /planes/" + c.Name + "/{planeName}, in order.\n", "scope", c.Scope, false},
 		{"# Path parameters a template may set itself, and what they are when it doesn't.\n", "pathDefaults", c.PathDefaults, len(c.PathDefaults) == 0},
 		{"", "consoleURL", c.ConsoleURL, c.ConsoleURL == ""},
-		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into the header a call\n# sends: jwtBearer (a service account key, RFC 7523), staticToken, or apiKey (a key in a named header). fields\n# are what the person registers. For an API whose Go code signs each request itself, send lists the fields\n# Radius passes the plugin, such as send: [access_key, secret_key], which the code reads with\n# rest.CredentialField.\n", "credentials", c.Credentials, false},
+		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into the header a call\n# sends: jwtBearer (a service account key, RFC 7523), staticToken, or apiKey (a key in a named header). fields\n# are what the person registers. For an API whose Go code signs each request itself, send lists the fields\n# Radius passes the plugin, such as send: [access_key, secret_key], which the code reads with\n# rest.CredentialField. Every field is secret, so a form masks it, unless notSecret lists it, such as\n# notSecret: [access_key] for an ID that isn't secret.\n", "credentials", c.Credentials, false},
 		{"\n# How a Terraform Recipe configures the cloud's Terraform provider, with {scope.<segment>} and {credential.<field>}.\n", "terraform", c.Terraform, c.Terraform == nil},
 		{"\n", "specs", c.Specs, false},
 	}

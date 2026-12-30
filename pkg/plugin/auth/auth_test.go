@@ -58,3 +58,29 @@ func Test_Credential_SendAndMissing(t *testing.T) {
 	require.ErrorContains(t, bad.Validate(), "sends the field password")
 	require.Equal(t, []string{"access_key"}, signing.Missing(map[string]string{"secret_key": "s"}))
 }
+
+// A field is secret unless the kind says otherwise, and the field that holds the key can't be marked otherwise.
+func Test_Credential_Secret(t *testing.T) {
+	require.Equal(t, []string{"access_key", "secret_key"}, signing.Secret())
+	public := signing
+	public.NotSecret = []string{"access_key"}
+	require.NoError(t, public.Validate())
+	require.Equal(t, []string{"secret_key"}, public.Secret())
+
+	for _, tt := range []struct {
+		name      string
+		c         Credential
+		notSecret string
+		want      string
+	}{
+		{"not a field", signing, "password", "isn't one of its fields"},
+		{"the API key", Credential{Kind: "k", Auth: "apiKey", APIKey: &APIKey{Header: "X-Key"}, Fields: []string{"key", "id"}}, "key", "holds the key"},
+		{"the token", Credential{Kind: "t", Auth: "staticToken", Fields: []string{"token"}}, "token", "holds the key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.c
+			c.NotSecret = []string{tt.notSecret}
+			require.ErrorContains(t, c.Validate(), tt.want)
+		})
+	}
+}

@@ -72,6 +72,36 @@ type Credential struct {
 	// that signs each request with them, such as an access key and a secret key. Only these fields leave Radius, and
 	// the plugin keeps them out of logs, errors, and the steps Radius saves.
 	Send []string `json:"send,omitempty"`
+
+	// NotSecret are fields that aren't secret, such as an access key ID. Every other field is secret: a form masks it,
+	// and a workflow keeps it in a secret. The field that holds the key or token can't be one.
+	NotSecret []string `json:"notSecret,omitempty"`
+}
+
+// keyField returns the field whose value is the key or token itself, or "" for an auth block with none.
+func (c *Credential) keyField() string {
+	switch {
+	case c.Auth == "staticToken":
+		return "token"
+	case c.Auth == "apiKey" && c.APIKey != nil && c.APIKey.Field != "":
+		return c.APIKey.Field
+	case c.Auth == "jwtBearer" && c.JWTBearer != nil && c.JWTBearer.KeyField != "":
+		return c.JWTBearer.KeyField
+	case c.Auth == "apiKey" || c.Auth == "jwtBearer":
+		return "key"
+	}
+	return ""
+}
+
+// Secret returns the kind's fields that are secret, in order.
+func (c *Credential) Secret() []string {
+	out := []string{}
+	for _, field := range c.Fields {
+		if !slices.Contains(c.NotSecret, field) {
+			out = append(out, field)
+		}
+	}
+	return out
 }
 
 // APIKey sends a key in a header, as OpenAPI's apiKey security scheme describes.
@@ -134,6 +164,14 @@ func (c *Credential) Validate() error {
 	for _, field := range c.Send {
 		if len(c.Fields) > 0 && !slices.Contains(c.Fields, field) {
 			return fmt.Errorf("the credential %s sends the field %s, which isn't one of its fields %s", c.Kind, field, strings.Join(c.Fields, ", "))
+		}
+	}
+	for _, field := range c.NotSecret {
+		if !slices.Contains(c.Fields, field) {
+			return fmt.Errorf("the credential %s lists %s in notSecret, which isn't one of its fields %s", c.Kind, field, strings.Join(c.Fields, ", "))
+		}
+		if field == c.keyField() {
+			return fmt.Errorf("the credential %s lists %s in notSecret, but it holds the key", c.Kind, field)
 		}
 	}
 	return nil

@@ -188,43 +188,120 @@ func Publish(ctx context.Context, options Options) (string, error) {
 // Inspect reads an image's plugin name and protocol version, and returns the image by digest, so a cluster runs
 // exactly what was inspected.
 func Inspect(ctx context.Context, image string, insecure bool) (pluginName string, byDigest string, err error) {
+	_, pluginName, byDigest, err = fetch(ctx, image, insecure)
+	return pluginName, byDigest, err
+}
+
+// fetch reads a plugin's image, checks its labels, and returns it with its plugin name and the image by digest.
+func fetch(ctx context.Context, image string, insecure bool) (img v1.Image, pluginName string, byDigest string, err error) {
 	ref, err := name.ParseReference(image, refOptions(insecure)...)
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	descriptor, err := remote.Get(ref, remoteOptions(ctx)...)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to read the image %s: %w", image, err)
+		return nil, "", "", fmt.Errorf("failed to read the image %s: %w", image, err)
 	}
-	var img v1.Image
 	if descriptor.MediaType.IsIndex() {
 		index, err := descriptor.ImageIndex()
 		if err != nil {
-			return "", "", err
+			return nil, "", "", err
 		}
 		manifest, err := index.IndexManifest()
 		if err != nil || len(manifest.Manifests) == 0 {
-			return "", "", fmt.Errorf("the image %s has no images", image)
+			return nil, "", "", fmt.Errorf("the image %s has no images", image)
 		}
 		if img, err = index.Image(manifest.Manifests[0].Digest); err != nil {
-			return "", "", err
+			return nil, "", "", err
 		}
 	} else if img, err = descriptor.Image(); err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	config, err := img.ConfigFile()
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
 	pluginName = config.Config.Labels[LabelName]
 	if pluginName == "" {
-		return "", "", fmt.Errorf("the image %s isn't a plugin: it has no %s label. Build it with rad cloud publish", image, LabelName)
+		return nil, "", "", fmt.Errorf("the image %s isn't a plugin: it has no %s label. Build it with rad cloud publish", image, LabelName)
 	}
 	if v := config.Config.Labels[LabelProtocol]; v != protocol.Version {
-		return "", "", fmt.Errorf("the plugin in %s speaks protocol %q, and this rad speaks %q", image, v, protocol.Version)
+		return nil, "", "", fmt.Errorf("the plugin in %s speaks protocol %q, and this rad speaks %q", image, v, protocol.Version)
 	}
-	return pluginName, ref.Context().Digest(descriptor.Digest.String()).String(), nil
+	return img, pluginName, ref.Context().Digest(descriptor.Digest.String()).String(), nil
 }
+
+// ReadFiles writes the plugin's files from its image (FilesDir: cloud.yaml, spec/, fixes/, tests/, and schema files)
+// to dir, so its types can be built without running it. It returns the plugin's name and the image by digest.
+func ReadFiles(ctx context.Context, image string, insecure bool, dir string) (pluginName string, byDigest string, err error) {
+	img, pluginName, byDigest, err := fetch(ctx, image, insecure)
+	if err != nil {
+		return "", "", err
+	}
+	layers, err := img.Layers()
+	if err != nil {
+		return "", "", err
+	}
+	prefix := strings.TrimPrefix(FilesDir, "/") + "/"
+	found := false
+	// The files layer comes after the base image's, so the last one that has the files wins.
+	for i := len(layers) - 1; i >= 0 && !found; i-- {
+		if found, err = extract(layers[i], prefix, dir); err != nil {
+			return "", "", err
+		}
+	}
+	if !found {
+		return "", "", fmt.Errorf("the image %s has no %s. Build it with rad cloud publish", image, FilesDir)
+	}
+	return pluginName, byDigest, nil
+}
+
+// extract writes the regular files of layer under prefix to dir, and reports whether the layer had any.
+func extract(layer v1.Layer, prefix string, dir string) (bool, error) {
+	rc, err := layer.Uncompressed()
+	if err != nil {
+		return false, err
+	}
+	defer rc.Close()
+	found := false
+	tr := tar.NewReader(rc)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return found, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		rel, ok := strings.CutPrefix(strings.TrimPrefix(h.Name, "./"), prefix)
+		if !ok || h.Typeflag != tar.TypeReg {
+			continue
+		}
+		// filepath.IsLocal refuses an absolute name or one with .., so a file can't land outside dir.
+		if !filepath.IsLocal(rel) {
+			return false, fmt.Errorf("the image has a file outside %s: %s", FilesDir, h.Name)
+		}
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return false, err
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return false, err
+		}
+		_, err = io.Copy(f, io.LimitReader(tr, maxFileSize))
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return false, err
+		}
+		found = true
+	}
+}
+
+// maxFileSize caps each file read from an image, a little above the largest cloud spec.
+const maxFileSize = 256 << 20
 
 // filesLayer is a layer with the repo's cloud.yaml, spec/, fixes/, and tests/ under FilesDir, and the schema file of
 // each type that has one of its own, wherever it is, such as code/<type>.yaml.

@@ -74,10 +74,27 @@ support, a name or namespace already in use, and an image that drops a type, or 
 identified, while that type has resources. New types, rules, and calls are allowed. If Radius refuses the new image,
 the plugin goes back to the one before.
 
-Radius signs in to the cloud and sends the plugin a short-lived token for each call, never the stored credential.`,
+Radius signs in to the cloud and sends the plugin a short-lived token for each call, never the stored credential.
+
+Inside a git repo, install also adds the cloud to the repo, in the nearest .radius folder on the way up to the repo's
+root (or the root's, which it creates):
+
+  .radius/<name>.tgz            the Bicep extension, unless --extension names another place
+  .radius/bicepconfig.json      the extension under "extensions", keeping every other setting and comment
+  .radius/clouds/<name>.yaml    the cloud's settings from cloud.yaml, the image by digest, and the installed types,
+                                so tools such as the Radius Canvas can offer the cloud. It never holds a credential.
+
+Running install again updates only that cloud's entries. A file install can't change safely is left alone, and
+install prints what to add. Outside a git repo, it writes the extension to ./<name>.tgz and prints what to add.
+
+With --repo-only, install doesn't need Radius or a cluster: it reads the plugin's files from the image, builds its
+types as the plugin does, and only adds the cloud to the repo.`,
 		Example: `
 # Add GCP to the Radius installation of the current workspace
 rad cloud install ghcr.io/contoso/plugin-gcp:0.1.0
+
+# Add GCP to the current repo only, for a repo whose deploys start their own Radius
+rad cloud install ghcr.io/contoso/plugin-gcp:0.1.0 --repo-only
 
 # Send the plugin's calls to a fake, for a demo or a test. Never do this for a real cloud.
 rad cloud install localhost:5000/plugin-gcp:dev --plain-http --env RADIUS_PLUGIN_CLOUD_ENDPOINT=http://gcp-fake.radius-system:8080`,
@@ -85,7 +102,8 @@ rad cloud install localhost:5000/plugin-gcp:dev --plain-http --env RADIUS_PLUGIN
 		RunE: framework.RunCommand(runner),
 	}
 	commonflags.AddWorkspaceFlag(cmd)
-	cmd.Flags().StringVar(&runner.Extension, "extension", "", "Where to write the Bicep extension, a file or br:<registry>/<path>:<tag>. Default ./<name>.tgz.")
+	cmd.Flags().StringVar(&runner.Extension, "extension", "", "Where to write the Bicep extension, a file or br:<registry>/<path>:<tag>. Default .radius/<name>.tgz in a git repo, and ./<name>.tgz outside one.")
+	cmd.Flags().BoolVar(&runner.RepoOnly, "repo-only", false, "Only add the cloud to the current git repo, from the image. Needs no Radius or cluster.")
 	cmd.Flags().StringArrayVar(&runner.Env, "env", nil, "An environment variable of the plugin's pod, NAME=VALUE. Repeat it for more.")
 	cmd.Flags().BoolVar(&runner.PlainHTTP, "plain-http", false, "Read the image over plain HTTP, for a local registry.")
 	return cmd, runner
@@ -100,8 +118,12 @@ type InstallRunner struct {
 	Extension string
 	Env       []string
 	PlainHTTP bool
+	RepoOnly  bool
 
 	image string
+	// radiusDir is the repo's .radius folder, and inRepo whether install runs in a git repo.
+	radiusDir string
+	inRepo    bool
 }
 
 // Validate reads the arguments and the workspace.
@@ -112,24 +134,164 @@ func (r *InstallRunner) Validate(cmd *cobra.Command, args []string) error {
 			return clierrors.Message("--env takes NAME=VALUE, not %q", e)
 		}
 	}
+	r.radiusDir, r.inRepo = findRadiusDir(".")
+	if r.RepoOnly {
+		if len(r.Env) > 0 {
+			return clierrors.Message("--env sets the plugin pod's environment, and --repo-only runs no pod.")
+		}
+		if !r.inRepo {
+			return clierrors.Message("--repo-only adds the cloud to a git repo, and the current folder isn't in one.")
+		}
+		return nil
+	}
 	var err error
 	r.Workspace, err = cli.RequireWorkspace(cmd, r.ConfigHolder.Config)
 	return err
 }
 
-// Run runs the plugin, installs it in Radius, and writes the Bicep extension.
+// Run runs the plugin, installs it in Radius, writes the Bicep extension, and adds the cloud to the repo.
 func (r *InstallRunner) Run(ctx context.Context) error {
-	name, byDigest, err := image.Inspect(ctx, r.image, r.PlainHTTP)
+	var def *folder.Plugin
+	var byDigest string
+	var err error
+	if r.RepoOnly {
+		def, byDigest, err = r.readImage(ctx)
+	} else {
+		def, byDigest, err = r.install(ctx)
+	}
 	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to read the plugin's image")
+		return err
 	}
 	if r.Extension == "" {
-		r.Extension = name + ".tgz"
+		r.Extension = def.Name + ".tgz"
+		if r.inRepo {
+			r.Extension = filepath.Join(r.radiusDir, def.Name+".tgz")
+			if err := os.MkdirAll(r.radiusDir, 0o755); err != nil {
+				return err
+			}
+		}
+	}
+	if err := writeExtension(ctx, def, r.Extension); err != nil {
+		return err
+	}
+	types := []string{}
+	for _, t := range def.Types {
+		types = append(types, t.TypeName)
+	}
+	sort.Strings(types)
+
+	if r.RepoOnly {
+		r.Output.LogInfo("Added the %s cloud to this repo, with %d types: %s. Radius isn't changed: run rad cloud install without --repo-only to run the plugin.", def.DisplayName, len(types), strings.Join(types, ", "))
+	} else {
+		r.Output.LogInfo("Installed the %s plugin with %d types: %s.", def.DisplayName, len(types), strings.Join(types, ", "))
+	}
+	written := []string{shown(r.Extension) + " (the Bicep extension)"}
+	manual := fmt.Sprintf("Add its Bicep extension to bicepconfig.json:\n\n  \"extensions\": { \"%s\": \"%s\" }\n", def.Name, r.Extension)
+	if r.inRepo {
+		files, why := r.addToRepo(def, byDigest)
+		written = append(written, files...)
+		manual = ""
+		if why != "" {
+			ref := extensionReference(r.radiusDir, r.Extension)
+			if ref == "" {
+				ref = r.Extension
+			}
+			manual = fmt.Sprintf("%s Add the extension by hand:\n\n  \"extensions\": { \"%s\": \"%s\" }\n", why, def.Name, ref)
+		}
+	}
+	r.Output.LogInfo("\nWrote:\n  %s", strings.Join(written, "\n  "))
+	if manual != "" {
+		r.Output.LogInfo("\n%s", manual)
+	}
+	r.Output.LogInfo(`
+Then give an environment a scope, and register a credential:
+
+  rad env update <env> --cloud-scope %s=%s
+%s`, def.Name, scopePattern(def.Scope), registerHint(def))
+	return nil
+}
+
+// addToRepo writes .radius/clouds/<name>.yaml and adds the extension to .radius/bicepconfig.json. It returns the
+// files it wrote, and why it left bicepconfig.json alone, if it did. A file it can't write doesn't fail the install,
+// which already happened.
+func (r *InstallRunner) addToRepo(def *folder.Plugin, byDigest string) ([]string, string) {
+	written := []string{}
+	if path, err := writeCloudFile(r.radiusDir, def, byDigest, r.image); err != nil {
+		r.Output.LogInfo("Warning: didn't write %s: %v", shown(filepath.Join(r.radiusDir, cloudsDirName, def.Name+".yaml")), err)
+	} else {
+		written = append(written, shown(path))
+	}
+	config := filepath.Join(r.radiusDir, bicepConfigName)
+	ref := extensionReference(r.radiusDir, r.Extension)
+	if ref == "" {
+		return written, fmt.Sprintf("Didn't change %s, because the extension is outside %s.", shown(config), shown(r.radiusDir))
+	}
+	if err := addExtension(config, def.Name, ref); err != nil {
+		return written, fmt.Sprintf("Didn't change %s, because %v.", shown(config), err)
+	}
+	return append(written, shown(config)+" (extensions."+def.Name+")"), ""
+}
+
+// shown returns path relative to the current folder when that is shorter, for the output.
+func shown(path string) string {
+	if strings.Contains(path, ":") && !filepath.IsAbs(path) {
+		return path
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if rel, err := filepath.Rel(wd, abs); err == nil && len(rel) < len(abs) {
+		return rel
+	}
+	return abs
+}
+
+// readImage builds the plugin from the files in its image, as the plugin does when it starts, leaving out the types
+// with no test, so the repo describes what an install would serve.
+func (r *InstallRunner) readImage(ctx context.Context) (*folder.Plugin, string, error) {
+	dir, err := os.MkdirTemp("", "rad-cloud-install-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(dir)
+	_, byDigest, err := image.ReadFiles(ctx, r.image, r.PlainHTTP, dir)
+	if err != nil {
+		return nil, "", clierrors.MessageWithCause(err, "Failed to read the plugin's image")
+	}
+	repo, err := folder.Load(dir)
+	if err != nil {
+		return nil, "", clierrors.MessageWithCause(err, "Failed to read the plugin's files from its image")
+	}
+	built, err := repo.Build()
+	if err != nil {
+		return nil, "", clierrors.MessageWithCause(err, "Failed to build the plugin's types")
+	}
+	tests, err := repo.Tests()
+	if err != nil {
+		return nil, "", err
+	}
+	def, _ := built.WithoutUntested(tests)
+	if err := def.Validate(); err != nil {
+		return nil, "", clierrors.MessageWithCause(err, "The plugin isn't valid")
+	}
+	return def, byDigest, nil
+}
+
+// install runs the plugin's pod and installs it in Radius, and returns what Radius installed.
+func (r *InstallRunner) install(ctx context.Context) (*folder.Plugin, string, error) {
+	name, byDigest, err := image.Inspect(ctx, r.image, r.PlainHTTP)
+	if err != nil {
+		return nil, "", clierrors.MessageWithCause(err, "Failed to read the plugin's image")
 	}
 	kubeContext, _ := r.Workspace.KubernetesContext()
 	client, _, err := kubernetes.NewClientset(kubeContext)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	deploymentName := "plugin-" + name
 	previous := ""
@@ -139,7 +301,7 @@ func (r *InstallRunner) Run(ctx context.Context) error {
 
 	r.Output.LogInfo("Running the %s plugin (%s) in %s...", name, byDigest, radiusNamespace)
 	if err := r.deploy(ctx, client, name, byDigest); err != nil {
-		return err
+		return nil, "", err
 	}
 	endpoint := fmt.Sprintf("%s.%s:%d", deploymentName, radiusNamespace, server.DefaultPort)
 
@@ -152,7 +314,7 @@ func (r *InstallRunner) Run(ctx context.Context) error {
 				r.Output.LogInfo("Failed to go back to the previous image: %v", rollbackErr)
 			}
 		}
-		return err
+		return nil, "", err
 	}
 	def := installed.Plugin
 	types := []string{}
@@ -161,22 +323,9 @@ func (r *InstallRunner) Run(ctx context.Context) error {
 	}
 	sort.Strings(types)
 	if def.Types, err = r.fetchTypes(ctx, name, types); err != nil {
-		return err
+		return nil, "", err
 	}
-	if err := writeExtension(ctx, def, r.Extension); err != nil {
-		return err
-	}
-	r.Output.LogInfo(`Installed the %[1]s plugin with %[5]d types: %[6]s.
-
-Add its Bicep extension to bicepconfig.json:
-
-  "extensions": { "%[2]s": "%[3]s" }
-
-then give an environment a scope, and register a credential:
-
-  rad env update <env> --cloud-scope %[2]s=%[4]s
-%[7]s`, def.DisplayName, def.Name, r.Extension, scopePattern(def.Scope), len(types), strings.Join(types, ", "), registerHint(def))
-	return nil
+	return def, byDigest, nil
 }
 
 // registerHint returns the command that registers each kind of credential the plugin takes, with its fields.
