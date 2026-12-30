@@ -191,6 +191,11 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 			// Kept even when the operation failed, because the cloud may have made the resource.
 			rec.Properties.Identifier = progress.Identifier
 		}
+		if failure == nil && op == OperationCreate && rec.Properties.Identifier == "" {
+			// Without it, the next deploy would make the resource again.
+			progress.Failure = &Failure{Message: fmt.Sprintf("the cloud made the %s, but the reply doesn't say which one it is. This is a bug in the plugin", request.ResourceID)}
+			failure = &v1.ErrorDetails{Code: v1.CodeInternal, Message: progress.Failure.Message, Target: request.ResourceID}
+		}
 		if failure == nil {
 			if op == OperationDelete {
 				return true

@@ -219,6 +219,27 @@ func TestEngine_ResumesStaleOperation(t *testing.T) {
 	require.Equal(t, 1, h.creates)
 }
 
+// A create that finishes without saying which resource it made fails, because the next deploy would make another.
+func TestWorker_FailsACreateWithNoIdentifier(t *testing.T) {
+	h := &testHandler{exists: map[string]map[string]any{}}
+	h.done.Store(true)
+	schema := *testSchema
+	schema.ServerAssignedName = true
+	registry, err := NewRegistry(&Type{Schema: &schema, Handler: h})
+	require.NoError(t, err)
+	plane := testPlane(t, h)
+	plane.Registry = registry
+	db := inmemory.NewClient()
+	sm := &queued{}
+
+	w := put(t, NewEngine(plane, db, sm, ""), `{"properties": {}}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	res, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(t.Context(), &ctrl.Request{ResourceID: testID, OperationID: sm.ops[0].OperationID})
+	require.NoError(t, err)
+	require.NotNil(t, res.Error)
+	require.Contains(t, res.Error.Message, "doesn't say which one")
+}
+
 func TestEngine_OwnerAndAlias(t *testing.T) {
 	h := &testHandler{exists: map[string]map[string]any{}}
 	e := NewEngine(testPlane(t, h), inmemory.NewClient(), &queued{}, "")

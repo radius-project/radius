@@ -270,7 +270,7 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
-	started, err := h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "", v)
+	started, err := h.start(ctx, h.withKey(c, request.ClientToken), true, h.schema.ServerAssignedName, v)
 	if err != nil || len(later) == 0 {
 		return started, err
 	}
@@ -351,6 +351,9 @@ type write struct {
 	call   call
 	fields []string
 
+	// whole is true when the body has the whole resource and not only fields.
+	whole bool
+
 	// sendBack are fields of the body the call repeats from the resource as it is when the call is sent, by the
 	// resource's field.
 	sendBack map[string]string
@@ -393,10 +396,10 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		}
 	}
 	if len(alone) > 0 {
-		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, sendBack: sameFields(update.SendBack)}}, out...)
+		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, whole: !h.patchesFields(), sendBack: sameFields(update.SendBack)}}, out...)
 	}
 	if len(rest) > 0 {
-		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, sendBack: sameFields(update.SendBack)})
+		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, whole: !h.patchesFields(), sendBack: sameFields(update.SendBack)})
 	}
 	return out
 }
@@ -407,7 +410,7 @@ func (h *Handler) checkSaved(later []write, desired map[string]any) error {
 		for _, f := range w.fields {
 			for _, path := range h.schema.WriteOnlyPaths() {
 				segments := propertypatch.PathSegments(path)
-				if segments[0] == f && propertypatch.SetsAt(desired, segments) {
+				if (w.whole || segments[0] == f) && propertypatch.SetsAt(desired, segments) {
 					return &cloudresource.Failure{
 						Message:     fmt.Sprintf("%s takes these changes one at a time, and this deploy also changes %s, which holds a value Radius doesn't save between steps. Deploy the change to %s in a deploy of its own.", h.client.cloud(), f, f),
 						ClientError: true, Outcome: cloudresource.OutcomeRejected,
@@ -455,51 +458,37 @@ func (h *Handler) sendBack(c *call, fields map[string]string, current map[string
 	return nil
 }
 
-// updateCall returns the write that sets fields to their target values with the type's usual update. With a mask, the
-// mask names those fields, and a removed field is in the mask and not in the body, which clears it. Without one, a
-// removed field or map key is sent as null, as a JSON merge patch.
+// updateCall returns the write that sets fields to their target values with the type's usual update. Without a mask, the
+// body is a JSON merge patch of those fields. Otherwise it is the whole resource, with a mask that names the fields: a
+// removed field is in the mask and not in the body, which clears it. The body has the other fields too, because some
+// APIs, such as Network Services, clear or check the fields a request leaves out, whatever the mask says.
 func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, target map[string]any, fields []string) call {
-	api := h.api()
-	changed := map[string]any{}
-	// A masked field is replaced as a whole, so it goes with the write-only values in it, which Current never has.
-	complete := h.withWriteOnly(target, request.Desired)
-	for _, f := range fields {
-		if value, ok := complete[f]; ok {
-			changed[f] = value
-		}
-	}
-	c := h.callOf(&CallAPI{Method: api.Update.Method, Path: api.Update.Path, Query: api.Update.Query}, http.MethodPatch, v)
+	update := h.api().Update
+	c := h.callOf(&CallAPI{Method: update.Method, Path: update.Path, Query: update.Query}, http.MethodPatch, v)
 	var resource map[string]any
-	whole := c.method == http.MethodPut || api.Update.Mask == MaskWhole
-	switch {
-	case whole:
-		// A PUT replaces the resource, so it sends every field the update leaves it with, not only the changed ones.
-		resource = h.toAPI(v, true, complete)
-	case api.Update.Mask == MaskNone:
+	if h.patchesFields() {
 		resource = mergePatch(request.Current, target, fields)
-	default:
-		resource = h.toAPI(v, api.FullName, changed)
-		if _, ok := h.schema.Properties["name"]; ok && !api.FullName && api.NameField == "" && api.Update.BodyField == "" {
-			// Compute Engine's updates check the name in the body, though the mask leaves it out.
-			resource["name"] = v["name"]
-		}
-	}
-	mask := strings.Join(fields, ",")
-	body := map[string]any{}
-	if api.Update.BodyField != "" {
-		body[api.Update.BodyField] = resource
 	} else {
-		body = resource
+		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
+	}
+	body := resource
+	if update.BodyField != "" {
+		body = map[string]any{update.BodyField: resource}
 	}
 	switch {
-	case whole || api.Update.Mask == MaskNone:
-	case api.Update.Mask == MaskInBody:
-		body["updateMask"] = mask
+	case c.method == http.MethodPut || update.Mask == MaskNone || update.Mask == MaskWhole:
+	case update.Mask == MaskInBody:
+		body["updateMask"] = strings.Join(fields, ",")
 	default:
-		c.query.Set("updateMask", mask)
+		c.query.Set("updateMask", strings.Join(fields, ","))
 	}
 	c.body = body
 	return c
+}
+
+// patchesFields reports whether an update's body has only the fields it changes, rather than the whole resource.
+func (h *Handler) patchesFields() bool {
+	return h.api().Update.Mask == MaskNone && h.api().Update.Method != http.MethodPut
 }
 
 // withWriteOnly returns target with the template's write-only values from desired, which a read never returns.

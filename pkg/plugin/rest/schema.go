@@ -146,7 +146,8 @@ type API struct {
 	// response}. Empty means that shape.
 	LongRunning *LongRunningAPI `json:"longRunning,omitempty"`
 
-	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration.
+	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration. Empty means a
+	// minute.
 	WaitAfterCreate string `json:"waitAfterCreate,omitempty"`
 
 	// ListField is the field of a list response that holds the resources. Empty means the type can't be listed.
@@ -349,8 +350,15 @@ type LongRunningAPI struct {
 	ErrorsField string `json:"errorsField,omitempty"`
 }
 
-// CreateWait returns WaitAfterCreate as a duration, or zero.
+// defaultCreateWait covers the clouds whose reads lag their writes. A create the cloud accepted rarely disappears, so
+// waiting costs little.
+const defaultCreateWait = time.Minute
+
+// CreateWait returns WaitAfterCreate as a duration, or its default.
 func (a API) CreateWait() time.Duration {
+	if a.WaitAfterCreate == "" {
+		return defaultCreateWait
+	}
 	d, _ := time.ParseDuration(a.WaitAfterCreate)
 	return d
 }

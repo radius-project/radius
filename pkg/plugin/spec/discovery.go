@@ -402,6 +402,11 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 		if t, err := template(path, ownParam(path), scope, doc.PathDefaults); err == nil {
 			api.Delete = &rest.CallAPI{Path: t.path, Query: query}
 		}
+	} else if query := scopeInQuery(calls.delete, scope); query != nil {
+		api.Delete = &rest.CallAPI{Query: query}
+	}
+	if query := scopeInQuery(calls.get, scope); query != nil {
+		api.Read = &rest.CallAPI{Query: query}
 	}
 
 	if list := calls.verbs["list"]; list != nil && d.Schemas[list.response()] != nil {
@@ -442,7 +447,9 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	}
 	s.Metadata.IdentityScope = identityScope(resource.path, scope)
 	if s.ServerAssignedName {
-		conv.readOnly.add("/properties/name")
+		if !conv.nameOptional {
+			conv.readOnly.add("/properties/name")
+		}
 		required = slices.DeleteFunc(required, func(name string) bool { return name == "name" })
 	}
 	if api.Update.Method == "" {
@@ -556,13 +563,16 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 
 	kind := d.Schemas[calls.kind]
 	name := kind.Properties["name"]
+	listed := calls.verbs["list"] != nil
 	switch {
-	case name != nil && !(describedAssigned(name) && api.FullName):
+	case name != nil && (!api.FullName || (!describedAssigned(name) && (describedGiven(name.Description) || !listed))):
 	case name == nil && d.nameField(kind, calls.get, nameParam) != "":
 		api.NameField = d.nameField(kind, calls.get, nameParam)
 	default:
-		// The cloud picks the name. A create whose reply is lost is found by the display name it was made with.
+		// The cloud picks the name, unless the template sets one and the API may take it. A create whose reply is lost is
+		// found by the display name it was made with.
 		s.ServerAssignedName = true
+		conv.nameOptional = name != nil && !describedAssigned(name)
 		find := &rest.FindAPI{}
 		for _, field := range []string{"displayName", "title", "description"} {
 			if kind.Properties[field] != nil && find.Field == "" {
@@ -636,6 +646,9 @@ func (d *discoveryDocument) nameField(kind *discoverySchema, get *discoveryMetho
 		if kind.Properties[param] != nil {
 			return param
 		}
+		if field := param + "Name"; kind.Properties[field] != nil && kind.Properties[field].Type == "string" && !kind.Properties[field].ReadOnly {
+			return field
+		}
 		for _, field := range sortedKeys(kind.Properties) {
 			if strings.HasSuffix(field, "Reference") && d.resolve(kind.Properties[field]).Properties[param] != nil {
 				return field + "." + param
@@ -687,6 +700,23 @@ func nameInQuery(m *discoveryMethod, nameParam string) map[string]string {
 		return nil
 	}
 	return map[string]string{nameParam: "{name}"}
+}
+
+// scopeInQuery returns the query parameters a call requires that are parts of the scope, such as projectId, or nil.
+func scopeInQuery(m *discoveryMethod, scope []string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	var query map[string]string
+	for name, p := range m.Parameters {
+		if value := scopeParam(name, scope); p.Location == "query" && p.Required && value != "" {
+			if query == nil {
+				query = map[string]string{}
+			}
+			query[name] = value
+		}
+	}
+	return query
 }
 
 // readUpdate works out how the resource changes: a PATCH, with a field mask or as a merge patch, or a PUT of the whole
@@ -768,6 +798,9 @@ type discoveryConverter struct {
 	definitions                                map[string]any
 	readOnly, writeOnly, createOnly, reference set
 	createID                                   string
+
+	// nameOptional is true when the cloud picks the name of a resource that has none.
+	nameOptional bool
 }
 
 func (c *discoveryConverter) convert(s *discoverySchema) map[string]any {
