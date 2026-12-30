@@ -414,7 +414,7 @@ dynamicrp:
 
 A `Localhost` profile must exist under the kubelet's seccomp directory on every node that can run these Pods; otherwise the containers fail to start. Changing the value restarts the Deployment. The profile applies to every container in the Pod except the BuildKit sidecar (`dynamicrp.buildkit.enabled`), which sets its own `Unconfined` profile because rootless BuildKit cannot start under `RuntimeDefault`. Recipe code in the Dynamic RP can start builds in that sidecar, so when BuildKit is enabled, `dynamicrp.seccompProfile` does not contain recipe code.
 
-`rad upgrade kubernetes` keeps stored values. To remove a profile, set `rp.seccompProfile=null`. To change from `Localhost` to another type, also set `rp.seccompProfile.localhostProfile=null`. Do the same for `dynamicrp`. Remove the setting before you delete the profile from the nodes.
+`rad upgrade kubernetes` keeps stored values. To remove a profile, set `rp.seccompProfile=null`. To change from `Localhost` to another type, also set `rp.seccompProfile.localhostProfile=null`. Do the same for `dynamicrp`. Remove the setting and wait for both rollouts to finish (`kubectl rollout status deployment/applications-rp -n radius-system` and the same for `deployment/dynamic-rp`) before you delete the profile from the nodes. To roll back to a revision that still uses a `Localhost` profile, put the profile file back on the nodes first.
 
 ### In-Cluster Container Image Builds
 
