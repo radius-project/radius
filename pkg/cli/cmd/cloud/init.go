@@ -52,7 +52,7 @@ func NewInitCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 		Short: "Fill in a plugin's repo from the cloud's API specs",
 		Long: `Fill in a plugin's repo from the cloud's API specs.
 
-rad cloud init downloads each spec into spec/, finds the resource types in it with their fields and API calls, and
+With --spec, rad cloud init downloads each spec into spec/, finds the resource types in it with their fields and API calls, and
 lists them in cloud.yaml. It reads Google's Discovery format and OpenAPI 3. A type that doesn't fit the pattern Radius
 supports is left out, and init says why.
 
@@ -63,10 +63,18 @@ What's left for a person: checking how Radius signs in to the cloud (credentials
 specs leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install
 leaves out a type that has no test. You can write fixes/ and tests/ by hand.
 
+Without --spec, init sets up the folder with no types, and prints how to add specs. Give it the links when you have
+them; --spec works the same either way.
+
 init also writes a Copilot skill, .github/skills/finish-plugin, which you can use to have Copilot do it instead. That
-is optional: you start Copilot yourself, it runs on your own Copilot plan, and you review what it writes. rad makes
-no AI calls, and no rad command starts Copilot.`,
+is optional: you start Copilot yourself, it runs on your own Copilot plan, and you review what it writes. Ask it
+"Finish the <cloud> plugin, and add <the services you need>." When the folder has no spec for a service you name,
+Copilot finds the cloud's official spec, shows you the link and why it chose it, and runs init again with --spec. A
+service with no spec gets Go code. rad makes no AI calls, and no rad command starts Copilot.`,
 		Example: `
+# Set up the AWS plugin's folder, and add the specs later, or have Copilot find them
+rad cloud init aws
+
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
   --spec 'https://storage.googleapis.com/$discovery/rest?version=v1' \
@@ -79,7 +87,7 @@ rad cloud init gcp`,
 		RunE: framework.RunCommand(runner),
 	}
 	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The plugin's repo. Default ./plugin-<name>.")
-	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more.")
+	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more. Without it, init sets up the folder with no types.")
 	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
 	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
 	return cmd, runner
@@ -135,7 +143,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		}
 	}
 	if len(sources) == 0 {
-		return clierrors.Message("Give at least one API spec with --spec.")
+		return r.withoutSpecs(c, isNew)
 	}
 	if err := os.MkdirAll(filepath.Join(r.Dir, "spec"), 0o755); err != nil {
 		return err
@@ -245,18 +253,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	if err := writeCloudYAML(filepath.Join(r.Dir, folder.FileName), c, left); err != nil {
 		return err
 	}
-	for dir, readme := range map[string]string{"fixes": fixesReadme, "tests": testsReadme} {
-		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o755); err != nil {
-			return err
-		}
-		path := filepath.Join(r.Dir, dir, "README.md")
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			if err := os.WriteFile(path, []byte(readme), 0o644); err != nil {
-				return err
-			}
-		}
-	}
-	if err := writeSkill(r.Dir); err != nil {
+	if err := r.writeGuides(); err != nil {
 		return err
 	}
 
@@ -292,9 +289,51 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	}
 	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
 	r.Output.LogInfo("Next: check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
-	r.Output.LogInfo("You can write these by hand. Or, optionally, open the folder in Copilot yourself and ask:\n\n  Finish the %s plugin.\n\nCopilot then uses the skill in %s, on your own Copilot plan, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
-	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
+	r.printPrompt(c)
 	return nil
+}
+
+// withoutSpecs sets up a folder with no API specs: cloud.yaml with the cloud's name, the READMEs, and the skill,
+// which finds the specs of the services the person names and runs init again with them.
+func (r *InitRunner) withoutSpecs(c *folder.Cloud, isNew bool) error {
+	if isNew {
+		if err := os.MkdirAll(r.Dir, 0o755); err != nil {
+			return err
+		}
+		c.Scope, c.Credentials, c.Specs = []string{}, []auth.Credential{}, []folder.Spec{}
+		if err := writeCloudYAML(filepath.Join(r.Dir, folder.FileName), c, nil); err != nil {
+			return err
+		}
+	}
+	if err := r.writeGuides(); err != nil {
+		return err
+	}
+	r.Output.LogInfo("Wrote %s with no API specs yet. Add the specs of the services you need, from the cloud's own site:\n\n  rad cloud init %s --dir %s --spec <URL or file> --spec <another>\n\nThen check how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, and run rad cloud test --dir %s.",
+		r.Dir, c.Name, r.Dir, r.Dir)
+	r.printPrompt(c)
+	return nil
+}
+
+// writeGuides writes the READMEs of fixes/ and tests/, unless they exist, and the skill.
+func (r *InitRunner) writeGuides() error {
+	for dir, readme := range map[string]string{"fixes": fixesReadme, "tests": testsReadme} {
+		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o755); err != nil {
+			return err
+		}
+		path := filepath.Join(r.Dir, dir, "README.md")
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			if err := os.WriteFile(path, []byte(readme), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	return writeSkill(r.Dir)
+}
+
+// printPrompt prints what to ask Copilot, which finds any specs still missing and does the rest with the skill.
+func (r *InitRunner) printPrompt(c *folder.Cloud) {
+	r.Output.LogInfo("\nYou can do this by hand. Or, optionally, open the folder in Copilot yourself and ask, naming the services:\n\n  Finish the %s plugin, and add <the services you need>.\n\nCopilot then uses the skill in %s, on your own Copilot plan, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Then rad cloud publish builds the plugin's image, and rad cloud install adds it to Radius.")
 }
 
 // describeCalls summarizes a type's calls, such as POST b, GET/PATCH/DELETE b/{name}.
@@ -440,7 +479,11 @@ func specFileName(data []byte, doc *spec.Document) string {
 func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "# The %s plugin. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
-	b.WriteString("# again to refresh them. It keeps the other settings.\n\n")
+	b.WriteString("# again to refresh them. It keeps the other settings.\n")
+	if len(c.Specs) == 0 {
+		fmt.Fprintf(&b, "# It has no specs yet: rad cloud init %s --dir <this folder> --spec <URL or file> adds them.\n", c.Name)
+	}
+	b.WriteString("\n")
 	section := func(comment string, key string, value any) error {
 		if comment != "" {
 			b.WriteString(comment)
