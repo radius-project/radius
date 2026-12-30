@@ -155,6 +155,7 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 	saveStep := func(step string) error {
 		return update(ctx, store, id, request.OperationID, func(rec *Record) bool {
 			rec.Properties.OperationToken = step
+			rec.Properties.SteppedOn = true
 			return false
 		})
 	}
@@ -198,8 +199,9 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 			rec.applyPending()
 			return false
 		}
-		if op == OperationCreate && rec.IsFirstCreate() && progress.Failure.Outcome == OutcomeRejected {
-			// The cloud made nothing, so the next deploy starts over.
+		if op == OperationCreate && rec.IsFirstCreate() && progress.Failure.Outcome == OutcomeRejected && !rec.Properties.SteppedOn {
+			// The cloud made nothing, so the next deploy starts over. After a saved step the first call already made
+			// the resource, so a rejected later step doesn't mean that, and the record stays.
 			return true
 		}
 		if op == OperationCreate && progress.Failure.Outcome != OutcomeApplied {

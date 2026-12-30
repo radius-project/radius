@@ -391,3 +391,43 @@ func TestCompare_ProjectNumberInAFullName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cmp.patch, 1)
 }
+
+// rejectedStep is a handler whose create takes a second step, which the cloud rejects.
+type rejectedStep struct{ *testHandler }
+
+func (h *rejectedStep) Progress(_ context.Context, request ProgressRequest) (Progress, error) {
+	if request.Token == "op-1" {
+		return Progress{Next: "set-tags"}, nil
+	}
+	return Progress{Done: true, Failure: &Failure{Message: "403: no permission to set tags", ClientError: true, Outcome: OutcomeRejected}}, nil
+}
+
+// A create's first call made the resource once a next step was saved, so a later step the cloud rejects leaves the
+// record, and the next deploy finds the resource instead of creating another.
+func TestWorker_RejectedStepAfterCreateKeepsTheRecord(t *testing.T) {
+	previous := PollInterval
+	PollInterval = time.Millisecond
+	t.Cleanup(func() { PollInterval = previous })
+
+	h := &rejectedStep{testHandler: &testHandler{exists: map[string]map[string]any{}}}
+	plane := testPlane(t, h.testHandler)
+	registry, err := NewRegistry(&Type{Schema: testSchema, Handler: h})
+	require.NoError(t, err)
+	plane.Registry = registry
+	db := inmemory.NewClient()
+	sm := &queued{}
+	e := NewEngine(plane, db, sm, "")
+
+	w := put(t, e, `{"properties": {"name": "w1"}}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	request := &ctrl.Request{ResourceID: testID, OperationID: sm.ops[0].OperationID}
+	res, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(t.Context(), request)
+	require.NoError(t, err)
+	require.NotNil(t, res.Error)
+
+	id, _ := resources.ParseResource(testID)
+	rec, _, err := NewStore(db).Get(t.Context(), id)
+	require.NoError(t, err, "the record must stay, because the cloud made the resource")
+	require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+	require.False(t, rec.Properties.SteppedOn)
+}
