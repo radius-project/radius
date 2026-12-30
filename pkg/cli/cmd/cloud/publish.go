@@ -30,6 +30,9 @@ import (
 	"github.com/radius-project/radius/pkg/plugin/plugintest"
 )
 
+// sourceLabel is the OCI label that names the source repo of an image.
+const sourceLabel = "org.opencontainers.image.source"
+
 // NewPublishCommand creates rad cloud publish.
 func NewPublishCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 	runner := &PublishRunner{Output: factory.GetOutput()}
@@ -47,7 +50,8 @@ registry as docker does.
 It also builds the Bicep extension of the types the image serves, those with a test, and pushes it next to the image
 with the same tag, such as ghcr.io/contoso/plugin-gcp/bicep:0.1.0 for ghcr.io/contoso/plugin-gcp:0.1.0. People who
 write apps name it in bicepconfig.json to use the cloud's types directly, without installing the plugin. The image's
-io.radapp.plugin.bicep label says where it is.
+io.radapp.plugin.bicep label says where it is. When the folder's git origin is on GitHub, the image and the extension
+get that repo as their org.opencontainers.image.source, which links a GHCR package to the repo; --label can set another.
 
 With --canvas-file, it also writes the cloud's description, which tools such as the Radius Canvas read to offer the
 cloud: cloud.yaml's settings, the image by digest, the types the plugin serves (those with a test), the Bicep
@@ -161,6 +165,12 @@ func (r *PublishRunner) Run(ctx context.Context) error {
 	}
 
 	r.Output.LogInfo("Building %s for %s...", r.image, strings.Join(r.Platforms, ", "))
+	// GHCR links a package to the repo its source label names, and gives that repo's workflows access.
+	if _, ok := r.labels[sourceLabel]; !ok {
+		if source := gitHubSource(ctx, r.Dir); source != "" {
+			r.labels[sourceLabel] = source
+		}
+	}
 	labels := map[string]string{image.LabelBicep: "br:" + r.bicep}
 	for k, v := range r.labels {
 		labels[k] = v
