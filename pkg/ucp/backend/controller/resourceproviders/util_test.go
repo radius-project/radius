@@ -22,6 +22,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/util/etag"
@@ -239,4 +240,61 @@ func Test_UpdateResourceProviderSummaryWithETag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Another writer, such as UCP startup, saves the summary between the read and the save of an update.
+func Test_UpdateResourceProviderSummaryWithETag_ConcurrentWrite(t *testing.T) {
+	summaryID := resources.MustParse(testSummaryID)
+
+	tests := []struct {
+		name   string
+		exists bool
+		policy summaryNotFoundPolicy
+	}{
+		{name: "summary is created in the meantime", policy: summaryNotFoundCreate},
+		{name: "summary is changed in the meantime", exists: true, policy: summaryNotFoundFail},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := inmemory.NewClient()
+			if tt.exists {
+				saveRecord(t, db, testSummaryID, summaryOf(nil, map[string][]string{"queues": nil}))
+			}
+
+			attempts := 0
+			err := updateResourceProviderSummaryWithETag(t.Context(), db, summaryID, tt.policy, func(s *datamodel.ResourceProviderSummary) error {
+				attempts++
+				if attempts == 1 {
+					saveRecord(t, db, testSummaryID, summaryOf(nil, map[string][]string{"queues": nil, "rabbitMQ": nil}))
+				}
+				s.Properties.Locations = map[string]datamodel.ResourceProviderSummaryPropertiesLocation{"global": {}}
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, 2, attempts)
+
+			stored, _, err := loadSummary(t.Context(), db, summaryID)
+			require.NoError(t, err)
+			require.Contains(t, stored.Properties.ResourceTypes, "queues")
+			require.Contains(t, stored.Properties.ResourceTypes, "rabbitMQ")
+			require.Contains(t, stored.Properties.Locations, "global")
+		})
+	}
+
+	t.Run("gives up when the summary keeps changing", func(t *testing.T) {
+		db := inmemory.NewClient()
+		attempts := 0
+		err := updateResourceProviderSummaryWithETag(t.Context(), db, summaryID, summaryNotFoundCreate, func(*datamodel.ResourceProviderSummary) error {
+			attempts++
+			saveRecord(t, db, testSummaryID, testSummary())
+			return nil
+		})
+		require.ErrorIs(t, err, &database.ErrConcurrency{})
+		require.Equal(t, maxSummaryAttempts, attempts)
+
+		stored, _, err := loadSummary(t.Context(), db, summaryID)
+		require.NoError(t, err)
+		require.Equal(t, testSummary(), stored)
+	})
 }

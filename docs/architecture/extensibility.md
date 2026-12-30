@@ -124,6 +124,15 @@ this order:
    that points UCP at a specific RP. If no address is set, UCP routes to its
    default downstream (dynamic-rp).
 
+All types in a namespace share one location record, and UCP startup or another
+user can save it at the same time. So the CLI reads the location, adds its
+types, and saves it with an `If-Match` header, or with `If-None-Match: *` if the
+location does not exist yet. If something else saved the location in between,
+UCP rejects the save, and the CLI reads the location again and retries. The CLI
+never removes other types from the location, and it keeps the location's
+`address` when the manifest does not set one. The hidden
+`rad resource-provider create` command updates the location in the same way.
+
 ### Path B: UCP initializer
 
 Used during control-plane startup to seed built-in and bundled types.
@@ -190,7 +199,8 @@ sequenceDiagram
   end
   CLI->>UCP: ResourceTypes.CreateOrUpdate
   CLI->>UCP: APIVersions.CreateOrUpdate (per version)
-  CLI->>UCP: Locations.CreateOrUpdate (attach type)
+  CLI->>UCP: Locations.Get
+  CLI->>UCP: Locations.CreateOrUpdate with If-Match (attach type)
   UCP->>DB: persist records
 
   Note over Dev,Init: Path B — startup seed
