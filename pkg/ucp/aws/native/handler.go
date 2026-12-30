@@ -465,6 +465,11 @@ type Failure struct {
 	// after the failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't
 	// say: UCP keeps what the last Checkpoint saved, or what the alias owned before when Outcome is OutcomeRejected.
 	Owned []map[string]any
+
+	// NotMadeByCreate, for a Find, is true when AWS has a resource the search matches that the lost create didn't make,
+	// such as another writer's with the same name, which a create sent again with the record's client token showed. A
+	// PUT gets the failure, and a DELETE removes only the record and leaves the resource in AWS.
+	NotMadeByCreate bool
 }
 
 // Error returns the message.

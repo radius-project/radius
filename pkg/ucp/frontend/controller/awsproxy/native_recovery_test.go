@@ -447,6 +447,18 @@ func Test_Native_FindLostCreate_Delete(t *testing.T) {
 		h.requireCreateKept(assignedPath)
 	})
 
+	t.Run("search: Find shows the create didn't make the match", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.assigned.Opts.Recovery = native.RecoverBySearch
+		h.loseCreate(h.assigned, assignedPath, assigned)
+		h.assigned.Errors["Find"] = &native.Failure{Message: "another writer's", ClientError: true, Conflict: true, Outcome: native.OutcomeRejected, NotMadeByCreate: true}
+
+		require.Equal(t, http.StatusNoContent, h.delete(assignedPath, testOwner).status)
+		require.Equal(t, []string{"Find"}, methods(h.assigned.Calls()), "UCP deletes nothing in AWS")
+		require.Nil(t, h.record(assignedPath))
+		require.Equal(t, 1, h.cc.Count(assignedType), "the match stays")
+	})
+
 	t.Run("reading the create fails", func(t *testing.T) {
 		h := newNativeHarness(t)
 		h.loseCreate(h.fake, nativePath, nativeProperties(1))

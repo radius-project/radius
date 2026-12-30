@@ -860,8 +860,9 @@ func searches(r *request) bool {
 // Then, by what AWS shows:
 //
 //   - no such resource, or a resource of another product: nothing of the type exists, so only the record is removed.
-//   - found by the identifier, but not as the create made it (native.CreateChecker): another writer may have made or
-//     changed it, so only the record is removed, and the resource stays in AWS.
+//   - found by the identifier, but not as the create made it (native.CreateChecker), or found by a search that shows
+//     the create didn't make it (native.Failure.NotMadeByCreate): another writer may have made or changed it, so only
+//     the record is removed, and the resource stays in AWS.
 //   - still creating: UCP waits for it, as for any create, and returns 409. The caller deletes again when it finishes.
 //   - created, or failed with a resource left: the record gets the identifier, the pending values count as applied,
 //     as for an interrupted update, and the delete continues.
@@ -899,7 +900,11 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 			identifier, unseen, err = e.findShown(ctx, r, rec)
 		}
 		var other *native.OtherProductError
+		var failure *native.Failure
 		if errors.As(err, &other) {
+			return removed()
+		} else if errors.As(err, &failure) && failure.NotMadeByCreate {
+			ucplog.FromContextOrDiscard(ctx).Info("Left the AWS resource an interrupted create didn't make", "alias", r.id.Name())
 			return removed()
 		} else if err != nil {
 			rec.Properties.AWSIdentifier = e.identifierToKeep(ctx, r, identifier)

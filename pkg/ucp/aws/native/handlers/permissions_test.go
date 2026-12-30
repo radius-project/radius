@@ -85,12 +85,14 @@ var iamPrefixes = map[string]string{
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
 // update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
 // (native.UpdatePreparer). ReadScoped also runs before a create, to read which members the template lists the parent
-// already has (native.CreateRequest.Current).
+// already has (native.CreateRequest.Current). MadeByCreate runs when a PUT or a DELETE finds a lost create by its
+// identifier (native.CreateChecker).
 var operationsOf = map[string][]string{
-	"Create":     {"create"},
-	"Find":       {"create", "delete"},
-	"Read":       {"read"},
-	"ReadScoped": {"read", "create"},
+	"Create":       {"create"},
+	"Find":         {"create", "delete"},
+	"MadeByCreate": {"create", "delete"},
+	"Read":         {"read"},
+	"ReadScoped":   {"read", "create"},
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
