@@ -90,7 +90,7 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 		return nil, err
 	}
 	defer stopProxy()
-	endpoint, stopPlugin, err := startLivePlugin(ctx, f.Dir, dir, proxyURL)
+	endpoint, stopPlugin, err := startLivePlugin(ctx, f.Dir, f.Cloud.Name, dir, proxyURL)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func only(f *folder.Folder, types []string) (string, error) {
 	return dir, nil
 }
 
-func startLivePlugin(ctx context.Context, repo string, dir string, cloudEndpoint string) (string, func(), error) {
+func startLivePlugin(ctx context.Context, repo string, name string, dir string, cloudEndpoint string) (string, func(), error) {
 	if !build.HasCode(repo) {
 		return startInProcess(server.Options{Dir: dir, Endpoint: cloudEndpoint, IncludeUntested: true})
 	}
@@ -159,7 +159,7 @@ func startLivePlugin(ctx context.Context, repo string, dir string, cloudEndpoint
 		return "", nil, err
 	}
 	binary := filepath.Join(tmp, "plugin")
-	if err := build.Binary(ctx, repo, runtime.GOOS, runtime.GOARCH, binary); err != nil {
+	if err := build.Binary(ctx, repo, name, runtime.GOOS, runtime.GOARCH, binary); err != nil {
 		_ = os.RemoveAll(tmp)
 		return "", nil, err
 	}
