@@ -1,0 +1,10 @@
+{
+  "experimentalFeaturesEnabled": {
+    "ociEnabled": true
+  },
+  "extensions": {
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge",
+    "gcp": "./gcp.tgz",
+    "radiusMessaging": "./radius-messaging.tgz"
+  }
+}
