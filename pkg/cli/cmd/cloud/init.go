@@ -513,11 +513,16 @@ propertyTransform:
 autoIncreasedProperties:
   - path: /properties/capacity
     source: "https://docs.example.com/widgets/capacity (Widgets add capacity automatically.)"
+notSecretProperties:
+  - path: /properties/passwordVault
+    source: "https://docs.example.com/widgets/reference#Widget (passwordVault: The name of the vault that holds the password.)"
 metadata:
   identityScope: project
 api:
   waitAfterCreate: 60s
   update:
+    # https://docs.example.com/widgets/update (Fields in the request body are merged into the widget.)
+    mask: none
     alone: [firmware]
   busy:
     - {status: 409, reason: widgetBusy}
@@ -527,7 +532,9 @@ Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnly
 entries away. The api block is merged field by field. Every other field replaces the spec's.
 
 Radius works these out from the spec, so they need no fix unless it gets one wrong: a path's parents, field masks, calls
-that change one field, secrets such as passwords, optional names, and resources that a read shows as deleted. A type that
+that change one field, secrets such as passwords, optional names, and resources that a read shows as deleted. Without a
+field mask, an update sends each changed top-level field whole (api.update.mask: fields), unless the spec says it takes
+a JSON merge patch (none); rad cloud test lists what it can't tell, such as a field that may be a secret. A type that
 needs calls in an order, or conditions, gets Go code in code/ instead of more settings.
 `
 
