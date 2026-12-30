@@ -182,6 +182,7 @@ var assetTypeAPI = map[string]nativetest.Call{
 		},
 		Unclear: "The page doesn't give the error code of an asset type assets use; AWS answered ConflictException in a run " +
 			"against real AWS, and so does the fake. A create with the name of a deleted asset type numbered its revisions on " +
-			"from the deleted ones in that run, and so does the fake.",
+			"from the deleted ones, skipping one, in runs against real AWS, and AWS had none of the deleted revisions; the " +
+			"fake does the same. For a few seconds after the delete, a read still showed the deleted revisions in those runs.",
 	},
 }

@@ -190,5 +190,7 @@ func (f *fakeAPI) DeleteAssetType(ctx context.Context, in *datazone.DeleteAssetT
 	}
 	f.store.Remove(assetTypeType, identifier)
 	delete(f.revisions, identifier)
+	// AWS numbers the revisions of a later create with the same name on from the deleted ones, skipping one.
+	f.revision[identifier]++
 	return &datazone.DeleteAssetTypeOutput{}, nil
 }

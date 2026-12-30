@@ -322,9 +322,11 @@ func Test_GlossaryTerm_DeleteRetried(t *testing.T) {
 }
 
 // Test_GlossaryTerm_Find checks that UCP finds a lost create by the glossary and name it sent, reading every page of
-// the glossary's terms, and that Find only reads.
+// the glossary's terms, and takes a match only when AWS answers the create, sent again with its client token, with
+// that term.
 func Test_GlossaryTerm_Find(t *testing.T) {
 	require.Equal(t, native.RecoverBySearch, NewGlossaryTerm(nil).Options().Recovery)
+	require.True(t, NewGlossaryTerm(nil).Options().FindMayCreate, "Find sends the create again")
 	h, api, id := newTerm(t, termTemplate)
 	for i := range 2 * maxSearchResults {
 		_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, ClientToken: fmt.Sprint("filler-", i), Properties: with(termTemplate, map[string]any{
@@ -332,38 +334,46 @@ func Test_GlossaryTerm_Find(t *testing.T) {
 		})})
 		require.NoError(t, err)
 	}
-	lost := native.CreateRequest{Region: testRegion, Properties: termTemplate, FromRecord: true}
+	lost := native.CreateRequest{Region: testRegion, Properties: termTemplate, ClientToken: "token-1", FromRecord: true}
 	api.calls = map[string]int{}
 	found, err := h.Find(t.Context(), lost)
 	require.NoError(t, err)
-	require.Equal(t, id, found)
+	require.Equal(t, id, found, "AWS answers the create sent again with the term it made")
 	require.Equal(t, 3, api.calls["Search"], "Find reads every page")
-	require.Zero(t, api.calls["CreateGlossaryTerm"], "Find sends no create")
+	require.Equal(t, 1, api.calls["CreateGlossaryTerm"], "Find sends the create again")
 
 	lost.Held = heldBy(id)
 	found, err = h.Find(t.Context(), lost)
 	require.NoError(t, err)
 	require.Empty(t, found, "a term another alias holds isn't the lost create's")
+	require.Equal(t, 1, api.calls["CreateGlossaryTerm"], "Find sends no create when AWS has no match")
 	lost.Held = func(context.Context, string) (bool, error) { return false, errors.New("the store is down") }
 	_, err = h.Find(t.Context(), lost)
 	require.ErrorContains(t, err, "the store is down")
 	lost.Held = nil
 
-	found, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"GlossaryIdentifier": otherGlossary})})
+	found, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"GlossaryIdentifier": otherGlossary}), ClientToken: "token-1"})
 	require.NoError(t, err)
 	require.Empty(t, found, "a term of another glossary isn't the lost create's")
 	_, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"Name": nil})})
 	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "must be set")
+	_, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"TermRelations": "x"})})
+	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "TermRelations")
 
 	require.NoError(t, h.Delete(t.Context(), testRegion, id))
 	found, err = h.Find(t.Context(), lost)
 	require.NoError(t, err)
 	require.Empty(t, found, "Search still shows the deleted term, which Find reads again and leaves out")
 
-	api.store.Put(termType, testDomain+"|t1", with(termTemplate, map[string]any{"Id": "t1"}))
-	api.store.Put(termType, testDomain+"|t2", with(termTemplate, map[string]any{"Id": "t2"}))
-	_, err = h.Find(t.Context(), lost)
-	require.ErrorContains(t, err, "can't tell which one")
+	// Another writer makes a term with the lost create's values. AWS answers the lost create's token with the deleted
+	// term, so this one isn't the create's.
+	other, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: termTemplate, ClientToken: "token-2"})
+	require.NoError(t, err)
+	found, err = h.Find(t.Context(), lost)
+	require.NoError(t, err)
+	require.Empty(t, found, "a term another writer made with the same values isn't the lost create's")
+	require.Contains(t, api.store.List(termType), other)
+
 	api.errs["GetGlossaryTerm"] = fault("ThrottlingException", "Rate exceeded")
 	_, err = h.Find(t.Context(), lost)
 	require.ErrorContains(t, err, "ThrottlingException")

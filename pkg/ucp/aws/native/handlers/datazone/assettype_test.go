@@ -17,11 +17,14 @@ limitations under the License.
 package datazone
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/datazone"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -50,7 +53,12 @@ func formsTemplate(forms map[string]any) map[string]any {
 }
 
 func Test_Suite_AssetType(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, assetTypeSuite(t))
+}
+
+// assetTypeSuite returns the suite for the handler.
+func assetTypeSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName:    assetTypeType,
 		Schema:      readSchema(t, "aws-datazone-assettype.json"),
 		Metadata:    readSchema(t, "aws-datazone-assettype.metadata.json"),
@@ -101,7 +109,7 @@ func Test_Suite_AssetType(t *testing.T) {
 		},
 		EmptyRejected: []string{"DomainIdentifier", "Name", "OwningProjectIdentifier"},
 		API:           assetTypeAPI,
-	})
+	}
 }
 
 // newAssetType returns an asset type handler, its fake, and the identifier of an asset type it made from properties.
@@ -294,4 +302,122 @@ func Test_AssetType_SentOnce(t *testing.T) {
 	err = h.Update(t.Context(), updateRequest(t, assetTypeTestID, current, assetTypeTemplate))
 	require.ErrorContains(t, err, "InternalServerException")
 	require.Equal(t, 2, calls[http.MethodPost])
+}
+
+// revisionAPI is a fake that answers a read of the latest revision with latest, when set, and a read of a given
+// revision with err, when set.
+type revisionAPI struct {
+	*fakeAPI
+	latest string
+	err    error
+}
+
+func (r *revisionAPI) GetAssetType(ctx context.Context, in *datazone.GetAssetTypeInput, opts ...func(*datazone.Options)) (*datazone.GetAssetTypeOutput, error) {
+	if in.Revision != nil && r.err != nil {
+		return nil, r.err
+	}
+	out, err := r.fakeAPI.GetAssetType(ctx, in, opts...)
+	if err == nil && in.Revision == nil && r.latest != "" {
+		out.Revision = aws.String(r.latest)
+	}
+	return out, err
+}
+
+// Test_AssetType_MadeByCreate checks that an asset type counts as what a lost create made only when its latest
+// revision has the create's values and is the first revision AWS has, so a lost create never claims an asset type
+// another writer made, to which that create added a revision.
+func Test_AssetType_MadeByCreate(t *testing.T) {
+	h, api, id := newAssetType(t, assetTypeTemplate)
+	made, err := h.MadeByCreate(t.Context(), testRegion, id, assetTypeTemplate)
+	require.NoError(t, err)
+	require.True(t, made, "the create made the first revision")
+	made, err = h.MadeByCreate(t.Context(), testRegion, id, with(assetTypeTemplate, map[string]any{"Description": "Another description"}))
+	require.NoError(t, err)
+	require.False(t, made, "the latest revision doesn't have the create's values")
+
+	// A lost create that reached AWS after another writer made the asset type added a revision to it.
+	other := with(assetTypeTemplate, map[string]any{"Description": "Another description"})
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: other})
+	require.NoError(t, err)
+	made, err = h.MadeByCreate(t.Context(), testRegion, id, other)
+	require.NoError(t, err)
+	require.False(t, made, "an earlier revision shows another writer made the asset type")
+
+	// AWS numbers revisions on from those of a deleted asset type, and the create's is then the first AWS has.
+	require.NoError(t, h.Delete(t.Context(), testRegion, id))
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: assetTypeTemplate})
+	require.NoError(t, err)
+	current, err := h.Read(t.Context(), testRegion, id)
+	require.NoError(t, err)
+	require.Equal(t, "4", current["Revision"], "AWS skips a revision for the delete")
+	made, err = h.MadeByCreate(t.Context(), testRegion, id, assetTypeTemplate)
+	require.NoError(t, err)
+	require.True(t, made)
+
+	_, err = h.MadeByCreate(t.Context(), testRegion, testDomain+"|Missing", with(assetTypeTemplate, map[string]any{"Name": "Missing"}))
+	require.ErrorIs(t, err, native.ErrNotFound)
+	_, err = h.MadeByCreate(t.Context(), testRegion, id, formsTemplate(map[string]any{"Suggestions": "x"}))
+	_ = requireFailure(t, err, native.OutcomeRejected, true)
+
+	made, err = NewAssetType(&revisionAPI{fakeAPI: api, latest: "latest"}).MadeByCreate(t.Context(), testRegion, id, assetTypeTemplate)
+	require.NoError(t, err)
+	require.False(t, made, "a revision that isn't a number shows nothing")
+	_, err = NewAssetType(&revisionAPI{fakeAPI: api, err: fault("ThrottlingException", "Rate exceeded")}).MadeByCreate(t.Context(), testRegion, id, assetTypeTemplate)
+	require.ErrorContains(t, err, "ThrottlingException")
+}
+
+// raceAPI is a fake whose next create, while lose is set, follows another writer's create of the asset type with
+// other values, and then fails with a server error after it made its revision, as a create whose response UCP lost.
+type raceAPI struct {
+	*fakeAPI
+	lose bool
+}
+
+func (r *raceAPI) CreateAssetType(ctx context.Context, in *datazone.CreateAssetTypeInput, opts ...func(*datazone.Options)) (*datazone.CreateAssetTypeOutput, error) {
+	if !r.lose {
+		return r.fakeAPI.CreateAssetType(ctx, in, opts...)
+	}
+	r.lose = false
+	other := *in
+	other.Description = aws.String("Made outside Radius")
+	if _, err := r.fakeAPI.CreateAssetType(ctx, &other, opts...); err != nil {
+		return nil, err
+	}
+	if _, err := r.fakeAPI.CreateAssetType(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	return nil, &smithy.GenericAPIError{Code: "InternalServerException", Message: "the response was lost", Fault: smithy.FaultServer}
+}
+
+// Test_AssetType_LostCreateOnOther deploys an asset type through UCP's controllers and worker, while another writer
+// makes one with the same name just before the create reaches AWS, which adds a revision to it, and UCP loses the
+// create's response. A DELETE then removes only the record, and a PUT gets 409, both leaving the asset type in AWS.
+func Test_AssetType_LostCreateOnOther(t *testing.T) {
+	for _, method := range []string{http.MethodDelete, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			var api *raceAPI
+			s := assetTypeSuite(t)
+			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+				api = &raceAPI{fakeAPI: newFakeAPI(store), lose: true}
+				return NewAssetType(api)
+			}
+			d := nativetest.NewDeployment(t, s)
+			status, _ := d.Put(assetTypeTemplate)
+			require.GreaterOrEqual(t, status, http.StatusInternalServerError)
+			before := api.store.Resource(assetTypeType, assetTypeTestID)
+			require.Equal(t, "2", before["Revision"])
+
+			if method == http.MethodDelete {
+				require.Less(t, d.Delete(), http.StatusBadRequest)
+				require.Equal(t, before, api.store.Resource(assetTypeType, assetTypeTestID), "the DELETE leaves the asset type")
+				status, identifier := d.Put(assetTypeTemplate)
+				require.Equal(t, http.StatusOK, status)
+				require.Equal(t, assetTypeTestID, identifier, "the record is gone, so a PUT takes the asset type over")
+				return
+			}
+			status, _ = d.Put(assetTypeTemplate)
+			require.Equal(t, http.StatusConflict, status)
+			require.Equal(t, before, api.store.Resource(assetTypeType, assetTypeTestID), "the PUT changes nothing")
+		})
+	}
 }

@@ -71,7 +71,8 @@ var (
 // is DomainIdentifier and the Id AWS gives it, joined with "|". AWS keeps term names unique in a glossary, so UCP finds
 // a lost create by the glossary and name it sent (RecoverBySearch), which keeps a template changed since, such as one
 // for another domain, from making a second term. CreateGlossaryTerm also takes the record's client token, so a create
-// sent again with the same values returns the first term. A deploy that changes GlossaryIdentifier moves the term to
+// sent again with the same values returns the first term, and Find sends it again to learn whether the term it found
+// is the lost create's. A deploy that changes GlossaryIdentifier moves the term to
 // that glossary. AWS deletes only a disabled term that no other term relates to, so a delete disables it first.
 type GlossaryTerm struct {
 	api TermAPI
@@ -92,6 +93,7 @@ func (h *GlossaryTerm) Options() native.Options {
 	return native.Options{
 		List:             native.ListNone,
 		Recovery:         native.RecoverBySearch,
+		FindMayCreate:    true,
 		CreateVisibility: searchVisibility,
 	}
 }
@@ -206,12 +208,23 @@ func (h *GlossaryTerm) Read(ctx context.Context, region string, identifier strin
 // Create creates the term, sending the record's client token, so a create sent again returns the first term. AWS
 // answers a create sent again with other values with ConflictException, and makes nothing.
 func (h *GlossaryTerm) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	properties := request.Properties
 	if !request.FromRecord {
-		if err := h.Validate(properties); err != nil {
+		if err := h.Validate(request.Properties); err != nil {
 			return "", err
 		}
 	}
+	identifier, err := h.send(ctx, request)
+	var failure *native.Failure
+	if err != nil && !errors.As(err, &failure) {
+		return "", createError("glossary term", err)
+	}
+	return identifier, err
+}
+
+// send sends CreateGlossaryTerm with the create's values and client token, and returns the term's identifier, or AWS's
+// error as it is.
+func (h *GlossaryTerm) send(ctx context.Context, request native.CreateRequest) (string, error) {
+	properties := request.Properties
 	domain, glossary, name := stringOf(properties, "DomainIdentifier"), stringOf(properties, "GlossaryIdentifier"), stringOf(properties, "Name")
 	if domain == nil || glossary == nil || name == nil {
 		return "", awsapi.Invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
@@ -234,7 +247,7 @@ func (h *GlossaryTerm) Create(ctx context.Context, request native.CreateRequest)
 		ClientToken:        aws.String(request.ClientToken),
 	}, inRegion(request.Region))
 	if err != nil {
-		return "", createError("glossary term", err)
+		return "", err
 	}
 	return *domain + "|" + aws.ToString(out.Id), nil
 }
@@ -294,16 +307,20 @@ func (h *GlossaryTerm) Update(ctx context.Context, request native.UpdateRequest)
 	return awsapi.Rejected(awsapi.NotFound(err, notFoundCode))
 }
 
-// Find returns the identifier of the term a lost create made: the one of the glossary with the name the create sent,
-// which AWS keeps unique in a glossary, and every other value it sent, or "" when AWS has none. A term with the name
-// and other values gets a conflict (see pick). AWS's search filters terms by glossary but not by name, so Find reads
-// every term of the glossary, and reads each match again, because Search may show a term late, and a deleted one for a
-// while. A term another alias holds isn't the lost create's, because AWS would have rejected that create's name, so UCP
-// sends the create again, which AWS rejects. Find only reads.
+// Find returns the identifier of the term a lost create made, or "" when AWS has none. It looks in the glossary for a
+// term with the name the create sent, which AWS keeps unique in a glossary. AWS's search filters terms by glossary but
+// not by name, so Find reads every term of the glossary, and reads each match again, because Search may show a term
+// late, and a deleted one for a while. A term another alias holds isn't the lost create's, because AWS would have
+// rejected that create's name, so UCP sends the create again, which AWS rejects. When AWS has a match, Find sends the
+// create again with the lost create's values and client token, so AWS shows whether that create made it, and a term
+// made outside Radius gets a conflict (see claim).
 func (h *GlossaryTerm) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	domain, glossary, name := awsapi.String(request.Properties, "DomainIdentifier"), awsapi.String(request.Properties, "GlossaryIdentifier"), awsapi.String(request.Properties, "Name")
 	if domain == "" || glossary == "" || name == "" {
 		return "", awsapi.Invalid(termType, "DomainIdentifier, GlossaryIdentifier, and Name", "set")
+	}
+	if _, err := termRelations(request.Properties); err != nil {
+		return "", err
 	}
 	input := &datazone.SearchInput{
 		DomainIdentifier: aws.String(domain),
@@ -311,7 +328,7 @@ func (h *GlossaryTerm) Find(ctx context.Context, request native.CreateRequest) (
 		Filters:          &types.FilterClauseMemberFilter{Value: types.Filter{Attribute: aws.String("glossaryId"), Value: aws.String(glossary)}},
 		MaxResults:       aws.Int32(maxSearchResults),
 	}
-	found, differ := []string{}, []string{}
+	matches := []string{}
 	for {
 		out, err := h.api.Search(ctx, input, inRegion(request.Region))
 		if err != nil {
@@ -323,7 +340,7 @@ func (h *GlossaryTerm) Find(ctx context.Context, request native.CreateRequest) (
 				continue
 			}
 			identifier := domain + "|" + aws.ToString(t.Value.Id)
-			if slices.Contains(found, identifier) || slices.Contains(differ, identifier) {
+			if slices.Contains(matches, identifier) {
 				continue
 			}
 			isHeld, err := held(ctx, request, identifier)
@@ -339,39 +356,20 @@ func (h *GlossaryTerm) Find(ctx context.Context, request native.CreateRequest) (
 				continue
 			case err != nil:
 				return "", err
-			case aws.ToString(current.Name) != name || aws.ToString(current.GlossaryId) != glossary:
-				continue
-			case sentTerm(request.Properties, current):
-				found = append(found, identifier)
-			default:
-				differ = append(differ, identifier)
+			case aws.ToString(current.Name) == name && aws.ToString(current.GlossaryId) == glossary:
+				matches = append(matches, identifier)
 			}
 		}
 		if input.NextToken = out.NextToken; aws.ToString(input.NextToken) == "" {
 			break
 		}
 	}
-	return pick("glossary term", name, found, differ)
-}
-
-// sentTerm reports whether the term has every value a create sent with properties, with AWS's defaults for the
-// values it left out: no descriptions, ENABLED, and no relations.
-func sentTerm(properties map[string]any, t *datazone.GetGlossaryTermOutput) bool {
-	relations, err := termRelations(properties)
-	if err != nil {
-		return false
-	}
-	if relations == nil {
-		relations = &types.TermRelations{}
-	}
-	got := t.TermRelations
-	if got == nil {
-		got = &types.TermRelations{}
-	}
-	return sameSet(relations.IsA, got.IsA) && sameSet(relations.Classifies, got.Classifies) &&
-		aws.ToString(t.ShortDescription) == awsapi.String(properties, "ShortDescription") &&
-		aws.ToString(t.LongDescription) == awsapi.String(properties, "LongDescription") &&
-		string(t.Status) == statusOr(properties)
+	return claim(ctx, "glossary term", name, matches, func(ctx context.Context) (string, error) {
+		return h.send(ctx, request)
+	}, func(ctx context.Context, identifier string) error {
+		_, err := h.get(ctx, request.Region, identifier)
+		return err
+	})
 }
 
 // deleter returns the delete of the term with the identifier.

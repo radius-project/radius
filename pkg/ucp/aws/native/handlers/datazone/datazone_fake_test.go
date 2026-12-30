@@ -92,7 +92,7 @@ type fakeAPI struct {
 	assets map[string]int
 
 	// revisions are the revisions of each asset type, by its identifier, oldest first. AWS numbers them on from the
-	// last revision of a deleted asset type with the same name.
+	// last revision of a deleted asset type with the same name, skipping one.
 	revisions map[string][]map[string]any
 	revision  map[string]int
 

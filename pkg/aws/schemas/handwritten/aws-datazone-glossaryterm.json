@@ -97,7 +97,8 @@
         "datazone:GetGlossaryTerm",
         "datazone:UpdateGlossaryTerm",
         "datazone:DeleteGlossaryTerm",
-        "datazone:Search"
+        "datazone:Search",
+        "datazone:CreateGlossaryTerm"
       ]
     }
   }

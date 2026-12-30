@@ -16,6 +16,7 @@ limitations under the License.
 package datazone
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -37,28 +38,56 @@ import (
 // recGlossaryName is the name of RADIUS_REC_GLOSSARY.
 const recGlossaryName = "radius-rec-13670c-glossary"
 
+// keptToken is a handler that keeps the client token of its last create, so a test finds that create as UCP does
+// after it lost it, with the record's token.
+type keptToken struct {
+	native.Handler
+	native.DeletePreparer
+	token string
+}
+
+func (k *keptToken) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	k.token = request.ClientToken
+	return k.Handler.Create(ctx, request)
+}
+
 // findCreate returns a Lifecycle's Between that finds the resource the create made with properties, with only the
 // permissions the schema lists for a create, as a PUT after a lost create does. AWS's search shows a new resource after
-// a few seconds, so it looks again until it does.
-func findCreate(t *testing.T, s *awsreplay.Session, finder native.Finder, typeName string, properties map[string]any) func() {
+// a few seconds, so it looks again until it does. Find sends the create again with its client token, and AWS answers
+// with the resource the create made. Then a lost create of the same values with another token, which never reached
+// AWS, finds that resource with only the permissions the schema lists for a delete, as a DELETE does, and AWS answers
+// its create sent again with ConflictException, because the name is taken, so UCP takes nothing.
+func findCreate(t *testing.T, s *awsreplay.Session, h *keptToken, typeName string, properties map[string]any) func() {
 	return func() {
-		end := s.Scope(typeName, "create")
-		defer end()
-		for range 24 {
-			found, err := finder.Find(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties, FromRecord: true})
-			require.NoError(t, err)
-			if found != "" {
-				require.True(t, strings.HasPrefix(found, properties["DomainIdentifier"].(string)+"|"), found)
-				return
+		finder := h.Handler.(native.Finder)
+		find := func() string {
+			end := s.Scope(typeName, "create")
+			defer end()
+			for range 24 {
+				found, err := finder.Find(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: h.token, FromRecord: true})
+				require.NoError(t, err)
+				if found != "" {
+					require.True(t, strings.HasPrefix(found, properties["DomainIdentifier"].(string)+"|"), found)
+					return found
+				}
+				s.Wait(5 * time.Second)
 			}
-			s.Wait(5 * time.Second)
+			require.Fail(t, "AWS's search never showed the create")
+			return ""
 		}
-		require.Fail(t, "AWS's search never showed the create")
+		found := find()
+
+		end := s.Scope(typeName, "delete")
+		defer end()
+		_, err := finder.Find(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: "radius-rec-13670c-outside", FromRecord: true})
+		require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), found)
+		require.ErrorContains(t, err, conflictCode)
 	}
 }
 
-// Test_Replay_Glossary creates a disabled glossary, finds it by its name as after a lost create, then renames it and removes Status, which enables it, and deletes
-// it, which disables it first, against AWS's responses.
+// Test_Replay_Glossary creates a disabled glossary, finds it by its name as after a lost create, and leaves it to a
+// lost create that never reached AWS, then renames it and removes Status, which enables it, and deletes it, which
+// disables it first, against AWS's responses.
 func Test_Replay_Glossary(t *testing.T) {
 	s := awsreplay.New(t, "testdata/glossary.json")
 	api := datazone.NewFromConfig(s.Config(t.Context()))
@@ -71,7 +100,7 @@ func Test_Replay_Glossary(t *testing.T) {
 	}
 	update := with(properties, map[string]any{"Name": "radius-rec-13670c-sales-2026", "Description": "Radius recording, renamed"})
 	update["Status"] = nil
-	h := NewGlossary(api)
+	h := &keptToken{Handler: NewGlossary(api), DeletePreparer: NewGlossary(api)}
 	nativetest.Lifecycle{
 		Handler:     h,
 		Between:     findCreate(t, s, h, glossaryType, properties),

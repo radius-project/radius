@@ -16,6 +16,7 @@ limitations under the License.
 package datazone
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -75,4 +76,56 @@ func Test_Replay_AssetTypeRejected(t *testing.T) {
 	end = s.Scope(assetTypeType, "delete")
 	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, domain+"|RadiusRec13670cMissing"), native.ErrNotFound)
 	end()
+}
+
+// Test_Replay_AssetTypeMadeByCreate checks the revisions MadeByCreate reads, against AWS's responses: a create's first
+// revision is its own, a create with the name of an asset type the domain has adds a revision that AWS shows after
+// an earlier one, and a create with the name of a deleted asset type numbers its revisions on from the deleted ones,
+// whose revisions AWS no longer has.
+func Test_Replay_AssetTypeMadeByCreate(t *testing.T) {
+	s := awsreplay.New(t, "testdata/assettypemadebycreate.json")
+	h := NewAssetType(datazone.NewFromConfig(s.Config(t.Context())))
+	properties := map[string]any{
+		"DomainIdentifier":        s.Input("RADIUS_REC_DOMAIN"),
+		"Name":                    "RadiusRec13670cOwned",
+		"OwningProjectIdentifier": s.Input("RADIUS_REC_PROJECT"),
+		"Description":             "Radius recording",
+	}
+	other := with(properties, map[string]any{"Description": "Made outside Radius"})
+	identifier := properties["DomainIdentifier"].(string) + "|RadiusRec13670cOwned"
+	create := func(properties map[string]any) {
+		end := s.Scope(assetTypeType, "create")
+		defer end()
+		_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
+		require.NoError(t, err)
+	}
+	madeBy := func(properties map[string]any) bool {
+		end := s.Scope(assetTypeType, "delete")
+		defer end()
+		made, err := h.MadeByCreate(t.Context(), awsreplay.Region, identifier, properties)
+		require.NoError(t, err)
+		return made
+	}
+	remove := func() {
+		end := s.Scope(assetTypeType, "delete")
+		defer end()
+		require.NoError(t, h.Delete(t.Context(), awsreplay.Region, identifier))
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = h.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, identifier)
+		}
+	})
+
+	create(other)
+	require.True(t, madeBy(other), "the create made the first revision AWS has")
+	create(properties)
+	require.False(t, madeBy(properties), "the create added a revision to an asset type the domain had")
+	remove()
+	create(properties)
+	// For a few seconds after a delete, AWS still showed the deleted revisions in runs against it, which makes
+	// MadeByCreate answer false.
+	s.Wait(15 * time.Second)
+	require.True(t, madeBy(properties), "AWS has no revision before the create's, which follows the deleted ones")
+	remove()
 }

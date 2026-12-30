@@ -18,10 +18,12 @@ package datazone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/datazone"
@@ -49,8 +51,9 @@ type AssetTypeAPI interface {
 }
 
 var (
-	_ native.Handler   = (*AssetType)(nil)
-	_ native.Validator = (*AssetType)(nil)
+	_ native.Handler       = (*AssetType)(nil)
+	_ native.Validator     = (*AssetType)(nil)
+	_ native.CreateChecker = (*AssetType)(nil)
 
 	// typeName is the form of an asset type's name and of a form's name: letters, digits, and underscores, starting
 	// with a letter, or with underscores and then a letter or digit. AWS took no other names in a run against real
@@ -74,7 +77,8 @@ var (
 // AssetType serves AWS::DataZone::AssetType: a custom asset type in a DataZone domain. Its identifier is
 // DomainIdentifier and Name joined with "|", which the template gives. AWS keeps revisions of an asset type and has no
 // call that changes one: CreateAssetType with the name of an asset type the domain has makes a new revision with the
-// values it sends, so an update makes a new revision with the update applied. A delete deletes every revision.
+// values it sends, so an update makes a new revision with the update applied. A delete deletes every revision. A lost
+// create counts as the asset type's only when nothing shows another writer made or changed it (see MadeByCreate).
 type AssetType struct {
 	api AssetTypeAPI
 }
@@ -277,6 +281,41 @@ func sameRevision(a *datazone.GetAssetTypeOutput, input *datazone.CreateAssetTyp
 		}
 	}
 	return true
+}
+
+// MadeByCreate reports whether the asset type is what a create of properties made: its latest revision has the
+// values the create sends, and it is the asset type's first revision AWS has. A create with the name of an asset type
+// the domain has makes a new revision of it, rather than failing, so a lost create that reached AWS after another
+// writer made the asset type added a revision to that writer's asset type, and an earlier revision shows it. AWS
+// numbers revisions on from those of a deleted asset type with the same name, so the revision before the latest
+// one, which AWS doesn't have then, tells. A revision another writer made since, even with the same values, also
+// keeps the asset type from counting as the create's.
+func (h *AssetType) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	input, err := createInput(properties)
+	if err != nil {
+		return false, err
+	}
+	latest, err := h.get(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	revision, err := strconv.Atoi(aws.ToString(latest.Revision))
+	if err != nil || revision < 1 || !sameRevision(latest, input) {
+		return false, nil
+	}
+	if revision == 1 {
+		return true, nil
+	}
+	domain, name, _ := splitAssetTypeID(identifier)
+	_, err = h.api.GetAssetType(ctx, &datazone.GetAssetTypeInput{
+		DomainIdentifier: aws.String(domain),
+		Identifier:       aws.String(name),
+		Revision:         aws.String(strconv.Itoa(revision - 1)),
+	}, inRegion(region))
+	if err = awsapi.NotFound(err, notFoundCode); errors.Is(err, native.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
 }
 
 // withoutRemovedForms returns properties without the forms the update's patch removed. UCP's patch removes the values

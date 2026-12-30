@@ -77,7 +77,8 @@
         "datazone:GetGlossary",
         "datazone:UpdateGlossary",
         "datazone:DeleteGlossary",
-        "datazone:Search"
+        "datazone:Search",
+        "datazone:CreateGlossary"
       ]
     }
   }

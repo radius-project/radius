@@ -258,36 +258,51 @@ func held(ctx context.Context, request native.CreateRequest, identifier string) 
 	return request.Held(ctx, identifier)
 }
 
-// pick returns what a Find found: the one resource whose values are the lost create's, or "" when there is none. A
-// resource with the lost create's name but other values may be one made outside Radius, which a DELETE must never
-// adopt and delete, or the lost create's, changed since, so Find can't tell and returns a conflict: UCP changes
-// nothing and keeps the record. Search can't tell when a resource was made: CreateRequest has no time of the lost
-// create to compare with, so Find can't leave out a resource made before it.
-func pick(what string, name string, found []string, differ []string) (string, error) {
-	switch {
-	case len(found) == 1:
-		return found[0], nil
-	case len(found) > 1:
-		return "", awsapi.Ambiguous(what+"s", found)
-	case len(differ) > 0:
-		return "", &native.Failure{
-			Message: fmt.Sprintf("AWS has a %s named %q (%s) whose values aren't the ones an interrupted create of this resource sent, so UCP "+
-				"can't tell whether that create made it, and changed nothing. Remove or rename that %s in AWS, or delete it with the record "+
-				"that manages it, then retry.", what, name, strings.Join(differ, ", "), what),
-			ClientError: true,
-			Conflict:    true,
-			Outcome:     native.OutcomeRejected,
-		}
+// claim returns the resource a lost create made, once Find read live resources with the create's name, matches,
+// which AWS keeps unique, or "" when there are none. A resource with the create's name, and even with all its values,
+// may be one made outside Radius, which a DELETE must never adopt and delete, and Search can't tell which create made
+// a resource. So claim sends the create again with the lost create's values and client token (resend), and goes by
+// AWS's answer, as runs against real AWS showed it:
+//
+//   - An ID: AWS returns the resource of the create that sent the token with these values, before it checks the name,
+//     so the lost create made it, even if it was changed since. When it isn't a match and AWS doesn't have it, AWS
+//     deleted the create's resource, and the match is another one: "".
+//   - ConflictException: AWS has no resource this token made with these values, and the name is taken, so the match
+//     isn't the lost create's, and claim returns a conflict that says so (native.Failure.NotMadeByCreate): a PUT gets
+//     409, and a DELETE removes only the record, and neither changes AWS. AWS doesn't say how
+//     long it keeps a token, so once it no longer keeps the lost create's, the create's own resource gets the same
+//     conflict.
+//
+// The resend makes a resource only when the name is free by then, such as when the match was deleted after Find read
+// it, and that resource is the create's (native.Options.FindMayCreate).
+func claim(ctx context.Context, what string, name string, matches []string, resend func(context.Context) (string, error), read func(context.Context, string) error) (string, error) {
+	if len(matches) == 0 {
+		return "", nil
 	}
-	return "", nil
-}
-
-// sameSet reports whether a and b hold the same values, in any order.
-func sameSet(a []string, b []string) bool {
-	a, b = slices.Clone(a), slices.Clone(b)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(a, b)
+	identifier, err := resend(ctx)
+	switch {
+	case awsapi.HasCode(err, conflictCode):
+		return "", &native.Failure{
+			Message: fmt.Sprintf("AWS has a %s named %q (%s) that an interrupted create of this resource didn't make: AWS answered that create, "+
+				"sent again with its client token, with %s. Another writer may have made it, or AWS no longer keeps the create's token. UCP "+
+				"took nothing and changed nothing. Remove or rename that %s in AWS, then retry: %s", what, name, strings.Join(matches, ", "),
+				conflictCode, what, err.Error()),
+			ClientError:     true,
+			Conflict:        true,
+			NotMadeByCreate: true,
+			Outcome:         native.OutcomeRejected,
+		}
+	case err != nil:
+		return "", err
+	case slices.Contains(matches, identifier):
+		return identifier, nil
+	}
+	if err := read(ctx, identifier); errors.Is(err, native.ErrNotFound) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return identifier, nil
 }
 
 // maxSearchResults is the most results AWS returns from one Search call.

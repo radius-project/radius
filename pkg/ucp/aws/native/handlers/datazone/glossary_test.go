@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/datazone"
 	"github.com/aws/aws-sdk-go-v2/service/datazone/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -150,7 +152,7 @@ func Test_Find_SearchedLate(t *testing.T) {
 			require.Greater(t, tc.handler.Options().CreateVisibility, lag, "UCP waits for the match for as long as Search can lag")
 			find := func(at time.Duration) string {
 				now = start.Add(at)
-				found, err := tc.handler.(native.Finder).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: tc.properties, FromRecord: true})
+				found, err := tc.handler.(native.Finder).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: tc.properties, ClientToken: "token-1", FromRecord: true})
 				require.NoError(t, err)
 				return found
 			}
@@ -380,20 +382,24 @@ func heldBy(identifiers ...string) func(context.Context, string) (bool, error) {
 }
 
 // Test_Glossary_Find checks that UCP finds a lost create by the domain, project, and name it sent, so a template
-// changed since, such as one for another domain, never makes a second glossary, and that Find only reads.
+// changed since, such as one for another domain, never makes a second glossary, and that it takes a match only when
+// AWS answers the create, sent again with its client token, with that glossary.
 func Test_Glossary_Find(t *testing.T) {
 	require.Equal(t, native.RecoverBySearch, NewGlossary(nil).Options().Recovery)
+	require.True(t, NewGlossary(nil).Options().FindMayCreate, "Find sends the create again")
 	h, api, id := newGlossary(t, glossaryTemplate)
 	lost := native.CreateRequest{Region: testRegion, Properties: glossaryTemplate, ClientToken: "token-1", FromRecord: true}
 	found, err := h.Find(t.Context(), lost)
 	require.NoError(t, err)
-	require.Equal(t, id, found, "the lost create's glossary is found by the values it sent")
-	require.Equal(t, 1, api.calls["CreateGlossary"], "Find sends no create")
+	require.Equal(t, id, found, "AWS answers the create sent again with the glossary it made")
+	require.Equal(t, 2, api.calls["CreateGlossary"], "Find sends the create again")
+	require.Equal(t, 1, api.store.Count(glossaryType))
 
 	lost.Held = heldBy(id)
 	found, err = h.Find(t.Context(), lost)
 	require.NoError(t, err)
 	require.Empty(t, found, "a glossary another alias holds isn't the lost create's")
+	require.Equal(t, 2, api.calls["CreateGlossary"], "Find sends no create when AWS has no match")
 	lost.Held = func(context.Context, string) (bool, error) { return false, errors.New("the store is down") }
 	_, err = h.Find(t.Context(), lost)
 	require.ErrorContains(t, err, "the store is down")
@@ -404,27 +410,29 @@ func Test_Glossary_Find(t *testing.T) {
 		"another name":    with(glossaryTemplate, map[string]any{"Name": "Sales"}),
 		"another domain":  with(glossaryTemplate, map[string]any{"DomainIdentifier": testDomainV2}),
 	} {
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties})
+		found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, ClientToken: "token-1"})
 		require.NoError(t, err, name)
 		require.Empty(t, found, name)
 	}
 	_, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(glossaryTemplate, map[string]any{"Name": nil})})
 	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "must be set")
+	_, err = h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(glossaryTemplate, map[string]any{"UsageRestrictions": "x"})})
+	require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "ASSET_GOVERNED_TERMS")
 
 	// Search still shows a deleted glossary, which Find reads again and leaves out.
 	require.NoError(t, h.Delete(t.Context(), testRegion, id))
 	found, err = h.Find(t.Context(), lost)
 	require.NoError(t, err)
 	require.Empty(t, found)
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: glossaryTemplate, ClientToken: "token-2"})
+
+	// Another writer makes a glossary with the lost create's values. AWS answers the lost create's token with the
+	// deleted glossary, so this one isn't the create's.
+	other, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: glossaryTemplate, ClientToken: "token-2"})
 	require.NoError(t, err)
 	found, err = h.Find(t.Context(), lost)
 	require.NoError(t, err)
-	require.Equal(t, again, found)
-
-	api.store.Put(glossaryType, testDomain+"|gcopy", with(glossaryTemplate, map[string]any{"Id": "gcopy"}))
-	_, err = h.Find(t.Context(), lost)
-	require.ErrorContains(t, err, "can't tell which one")
+	require.Empty(t, found, "a glossary another writer made with the same values isn't the lost create's")
+	require.Equal(t, []string{other}, api.store.List(glossaryType))
 
 	api.errs["GetGlossary"] = fault("ThrottlingException", "Rate exceeded")
 	_, err = h.Find(t.Context(), lost)
@@ -432,6 +440,43 @@ func Test_Glossary_Find(t *testing.T) {
 	api.errs["Search"] = fault("ThrottlingException", "Rate exceeded")
 	_, err = h.Find(t.Context(), lost)
 	require.ErrorContains(t, err, "ThrottlingException")
+}
+
+// Test_Find_Unmanaged checks that a glossary or term with every value of a lost create that never reached AWS, such
+// as one made outside Radius, gets a conflict and stays as it is, so neither a PUT nor a DELETE takes it, while a
+// lost create's own resource, changed since, is still found.
+func Test_Find_Unmanaged(t *testing.T) {
+	g, glossaryAPI, glossary := newGlossary(t, glossaryTemplate)
+	terms, termAPI, term := newTerm(t, termTemplate)
+	for name, tc := range map[string]struct {
+		handler    native.Finder
+		api        *fakeAPI
+		typeName   string
+		properties map[string]any
+		mine       string
+		change     map[string]any
+	}{
+		"glossary": {g, glossaryAPI, glossaryType, glossaryTemplate, glossary, map[string]any{"Description": "Changed outside Radius"}},
+		"term":     {terms, termAPI, termType, termTemplate, term, map[string]any{"ShortDescription": "Changed outside Radius"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := tc.api.store.Resource(tc.typeName, tc.mine)
+			lost := native.CreateRequest{Region: testRegion, Properties: tc.properties, ClientToken: "token-lost", FromRecord: true}
+			_, err := tc.handler.Find(t.Context(), lost)
+			require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "an interrupted create of this resource didn't make")
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.True(t, failure.Conflict)
+			require.Equal(t, []string{tc.mine}, tc.api.store.List(tc.typeName), "Find makes nothing")
+			require.Equal(t, before, tc.api.store.Resource(tc.typeName, tc.mine), "Find changes nothing")
+
+			tc.api.store.Put(tc.typeName, tc.mine, with(before, tc.change))
+			lost.ClientToken = "token-1"
+			found, err := tc.handler.Find(t.Context(), lost)
+			require.NoError(t, err)
+			require.Equal(t, tc.mine, found, "the lost create's resource is found, even with values changed since")
+		})
+	}
 }
 
 // Test_Glossary_DeleteToken checks that a delete enables the glossary again when AWS rejects it, if the glossary was
@@ -524,66 +569,81 @@ func (n *noisySearch) Search(ctx context.Context, in *datazone.SearchInput, opts
 // Test_Find_NoisySearch checks that Find counts a resource Search shows twice once, and leaves out what isn't a match.
 func Test_Find_NoisySearch(t *testing.T) {
 	_, api, glossary := newGlossary(t, glossaryTemplate)
-	found, err := NewGlossary(&noisySearch{api}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: glossaryTemplate})
+	found, err := NewGlossary(&noisySearch{api}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: glossaryTemplate, ClientToken: "token-1"})
 	require.NoError(t, err)
 	require.Equal(t, glossary, found)
 
 	_, termAPI, term := newTerm(t, termTemplate)
-	found, err = NewGlossaryTerm(&noisySearch{termAPI}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: termTemplate})
+	found, err = NewGlossaryTerm(&noisySearch{termAPI}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: termTemplate, ClientToken: "token-1"})
 	require.NoError(t, err)
 	require.Equal(t, term, found)
 }
 
-// Test_Find_OtherValues checks that Find adopts only a resource with every value the lost create sent, with AWS's
-// defaults for the ones it left out, and that one with the name but other values, such as one made outside Radius,
-// gets a conflict, so a DELETE never deletes it.
-func Test_Find_OtherValues(t *testing.T) {
-	bare := with(glossaryTemplate, map[string]any{"Description": nil, "Status": nil})
-	h, api, id := newGlossary(t, bare)
-	for name, properties := range map[string]map[string]any{
-		"the same values":                     bare,
-		"Status AWS's default":                with(bare, map[string]any{"Status": statusEnabled}),
-		"an empty Status a lost create saved": with(bare, map[string]any{"Status": ""}),
-		"no usage restrictions":               with(bare, map[string]any{"UsageRestrictions": []any{}}),
-	} {
-		found, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, FromRecord: true})
-		require.NoError(t, err, name)
-		require.Equal(t, id, found, name)
-	}
-	for name, properties := range map[string]map[string]any{
-		"another description":  with(bare, map[string]any{"Description": "Other"}),
-		"another status":       with(bare, map[string]any{"Status": statusDisabled}),
-		"usage restrictions":   with(bare, map[string]any{"UsageRestrictions": []any{"ASSET_GOVERNED_TERMS"}}),
-		"invalid restrictions": with(bare, map[string]any{"UsageRestrictions": "x"}),
-	} {
-		_, err := h.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, FromRecord: true})
-		require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "can't tell whether that create made it", name)
-		var failure *native.Failure
-		require.ErrorAs(t, err, &failure)
-		require.True(t, failure.Conflict, name)
-	}
-	require.Equal(t, 1, api.calls["CreateGlossary"], "Find sends no create")
+// beforeCreate runs hook before each create a Find sends again, as another writer that changes AWS between Find's
+// search and that create.
+type beforeCreate struct {
+	*fakeAPI
+	hook func()
+}
 
-	terms, _, term := newTerm(t, with(termTemplate, map[string]any{"TermRelations": map[string]any{"IsA": []any{testKind, otherKind}}}))
-	same := with(termTemplate, map[string]any{"TermRelations": map[string]any{"IsA": []any{otherKind, testKind}, "Classifies": []any{}}})
-	found, err := terms.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: same, FromRecord: true})
-	require.NoError(t, err)
-	require.Equal(t, term, found, "relations count in any order, and an empty list as none")
-	for name, properties := range map[string]map[string]any{
-		"other relations":     with(termTemplate, map[string]any{"TermRelations": map[string]any{"IsA": []any{testKind}}}),
-		"no relations":        with(termTemplate, map[string]any{"TermRelations": nil}),
-		"invalid relations":   with(termTemplate, map[string]any{"TermRelations": "x"}),
-		"another short":       with(same, map[string]any{"ShortDescription": "Other"}),
-		"no long description": with(same, map[string]any{"LongDescription": nil}),
-		"another status":      with(same, map[string]any{"Status": statusDisabled}),
+func (b *beforeCreate) CreateGlossary(ctx context.Context, in *datazone.CreateGlossaryInput, opts ...func(*datazone.Options)) (*datazone.CreateGlossaryOutput, error) {
+	b.hook()
+	return b.fakeAPI.CreateGlossary(ctx, in, opts...)
+}
+
+func (b *beforeCreate) CreateGlossaryTerm(ctx context.Context, in *datazone.CreateGlossaryTermInput, opts ...func(*datazone.Options)) (*datazone.CreateGlossaryTermOutput, error) {
+	b.hook()
+	return b.fakeAPI.CreateGlossaryTerm(ctx, in, opts...)
+}
+
+// Test_Find_Resend checks how Find goes by AWS's answer to the create it sends again: a glossary or term AWS makes
+// then, because the match was deleted after Find read it, is the create's, and an error of the create or of the read
+// after it keeps UCP from taking anything.
+func Test_Find_Resend(t *testing.T) {
+	_, glossaryAPI, glossary := newGlossary(t, glossaryTemplate)
+	_, termAPI, term := newTerm(t, termTemplate)
+	for name, tc := range map[string]struct {
+		finder     func(api *beforeCreate) native.Finder
+		api        *fakeAPI
+		typeName   string
+		properties map[string]any
+		other      string
+		create     string
+		read       string
+	}{
+		"glossary": {func(api *beforeCreate) native.Finder { return NewGlossary(api) }, glossaryAPI, glossaryType, glossaryTemplate, glossary, "CreateGlossary", "GetGlossary"},
+		"term":     {func(api *beforeCreate) native.Finder { return NewGlossaryTerm(api) }, termAPI, termType, termTemplate, term, "CreateGlossaryTerm", "GetGlossaryTerm"},
 	} {
-		_, err := terms.Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: properties, FromRecord: true})
-		require.Contains(t, requireFailure(t, err, native.OutcomeRejected, true), "can't tell whether that create made it", name)
+		t.Run(name, func(t *testing.T) {
+			api := &beforeCreate{fakeAPI: tc.api}
+			lost := native.CreateRequest{Region: testRegion, Properties: tc.properties, ClientToken: "token-lost", FromRecord: true}
+
+			api.hook = func() { tc.api.errs[tc.create] = fault("ThrottlingException", "Rate exceeded") }
+			_, err := tc.finder(api).Find(t.Context(), lost)
+			require.ErrorContains(t, err, "ThrottlingException")
+			delete(tc.api.errs, tc.create)
+
+			// Another writer deletes its match after Find read it, so the create Find sends again makes the resource.
+			api.hook = func() { tc.api.remove(tc.typeName, tc.other) }
+			lost.ClientToken = "token-race-1"
+			found, err := tc.finder(api).Find(t.Context(), lost)
+			require.NoError(t, err)
+			require.Equal(t, tc.api.store.List(tc.typeName), []string{found}, "the resource the create made when sent again is the create's")
+			require.NotEqual(t, tc.other, found)
+
+			api.hook = func() {
+				tc.api.errs[tc.read] = fault("ThrottlingException", "Rate exceeded")
+				tc.api.remove(tc.typeName, found)
+			}
+			lost.ClientToken = "token-race-2"
+			_, err = tc.finder(api).Find(t.Context(), lost)
+			require.ErrorContains(t, err, "ThrottlingException", "the read of what the create returned fails")
+			delete(tc.api.errs, tc.read)
+		})
 	}
 }
 
-// renamedSearch answers Search with every item named name, as a search index that still has an old name may, and
-// GetGlossaryTerm without relations for a term that has none, as AWS may leave them out.
+// renamedSearch answers Search with every item named name, as a search index that still has an old name may.
 type renamedSearch struct {
 	*fakeAPI
 	name string
@@ -606,29 +666,127 @@ func (r *renamedSearch) Search(ctx context.Context, in *datazone.SearchInput, op
 	return out, nil
 }
 
-func (r *renamedSearch) GetGlossaryTerm(ctx context.Context, in *datazone.GetGlossaryTermInput, opts ...func(*datazone.Options)) (*datazone.GetGlossaryTermOutput, error) {
-	out, err := r.fakeAPI.GetGlossaryTerm(ctx, in, opts...)
-	if err == nil && len(out.TermRelations.IsA) == 0 && len(out.TermRelations.Classifies) == 0 {
-		out.TermRelations = nil
-	}
-	return out, err
-}
-
 // Test_Find_ReadBack checks that Find reads each match again and goes by what the read returns: a resource Search
-// still shows under an old name isn't a match, and the values the read returns, such as usage restrictions, decide.
+// still shows under an old name isn't a match.
 func Test_Find_ReadBack(t *testing.T) {
 	restricted := with(glossaryTemplate, map[string]any{"DomainIdentifier": testDomainV2, "UsageRestrictions": []any{"ASSET_GOVERNED_TERMS"}})
 	h, api, id := newGlossary(t, restricted)
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: testRegion, ClientToken: "token-2", Properties: with(restricted, map[string]any{"Name": "finance"})})
 	require.NoError(t, err)
-	found, err := NewGlossary(&renamedSearch{fakeAPI: api, name: "sales"}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: restricted, FromRecord: true})
+	found, err := NewGlossary(&renamedSearch{fakeAPI: api, name: "sales"}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: restricted, ClientToken: "token-1", FromRecord: true})
 	require.NoError(t, err)
 	require.Equal(t, id, found)
 
 	terms, termAPI, term := newTerm(t, with(termTemplate, map[string]any{"TermRelations": nil}))
 	_, err = terms.Create(t.Context(), native.CreateRequest{Region: testRegion, ClientToken: "token-2", Properties: with(termTemplate, map[string]any{"Name": "cost", "TermRelations": nil})})
 	require.NoError(t, err)
-	found, err = NewGlossaryTerm(&renamedSearch{fakeAPI: termAPI, name: "revenue"}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"TermRelations": nil}), FromRecord: true})
+	found, err = NewGlossaryTerm(&renamedSearch{fakeAPI: termAPI, name: "revenue"}).Find(t.Context(), native.CreateRequest{Region: testRegion, Properties: with(termTemplate, map[string]any{"TermRelations": nil}), ClientToken: "token-1", FromRecord: true})
 	require.NoError(t, err)
 	require.Equal(t, term, found)
+}
+
+// losingAPI is a fake whose next create, while lose is set, fails with a server error, as a create whose outcome UCP
+// doesn't learn. When reached is true, AWS made the resource before the error.
+type losingAPI struct {
+	*fakeAPI
+	lose    bool
+	reached bool
+}
+
+// lost returns the error of a create UCP lost, after the create when reached is true.
+func (l *losingAPI) lost(create func() error) error {
+	l.lose = false
+	if l.reached {
+		if err := create(); err != nil {
+			return err
+		}
+	}
+	return &smithy.GenericAPIError{Code: "InternalServerException", Message: "the response was lost", Fault: smithy.FaultServer}
+}
+
+func (l *losingAPI) CreateGlossary(ctx context.Context, in *datazone.CreateGlossaryInput, opts ...func(*datazone.Options)) (*datazone.CreateGlossaryOutput, error) {
+	if !l.lose {
+		return l.fakeAPI.CreateGlossary(ctx, in, opts...)
+	}
+	return nil, l.lost(func() error {
+		_, err := l.fakeAPI.CreateGlossary(ctx, in, opts...)
+		return err
+	})
+}
+
+func (l *losingAPI) CreateGlossaryTerm(ctx context.Context, in *datazone.CreateGlossaryTermInput, opts ...func(*datazone.Options)) (*datazone.CreateGlossaryTermOutput, error) {
+	if !l.lose {
+		return l.fakeAPI.CreateGlossaryTerm(ctx, in, opts...)
+	}
+	return nil, l.lost(func() error {
+		_, err := l.fakeAPI.CreateGlossaryTerm(ctx, in, opts...)
+		return err
+	})
+}
+
+// Test_LostCreate_Unmanaged deploys a glossary and a term whose create UCP loses, through UCP's controllers and worker.
+// When the create never reached AWS and another writer then made one with the same values, a PUT gets 409, and a
+// DELETE removes only the record, and both leave it as it is. When the create reached AWS, a DELETE finds and deletes what it made.
+func Test_LostCreate_Unmanaged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		suite      nativetest.Suite
+		newAPI     func(store *awsfake.CloudControl) *fakeAPI
+		handler    func(api *losingAPI) native.Handler
+		properties map[string]any
+	}{
+		"glossary": {glossarySuite(t), newFakeAPI, func(api *losingAPI) native.Handler { return NewGlossary(api) }, glossaryTemplate},
+		"term":     {termSuite(t), newTermAPI, func(api *losingAPI) native.Handler { return NewGlossaryTerm(api) }, termTemplate},
+	} {
+		deploy := func(t *testing.T, reached bool) (*nativetest.Deployment, *losingAPI) {
+			var api *losingAPI
+			s := tc.suite
+			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+				api = &losingAPI{fakeAPI: tc.newAPI(store), lose: true, reached: reached}
+				return tc.handler(api)
+			}
+			d := nativetest.NewDeployment(t, s)
+			status, identifier := d.Put(tc.properties)
+			require.GreaterOrEqual(t, status, http.StatusInternalServerError)
+			require.Empty(t, identifier, "UCP doesn't know what the create made")
+			return d, api
+		}
+
+		t.Run(name+" made outside Radius", func(t *testing.T) {
+			d, api := deploy(t, false)
+			require.Empty(t, api.store.List(tc.suite.TypeName), "the create never reached AWS")
+			outside, err := tc.handler(&losingAPI{fakeAPI: api.fakeAPI}).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: tc.properties, ClientToken: "outside"})
+			require.NoError(t, err)
+			before := api.store.Resource(tc.suite.TypeName, outside)
+
+			status, _ := d.Put(tc.properties)
+			require.Equal(t, http.StatusConflict, status)
+			require.Equal(t, []string{outside}, api.store.List(tc.suite.TypeName), "the PUT takes nothing and makes nothing")
+			require.Equal(t, before, api.store.Resource(tc.suite.TypeName, outside), "the PUT changes nothing")
+
+			require.Equal(t, http.StatusNoContent, d.Delete())
+			require.Equal(t, []string{outside}, api.store.List(tc.suite.TypeName))
+			require.Equal(t, before, api.store.Resource(tc.suite.TypeName, outside), "the DELETE leaves it as it is")
+			// The record is gone, so a PUT sends a new create, which AWS rejects because the name is taken, rather than
+			// finding the interrupted one.
+			status, identifier := d.Put(tc.properties)
+			require.Equal(t, http.StatusBadRequest, status)
+			require.Empty(t, identifier, "UCP keeps no record of a create AWS rejected")
+			require.Equal(t, before, api.store.Resource(tc.suite.TypeName, outside))
+		})
+
+		t.Run(name+" made by the lost create", func(t *testing.T) {
+			d, api := deploy(t, true)
+			require.Len(t, api.store.List(tc.suite.TypeName), 1, "the create reached AWS")
+			d.Remove()
+			require.Empty(t, api.store.List(tc.suite.TypeName), "the DELETE finds and deletes what the lost create made")
+		})
+
+		t.Run(name+" deployed again after the lost create", func(t *testing.T) {
+			d, api := deploy(t, true)
+			made := api.store.List(tc.suite.TypeName)
+			status, identifier := d.Put(tc.properties)
+			require.Less(t, status, http.StatusBadRequest)
+			require.Equal(t, made, []string{identifier}, "the PUT finds what the lost create made")
+		})
+	}
 }

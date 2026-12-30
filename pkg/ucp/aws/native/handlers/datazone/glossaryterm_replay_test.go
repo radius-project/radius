@@ -28,7 +28,7 @@ import (
 )
 
 // Test_Replay_GlossaryTerm creates a term that is a kind of another term, finds it by its glossary and name as after a
-// lost create, then moves it to another glossary, renames it, and removes its relations and Status, which enables it,
+// lost create, and leaves it to a lost create that never reached AWS, then moves it to another glossary, renames it, and removes its relations and Status, which enables it,
 // and deletes it, which disables it first, against AWS's responses.
 func Test_Replay_GlossaryTerm(t *testing.T) {
 	s := awsreplay.New(t, "testdata/glossaryterm.json")
@@ -49,7 +49,7 @@ func Test_Replay_GlossaryTerm(t *testing.T) {
 		"LongDescription":    "Money the business takes in",
 	})
 	update["Status"], update["TermRelations"] = nil, nil
-	h := NewGlossaryTerm(api)
+	h := &keptToken{Handler: NewGlossaryTerm(api), DeletePreparer: NewGlossaryTerm(api)}
 	nativetest.Lifecycle{
 		Handler:     h,
 		Between:     findCreate(t, s, h, termType, properties),
