@@ -380,15 +380,17 @@ func TestDeleteResource_Run_EncryptedValueIsNotPassedToRecipe(t *testing.T) {
 	cfg := configloader.NewMockConfigurationLoader(mctrl)
 	resource := &TestResource{ID: TestResourceID, Type: TestResourceType}
 	resource.Properties.Environment = TestEnvironmentID
-	resource.Properties.Credentials = map[string]any{
-		"username": "admin",
-		"password": map[string]any{"version": 1, "encrypted": "Y2lwaGVydGV4dA==", "nonce": "MTIzNDU2Nzg5MDEy", "ad": "aGFzaA=="},
-	}
+	encrypted := map[string]any{"version": float64(1), "encrypted": "Y2lwaGVydGV4dA==", "nonce": "MTIzNDU2Nzg5MDEy", "ad": "aGFzaA=="}
+	resource.Properties.Credentials = map[string]any{"username": "admin", "password": encrypted}
+	resource.Properties.Recipe.Parameters = map[string]any{"size": "small", "login": map[string]any{"token": encrypted}}
 	db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: resource, ETag: "etag"}, nil)
 	db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).Return(nil)
 	cfg.EXPECT().LoadConfiguration(gomock.Any(), gomock.Any()).Return(&recipes.Configuration{}, nil)
 	eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
 		require.Equal(t, map[string]any{"username": "admin", "password": nil}, opts.Recipe.Properties["credentials"])
+		require.Equal(t, map[string]any{"size": "small", "login": map[string]any{"token": nil}}, opts.Recipe.Parameters)
+		// The resource can be saved again during the delete, so it keeps its values.
+		require.Equal(t, map[string]any{"token": encrypted}, resource.Properties.Recipe.Parameters["login"])
 		return nil
 	})
 

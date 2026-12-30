@@ -101,6 +101,14 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 			return ctrl.Result{}, err
 		}
 		encryption.RedactEncryptedValues(resourceProperties)
+		// Redact a copy, because the resource can be saved again during the delete.
+		var recipeParameters map[string]any
+		if parameters := recipeDataModel.GetRecipe().Parameters; parameters != nil {
+			if recipeParameters, err = deepCopyProperties(parameters); err != nil {
+				return ctrl.Result{}, err
+			}
+			encryption.RedactEncryptedValues(recipeParameters)
+		}
 		// The request ID keeps the caller's casing, which may not match the
 		// resource type the environment registers its recipe for, so use the
 		// ID stored with the resource when there is one.
@@ -112,7 +120,7 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 			Name:          recipeDataModel.GetRecipe().Name,
 			EnvironmentID: data.ResourceMetadata().EnvironmentID(),
 			ApplicationID: data.ResourceMetadata().ApplicationID(),
-			Parameters:    recipeDataModel.GetRecipe().Parameters,
+			Parameters:    recipeParameters,
 			ResourceID:    resourceID,
 			Properties:    resourceProperties,
 		}

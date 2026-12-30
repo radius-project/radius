@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/recipes/driver"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -110,11 +111,12 @@ func Test_Dynamic_Resource_EncryptedValueIsNeverReturned(t *testing.T) {
 	requireRedacted(list, items.Value[0])
 
 	// The recipe gets its own resource's value, but not the value of the resource it connects to.
+	// The driver runs on the worker's goroutine, where a failed require would leave the operation unfinished.
 	mockDriver.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, options driver.ExecuteOptions) (*recipes.RecipeOutput, error) {
-		require.Equal(t, "own-p@ss", options.Recipe.Properties["password"])
+		assert.Equal(t, "own-p@ss", options.Recipe.Properties["password"])
 		connected := options.Recipe.ConnectedResourcesProperties["db"].Properties
-		require.Equal(t, "admin", connected["username"])
-		require.Nil(t, connected["password"])
+		assert.Equal(t, "admin", connected["username"])
+		assert.Nil(t, connected["password"])
 		return recipeOutput(), nil
 	})
 	response = ucp.MakeTypedRequest(http.MethodPut, testRecipeResourceURL, map[string]any{"properties": map[string]any{
