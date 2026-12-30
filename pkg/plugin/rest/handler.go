@@ -389,7 +389,7 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		switch {
 		case ok:
 			out = append(out, write{call: h.fieldCall(own, v, f, h.withWriteOnly(target, request.Desired)), fields: []string{f}, sendBack: sameFields(own.SendBack), noKey: true})
-		case slices.Contains(update.Alone, f) && update.Method != http.MethodPut:
+		case slices.Contains(update.Alone, f) && update.Mask != MaskWhole:
 			alone = append(alone, f)
 		default:
 			rest = append(rest, f)
@@ -476,7 +476,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 		body = map[string]any{update.BodyField: resource}
 	}
 	switch {
-	case c.method == http.MethodPut || update.Mask == MaskNone || update.Mask == MaskWhole:
+	case update.Mask == MaskNone || update.Mask == MaskWhole:
 	case update.Mask == MaskInBody:
 		body["updateMask"] = strings.Join(fields, ",")
 	default:
@@ -488,7 +488,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 
 // patchesFields reports whether an update's body has only the fields it changes, rather than the whole resource.
 func (h *Handler) patchesFields() bool {
-	return h.api().Update.Mask == MaskNone && h.api().Update.Method != http.MethodPut
+	return h.api().Update.Mask == MaskNone
 }
 
 // withWriteOnly returns target with the template's write-only values from desired, which a read never returns.

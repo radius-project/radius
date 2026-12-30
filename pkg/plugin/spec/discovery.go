@@ -740,7 +740,9 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 	case calls.update != nil && calls.update.request() == calls.kind:
 		method = calls.update
 		api.Update.Method, api.Update.Mask = calls.update.HTTPMethod, rest.MaskNone
-		if _, ok := calls.update.Parameters["updateMask"]; ok && calls.update.HTTPMethod != http.MethodPut {
+		if calls.update.HTTPMethod == http.MethodPut {
+			api.Update.Mask = rest.MaskWhole
+		} else if _, ok := calls.update.Parameters["updateMask"]; ok {
 			api.Update.Mask = rest.MaskInQuery
 		}
 	}

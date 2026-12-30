@@ -276,7 +276,7 @@ func Test_Discovery_Shapes(t *testing.T) {
 	user := build("users")
 	require.Equal(t, []string{"/properties/auth/sharedSecret", "/properties/password"}, user.WriteOnlyProperties)
 	// The update and the delete name the resource in the query.
-	require.Equal(t, rest.UpdateAPI{Method: "PUT", Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}, Mask: rest.MaskNone}, user.API.Update)
+	require.Equal(t, rest.UpdateAPI{Method: "PUT", Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}, Mask: rest.MaskWhole}, user.API.Update)
 	require.Equal(t, &rest.CallAPI{Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}}, user.API.Delete)
 
 	// The cloud picks the ID, outside any project.

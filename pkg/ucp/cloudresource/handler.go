@@ -144,7 +144,7 @@ type CreateRequest struct {
 	Properties map[string]any
 
 	// ClientToken is a UUID saved on the record before the first create, and the same on every attempt to create this
-	// resource. A handler sends it as the API's idempotency token, such as a request ID, or tags the create with it.
+	// resource until an operation the cloud started for it fails. A handler sends it as the API's idempotency token, such as a request ID, or tags the create with it.
 	ClientToken string
 
 	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template.

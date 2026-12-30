@@ -66,8 +66,7 @@ const (
 	// MaskNone sends no mask: the body is a JSON merge patch of the changed fields.
 	MaskNone MaskLocation = "none"
 
-	// MaskWhole sends no mask and the whole resource, as a PUT does, for an API whose PATCH replaces every field it
-	// gets.
+	// MaskWhole sends no mask and the whole resource, for a PUT, and for an API whose PATCH replaces every field it gets.
 	MaskWhole MaskLocation = "whole"
 )
 

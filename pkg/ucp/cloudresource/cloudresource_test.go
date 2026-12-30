@@ -46,6 +46,10 @@ type testHandler struct {
 	mu      sync.Mutex
 	exists  map[string]map[string]any
 	creates int
+
+	// tokens are the client tokens of the creates, and failure, when set, is how the operations end.
+	tokens  []string
+	failure *Failure
 }
 
 func (h *testHandler) TypeName() string { return "GCP.Test/Widget" }
@@ -62,6 +66,10 @@ func (h *testHandler) Create(_ context.Context, request CreateRequest) (Started,
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.creates++
+	h.tokens = append(h.tokens, request.ClientToken)
+	if h.failure != nil {
+		return Started{Token: "op-1"}, nil
+	}
 	stored := map[string]any{}
 	for k, v := range request.Properties {
 		if k != "password" {
@@ -79,7 +87,7 @@ func (h *testHandler) Progress(_ context.Context, request ProgressRequest) (Prog
 	if request.Token != "op-1" {
 		return Progress{}, &Failure{Message: "unknown operation"}
 	}
-	return Progress{Done: h.done.Load()}, nil
+	return Progress{Done: h.done.Load(), Failure: h.failure}, nil
 }
 
 var testSchema = &Schema{
@@ -217,6 +225,27 @@ func TestEngine_ResumesStaleOperation(t *testing.T) {
 	require.Len(t, sm.ops, 2)
 	require.Equal(t, operationID, sm.ops[1].OperationID)
 	require.Equal(t, 1, h.creates)
+}
+
+// The next deploy after a failed create sends a new client token. With the same one, a cloud that keeps idempotency keys
+// answers with the first failure again, and never tries.
+func TestWorker_NewClientTokenAfterAFailedCreate(t *testing.T) {
+	h := &testHandler{exists: map[string]map[string]any{}, failure: &Failure{Message: "the zone has no capacity"}}
+	h.done.Store(true)
+	plane := testPlane(t, h)
+	db := inmemory.NewClient()
+	sm := &queued{}
+	e := NewEngine(plane, db, sm, "")
+
+	for i := range 2 {
+		w := put(t, e, `{"properties": {"name": "w1"}}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		res, err := NewWorker(ctrl.Options{DatabaseClient: db}, func(context.Context, string) *Plane { return plane }, v1.OperationPut).Run(t.Context(), &ctrl.Request{ResourceID: testID, OperationID: sm.ops[i].OperationID})
+		require.NoError(t, err)
+		require.Contains(t, res.Error.Message, "no capacity")
+	}
+	require.Len(t, h.tokens, 2)
+	require.NotEqual(t, h.tokens[0], h.tokens[1])
 }
 
 // A create that finishes without saying which resource it made fails, because the next deploy would make another.
