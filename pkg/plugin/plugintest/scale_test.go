@@ -53,7 +53,7 @@ func Test_Install_ManyTypes(t *testing.T) {
 	}
 	t.Logf("%d types, %d bytes of schemas", len(p.Plugin().Types), total)
 
-	h, err := start(ctx, p.Plugin().Name, "token")
+	h, err := start(ctx, p.Plugin().Name, "token", fakePollInterval)
 	require.NoError(t, err)
 	defer h.stop()
 	require.NoError(t, h.install(ctx, p.Plugin().Name, listener.Addr().String()))

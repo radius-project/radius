@@ -179,8 +179,9 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	r.Output.LogInfo("\nScope: /planes/%s/{planeName}/%s", c.Name, scopePattern(c.Scope))
 	r.Output.LogInfo("\nTypes:")
 	for i, doc := range docs {
+		names := doc.Names(c.Namespace, c.Scope)
 		for _, candidate := range doc.Candidates {
-			typeName := doc.Type(c.Namespace, candidate)
+			typeName := names[candidate.Resource]
 			if name, ok := named[c.Specs[i].File+"#"+candidate.Resource]; ok {
 				typeName = name
 			}

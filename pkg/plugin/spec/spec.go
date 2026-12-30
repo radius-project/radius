@@ -96,6 +96,55 @@ func (d *Document) Type(namespace string, c *Candidate) string {
 	return namespace + "." + d.Service + "/" + c.Kind
 }
 
+// Names returns a name for each candidate's type, such as GCP.Compute/Disk, by its resource. When several candidates
+// have the same kind, the one closest to the first scope segment keeps it, and the others are named after their
+// collection, such as RegionDisk, or their parent, such as FolderSink.
+func (d *Document) Names(namespace string, scope []string) map[string]string {
+	order := slices.Clone(d.Candidates)
+	inScope := func(c *Candidate) bool {
+		return len(scope) == 0 || len(c.ScopeSegments) == 0 || normalize(c.ScopeSegments[0]) == normalize(scope[0])
+	}
+	slices.SortStableFunc(order, func(a, b *Candidate) int {
+		if inScope(a) != inScope(b) {
+			if inScope(a) {
+				return -1
+			}
+			return 1
+		}
+		// addresses has the kind Address by its own name, and globalAddresses doesn't.
+		if own := a.Collection == a.Kind; own != (b.Collection == b.Kind) {
+			if own {
+				return -1
+			}
+			return 1
+		}
+		return len(a.ScopeSegments) - len(b.ScopeSegments)
+	})
+	names, taken := map[string]string{}, map[string]bool{}
+	for _, usable := range []bool{true, false} {
+		for _, c := range order {
+			if (c.Reason == "") != usable {
+				continue
+			}
+			options := []string{c.Kind}
+			if c.Collection != "" {
+				options = append(options, c.Collection)
+			}
+			for _, segment := range slices.Backward(c.ScopeSegments) {
+				options = append(options, kindName(segment)+c.Kind)
+			}
+			names[c.Resource] = d.Type(namespace, c)
+			for _, kind := range options {
+				if name := namespace + "." + d.Service + "/" + kind; !taken[strings.ToLower(name)] {
+					names[c.Resource], taken[strings.ToLower(name)] = name, true
+					break
+				}
+			}
+		}
+	}
+	return names
+}
+
 // Build returns the candidate's schema for a scope, or the reason it doesn't fit.
 func (d *Document) Build(namespace string, c *Candidate, scope []string) (*rest.Schema, error) {
 	if c.Reason != "" {

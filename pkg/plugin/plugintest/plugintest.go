@@ -54,6 +54,9 @@ const (
 	apiVersion = "2023-10-01-preview"
 	owner      = "deploy;/planes/radius/local/resourceGroups/test;;"
 	fakeToken  = "fake-token"
+
+	// fakePollInterval is how often Radius polls the fake, which answers at once.
+	fakePollInterval = 20 * time.Millisecond
 )
 
 // Result is the result of one step of one test.
@@ -121,7 +124,7 @@ func Run(ctx context.Context, folder *folder.Folder, options Options) (*Report, 
 	}
 	defer stopPlugin()
 
-	host, err := start(ctx, def.Name, fakeToken)
+	host, err := start(ctx, def.Name, fakeToken, fakePollInterval)
 	if err != nil {
 		return nil, err
 	}
@@ -244,9 +247,9 @@ type host struct {
 	stop    func()
 }
 
-// start runs UCP in process with in-memory stores. It sends the plugin the static token for cloud.
-func start(ctx context.Context, cloud string, staticToken string) (*host, error) {
-	cloudresource.PollInterval = 20 * time.Millisecond
+// start runs UCP in process with in-memory stores, polling the cloud every pollInterval. It sends the plugin the static token for cloud.
+func start(ctx context.Context, cloud string, staticToken string, pollInterval time.Duration) (*host, error) {
+	cloudresource.PollInterval = pollInterval
 	dir, err := os.MkdirTemp("", "rad-cloud-test-*")
 	if err != nil {
 		return nil, err
