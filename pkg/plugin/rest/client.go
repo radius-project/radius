@@ -183,11 +183,7 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	}
 	req.Header.Set(header, value)
 
-	httpClient := cl.HTTP
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: time.Minute}
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := cl.httpClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -273,4 +269,34 @@ func refusesCredential(e *APIError) bool {
 		return !strings.Contains(reason, "ratelimit") && !strings.Contains(reason, "rate_limit")
 	}
 	return false
+}
+
+func (cl *Client) httpClient() *http.Client {
+	if cl.HTTP != nil {
+		return cl.HTTP
+	}
+	return &http.Client{Timeout: time.Minute}
+}
+
+// DoHTTP sends a request that Go code built and signed itself, for an API that isn't REST with a token header, such as
+// one that speaks the S3 or SQS protocol and signs each request with the credential's fields (CredentialField). It
+// adds no sign-in header and returns the reply as it is; the caller closes its body. With an Endpoint, as in rad cloud
+// test, the request goes there instead of to its host, which the fake reads from HostHeader, so the same code runs
+// against the cloud and the fake.
+func (cl *Client) DoHTTP(ctx context.Context, req *http.Request) (*http.Response, error) {
+	req = req.Clone(ctx)
+	if cl.Endpoint != "" {
+		endpoint, err := url.Parse(cl.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(HostHeader, req.URL.Host)
+		req.URL.Scheme, req.URL.Host = endpoint.Scheme, endpoint.Host
+		req.URL.Path = strings.TrimSuffix(endpoint.Path, "/") + req.URL.Path
+		if req.URL.RawPath != "" {
+			req.URL.RawPath = strings.TrimSuffix(endpoint.Path, "/") + req.URL.RawPath
+		}
+		req.Host = ""
+	}
+	return cl.httpClient().Do(req)
 }

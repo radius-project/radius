@@ -18,6 +18,10 @@ package rest
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -72,4 +76,33 @@ func Test_Update_FieldsSendsEachChangedFieldWhole(t *testing.T) {
 		"environment_variables": map[string]any{"MODE": "prod", "REGION": "fr-par"},
 		"description":           nil,
 	}}, fake.bodies["PATCH /containers/web"])
+}
+
+// Go code that signs its own requests sends them with DoHTTP, which takes them to the fake in a test, and leaves the
+// headers and the reply as they are.
+func Test_DoHTTP_GoesToTheEndpointWithTheHost(t *testing.T) {
+	t.Parallel()
+	var got *http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte("<ok/>"))
+	}))
+	t.Cleanup(server.Close)
+	client := &Client{Endpoint: server.URL + "/fake"}
+
+	req, err := http.NewRequest(http.MethodPut, "https://s3.example.com/my-bucket?tagging", strings.NewReader("<Tagging/>"))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 signed")
+	resp, err := client.DoHTTP(context.Background(), req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+
+	require.Equal(t, "<ok/>", string(body))
+	require.Equal(t, "/fake/my-bucket", got.URL.Path)
+	require.Equal(t, "tagging", got.URL.RawQuery)
+	require.Equal(t, "s3.example.com", got.Header.Get(HostHeader))
+	require.Equal(t, "AWS4-HMAC-SHA256 signed", got.Header.Get("Authorization"), "no header of Radius's own replaces the signature")
+	require.Equal(t, "https", req.URL.Scheme, "the caller's request is unchanged")
 }

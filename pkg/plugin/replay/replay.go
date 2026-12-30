@@ -130,12 +130,32 @@ type Request struct {
 	Method string         `json:"method"`
 	URL    string         `json:"url"`
 	Body   map[string]any `json:"body,omitempty"`
+
+	// Text, for an API whose requests aren't JSON, such as S3's XML, is the body as it is. Leading and trailing white
+	// space doesn't count.
+	Text string `json:"text,omitempty"`
+
+	// Headers are headers the call must have, such as X-Amz-Target, which names an SQS call.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // Reply is an example reply.
 type Reply struct {
 	Status int `json:"status"`
 	Body   any `json:"body,omitempty"`
+
+	// Text, for an API whose replies aren't JSON, such as S3's XML, is the body as it is, instead of Body.
+	Text string `json:"text,omitempty"`
+
+	// Headers are the reply's headers, such as Content-Type: application/xml or an ETag.
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// received is a call the fake got.
+type received struct {
+	body   map[string]any
+	text   string
+	header http.Header
 }
 
 // Load reads a test file.
@@ -315,12 +335,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	data, _ := io.ReadAll(r.Body)
 	body := map[string]any{}
 	_ = json.Unmarshal(data, &body)
+	got := received{body: body, text: string(data), header: r.Header}
 	host := r.Header.Get(rest.HostHeader)
 	actual := r.URL.RequestURI()
 
 	for _, t := range f.tracks {
 		if t.next < len(t.calls) && (t.limit < 0 || t.next < t.limit) {
-			if vars, ok := f.match(t.calls[t.next].Request, r.Method, host, r.URL, body, t.vars); ok {
+			if vars, ok := f.match(t.calls[t.next].Request, r.Method, host, r.URL, got, t.vars); ok {
 				t.vars = vars
 				t.last = t.next
 				t.next++
@@ -331,7 +352,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, t := range f.tracks {
 		if t.last >= 0 {
-			if _, ok := f.match(t.calls[t.last].Request, r.Method, host, r.URL, body, t.vars); ok {
+			if _, ok := f.match(t.calls[t.last].Request, r.Method, host, r.URL, got, t.vars); ok {
 				f.answer(w, r, t, t.calls[t.last], body)
 				return
 			}
@@ -343,7 +364,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, t := range f.tracks {
 			for i := t.last - 1; i >= 0; i-- {
 				if strings.EqualFold(t.calls[i].Request.Method, http.MethodGet) {
-					if _, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, body, t.vars); ok {
+					if _, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, got, t.vars); ok {
 						f.answer(w, r, t, t.calls[i], body)
 						return
 					}
@@ -354,7 +375,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.serving {
 		for _, t := range f.tracks {
 			for i := t.next; i < len(t.calls); i++ {
-				if vars, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, body, t.vars); ok {
+				if vars, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, got, t.vars); ok {
 					t.vars = vars
 					t.last = i
 					t.next = i + 1
@@ -370,8 +391,15 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c := t.calls[t.next].Request
 			example := fmt.Sprintf("%s %s (%s)", c.Method, substitute(c.URL, t.vars), filepath.Base(t.scenario.File))
 			withoutBody := Request{Method: c.Method, URL: c.URL}
-			if vars, ok := match(withoutBody, r.Method, host, r.URL, body, t.vars); ok {
-				example += ", whose body differs: " + difference("", c.Body, body, vars)
+			if vars, ok := match(withoutBody, r.Method, host, r.URL, got, t.vars); ok {
+				switch {
+				case c.Text != "":
+					example += fmt.Sprintf(", whose text or headers differ: want %q, got %q", substitute(strings.TrimSpace(c.Text), vars), strings.TrimSpace(got.text))
+				case len(c.Headers) > 0 && difference("", c.Body, body, vars) == "":
+					example += fmt.Sprintf(", whose headers differ: want %v", c.Headers)
+				default:
+					example += ", whose body differs: " + difference("", c.Body, body, vars)
+				}
 			}
 			expected = append(expected, example)
 		}
@@ -412,6 +440,14 @@ func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call, 
 				out = merge(m, t.written)
 			}
 		}
+	}
+	for name, value := range c.Reply.Headers {
+		w.Header().Set(name, substitute(value, t.vars))
+	}
+	if c.Reply.Text != "" {
+		w.WriteHeader(c.Reply.Status)
+		_, _ = io.WriteString(w, substitute(c.Reply.Text, t.vars))
+		return
 	}
 	if out == nil {
 		w.WriteHeader(c.Reply.Status)
@@ -463,15 +499,15 @@ func reply(w http.ResponseWriter, status int, body any) {
 var varPattern = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
 
 // match matches a call against an example, ignoring the body when the fake is serving.
-func (f *Fake) match(example Request, method, host string, actual *url.URL, body map[string]any, vars map[string]string) (map[string]string, bool) {
+func (f *Fake) match(example Request, method, host string, actual *url.URL, got received, vars map[string]string) (map[string]string, bool) {
 	if f.serving {
-		example.Body = nil
+		example.Body, example.Text = nil, ""
 	}
-	return match(example, method, host, actual, body, vars)
+	return match(example, method, host, actual, got, vars)
 }
 
 // match reports whether a call matches an example, and returns the variables with the ones it binds.
-func match(example Request, method, host string, actual *url.URL, body map[string]any, vars map[string]string) (map[string]string, bool) {
+func match(example Request, method, host string, actual *url.URL, got received, vars map[string]string) (map[string]string, bool) {
 	if !strings.EqualFold(example.Method, method) {
 		return nil, false
 	}
@@ -504,7 +540,15 @@ func match(example Request, method, host string, actual *url.URL, body map[strin
 			return nil, false
 		}
 	}
-	if difference("", example.Body, body, bound) != "" {
+	for name, value := range example.Headers {
+		if !matchString(value, got.header.Get(name), bound) {
+			return nil, false
+		}
+	}
+	if example.Text != "" && !matchString(strings.TrimSpace(example.Text), strings.TrimSpace(got.text), bound) {
+		return nil, false
+	}
+	if difference("", example.Body, got.body, bound) != "" {
 		return nil, false
 	}
 	return bound, true

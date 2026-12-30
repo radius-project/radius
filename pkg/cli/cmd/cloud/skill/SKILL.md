@@ -13,12 +13,15 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 - Never write an example from this folder's own files: not from `spec/`, not from `cloud.yaml`, not from `fixes/`. A test written from the plugin's own files checks the plugin against itself. You may read `spec/` to learn field names, never to make up a request or a reply.
 - Never change an example only to make a test pass. When a test fails, find out from the docs whether the example or a rule is wrong. Change an example only when the docs show it was copied wrong, and say so.
 - Don't edit `spec/`. In `cloud.yaml`, change only what the person asked for, and the sign-in and scope when the docs show `rad cloud init` got them wrong (step 2).
-- Never ask for a change to Radius, and never wait for one. When files can't describe what a type needs, write Go code in this repo's `code/` (step 6). A contributor only ever changes this repo.
+- Never ask for a change to Radius, and never wait for one. When files can't describe what a type needs, write Go code in this repo's `code/` (step 7). A contributor only ever changes this repo.
+- Finish every type the person asked for. A type that needs something Radius has no setting for, or that the specs don't describe, gets Go code; that is never a reason to leave it out. Leave a type out only when the cloud itself can't do what Radius needs, and say exactly what is missing.
 - If the person has an account with the cloud, ask before running anything against it: `rad cloud test --live` creates real resources, which can cost money.
 
 ## Steps
 
 1. **Pick the types.** Read `cloud.yaml`. Work on the types the person named, or else on each type with no file in `tests/`. A type's files are named after it in lower case with hyphens, such as `gcp-widgets-widget.yaml` for `GCP.Widgets/Widget`.
+
+   A type the person names may not be in `cloud.yaml`: its API may have no spec `rad cloud init` reads, or may not be REST at all, such as one that speaks the S3 or SQS protocol. Add it to `types` with a schema of its own instead of a spec, `{type: <Type>, schema: code/<type>.yaml}`, where the file gives the type's fields as JSON Schema with links to the docs, and serve it with Go code (step 7).
 
 2. **Check sign-in and scope.** Find the cloud's authentication page. Check `credentials` in `cloud.yaml` against it: the kind of credential, and for an API key the header it goes in. Check `scope` against the URLs of the API reference, such as `regions` in `/v1/regions/{region}/...`. If `rad cloud init` got one wrong, fix it, and put the link in a comment above it.
 
@@ -74,7 +77,13 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 
    Code is the last resort: first check the docs for a rule in step 4 that fits.
 
-   An API that signs each request, such as one that speaks the S3 or SQS protocol, needs more of the credential than the header. List each field the person registers in the credential kind's `fields` in `cloud.yaml`, and the ones the code needs in its `send`, such as `send: [access_key, secret_key]`, with a link to the page that says the API needs them. The code reads them with `rest.CredentialField(ctx, "access_key")`. Keep them out of logs, errors, and the bodies of calls given to `Send`, which Radius saves.
+   **A type whose API isn't REST with a token header.** Some APIs, such as ones that speak the S3 or SQS protocol, sign each request with the credential instead of taking a token. The type then has no `api` block, and its Go code implements `cloudresource.Handler` itself:
+
+   - **The credential.** Radius sends the plugin only the credential fields its kind lists in `send`. In `cloud.yaml`, list every field the person registers in the kind's `fields`, such as `fields: [access_key, secret_key]`, and the ones the code signs with in `send`, such as `send: [access_key, secret_key]`, with a link to the page that says the API needs them. If the header of the other types takes one of them, set the kind's `apiKey.field` to it. The person then registers each field with `rad credential register cloud <name> --kind <kind> --file access_key=<file> --file secret_key=<file>`.
+   - **Signing.** The code reads the fields with `rest.CredentialField(ctx, "access_key")` and signs with them, with the cloud's own signing scheme or a maintained library for it. Don't create other credentials, such as temporary keys, on each call to sign with: when the stored key can sign, use it. Extra credentials cost calls, need cleanup, and are left behind when a call fails. Keep the fields out of logs, errors, and the bodies of calls given to `Send`, which Radius saves.
+   - **Sending.** Build each request with `net/http`, sign it, and send it with the client's `DoHTTP`, which returns the reply as it is. In `rad cloud test` it goes to the fake instead of the cloud, so the same code runs against both. `go doc github.com/radius-project/radius/pkg/plugin/rest Client.DoHTTP` says more.
+   - **Errors.** Return `cloudresource.ErrNotFound` when the resource doesn't exist, a `*cloudresource.Failure` with `ClientError` for a refusal the template caused, such as a name that belongs to someone else, and a `*cloudresource.CredentialError` for a refused credential. A call whose outcome is unknown returns the error as it is, and Radius tries again.
+   - **Tests.** A test's request and reply can be text with headers, such as XML: see `tests/README.md`.
 
 8. **Report** to the person, per type: each rule added with its link; the rules left out because the docs don't say, with what you'd need to know; every example that isn't a direct copy and where its values came from; any Go code and why files couldn't do it; and the `rad cloud test` result.
 

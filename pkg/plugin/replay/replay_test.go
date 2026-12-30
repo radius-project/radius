@@ -184,3 +184,34 @@ func Test_ServingFake_ReplacesFieldsForAHost(t *testing.T) {
 	send("PATCH", "/things/1", `{"env": {"MODE": "prod"}}`)
 	require.Equal(t, map[string]any{"MODE": "prod"}, send("GET", "/things/1", "")["env"])
 }
+
+// An API that isn't JSON, such as S3, matches its requests by text and headers, and gets its replies as text.
+func Test_Fake_TextBodiesAndHeaders(t *testing.T) {
+	t.Parallel()
+	s := &Scenario{Steps: []Step{{Calls: []Call{{
+		Request: Request{Method: "PUT", URL: "https://s3.example.com/${bucket}?tagging", Text: "<Tagging><Tag>${tag}</Tag></Tagging>", Headers: map[string]string{"X-Amz-Target": "Tag"}},
+		Reply:   Reply{Status: 200, Text: "<Done>${bucket}</Done>", Headers: map[string]string{"Content-Type": "application/xml"}},
+	}}}}}
+	f := New(s)
+	f.Bind(s, map[string]string{"bucket": "b1"})
+	f.Step(s, 0)
+	send := func(target, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", "/b1?tagging", strings.NewReader(body))
+		r.Header.Set(rest.HostHeader, "s3.example.com")
+		if target != "" {
+			r.Header.Set("X-Amz-Target", target)
+		}
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, r)
+		return w
+	}
+
+	require.Equal(t, http.StatusNotImplemented, send("", "<Tagging><Tag>t1</Tag></Tagging>").Code, "a header is missing")
+	require.Equal(t, http.StatusNotImplemented, send("Tag", "<Other/>").Code, "the text differs")
+	f.Failures()
+	w := send("Tag", "\n<Tagging><Tag>t1</Tag></Tagging>\n")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "<Done>b1</Done>", w.Body.String())
+	require.Equal(t, "application/xml", w.Header().Get("Content-Type"))
+	require.Empty(t, f.Failures())
+}
