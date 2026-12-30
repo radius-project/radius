@@ -23,6 +23,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/crypto/encryption"
 	"github.com/radius-project/radius/pkg/portableresources/datamodel"
 	"github.com/radius-project/radius/pkg/portableresources/processors"
 	"github.com/radius-project/radius/pkg/recipes"
@@ -99,6 +100,15 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		encryption.RedactEncryptedValues(resourceProperties)
+		// Redact a copy, because the resource can be saved again during the delete.
+		var recipeParameters map[string]any
+		if parameters := recipeDataModel.GetRecipe().Parameters; parameters != nil {
+			if recipeParameters, err = deepCopyProperties(parameters); err != nil {
+				return ctrl.Result{}, err
+			}
+			encryption.RedactEncryptedValues(recipeParameters)
+		}
 		// The request ID keeps the caller's casing, which may not match the
 		// resource type the environment registers its recipe for, so use the
 		// ID stored with the resource when there is one.
@@ -110,7 +120,7 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 			Name:          recipeDataModel.GetRecipe().Name,
 			EnvironmentID: data.ResourceMetadata().EnvironmentID(),
 			ApplicationID: data.ResourceMetadata().ApplicationID(),
-			Parameters:    recipeDataModel.GetRecipe().Parameters,
+			Parameters:    recipeParameters,
 			ResourceID:    resourceID,
 			Properties:    resourceProperties,
 		}

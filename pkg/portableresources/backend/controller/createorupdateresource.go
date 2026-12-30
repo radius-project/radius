@@ -439,6 +439,7 @@ func buildConnectedResource(ctx context.Context, databaseClient database.Client,
 	if err != nil {
 		return recipes.ConnectedResource{}, err
 	}
+	encryption.RedactEncryptedValues(metadata.Properties)
 
 	secretReferences, err := resolveManagedSecretReferences(ctx, databaseClient, metadata)
 	if err != nil {
