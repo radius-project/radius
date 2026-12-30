@@ -123,7 +123,6 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stern/stern v1.35.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af
 	github.com/wI2L/jsondiff v0.7.1
 	github.com/yuin/gopher-lua v1.1.2
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
