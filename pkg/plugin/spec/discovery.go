@@ -396,7 +396,13 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 		}
 	}
 	d.repeatPath(s, kindSchema, nameParam, resource, scope, conv)
-	d.readUpdate(s, calls, resource, scope, doc.PathDefaults, conv)
+	d.readUpdate(s, calls, resource, nameParam, scope, doc.PathDefaults, conv)
+	if query := nameInQuery(calls.delete, nameParam); query != nil {
+		_, path := d.split(calls.delete)
+		if t, err := template(path, ownParam(path), scope, doc.PathDefaults); err == nil {
+			api.Delete = &rest.CallAPI{Path: t.path, Query: query}
+		}
+	}
 
 	if list := calls.verbs["list"]; list != nil && d.Schemas[list.response()] != nil {
 		for _, field := range sortedKeys(d.Schemas[list.response()].Properties) {
@@ -662,7 +668,10 @@ func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, na
 			}
 		}
 	}
-	repeat("", kind.Properties)
+	if !s.API.FullName {
+		// With a full name in the body, a locationId says something else, such as a Redis instance's zone.
+		repeat("", kind.Properties)
+	}
 	if reference, _, ok := strings.Cut(s.API.NameField, "."); ok {
 		repeat(reference+".", d.resolve(kind.Properties[reference]).Properties)
 		conv.readOnly.add("/properties/" + reference)
@@ -671,9 +680,18 @@ func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, na
 	}
 }
 
+// nameInQuery returns the query that names the resource in a call on its collection, such as DELETE users?name=, or nil
+// when the call's path names it.
+func nameInQuery(m *discoveryMethod, nameParam string) map[string]string {
+	if m == nil || nameParam == "" || m.Parameters[nameParam] == nil || m.Parameters[nameParam].Location != "query" {
+		return nil
+	}
+	return map[string]string{nameParam: "{name}"}
+}
+
 // readUpdate works out how the resource changes: a PATCH, with a field mask or as a merge patch, or a PUT of the whole
 // resource, and the fields that have a call of their own.
-func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, scope []string, defaults map[string]string, conv *discoveryConverter) {
+func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, nameParam string, scope []string, defaults map[string]string, conv *discoveryConverter) {
 	api, kind := &s.API, d.Schemas[calls.kind]
 	method := calls.patch
 	switch {
@@ -700,6 +718,7 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 		_, path := d.split(method)
 		if t, err := template(path, ownParam(path), scope, defaults); err == nil && t.path != api.ResourcePath {
 			api.Update.Path = t.path
+			api.Update.Query = nameInQuery(method, nameParam)
 		}
 		if kind.Properties["fingerprint"] != nil {
 			api.Update.SendBack = []string{"fingerprint"}
@@ -823,7 +842,7 @@ func (c *discoveryConverter) rules(s *discoverySchema, pointer string, stack []s
 	if describedImmutable(s.Description) {
 		c.createOnly.add(pointer)
 	}
-	if describedWriteOnly(s.Description) {
+	if describedWriteOnly(s.Description) || (s.Type == "string" && holdsSecret(pointer[strings.LastIndex(pointer, "/")+1:], s.Description)) {
 		c.writeOnly.add(pointer)
 	}
 	if describedReference(s.Description) {

@@ -349,6 +349,19 @@ func describedWriteOnly(description string) bool {
 	return strings.HasPrefix(d, "input only") || strings.HasPrefix(d, "[input only]") || strings.Contains(d, ". input only.") || strings.Contains(d, "[input only]")
 }
 
+// secretName matches the name of a field that holds a secret, such as password, clientSecret or sharedSecret.
+var secretName = regexp.MustCompile(`(?i)(password|passphrase|private_?key|raw_?key|secret|access_?key|api_?key|(access|refresh|id|sas|security|session)_?token)$|^token$`)
+
+// secretNamed matches a field that only names a secret, such as a Secret Manager version.
+var secretNamed = regexp.MustCompile(`(?i)secret ?manager|resource name|fully qualified|name of (the|a) secret|parameter name|\$context`)
+
+// holdsSecret reports whether a string field holds a secret, though the spec doesn't say it is write-only. Many specs
+// don't, such as Cloud SQL's for a user's password. Radius keeps only a fingerprint of a write-only value, so a wrong yes
+// costs little, and a wrong no would store a password.
+func holdsSecret(name string, description string) bool {
+	return secretName.MatchString(name) && !strings.HasPrefix(name, "secretVersion") && !strings.HasPrefix(name, "secretManager") && !secretNamed.MatchString(description)
+}
+
 // describedImmutable reports whether a description says the field can't change after create.
 func describedImmutable(description string) bool {
 	return strings.Contains(strings.ToLower(first(description, 400)), "immutable")

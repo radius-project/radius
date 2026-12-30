@@ -408,7 +408,7 @@ func (c *collector) flags(ref *openapi3.SchemaRef, pointer string, readOnly, wri
 			readOnly.add(child)
 			continue
 		}
-		if sub.Value != nil && sub.Value.WriteOnly {
+		if sub.Value != nil && (sub.Value.WriteOnly || (sub.Value.Type.Is("string") && holdsSecret(name, sub.Value.Description))) {
 			writeOnly.add(child)
 		}
 		c.flags(sub, child, readOnly, writeOnly, visiting)

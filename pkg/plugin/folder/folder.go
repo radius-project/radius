@@ -103,7 +103,7 @@ type TypeRef struct {
 	Spec     string `json:"spec,omitempty"`
 	Resource string `json:"resource,omitempty"`
 
-	// Schema is the type's own schema file, such as code/iam-member.yaml, for a type no spec describes. Go code serves it.
+	// Schema is the type's own schema file, such as code/iam-member.yaml, for a type no spec describes. The calls in its api block serve it, or Go code when it has none.
 	Schema string `json:"schema,omitempty"`
 
 	// Fixed is true for a type rad cloud init leaves out, when a fixes file or Go code covers what the reason says.

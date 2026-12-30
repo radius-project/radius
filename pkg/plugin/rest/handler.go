@@ -385,7 +385,7 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		own, ok := update.Calls[f]
 		switch {
 		case ok:
-			out = append(out, write{call: h.fieldCall(own, v, f, target), fields: []string{f}, sendBack: sameFields(own.SendBack), noKey: true})
+			out = append(out, write{call: h.fieldCall(own, v, f, h.withWriteOnly(target, request.Desired)), fields: []string{f}, sendBack: sameFields(own.SendBack), noKey: true})
 		case slices.Contains(update.Alone, f) && update.Method != http.MethodPut:
 			alone = append(alone, f)
 		default:
@@ -461,19 +461,20 @@ func (h *Handler) sendBack(c *call, fields map[string]string, current map[string
 func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, target map[string]any, fields []string) call {
 	api := h.api()
 	changed := map[string]any{}
+	// A masked field is replaced as a whole, so it goes with the write-only values in it, which Current never has.
+	complete := h.withWriteOnly(target, request.Desired)
 	for _, f := range fields {
-		if value, ok := target[f]; ok {
+		if value, ok := complete[f]; ok {
 			changed[f] = value
 		}
 	}
-	c := h.callOf(&CallAPI{Method: api.Update.Method, Path: api.Update.Path}, http.MethodPatch, v)
+	c := h.callOf(&CallAPI{Method: api.Update.Method, Path: api.Update.Path, Query: api.Update.Query}, http.MethodPatch, v)
 	var resource map[string]any
 	whole := c.method == http.MethodPut || api.Update.Mask == MaskWhole
 	switch {
 	case whole:
-		// A PUT replaces the resource, so it sends every field the update leaves it with, not only the changed ones,
-		// and the write-only values the template sets, which Current never has.
-		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
+		// A PUT replaces the resource, so it sends every field the update leaves it with, not only the changed ones.
+		resource = h.toAPI(v, true, complete)
 	case api.Update.Mask == MaskNone:
 		resource = mergePatch(request.Current, target, fields)
 	default:

@@ -281,6 +281,10 @@ type UpdateAPI struct {
 	// Path, when set, is the update's path relative to BasePath. Empty means ResourcePath.
 	Path string `json:"path,omitempty"`
 
+	// Query are the update's query parameters, with templates as in paths, such as autoscaler: "{name}" for an API
+	// that updates on the collection.
+	Query map[string]string `json:"query,omitempty"`
+
 	// SendBack are fields the update must repeat from the resource as it is now, such as fingerprint, which the API
 	// uses to refuse an update made from an old copy.
 	SendBack []string `json:"sendBack,omitempty"`
