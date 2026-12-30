@@ -28,8 +28,8 @@ import (
 // deploy, whatever the cloud's own schema format. Property paths are JSON Pointers into the resource, such as
 // /properties/name or /properties/labels/team, as in CloudFormation schemas, so an AWS schema maps onto it unchanged.
 //
-// A cloud's schema file holds these fields plus a block of its own, such as the provider SDK's "api" block (see
-// pkg/cloudprovider/sdk/rest.Schema).
+// A plugin's schema file holds these fields plus a block of its own, such as the REST handler's "api" block (see
+// pkg/plugin/rest.Schema).
 type Schema struct {
 	// TypeName is the Radius type, such as GCP.Storage/Bucket.
 	TypeName string `json:"typeName"`
@@ -65,6 +65,11 @@ type Schema struct {
 	// the cloud returns, as in CloudFormation schemas, such as "$uppercase(location)" for a bucket location the cloud
 	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/ucp/cloudresource/propertypatch).
 	PropertyTransform map[string]string `json:"propertyTransform,omitempty"`
+
+	// AutoIncreasedProperties are numbers the cloud may raise by itself, such as a Cloud SQL disk that grows when it
+	// fills up. A template value below the cloud's is then not a change, so UCP doesn't try to shrink it. A value above
+	// it is.
+	AutoIncreasedProperties []string `json:"autoIncreasedProperties,omitempty"`
 
 	// ServerAssignedName is true when the cloud assigns the identifier on create, such as a Monitoring alert policy.
 	// UCP saves the identifier on the record once the create returns it.
@@ -162,6 +167,11 @@ func (s *Schema) OnDeleteAction() OnDelete {
 // ReadOnlyPaths returns the read-only paths relative to the properties object, such as labels/team, as
 // propertypatch.FlattenProperties keys them. CreateOnlyPaths and WriteOnlyPaths do the same for theirs.
 func (s *Schema) ReadOnlyPaths() []string { return propertypatch.PropertyPaths(s.ReadOnlyProperties) }
+
+// AutoIncreasedPaths returns the auto-increased paths relative to the properties object.
+func (s *Schema) AutoIncreasedPaths() []string {
+	return propertypatch.PropertyPaths(s.AutoIncreasedProperties)
+}
 
 // CreateOnlyPaths returns the create-only paths relative to the properties object.
 func (s *Schema) CreateOnlyPaths() []string {

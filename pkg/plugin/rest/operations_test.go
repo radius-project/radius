@@ -78,7 +78,7 @@ func newTestHandler(t *testing.T, api API, replies map[string][]reply) (*Handler
 	s.PrimaryIdentifier = []string{"/properties/name"}
 	s.Properties = map[string]any{"name": map[string]any{"type": "string"}, "tier": map[string]any{"type": "string"}, "labels": map[string]any{"type": "object"}}
 	require.NoError(t, s.Validate())
-	client := &Client{Endpoint: server.URL, Tokens: TokenSourceFunc(func(context.Context) (string, error) { return "token", nil })}
+	client := &Client{Endpoint: server.URL, Auth: func(context.Context) (string, string, error) { return "Authorization", "token", nil }}
 	return NewHandler(s, client), fake
 }
 

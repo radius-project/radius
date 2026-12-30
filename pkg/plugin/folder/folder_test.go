@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package definition
+package folder
 
 import (
 	"os"
@@ -23,7 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
@@ -71,21 +71,21 @@ func Test_Validate_Refuses(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
-		edit func(d *Definition)
+		edit func(d *Plugin)
 		want string
 	}{
-		{"a name Radius uses", func(d *Definition) { d.Name = "aws" }, `the name "aws" is in use by Radius`},
-		{"a namespace Radius uses", func(d *Definition) { d.Namespace = "Azure" }, `the namespace "Azure" is in use by Radius`},
-		{"a type outside the namespace", func(d *Definition) { d.Types[0].TypeName = "AWS.S3/Bucket" }, "not in the namespace GCP"},
-		{"a name the cloud picks", func(d *Definition) { d.Types[0].ServerAssignedName = true }, "a name the cloud picks"},
-		{"reset on delete", func(d *Definition) { d.Types[0].Metadata.OnDelete = cloudresource.OnDeleteReset }, "resets on delete"},
-		{"a type twice", func(d *Definition) { d.Types = append(d.Types, bucketSchema()) }, "in the definition twice"},
-		{"an identity scope that isn't a scope segment", func(d *Definition) { d.Types[0].Metadata.IdentityScope = "global" }, `must be a scope segment in the singular, such as project, not "global"`},
+		{"a name Radius uses", func(d *Plugin) { d.Name = "aws" }, `the name "aws" is in use by Radius`},
+		{"a namespace Radius uses", func(d *Plugin) { d.Namespace = "Azure" }, `the namespace "Azure" is in use by Radius`},
+		{"a type outside the namespace", func(d *Plugin) { d.Types[0].TypeName = "AWS.S3/Bucket" }, "not in the namespace GCP"},
+		{"a name the cloud picks, with no way to find it", func(d *Plugin) { d.Types[0].ServerAssignedName = true }, "find.field"},
+		{"reset on delete", func(d *Plugin) { d.Types[0].Metadata.OnDelete = cloudresource.OnDeleteReset }, "resets on delete"},
+		{"a type twice", func(d *Plugin) { d.Types = append(d.Types, bucketSchema()) }, "in the plugin twice"},
+		{"an identity scope that isn't a scope segment", func(d *Plugin) { d.Types[0].Metadata.IdentityScope = "global" }, `must be a scope segment in the singular, such as project, not "global"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d := &Definition{Name: "gcp", Namespace: "GCP", Scope: []string{"projects"}, Types: []*rest.Schema{bucketSchema()}}
+			d := &Plugin{Name: "gcp", Namespace: "GCP", Scope: []string{"projects"}, Types: []*rest.Schema{bucketSchema()}}
 			require.NoError(t, d.Validate())
 			tc.edit(d)
 			require.ErrorContains(t, d.Validate(), tc.want)

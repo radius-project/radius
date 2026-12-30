@@ -19,6 +19,7 @@ package cloudresource
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/wI2L/jsondiff"
@@ -78,10 +79,15 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 	}
 
 	unchanged := unchangedWriteOnly(rec.Properties.Fingerprints, fingerprints)
+	increased := schema.AutoIncreasedPaths()
 	kept := jsondiff.Patch{}
 	for _, op := range patch {
 		path := strings.TrimPrefix(op.Path, "/")
 		if underAny(path, unchanged) {
+			continue
+		}
+		if slices.Contains(increased, path) && op.Type == jsondiff.OperationReplace && below(op.Value, current, path) {
+			// The cloud raised the value by itself, so the lower template value isn't a change.
 			continue
 		}
 		kept = append(kept, op)
@@ -98,6 +104,36 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 	}
 	slices.Sort(result.createOnly)
 	return result, nil
+}
+
+// below reports whether value is a number, or a string that holds one, below the current value at path.
+func below(value any, current map[string]any, path string) bool {
+	now, ok := valueAt(current, propertypatch.PathSegments(path))
+	if !ok {
+		return false
+	}
+	want, ok1 := number(value)
+	have, ok2 := number(now)
+	return ok1 && ok2 && want < have
+}
+
+// number returns a JSON number, or a string that holds one, such as Google's int64 values, as a float.
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(n, 64)
+		return f, err == nil
+	}
+	return 0, false
 }
 
 // underAny reports whether path is one of paths or under one.

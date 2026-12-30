@@ -18,6 +18,8 @@ package cloudresource
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +38,7 @@ import (
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/wI2L/jsondiff"
 )
 
 // Engine holds the logic of a plane's resource routes: PUT, GET, and DELETE by alias, POST /:get, and list. Every
@@ -374,8 +377,12 @@ func (e *Engine) update(ctx context.Context, r *request, rec *Record, etag strin
 	}
 
 	prior := rec.ProvisioningState()
-	if rec.Properties.UpdateToken == "" {
+	// The same change sent again after an unknown outcome keeps its key, so a cloud that takes idempotency keys
+	// applies it once. A different change gets a new key.
+	digest := patchDigest(cmp.patch)
+	if rec.Properties.UpdateToken == "" || rec.Properties.UpdateDigest != digest {
 		rec.Properties.UpdateToken = uuid.New().String()
+		rec.Properties.UpdateDigest = digest
 	}
 	rec.Properties.PendingLastApplied = deploy.properties
 	rec.Properties.PendingFingerprints = deploy.fingerprints
@@ -411,6 +418,13 @@ func (e *Engine) update(ctx context.Context, r *request, rec *Record, etag strin
 	return e.asyncResponse(r.id, responseBody, http.StatusCreated, operationID), nil
 }
 
+// patchDigest returns a digest of a patch, which tells two attempts of the same change from different changes.
+func patchDigest(patch jsondiff.Patch) string {
+	data, _ := json.Marshal(patch)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // create creates the cloud resource. The record is saved with a client token and the identifier before the cloud is
 // called, so a retry finds the create instead of making a second resource.
 func (e *Engine) create(ctx context.Context, r *request, rec *Record, etag string, identifier string, properties map[string]any, deploy applied) (armrpc_rest.Response, error) {
@@ -420,11 +434,31 @@ func (e *Engine) create(ctx context.Context, r *request, rec *Record, etag strin
 		return e.badRequest("Set the identifier properties of the %s resource %q (%s) to create it.", e.cloud(), r.alias(), strings.Join(r.schema().PrimaryIdentifier, ", ")), nil
 	}
 	if identifier == "" && replay && r.options().Recovery != RecoverByResend {
-		// The cloud assigns the identifier, and UCP can't tell whether the lost create made a resource.
-		return conflict("A create of the %s resource %q may have made a resource UCP can't find. Check %s for it, then delete the alias and deploy again.", e.cloud(), r.alias(), e.cloud()), nil
+		// The cloud assigns the identifier, and UCP lost the reply of a create. It looks for what the create made.
+		finder, ok := r.handler().(Finder)
+		if !ok || r.options().Recovery != RecoverBySearch {
+			return conflict("A create of the %s resource %q may have made a resource UCP can't find. Check %s for it, then delete the alias and deploy again.", e.cloud(), r.alias(), e.cloud()), nil
+		}
+		found, err := finder.Find(ctx, CreateRequest{Scope: r.scope, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, IntentAt: rec.intentAt()})
+		if err != nil {
+			return conflict("A create of the %s resource %q may have made a resource, and UCP can't tell which: %s. Check %s, then delete the alias and deploy again.", e.cloud(), r.alias(), err.Error(), e.cloud()), nil
+		}
+		if found != "" {
+			logger.Info("Found the resource a lost create made", "alias", r.alias(), "identifier", found)
+			current, err := e.read(ctx, r, found)
+			if err != nil {
+				return e.handleError(ctx, r, err)
+			}
+			if current != nil {
+				return e.update(ctx, r, rec, etag, found, current, properties, deploy)
+			}
+		}
+		logger.Info("The lost create made no resource; creating it again", "alias", r.alias())
 	}
 	if !replay {
 		rec.Properties.ClientToken = uuid.New().String()
+		now := Now().UTC()
+		rec.Properties.CreateIntentAt = &now
 	}
 	if resp, err := e.checkIdentifier(ctx, r, identifier); resp != nil || err != nil {
 		return resp, err
@@ -457,8 +491,11 @@ func (e *Engine) create(ctx context.Context, r *request, rec *Record, etag strin
 			return e.handleError(ctx, r, err)
 		}
 		// The cloud may have the create. The record keeps its client token and identifier, so the next deploy looks
-		// for the resource first.
+		// for the resource first. An identifier the cloud assigned is kept too, though the call failed.
 		e.release(ctx, r, rec, etag, func(rec *Record) {
+			if started.Identifier != "" {
+				rec.Properties.Identifier = started.Identifier
+			}
 			rec.Properties.PendingOperation = ""
 			rec.Properties.LastError = errorDetails(err, r.id)
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
@@ -501,7 +538,7 @@ func (e *Engine) reserve(ctx context.Context, r *request, rec *Record, etag stri
 	rec.Properties.OperationToken = ""
 	rec.Properties.OperationStartedAt = &now
 	if op != OperationUpdate {
-		rec.Properties.UpdateToken = ""
+		rec.Properties.UpdateToken, rec.Properties.UpdateDigest = "", ""
 	}
 	rec.SetProvisioningState(stateOf(op))
 	etag, err := e.store.Save(ctx, rec, etag)

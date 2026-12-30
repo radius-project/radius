@@ -54,7 +54,8 @@ func (e *NotReady) Error() string {
 // Schema. Every call takes the Scope of the request, such as a GCP project and location.
 //
 // A handler starts an operation and returns. UCP queues an operation of its own, and its worker calls Progress until
-// the operation finishes. Progress only reads the cloud, so a restarted worker can call it again.
+// the operation finishes. Progress takes one step at a time: it reads the cloud, or makes the call a saved step names
+// and returns the next step. A restarted worker calls it again with the last saved step.
 type Handler interface {
 	// TypeName returns the type the handler serves, such as GCP.Storage/Bucket.
 	TypeName() string
@@ -101,7 +102,8 @@ type Resetter interface {
 // Finder is implemented by a handler whose Options().Recovery is RecoverBySearch.
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when the cloud has none.
-	// When it can't tell, it returns an error, never "".
+	// When it can't tell, such as when several resources match or one may predate request.IntentAt, it returns an
+	// error, never "", so UCP never makes a second resource.
 	Find(ctx context.Context, request CreateRequest) (string, error)
 }
 
@@ -134,6 +136,10 @@ type CreateRequest struct {
 
 	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template.
 	FromRecord bool
+
+	// IntentAt, in a Find, is when UCP saved the intent to create. A resource the cloud made before it isn't the lost
+	// create's. Zero when UCP doesn't know.
+	IntentAt time.Time
 }
 
 // UpdateRequest is an update to start.
@@ -165,6 +171,10 @@ type ProgressRequest struct {
 	// Token is what the start call returned in Started.Token.
 	Token string
 
+	// RequestKey is the operation's idempotency key: CreateRequest.ClientToken for a create, and UpdateRequest.Token
+	// for an update. A step that calls the cloud again sends a key derived from it, the same on every attempt.
+	RequestKey string
+
 	// Since is when UCP started the operation, for a handler whose API shows a create only some time after it returns
 	// (see Options.CreateVisibility).
 	Since time.Time
@@ -187,6 +197,11 @@ type Progress struct {
 	// Identifier is the identifier the cloud assigned, when a create learns it only when it finishes, such as from a
 	// long-running operation's response.
 	Identifier string
+
+	// Next, when the operation isn't done, is its next step, such as "send the rest of the update" after a first write
+	// finished. UCP saves it on the record as the operation's token before it calls Progress again with it, so a
+	// handler that stops between steps loses nothing. Empty means take the same step again.
+	Next string
 
 	// State is what the cloud reports now, such as "running", and Waiting is the state UCP waits for, such as "done".
 	// Both name the states in the error when UCP stops waiting at the timeout.

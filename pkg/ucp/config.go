@@ -43,8 +43,8 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
-	// Clouds configures the clouds installed from cloud definitions.
-	Clouds CloudsConfig `yaml:"clouds"`
+	// Plugins configures the clouds plugins add.
+	Plugins PluginsConfig `yaml:"plugins"`
 
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
@@ -216,20 +216,11 @@ type AWSConfig struct {
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
 }
 
-// CloudsConfig configures the clouds installed from cloud definitions.
-type CloudsConfig struct {
-	// Endpoints send a cloud's calls somewhere else, by the cloud's name, such as gcp to a fake. They are for tests
-	// and demos.
-	Endpoints map[string]CloudEndpoint `yaml:"endpoints"`
-}
-
-// CloudEndpoint sends a cloud's calls to a fake.
-type CloudEndpoint struct {
-	// URL replaces https://{host} of every call, such as http://gcp-fake.radius-system:8080.
-	URL string `yaml:"url"`
-
-	// StaticToken is the bearer token of a call when no credential is registered. Never set it for a real cloud.
-	StaticToken string `yaml:"staticToken"`
+// PluginsConfig configures the clouds plugins add.
+type PluginsConfig struct {
+	// StaticTokens are tokens UCP sends a plugin to call its cloud with, by the cloud's name, when no credential is
+	// registered, such as {gcp: fake-token} for a plugin whose calls go to a fake. Never set them for a real cloud.
+	StaticTokens map[string]string `yaml:"staticTokens"`
 }
 
 // ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.

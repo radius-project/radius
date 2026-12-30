@@ -22,16 +22,16 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/plugin/folder"
 )
 
 // PlaneResource is GET /planes/{cloud}/{planeName}: what the cloud's definition says about the plane, such as how a
 // Terraform Recipe configures the cloud's Terraform provider.
 type PlaneResource struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Type       string          `json:"type"`
-	Properties definition.Info `json:"properties"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Type       string      `json:"type"`
+	Properties folder.Info `json:"properties"`
 }
 
 // planeController serves GET of a cloud plane. Every plane name of the plane type is served by the same definition.

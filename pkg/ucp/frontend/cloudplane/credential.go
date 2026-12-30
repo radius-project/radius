@@ -26,8 +26,8 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
-	"github.com/radius-project/radius/pkg/cloud/auth"
 	"github.com/radius-project/radius/pkg/components/secret"
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials"
 )
 

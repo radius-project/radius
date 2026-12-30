@@ -38,24 +38,38 @@ import (
 // can check it.
 const HostHeader = "X-Radius-Cloud-Host"
 
-// TokenSource returns the bearer token of a call. Implementations cache tokens.
-type TokenSource interface {
-	Token(ctx context.Context) (string, error)
+// AuthSource returns the header a call sends to sign in: its name, such as Authorization, and its value without a
+// Bearer prefix.
+type AuthSource func(ctx context.Context) (header string, value string, err error)
+
+type authKey struct{}
+
+type authValue struct{ header, value string }
+
+// WithAuth returns a context whose calls sign in with the header UCP sent. An empty header means Authorization.
+func WithAuth(ctx context.Context, header string, value string) context.Context {
+	if header == "" {
+		header = "Authorization"
+	}
+	return context.WithValue(ctx, authKey{}, authValue{header: header, value: value})
 }
 
-// TokenSourceFunc adapts a function to TokenSource.
-type TokenSourceFunc func(ctx context.Context) (string, error)
-
-// Token calls f.
-func (f TokenSourceFunc) Token(ctx context.Context) (string, error) { return f(ctx) }
+// ContextAuth is an AuthSource that returns the header WithAuth put in the context.
+func ContextAuth(ctx context.Context) (string, string, error) {
+	v, ok := ctx.Value(authKey{}).(authValue)
+	if !ok || v.value == "" {
+		return "", "", errors.New("Radius sent no access token for the cloud: register a credential with rad credential register cloud")
+	}
+	return v.header, v.value, nil
+}
 
 // Client sends authenticated calls to a cloud's REST APIs.
 type Client struct {
 	// HTTP sends the calls. nil means a client with a one-minute timeout.
 	HTTP *http.Client
 
-	// Tokens returns the bearer token of each call.
-	Tokens TokenSource
+	// Auth returns the sign-in header of each call.
+	Auth AuthSource
 
 	// Endpoint, when set, replaces https://{host} of every call, such as http://gcp-fake:8080 for a fake.
 	Endpoint string
@@ -69,6 +83,9 @@ type APIError struct {
 	StatusCode int
 	Status     string
 	Message    string
+
+	// Reason is the reason of the error's first detail, such as operationInProgress, when the API gives one.
+	Reason string
 }
 
 // Error returns the status and the message.
@@ -128,14 +145,17 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	if cl.Endpoint != "" {
 		req.Header.Set(HostHeader, c.host)
 	}
-	if cl.Tokens == nil {
+	if cl.Auth == nil {
 		return fmt.Errorf("there is no credential to call %s with", cl.cloud())
 	}
-	token, err := cl.Tokens.Token(ctx)
+	header, value, err := cl.Auth(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to get an access token for %s: %w", cl.cloud(), err)
+		return fmt.Errorf("failed to sign in to %s: %w", cl.cloud(), err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if strings.EqualFold(header, "Authorization") {
+		value = "Bearer " + value
+	}
+	req.Header.Set(header, value)
 
 	httpClient := cl.HTTP
 	if httpClient == nil {
@@ -170,8 +190,14 @@ func apiError(statusCode int, data []byte) *APIError {
 		if nested, ok := parsed.Error.(map[string]any); ok {
 			message, _ := nested["message"].(string)
 			status, _ := nested["status"].(string)
+			reason := ""
+			if details, ok := nested["errors"].([]any); ok && len(details) > 0 {
+				if first, ok := details[0].(map[string]any); ok {
+					reason, _ = first["reason"].(string)
+				}
+			}
 			if message != "" {
-				return &APIError{StatusCode: statusCode, Status: status, Message: message}
+				return &APIError{StatusCode: statusCode, Status: status, Message: message, Reason: reason}
 			}
 		}
 		if parsed.Message != "" {

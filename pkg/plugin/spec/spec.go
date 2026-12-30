@@ -31,7 +31,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 // Document is a spec that has been read.

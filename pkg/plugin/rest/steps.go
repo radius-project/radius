@@ -1,0 +1,216 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package rest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+)
+
+// step is a saved step of an operation, which UCP keeps as the operation's token: an operation to poll, a write to
+// send, or an operation to poll and then a write. A token that isn't a step is an operation's name or link.
+type step struct {
+	// Operation is the cloud's operation to poll.
+	Operation string `json:"operation,omitempty"`
+
+	// Then is the write to send once Operation finishes.
+	Then *savedCall `json:"then,omitempty"`
+
+	// Send is the write to send now.
+	Send *savedCall `json:"send,omitempty"`
+
+	// Writes is how many writes the operation sent before this step, which tells the request keys of writes apart.
+	Writes int `json:"writes,omitempty"`
+}
+
+// savedCall is a call a step keeps. It never holds write-only values, because UCP saves steps on its records.
+type savedCall struct {
+	Method string     `json:"method"`
+	Path   string     `json:"path"`
+	Query  url.Values `json:"query,omitempty"`
+	Body   any        `json:"body,omitempty"`
+}
+
+func saveCall(c call) *savedCall {
+	return &savedCall{Method: c.method, Path: c.path, Query: c.query, Body: c.body}
+}
+
+func (s *savedCall) call(host string) call {
+	query := url.Values{}
+	for k, v := range s.Query {
+		query[k] = append([]string{}, v...)
+	}
+	return call{method: s.Method, host: host, path: s.Path, query: query, body: s.Body}
+}
+
+func (s step) encode() string {
+	data, _ := json.Marshal(s)
+	return string(data)
+}
+
+// parseStep reads a token. A token that isn't a step's JSON is an operation to poll.
+func parseStep(token string) (step, error) {
+	if !strings.HasPrefix(token, "{") {
+		return step{Operation: token}, nil
+	}
+	s := step{}
+	if err := json.Unmarshal([]byte(token), &s); err != nil {
+		return step{}, fmt.Errorf("the operation's saved step isn't one this plugin wrote: %w", err)
+	}
+	return s, nil
+}
+
+// requestKey returns the idempotency key of an operation's write: the operation's key for its first write, and a
+// key derived from it for each later one, the same on every attempt.
+func requestKey(base string, writes int) string {
+	if base == "" || writes == 0 {
+		return base
+	}
+	parent, err := uuid.Parse(base)
+	if err != nil {
+		parent = uuid.NewSHA1(uuid.Nil, []byte(base))
+	}
+	return uuid.NewSHA1(parent, []byte(fmt.Sprintf("write-%d", writes))).String()
+}
+
+// withKey sets the call's idempotency key, when the API takes one.
+func (h *Handler) withKey(c call, key string) call {
+	if param := h.api().RequestIDParam; param != "" && key != "" {
+		if c.query == nil {
+			c.query = url.Values{}
+		}
+		c.query.Set(param, key)
+	}
+	return c
+}
+
+// errBusy is a write the cloud kept refusing because another operation on the resource was in progress.
+type errBusy struct{ err error }
+
+func (e *errBusy) Error() string { return e.err.Error() }
+func (e *errBusy) Unwrap() error { return e.err }
+
+// busyWait is how long the handler first waits before it sends a busy call again. It doubles up to busyWaitMax.
+var (
+	busyWait    = time.Second
+	busyWaitMax = 10 * time.Second
+)
+
+// send sends a write, and while the cloud answers that another operation is in progress, sends it again with the
+// same key until little of the call's deadline is left. Then it returns *errBusy.
+func (h *Handler) send(ctx context.Context, c call, out any) error {
+	wait := busyWait
+	for {
+		err := h.client.do(ctx, c, out)
+		if !h.isBusy(err) {
+			return err
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			deadline = time.Now().Add(30 * time.Second)
+		}
+		if time.Until(deadline) < wait+5*time.Second {
+			return &errBusy{err: err}
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return &errBusy{err: err}
+		case <-timer.C:
+		}
+		wait = min(wait*2, busyWaitMax)
+	}
+}
+
+// isBusy reports whether err is one of the api block's busy errors.
+func (h *Handler) isBusy(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	for _, b := range h.api().Busy {
+		if b.Status != apiErr.StatusCode {
+			continue
+		}
+		if b.Reason == "" || strings.EqualFold(b.Reason, apiErr.Reason) || strings.EqualFold(b.Reason, apiErr.Status) || strings.Contains(strings.ToLower(apiErr.Message), strings.ToLower(b.Reason)) {
+			return true
+		}
+	}
+	return false
+}
+
+// busyNotReady is what a start call returns when the cloud stayed busy.
+func (h *Handler) busyNotReady() error {
+	return &cloudresource.NotReady{Reason: fmt.Sprintf("%s is busy with another operation on the resource. Deploy again when it finishes", h.client.cloud())}
+}
+
+// progressStep takes a saved step: it polls the step's operation, or sends its write, and returns the progress with
+// the next step. done is true when the operation's calls are all made, and the resource's state decides the rest.
+func (h *Handler) progressStep(ctx context.Context, request cloudresource.ProgressRequest, s step) (progress cloudresource.Progress, identifier string, done bool, err error) {
+	if s.Send != nil {
+		c := h.withKey(s.Send.call(h.host(request.Scope)), requestKey(request.RequestKey, s.Writes))
+		response := map[string]any{}
+		err := h.send(ctx, c, &response)
+		var busy *errBusy
+		switch {
+		case errors.As(err, &busy):
+			return cloudresource.Progress{State: "busy with another operation", Waiting: "the cloud to take the next write"}, "", false, nil
+		case err != nil:
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+				// An earlier write of the operation applied, so the operation applied part of the change.
+				return cloudresource.Progress{Done: true, Failure: &cloudresource.Failure{Message: h.client.cloud() + " returned " + apiErr.Error(), ClientError: apiErr.StatusCode != http.StatusConflict, Conflict: apiErr.StatusCode == http.StatusConflict, Outcome: cloudresource.OutcomePartial}}, "", false, nil
+			}
+			return cloudresource.Progress{}, "", false, err
+		}
+		if h.api().Operation == OperationLongRunning {
+			_, token, failure := h.longRunningStarted(response)
+			if failure != nil {
+				failure.Outcome = cloudresource.OutcomePartial
+				return cloudresource.Progress{Done: true, Failure: failure}, "", false, nil
+			}
+			if token != "" {
+				return cloudresource.Progress{Next: step{Operation: token, Writes: s.Writes + 1}.encode(), State: "sent", Waiting: "done"}, "", false, nil
+			}
+		}
+		return cloudresource.Progress{}, "", true, nil
+	}
+
+	request.Token = s.Operation
+	progress, err = h.pollLongRunning(ctx, request)
+	switch {
+	case errors.Is(err, errOperationGone):
+		// The cloud no longer says how the operation went, so the resource does.
+	case err != nil || !progress.Done || progress.Failure != nil:
+		return progress, "", false, err
+	}
+	if s.Then != nil {
+		return cloudresource.Progress{Next: step{Send: s.Then, Writes: s.Writes}.encode(), State: "the first write finished", Waiting: "the next write"}, progress.Identifier, false, nil
+	}
+	return progress, progress.Identifier, true, nil
+}

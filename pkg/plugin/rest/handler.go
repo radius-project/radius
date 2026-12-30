@@ -193,13 +193,17 @@ func (h *Handler) Create(ctx context.Context, request cloudresource.CreateReques
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
-	return h.start(ctx, c, true, request.Identifier == "")
+	return h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "")
 }
 
 // start sends a start call and returns the operation to poll, if the response is one.
 func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool) (cloudresource.Started, error) {
 	response := map[string]any{}
-	if err := h.client.do(ctx, c, &response); err != nil {
+	if err := h.send(ctx, c, &response); err != nil {
+		var busy *errBusy
+		if errors.As(err, &busy) {
+			return cloudresource.Started{}, h.busyNotReady()
+		}
 		return cloudresource.Started{}, h.client.startFailure(err, create)
 	}
 	if h.api().Operation == OperationLongRunning {
@@ -225,7 +229,8 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool)
 
 // Update sends the fields the patch changes. With a mask, the mask names those fields, and a removed field is in the
 // mask and not in the body, which clears it. Without one, a removed field or map key is sent as null, as a JSON merge
-// patch.
+// patch. A field the cloud takes only alone (api.update.alone) goes in a first write, and the rest in a saved step
+// after it.
 func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateRequest) (cloudresource.Started, error) {
 	target, err := h.patched(request)
 	if err != nil {
@@ -244,6 +249,45 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 		return cloudresource.Started{}, nil
 	}
 
+	alone, others := []string{}, []string{}
+	for _, f := range fields {
+		if slices.Contains(h.api().Update.Alone, f) {
+			alone = append(alone, f)
+		} else {
+			others = append(others, f)
+		}
+	}
+	if len(alone) == 0 || len(others) == 0 || h.api().Update.Method == http.MethodPut {
+		return h.start(ctx, h.withKey(h.updateCall(request, target, fields), request.Token), false, false)
+	}
+
+	// Two writes: the fields that go alone, then the rest once the first finishes. UCP saves the second write as the
+	// next step, so it can't hold write-only values.
+	for _, f := range others {
+		for _, path := range h.schema.WriteOnlyPaths() {
+			if strings.SplitN(path, "/", 2)[0] == f {
+				return cloudresource.Started{}, &cloudresource.Failure{
+					Message:     fmt.Sprintf("%s takes %s only in a change of its own, and this deploy also changes %s, which holds a value Radius doesn't save between steps. Deploy the change to %s first.", h.client.cloud(), strings.Join(alone, ", "), f, strings.Join(alone, ", ")),
+					ClientError: true, Outcome: cloudresource.OutcomeRejected,
+				}
+			}
+		}
+	}
+	first := h.updateCall(request, target, alone)
+	second := h.updateCall(request, target, others)
+	started, err := h.start(ctx, h.withKey(first, request.Token), false, false)
+	if err != nil {
+		return started, err
+	}
+	next := step{Operation: started.Token, Then: saveCall(second), Writes: 1}
+	if started.Token == "" {
+		next = step{Send: saveCall(second), Writes: 1}
+	}
+	return cloudresource.Started{Token: next.encode()}, nil
+}
+
+// updateCall returns the write that sets fields to their target values.
+func (h *Handler) updateCall(request cloudresource.UpdateRequest, target map[string]any, fields []string) call {
 	api := h.api()
 	changed := map[string]any{}
 	for _, f := range fields {
@@ -289,7 +333,7 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 		c.query.Set("updateMask", mask)
 	}
 	c.body = body
-	return h.start(ctx, c, false, false)
+	return c
 }
 
 // withWriteOnly returns target with the template's top-level write-only values from desired.
@@ -377,29 +421,40 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 	}
 	out := []cloudresource.Resource{}
 	pageToken := ""
-	for {
+	for page := 1; ; page++ {
 		query := url.Values{}
 		for k, v := range api.Create.Query {
 			query.Set(k, expand(v, scope, "", plain))
 		}
-		if pageToken != "" {
+		if paging := api.Paging; paging != nil {
+			query.Set(paging.PageParam, fmt.Sprint(page))
+			if paging.SizeParam != "" && paging.Size > 0 {
+				query.Set(paging.SizeParam, fmt.Sprint(paging.Size))
+			}
+		} else if pageToken != "" {
 			query.Set("pageToken", pageToken)
 		}
-		page := map[string]any{}
-		if err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(scope), path: h.path(api.CollectionPath, scope, ""), query: query}, &page); err != nil {
+		response := map[string]any{}
+		if err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(scope), path: h.path(api.CollectionPath, scope, ""), query: query}, &response); err != nil {
 			return nil, err
 		}
-		items, _ := page[api.ListField].([]any)
+		items, _ := response[api.ListField].([]any)
 		for _, item := range items {
 			body, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
 			properties := h.fromAPI(body)
-			name, _ := properties[h.idField()].(string)
+			name := fmt.Sprint(properties[h.idField()])
 			out = append(out, cloudresource.Resource{Identifier: name, Properties: properties})
 		}
-		pageToken, _ = page["nextPageToken"].(string)
+		if api.Paging != nil {
+			if len(items) == 0 {
+				return out, nil
+			}
+			continue
+		}
+		pageToken, _ = response["nextPageToken"].(string)
 		if pageToken == "" {
 			return out, nil
 		}
@@ -411,20 +466,21 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 // update is done once a read shows the resource, and a delete once a read finds nothing.
 func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRequest) (cloudresource.Progress, error) {
 	if request.Token != "" {
-		if h.api().Operation != OperationLongRunning {
+		s, err := parseStep(request.Token)
+		if err != nil {
+			return cloudresource.Progress{}, err
+		}
+		if s.Operation != "" && h.api().Operation != OperationLongRunning {
 			return cloudresource.Progress{}, fmt.Errorf("the type %s has an operation to poll, but its api block declares no operation style", h.schema.TypeName)
 		}
-		progress, err := h.pollLongRunning(ctx, request)
+		progress, identifier, done, err := h.progressStep(ctx, request, s)
 		switch {
-		case errors.Is(err, errOperationGone):
-			// The cloud no longer says how the operation went, so the resource does: a delete is done once a read
-			// finds nothing, and a create or update once a read finds the resource.
-		case err != nil || !progress.Done || progress.Failure != nil:
+		case err != nil || !done:
 			return progress, err
-		case request.Operation == cloudresource.OperationDelete:
+		case request.Operation == cloudresource.OperationDelete && progress.Done:
 			return progress, nil
-		case progress.Identifier != "":
-			request.Identifier = progress.Identifier
+		case identifier != "":
+			request.Identifier = identifier
 		}
 	}
 	if request.Operation == cloudresource.OperationCreate && request.Identifier == "" {

@@ -21,7 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 // A trimmed Cloud SQL Admin API Discovery document: instances return an operation with a status field, caches have

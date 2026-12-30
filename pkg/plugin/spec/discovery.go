@@ -24,7 +24,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 // Google's Discovery format: https://developers.google.com/discovery/v1/reference/apis.

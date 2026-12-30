@@ -14,10 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package cloudtest runs a cloud definition's tests: it builds the types from the folder, installs them in a UCP that
-// runs in process with its real engine and worker, and deploys and deletes through UCP's API while the replay fake
-// answers each call with the test's example replies. A call the test doesn't expect fails the test.
-package cloudtest
+// Package plugintest runs a plugin's tests: it runs the plugin with its cloud's calls sent to the replay fake,
+// installs it in a UCP that runs in process with its real engine and worker, and deploys and deletes through UCP's
+// API, so every call crosses the plugin protocol as it does in a cluster. The fake answers each call with the test's
+// example replies, and a call the test doesn't expect fails the test.
+package plugintest
 
 import (
 	"bytes"
@@ -35,11 +36,11 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
-	"github.com/radius-project/radius/pkg/cloud/definition"
-	"github.com/radius-project/radius/pkg/cloud/replay"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
+	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/replay"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -89,7 +90,7 @@ type Options struct {
 }
 
 // Run runs the folder's tests.
-func Run(ctx context.Context, folder *definition.Folder, options Options) (*Report, error) {
+func Run(ctx context.Context, folder *folder.Folder, options Options) (*Report, error) {
 	if options.Timeout == 0 {
 		options.Timeout = time.Minute
 	}
@@ -114,13 +115,19 @@ func Run(ctx context.Context, folder *definition.Folder, options Options) (*Repo
 	}
 	defer stopFake()
 
-	host, err := start(ctx, def.Name, fakeURL)
+	endpoint, stopPlugin, err := StartPlugin(ctx, folder.Dir, fakeURL)
+	if err != nil {
+		return nil, err
+	}
+	defer stopPlugin()
+
+	host, err := start(ctx, def.Name, fakeToken)
 	if err != nil {
 		return nil, err
 	}
 	defer host.stop()
-	if err := host.install(ctx, tested); err != nil {
-		return nil, fmt.Errorf("UCP refused the definition: %w", err)
+	if err := host.install(ctx, def.Name, endpoint); err != nil {
+		return nil, fmt.Errorf("UCP refused the plugin: %w", err)
 	}
 
 	for _, t := range tested.Types {
@@ -137,7 +144,7 @@ func Run(ctx context.Context, folder *definition.Folder, options Options) (*Repo
 }
 
 // run runs one test's steps, and stops at the first that fails.
-func (h *host) run(ctx context.Context, def *definition.Definition, s *replay.Scenario, fake *swappable, options Options) []Result {
+func (h *host) run(ctx context.Context, def *folder.Plugin, s *replay.Scenario, fake *swappable, options Options) []Result {
 	f := replay.New(s)
 	vars := s.RunVars()
 	f.Bind(s, vars)
@@ -237,8 +244,8 @@ type host struct {
 	stop    func()
 }
 
-// start runs UCP in process with in-memory stores, sending the cloud's calls to the fake.
-func start(ctx context.Context, cloud string, fakeURL string) (*host, error) {
+// start runs UCP in process with in-memory stores. It sends the plugin the static token for cloud.
+func start(ctx context.Context, cloud string, staticToken string) (*host, error) {
 	cloudresource.PollInterval = 20 * time.Millisecond
 	dir, err := os.MkdirTemp("", "rad-cloud-test-*")
 	if err != nil {
@@ -263,7 +270,7 @@ func start(ctx context.Context, cloud string, fakeURL string) (*host, error) {
 		Secrets:     secretprovider.SecretProviderOptions{Provider: secretprovider.TypeInMemorySecret},
 		Server:      hostoptions.ServerOptions{Host: "localhost", Port: port},
 		UCP:         config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{Endpoint: baseURL}},
-		Clouds:      ucp.CloudsConfig{Endpoints: map[string]ucp.CloudEndpoint{cloud: {URL: fakeURL, StaticToken: fakeToken}}},
+		Plugins:     ucp.PluginsConfig{StaticTokens: map[string]string{cloud: staticToken}},
 	}
 	cfg.AWS.FingerprintKeyFile = keyFile
 	cfg.SHA256Migration.Disabled = true
@@ -343,8 +350,8 @@ func (h *host) send(ctx context.Context, method, path string, body any) (respons
 	return out, nil
 }
 
-func (h *host) install(ctx context.Context, def *definition.Definition) error {
-	resp, err := h.send(ctx, http.MethodPut, cloudplane.CloudID(def.Name), cloudplane.CloudResource{Properties: cloudplane.CloudProperties{Definition: def}})
+func (h *host) install(ctx context.Context, name string, endpoint string) error {
+	resp, err := h.send(ctx, http.MethodPut, cloudplane.PluginID(name), cloudplane.PluginResource{Properties: cloudplane.PluginProperties{Image: "local", Endpoint: endpoint}})
 	if err != nil {
 		return err
 	}

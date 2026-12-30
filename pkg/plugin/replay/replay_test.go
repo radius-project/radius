@@ -25,7 +25,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 func newScenario() *Scenario {

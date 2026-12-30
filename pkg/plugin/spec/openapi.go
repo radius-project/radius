@@ -25,8 +25,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 
-	"github.com/radius-project/radius/pkg/cloud/bicep"
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/bicep"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 const componentsPrefix = "#/components/schemas/"

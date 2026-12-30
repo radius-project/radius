@@ -201,6 +201,14 @@ func (r *Record) IsStale() bool {
 	return err != nil || Now().Sub(last) > StaleAfter
 }
 
+// intentAt returns when UCP saved the intent to create, or the zero time when the record predates it.
+func (r *Record) intentAt() time.Time {
+	if r.Properties.CreateIntentAt == nil {
+		return time.Time{}
+	}
+	return *r.Properties.CreateIntentAt
+}
+
 // IsFirstCreate reports whether the record's first create has not finished.
 func (r *Record) IsFirstCreate() bool {
 	return r.Properties.ClientToken != ""
@@ -233,7 +241,9 @@ func (r *Record) applyPending() {
 	r.Properties.LastApplied = r.Properties.PendingLastApplied
 	r.Properties.Fingerprints = r.Properties.PendingFingerprints
 	r.Properties.ClientToken = ""
+	r.Properties.CreateIntentAt = nil
 	r.Properties.UpdateToken = ""
+	r.Properties.UpdateDigest = ""
 	r.Properties.LastError = nil
 	r.clearOperation()
 	r.SetProvisioningState(v1.ProvisioningStateSucceeded)
@@ -263,7 +273,11 @@ func (r *Record) settle(outcome Outcome, failure *v1.ErrorDetails) {
 			r.Properties.Fingerprints = &Fingerprints{KeyID: r.Properties.PendingFingerprints.KeyID, Digests: map[string]string{}, Partial: true}
 		}
 	}
-	r.Properties.UpdateToken = ""
+	if outcome != OutcomeUnknown {
+		// After an unknown outcome the key stays, so sending the same change again can't apply it twice.
+		r.Properties.UpdateToken = ""
+		r.Properties.UpdateDigest = ""
+	}
 	r.Properties.LastError = failure
 	r.clearOperation()
 	r.SetProvisioningState(v1.ProvisioningStateFailed)

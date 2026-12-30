@@ -25,8 +25,8 @@ import (
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
-	"github.com/radius-project/radius/pkg/cloud/cloudtest"
-	"github.com/radius-project/radius/pkg/cloud/definition"
+	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/plugintest"
 )
 
 // NewTestCommand creates rad cloud test.
@@ -34,19 +34,23 @@ func NewTestCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 	runner := &TestRunner{Output: factory.GetOutput()}
 	cmd := &cobra.Command{
 		Use:   "test",
-		Short: "Test a cloud definition against a fake that replays its examples",
-		Long: `Test a cloud definition against a fake that replays its examples.
+		Short: "Test a plugin against a fake that replays its examples",
+		Long: `Test a plugin against a fake that replays its examples.
 
-rad cloud test builds the types from the folder, runs Radius's real engine in process, and deploys and deletes each
-tested type through it. A fake answers each call with the next example reply from tests/, and a call the test doesn't
-list fails it. Nothing calls the cloud, so it costs nothing.`,
+rad cloud test runs the plugin, and Radius's real engine in process, and deploys and deletes each tested type through
+them over the plugin protocol. A fake answers each of the plugin's calls with the next example reply from tests/, and
+a call the test doesn't list fails it. A plugin with Go code in code/ is built first, which needs the Go toolchain.
+Nothing calls the cloud, so it costs nothing.`,
 		Example: `
-# Test the GCP definition in ./gcp
-rad cloud test --dir gcp`,
+# Test the GCP plugin in the current folder
+rad cloud test
+
+# Test the AWS plugin in ./plugin-aws
+rad cloud test --dir plugin-aws`,
 		Args: cobra.ExactArgs(0),
 		RunE: framework.RunCommand(runner),
 	}
-	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The folder of the cloud definition.")
+	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The plugin's repo.")
 	cmd.Flags().DurationVar(&runner.Timeout, "timeout", time.Minute, "How long each step may take.")
 	return cmd, runner
 }
@@ -56,24 +60,24 @@ type TestRunner struct {
 	Output  output.Interface
 	Dir     string
 	Timeout time.Duration
-	folder  *definition.Folder
+	folder  *folder.Folder
 }
 
 // Validate reads the folder.
 func (r *TestRunner) Validate(cmd *cobra.Command, args []string) error {
-	folder, err := definition.Load(r.Dir)
+	loaded, err := folder.Load(r.Dir)
 	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to read the cloud definition")
+		return clierrors.MessageWithCause(err, "Failed to read the plugin's repo")
 	}
-	r.folder = folder
+	r.folder = loaded
 	return nil
 }
 
 // Run runs the tests.
 func (r *TestRunner) Run(ctx context.Context) error {
-	report, err := cloudtest.Run(ctx, r.folder, cloudtest.Options{Timeout: r.Timeout})
+	report, err := plugintest.Run(ctx, r.folder, plugintest.Options{Timeout: r.Timeout})
 	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to test the %s definition", r.folder.Cloud.DisplayName)
+		return clierrors.MessageWithCause(err, "Failed to test the %s plugin", r.folder.Cloud.DisplayName)
 	}
 	printReport(r.Output, report)
 	if report.Failed() > 0 {
@@ -86,7 +90,7 @@ func (r *TestRunner) Run(ctx context.Context) error {
 	return nil
 }
 
-func printReport(out output.Interface, report *cloudtest.Report) {
+func printReport(out output.Interface, report *plugintest.Report) {
 	for _, result := range report.Results {
 		mark := "PASS"
 		if result.Error != nil {

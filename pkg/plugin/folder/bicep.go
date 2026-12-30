@@ -14,19 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package definition
+package folder
 
 import (
 	"encoding/json"
 
-	"github.com/radius-project/radius/pkg/cloud/bicep"
+	"github.com/radius-project/radius/pkg/plugin/bicep"
 )
 
 // ExtensionVersion is the version of every cloud's Bicep extension.
 const ExtensionVersion = "0.1.0"
 
-// BicepFiles builds the definition's Bicep extension: index.json and the types it references, by path.
-func (d *Definition) BicepFiles() (map[string][]byte, error) {
+// BicepFiles builds the plugin's Bicep extension: index.json and the types it references, by path.
+func (d *Plugin) BicepFiles() (map[string][]byte, error) {
 	resources := []*bicep.Resource{}
 	for _, t := range d.Types {
 		r := &bicep.Resource{

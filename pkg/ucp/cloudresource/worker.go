@@ -142,13 +142,24 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 	}
 	stop := heartbeat(ctx, store, id)
 	logger.Info("Waiting for the cloud operation", "alias", id.Name(), "identifier", rec.Properties.Identifier, "operation", op)
+	requestKey := rec.Properties.UpdateToken
+	if op == OperationCreate {
+		requestKey = rec.Properties.ClientToken
+	}
+	saveStep := func(step string) error {
+		return update(ctx, store, id, request.OperationID, func(rec *Record) bool {
+			rec.Properties.OperationToken = step
+			return false
+		})
+	}
 	progress, err := wait(ctx, typ.Handler, ProgressRequest{
 		Scope:      scope,
 		Identifier: rec.Properties.Identifier,
 		Operation:  op,
 		Token:      rec.Properties.OperationToken,
+		RequestKey: requestKey,
 		Since:      since,
-	})
+	}, saveStep)
 	stop()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -170,12 +181,13 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 	}
 	err = update(ctx, store, id, request.OperationID, func(rec *Record) bool {
 		rec.Properties.LastOperationID = request.OperationID.String()
+		if progress.Identifier != "" && op != OperationDelete {
+			// Kept even when the operation failed, because the cloud may have made the resource.
+			rec.Properties.Identifier = progress.Identifier
+		}
 		if failure == nil {
 			if op == OperationDelete {
 				return true
-			}
-			if progress.Identifier != "" {
-				rec.Properties.Identifier = progress.Identifier
 			}
 			rec.applyPending()
 			return false
@@ -212,11 +224,21 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 
 // wait calls Progress until the operation is done. A create the cloud doesn't show yet is still running within the
 // handler's CreateVisibility, and ErrNotFound finishes a delete.
-func wait(ctx context.Context, handler Handler, request ProgressRequest) (Progress, error) {
+//
+// A Progress that names a next step has it saved with saveStep before Progress is called with it.
+func wait(ctx context.Context, handler Handler, request ProgressRequest, saveStep func(step string) error) (Progress, error) {
 	options := handler.Options()
 	errorsInARow := 0
 	for {
 		progress, err := handler.Progress(ctx, request)
+		if err == nil && !progress.Done && progress.Next != "" && progress.Next != request.Token {
+			if err := saveStep(progress.Next); err != nil {
+				return Progress{}, fmt.Errorf("failed to save the next step of the operation: %w", err)
+			}
+			request.Token = progress.Next
+			errorsInARow = 0
+			continue
+		}
 		switch {
 		case errors.Is(err, ErrNotFound) && request.Operation == OperationDelete:
 			return Progress{Done: true}, nil

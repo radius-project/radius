@@ -49,7 +49,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/radius-project/radius/pkg/cloud/rest"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
 // Scenario is a test file.

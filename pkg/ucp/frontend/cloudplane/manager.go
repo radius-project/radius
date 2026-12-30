@@ -31,11 +31,13 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
-	"github.com/radius-project/radius/pkg/cloud/auth"
-	"github.com/radius-project/radius/pkg/cloud/definition"
-	"github.com/radius-project/radius/pkg/cloud/rest"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/secret"
+	"github.com/radius-project/radius/pkg/plugin/auth"
+	"github.com/radius-project/radius/pkg/plugin/client"
+	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/protocol"
+	"github.com/radius-project/radius/pkg/plugin/rest"
 	"github.com/radius-project/radius/pkg/ucp"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
@@ -45,27 +47,27 @@ import (
 )
 
 const (
-	// CloudResourceType is the type of an installed cloud definition.
-	CloudResourceType = "System.Cloud/clouds"
+	// PluginResourceType is the type of an installed plugin.
+	PluginResourceType = "System.Cloud/plugins"
 
-	// cloudsScope is where installed cloud definitions are stored.
-	cloudsScope = "/planes/radius/local"
+	// pluginsScope is where installed plugins are stored.
+	pluginsScope = "/planes/radius/local"
 
-	// DefaultCredentialName is the credential UCP sends on a plane's calls.
+	// DefaultCredentialName is the credential UCP signs in to a plane's cloud with.
 	DefaultCredentialName = "default"
 
 	// credentialCacheTime is how long UCP reuses a credential it read, so a credential registered or changed takes
 	// effect within it.
 	credentialCacheTime = 5 * time.Second
 
-	// reloadInterval is how often a lookup of a cloud UCP doesn't serve reads the stored definitions again, so a
-	// cloud another UCP replica installed is served here too.
+	// reloadInterval is how often a lookup of a cloud UCP doesn't serve reads the installed plugins again, so a plugin
+	// another UCP replica installed is served here too.
 	reloadInterval = 10 * time.Second
 )
 
-// CloudID returns the ID of an installed cloud definition.
-func CloudID(name string) string {
-	return cloudsScope + "/providers/" + CloudResourceType + "/" + name
+// PluginID returns the ID of an installed plugin.
+func PluginID(name string) string {
+	return pluginsScope + "/providers/" + PluginResourceType + "/" + name
 }
 
 // CredentialID returns the UCP ID of a plane's credential.
@@ -73,15 +75,18 @@ func CredentialID(planeType, planeName, name string) resources.ID {
 	return resources.MustParse("/planes/" + planeType + "/" + planeName + "/providers/System.Cloud/credentials/" + name)
 }
 
-// cloud is an installed cloud: its definition, the plane UCP's core serves from it, and its routes.
+// cloud is a cloud a plugin adds: what the plugin described, the plane UCP's core serves from it, its routes, and
+// the connection to the plugin.
 type cloud struct {
-	def     *definition.Definition
-	raw     []byte
-	Plane   *cloudresource.Plane
-	handler http.Handler
+	def       *folder.Plugin
+	installed *Installed
+	raw       []byte
+	Plane     *cloudresource.Plane
+	handler   http.Handler
+	conn      *client.Conn
 }
 
-// Manager serves the clouds installed from cloud definitions. It implements ucp.Clouds.
+// Manager serves the clouds installed plugins add. It implements ucp.Clouds.
 type Manager struct {
 	options *ucp.Options
 
@@ -93,7 +98,7 @@ type Manager struct {
 var _ ucp.Clouds = (*Manager)(nil)
 
 // Initialize creates the manager, unless options.Clouds is set already. The server calls it before the frontend and
-// backend start. The manager reads the stored definitions when a call first needs one.
+// backend start. The manager reads the installed plugins when a call first needs one.
 func Initialize(ctx context.Context, options *ucp.Options) error {
 	if options.Clouds == nil {
 		options.Clouds = &Manager{options: options, clouds: map[string]*cloud{}}
@@ -101,55 +106,87 @@ func Initialize(ctx context.Context, options *ucp.Options) error {
 	return nil
 }
 
-// CloudResource is an installed cloud definition, as UCP stores and returns it.
-type CloudResource struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Type       string          `json:"type"`
-	Properties CloudProperties `json:"properties"`
+// PluginResource is an installed plugin, as UCP stores and returns it.
+type PluginResource struct {
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Type       string           `json:"type"`
+	Properties PluginProperties `json:"properties"`
 }
 
-// CloudProperties are an installed cloud's properties. A PUT sends the definition; a GET returns its summary.
-type CloudProperties struct {
-	Definition        *definition.Definition `json:"definition,omitempty"`
-	Info              *definition.Info       `json:"info,omitempty"`
-	ProvisioningState string                 `json:"provisioningState,omitempty"`
+// PluginProperties are an installed plugin's properties. A PUT sends the image and the endpoint; UCP asks the plugin
+// for the rest.
+type PluginProperties struct {
+	// Image is the plugin's image, and Endpoint the address UCP calls it at, such as plugin-gcp.radius-system:50051.
+	Image    string `json:"image"`
+	Endpoint string `json:"endpoint"`
+
+	// Installed is what the plugin described when it was installed. UCP stores it, so it serves the cloud's types
+	// without asking the plugin again. Only UCP sets it.
+	Installed *Installed `json:"installed,omitempty"`
+
+	// Info summarizes the cloud on GET.
+	Info              *folder.Info `json:"info,omitempty"`
+	ProvisioningState string       `json:"provisioningState,omitempty"`
 }
 
-// load reads the stored definitions and serves them.
+// Installed is what a plugin described: its settings and types, and how UCP uses each type.
+type Installed struct {
+	Plugin  *folder.Plugin               `json:"plugin"`
+	Options map[string]*protocol.Options `json:"options,omitempty"`
+
+	image string
+}
+
+// load reads the installed plugins and serves their clouds.
 func (m *Manager) load(ctx context.Context) error {
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return err
 	}
-	result, err := db.Query(ctx, database.Query{RootScope: cloudsScope, ResourceType: CloudResourceType})
+	result, err := db.Query(ctx, database.Query{RootScope: pluginsScope, ResourceType: PluginResourceType})
 	if err != nil {
 		return err
 	}
 	logger := ucplog.FromContextOrDiscard(ctx)
+	m.mu.RLock()
+	previous := m.clouds
+	m.mu.RUnlock()
 	loaded := map[string]*cloud{}
 	for _, item := range result.Items {
-		resource := CloudResource{}
-		if err := convert(item.Data, &resource); err != nil || resource.Properties.Definition == nil {
-			logger.Error(err, "Skipping a stored cloud definition UCP can't read", "id", item.ID)
+		resource := PluginResource{}
+		if err := convert(item.Data, &resource); err != nil || resource.Properties.Installed == nil {
+			logger.Error(err, "Skipping a stored plugin UCP can't read", "id", item.ID)
 			continue
 		}
-		c, err := m.build(ctx, resource.Properties.Definition)
+		c, err := m.build(ctx, resource.Properties)
 		if err != nil {
-			logger.Error(err, "Skipping a stored cloud definition UCP can't serve", "id", item.ID)
+			logger.Error(err, "Skipping a stored plugin UCP can't serve", "id", item.ID)
 			continue
+		}
+		c.installed.image = resource.Properties.Image
+		if old := previous[c.def.Name]; old != nil && bytes.Equal(old.raw, c.raw) && old.installed != nil && old.conn.Target == c.conn.Target {
+			// Unchanged: keep the connection already made.
+			_ = c.conn.Close()
+			c = old
+		} else {
+			logger.Info("Serving the cloud", "cloud", c.def.Name, "plugin", resource.Properties.Image, "types", len(c.def.Types))
 		}
 		loaded[c.def.Name] = c
-		logger.Info("Serving the cloud", "cloud", c.def.Name, "types", len(c.def.Types))
 	}
 	m.mu.Lock()
+	for name, old := range m.clouds {
+		if loaded[name] != old {
+			_ = old.conn.Close()
+		}
+	}
 	m.clouds = loaded
 	m.loadedAt = time.Now()
 	m.mu.Unlock()
 	return nil
 }
 
-// get returns an installed cloud, reading the stored definitions again when it doesn't have it and hasn't lately.
+// get returns an installed cloud, reading the installed plugins again when it doesn't have it and hasn't lately.
 func (m *Manager) get(ctx context.Context, name string) *cloud {
 	m.mu.RLock()
 	c, recent := m.clouds[name], time.Since(m.loadedAt) < reloadInterval
@@ -182,12 +219,14 @@ func (m *Manager) Handler(ctx context.Context, planeType string) http.Handler {
 	return nil
 }
 
-// build makes the plane and routes of a definition.
-func (m *Manager) build(ctx context.Context, def *definition.Definition) (*cloud, error) {
+// build makes the plane and routes of an installed plugin from what UCP stored. It doesn't call the plugin.
+func (m *Manager) build(ctx context.Context, properties PluginProperties) (*cloud, error) {
+	installed := properties.Installed
+	def := installed.Plugin
 	if err := def.Validate(); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(def)
+	raw, err := json.Marshal(installed)
 	if err != nil {
 		return nil, err
 	}
@@ -195,22 +234,33 @@ func (m *Manager) build(ctx context.Context, def *definition.Definition) (*cloud
 	if err != nil {
 		return nil, err
 	}
-	endpoint := m.options.Config.Clouds.Endpoints[def.Name]
-	client := &rest.Client{
-		Endpoint:  endpoint.URL,
-		CloudName: def.DisplayName,
-		Tokens:    &auth.Tokens{Credentials: def.Credentials, Ambient: endpoint.StaticToken},
-	}
-	load := credentialLoader(def.Name, secretClient)
-	types := []*cloudresource.Type{}
-	for _, s := range def.Types {
-		types = append(types, &cloudresource.Type{Schema: &s.Schema, Handler: &credentialed{Handler: rest.NewHandler(s, client), load: load}})
-	}
-	registry, err := cloudresource.NewRegistry(types...)
+	conn, err := client.Dial(properties.Endpoint, def.DisplayName)
 	if err != nil {
 		return nil, err
 	}
-	c := &cloud{def: def, raw: raw, Plane: &cloudresource.Plane{
+	tokens := &auth.Tokens{Credentials: def.Credentials, Ambient: m.options.Config.Plugins.StaticTokens[def.Name]}
+	load := credentialLoader(def.Name, secretClient)
+	signIn := func(ctx context.Context, scope cloudresource.Scope) (string, string, error) {
+		credential, err := load(ctx, scope.PlaneName)
+		if err != nil {
+			return "", "", err
+		}
+		return tokens.Header(auth.WithCredential(ctx, credential))
+	}
+	types := []*cloudresource.Type{}
+	for _, s := range def.Types {
+		options := cloudresource.Options{}
+		if o := installed.Options[s.TypeName]; o != nil {
+			options = o.ToOptions()
+		}
+		types = append(types, &cloudresource.Type{Schema: &s.Schema, Handler: client.NewHandler(conn, &s.Schema, options, signIn)})
+	}
+	registry, err := cloudresource.NewRegistry(types...)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	c := &cloud{def: def, installed: installed, raw: raw, conn: conn, Plane: &cloudresource.Plane{
 		Type:           def.Name,
 		DisplayName:    def.DisplayName,
 		ScopeSegments:  def.Scope,
@@ -218,19 +268,56 @@ func (m *Manager) build(ctx context.Context, def *definition.Definition) (*cloud
 		FingerprintKey: fingerprintKeyLoader(ctx, m.options),
 	}}
 	if c.handler, err = NewModule(m.options, c).Initialize(ctx); err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
-// Register registers GET, PUT, and DELETE of /planes/radius/{planeName}/providers/System.Cloud/clouds/{name}, and
-// the list of installed clouds.
+// describe asks the plugin at endpoint what it serves.
+func describe(ctx context.Context, endpoint string, name string) (*Installed, error) {
+	conn, err := client.Dial(endpoint, name)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	response, err := conn.Describe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings := response.GetSettings()
+	def := &folder.Plugin{
+		Name: settings.GetName(), DisplayName: settings.GetDisplayName(), Namespace: settings.GetNamespace(),
+		Scope: settings.GetScopeSegments(), ConsoleURL: settings.GetConsoleUrl(),
+	}
+	if len(settings.GetCredentialsJson()) > 0 {
+		if err := json.Unmarshal(settings.GetCredentialsJson(), &def.Credentials); err != nil {
+			return nil, fmt.Errorf("the plugin described credentials UCP can't read: %w", err)
+		}
+	}
+	if tf := settings.GetTerraform(); tf != nil && tf.GetSource() != "" {
+		def.Terraform = &folder.Terraform{Source: tf.GetSource(), Version: tf.GetVersion(), Config: tf.GetConfig()}
+	}
+	installed := &Installed{Plugin: def, Options: map[string]*protocol.Options{}}
+	for _, t := range response.GetTypes() {
+		s := &rest.Schema{}
+		if err := json.Unmarshal(t.GetSchemaJson(), s); err != nil {
+			return nil, fmt.Errorf("the plugin described a type UCP can't read: %w", err)
+		}
+		def.Types = append(def.Types, s)
+		installed.Options[s.TypeName] = t.GetOptions()
+	}
+	return installed, nil
+}
+
+// Register registers GET, PUT, and DELETE of /planes/radius/{planeName}/providers/System.Cloud/plugins/{name}, and
+// the list of installed plugins.
 func (m *Manager) Register(ctx context.Context, router chi.Router) error {
-	base := m.options.Config.Server.PathBase + "/planes/radius/{planeName}/providers/" + CloudResourceType
+	base := m.options.Config.Server.PathBase + "/planes/radius/{planeName}/providers/" + PluginResourceType
 	router.Get(base, m.list)
-	router.Get(base+"/{cloudName}", m.show)
-	router.Put(base+"/{cloudName}", m.install)
-	router.Delete(base+"/{cloudName}", m.remove)
+	router.Get(base+"/{pluginName}", m.show)
+	router.Put(base+"/{pluginName}", m.install)
+	router.Delete(base+"/{pluginName}", m.remove)
 	return nil
 }
 
@@ -238,7 +325,7 @@ func (m *Manager) list(w http.ResponseWriter, r *http.Request) {
 	_ = m.load(r.Context())
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := []CloudResource{}
+	out := []PluginResource{}
 	for _, c := range m.clouds {
 		out = append(out, resource(c))
 	}
@@ -246,92 +333,103 @@ func (m *Manager) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) show(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "cloudName")
+	name := chi.URLParam(r, "pluginName")
 	c := m.get(r.Context(), name)
 	if c == nil {
-		fail(w, http.StatusNotFound, v1.CodeNotFound, fmt.Sprintf("no cloud named %s is installed", name))
+		fail(w, http.StatusNotFound, v1.CodeNotFound, fmt.Sprintf("no plugin named %s is installed", name))
 		return
 	}
 	write(w, http.StatusOK, resource(c))
 }
 
-func resource(c *cloud) CloudResource {
+func resource(c *cloud) PluginResource {
 	info := c.def.Info()
-	return CloudResource{ID: CloudID(c.def.Name), Name: c.def.Name, Type: CloudResourceType,
-		Properties: CloudProperties{Info: &info, ProvisioningState: string(v1.ProvisioningStateSucceeded)}}
+	return PluginResource{ID: PluginID(c.def.Name), Name: c.def.Name, Type: PluginResourceType,
+		Properties: PluginProperties{Image: c.installed.image, Endpoint: c.conn.Target, Info: &info, ProvisioningState: string(v1.ProvisioningStateSucceeded)}}
 }
 
-// install stores a definition and serves it. It refuses a definition Radius can't serve, a name or namespace in
-// use, and a change to a cloud whose resources exist.
+// install asks the plugin at the PUT's endpoint what it serves, stores that, and serves it. It refuses a plugin
+// Radius can't serve, a name or namespace in use, and a change to a cloud whose resources exist. A new image that
+// describes the same cloud is always allowed.
 func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := chi.URLParam(r, "cloudName")
+	name := chi.URLParam(r, "pluginName")
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		fail(w, http.StatusBadRequest, v1.CodeInvalid, err.Error())
 		return
 	}
-	body := CloudResource{}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || body.Properties.Definition == nil {
-		fail(w, http.StatusBadRequest, v1.CodeInvalid, fmt.Sprintf("the body must be a cloud definition: %v", err))
+	body := PluginResource{}
+	if err := json.Unmarshal(data, &body); err != nil || body.Properties.Endpoint == "" {
+		fail(w, http.StatusBadRequest, v1.CodeInvalid, fmt.Sprintf("the body must give the plugin's image and endpoint: %v", err))
 		return
 	}
-	def := body.Properties.Definition
+	installed, err := describe(ctx, body.Properties.Endpoint, name)
+	if err != nil {
+		fail(w, http.StatusBadGateway, v1.CodeInternal, err.Error())
+		return
+	}
+	installed.image = body.Properties.Image
+	def := installed.Plugin
 	if def.Name != name {
-		fail(w, http.StatusBadRequest, v1.CodeInvalid, fmt.Sprintf("the definition is for %s, not %s", def.Name, name))
+		fail(w, http.StatusBadRequest, v1.CodeInvalid, fmt.Sprintf("the plugin at %s is for %s, not %s", body.Properties.Endpoint, def.Name, name))
 		return
 	}
 	if err := m.load(ctx); err != nil {
 		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 		return
 	}
-	c, err := m.build(ctx, def)
+	properties := PluginProperties{Image: body.Properties.Image, Endpoint: body.Properties.Endpoint, Installed: installed}
+	c, err := m.build(ctx, properties)
 	if err != nil {
 		fail(w, http.StatusBadRequest, v1.CodeInvalid, err.Error())
 		return
 	}
 	if code, err := m.checkNamespace(ctx, def); err != nil {
+		_ = c.conn.Close()
 		fail(w, code, v1.CodeConflict, err.Error())
 		return
 	}
 	m.mu.RLock()
 	current := m.clouds[name]
 	m.mu.RUnlock()
-	if current != nil && bytes.Equal(current.raw, c.raw) {
-		write(w, http.StatusOK, resource(current))
-		return
-	}
-	if current != nil {
+	if current != nil && !bytes.Equal(current.raw, c.raw) {
 		count, err := m.countResources(ctx, current.def)
 		if err != nil {
+			_ = c.conn.Close()
 			fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 			return
 		}
 		if count > 0 {
-			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s cloud can't change while %d of its resources exist. Delete them first, or install the definition that is installed now", name, count))
+			_ = c.conn.Close()
+			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't change its types while %d of its resources exist. Delete them first, or install an image that describes the same types", name, count))
 			return
 		}
 	}
-	if err := m.save(ctx, def); err != nil {
+	if err := m.save(ctx, properties); err != nil {
+		_ = c.conn.Close()
 		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 		return
 	}
 	m.mu.Lock()
 	m.clouds[name] = c
 	m.mu.Unlock()
-	ucplog.FromContextOrDiscard(ctx).Info("Installed the cloud", "cloud", name, "types", len(def.Types))
+	if current != nil {
+		_ = current.conn.Close()
+	}
+	ucplog.FromContextOrDiscard(ctx).Info("Installed the plugin", "cloud", name, "image", body.Properties.Image, "endpoint", body.Properties.Endpoint, "types", len(def.Types))
 	status := http.StatusOK
 	if current == nil {
 		status = http.StatusCreated
 	}
-	write(w, status, resource(c))
+	response := resource(c)
+	response.Properties.Installed = installed
+	write(w, status, response)
 }
 
 func (m *Manager) remove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := chi.URLParam(r, "cloudName")
+	name := chi.URLParam(r, "pluginName")
 	c := m.get(ctx, name)
 	if c == nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -343,12 +441,12 @@ func (m *Manager) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if count > 0 {
-		fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s cloud can't be removed while %d of its resources exist", name, count))
+		fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't be removed while %d of its resources exist", name, count))
 		return
 	}
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err == nil {
-		err = db.Delete(ctx, CloudID(name))
+		err = db.Delete(ctx, PluginID(name))
 	}
 	if err != nil && !errors.Is(err, &database.ErrNotFound{}) {
 		fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
@@ -357,11 +455,12 @@ func (m *Manager) remove(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	delete(m.clouds, name)
 	m.mu.Unlock()
+	_ = c.conn.Close()
 	write(w, http.StatusOK, nil)
 }
 
-// checkNamespace refuses a namespace another cloud or a resource provider registered with UCP uses.
-func (m *Manager) checkNamespace(ctx context.Context, def *definition.Definition) (int, error) {
+// checkNamespace refuses a namespace another plugin or a resource provider registered with UCP uses.
+func (m *Manager) checkNamespace(ctx context.Context, def *folder.Plugin) (int, error) {
 	overlaps := func(a, b string) bool {
 		a, b = strings.ToLower(a), strings.ToLower(b)
 		return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
@@ -370,7 +469,7 @@ func (m *Manager) checkNamespace(ctx context.Context, def *definition.Definition
 	for name, other := range m.clouds {
 		if name != def.Name && overlaps(other.def.Namespace, def.Namespace) {
 			m.mu.RUnlock()
-			return http.StatusConflict, fmt.Errorf("the namespace %s is in use by the %s cloud", def.Namespace, name)
+			return http.StatusConflict, fmt.Errorf("the namespace %s is in use by the %s plugin", def.Namespace, name)
 		}
 	}
 	m.mu.RUnlock()
@@ -378,7 +477,7 @@ func (m *Manager) checkNamespace(ctx context.Context, def *definition.Definition
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	result, err := db.Query(ctx, database.Query{RootScope: cloudsScope, ResourceType: "System.Resources/resourceProviders"})
+	result, err := db.Query(ctx, database.Query{RootScope: pluginsScope, ResourceType: "System.Resources/resourceProviders"})
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -392,7 +491,7 @@ func (m *Manager) checkNamespace(ctx context.Context, def *definition.Definition
 }
 
 // countResources returns how many records of the cloud's types exist, in any plane name and scope.
-func (m *Manager) countResources(ctx context.Context, def *definition.Definition) (int, error) {
+func (m *Manager) countResources(ctx context.Context, def *folder.Plugin) (int, error) {
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return 0, err
@@ -410,13 +509,14 @@ func (m *Manager) countResources(ctx context.Context, def *definition.Definition
 	return count, nil
 }
 
-func (m *Manager) save(ctx context.Context, def *definition.Definition) error {
+func (m *Manager) save(ctx context.Context, properties PluginProperties) error {
 	db, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
 		return err
 	}
-	resource := CloudResource{ID: CloudID(def.Name), Name: def.Name, Type: CloudResourceType,
-		Properties: CloudProperties{Definition: def, ProvisioningState: string(v1.ProvisioningStateSucceeded)}}
+	name := properties.Installed.Plugin.Name
+	properties.ProvisioningState = string(v1.ProvisioningStateSucceeded)
+	resource := PluginResource{ID: PluginID(name), Name: name, Type: PluginResourceType, Properties: properties}
 	return db.Save(ctx, &database.Object{Metadata: database.Metadata{ID: resource.ID}, Data: resource})
 }
 
@@ -440,70 +540,8 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 	write(w, status, v1.ErrorResponse{Error: &v1.ErrorDetails{Code: code, Message: message}})
 }
 
-// credentialed is a handler that sends the credential registered for the call's plane name.
-type credentialed struct {
-	cloudresource.Handler
-	load func(ctx context.Context, planeName string) (*auth.Stored, error)
-}
-
-func (c *credentialed) with(ctx context.Context, scope cloudresource.Scope) (context.Context, error) {
-	credential, err := c.load(ctx, scope.PlaneName)
-	if err != nil {
-		return ctx, err
-	}
-	return auth.WithCredential(ctx, credential), nil
-}
-
-func (c *credentialed) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
-	ctx, err := c.with(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	return c.Handler.Read(ctx, scope, identifier)
-}
-
-func (c *credentialed) Create(ctx context.Context, request cloudresource.CreateRequest) (cloudresource.Started, error) {
-	ctx, err := c.with(ctx, request.Scope)
-	if err != nil {
-		return cloudresource.Started{}, err
-	}
-	return c.Handler.Create(ctx, request)
-}
-
-func (c *credentialed) Update(ctx context.Context, request cloudresource.UpdateRequest) (cloudresource.Started, error) {
-	ctx, err := c.with(ctx, request.Scope)
-	if err != nil {
-		return cloudresource.Started{}, err
-	}
-	return c.Handler.Update(ctx, request)
-}
-
-func (c *credentialed) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) (cloudresource.Started, error) {
-	ctx, err := c.with(ctx, scope)
-	if err != nil {
-		return cloudresource.Started{}, err
-	}
-	return c.Handler.Delete(ctx, scope, identifier)
-}
-
-func (c *credentialed) List(ctx context.Context, scope cloudresource.Scope) ([]cloudresource.Resource, error) {
-	ctx, err := c.with(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	return c.Handler.List(ctx, scope)
-}
-
-func (c *credentialed) Progress(ctx context.Context, request cloudresource.ProgressRequest) (cloudresource.Progress, error) {
-	ctx, err := c.with(ctx, request.Scope)
-	if err != nil {
-		return cloudresource.Progress{}, err
-	}
-	return c.Handler.Progress(ctx, request)
-}
-
 // credentialLoader returns a function that reads the default credential of a plane name from the secret store,
-// caching it for a short time. A plane with no credential sends none, and the call uses the ambient token, if any.
+// caching it for a short time. With no credential, UCP sends the plugin the static token, if any.
 func credentialLoader(planeType string, secretClient secret.Client) func(ctx context.Context, planeName string) (*auth.Stored, error) {
 	type cached struct {
 		credential *auth.Stored

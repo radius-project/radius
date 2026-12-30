@@ -1,0 +1,278 @@
+// The protocol between Radius and a plugin. A plugin runs a cloud's API calls for Radius in its own pod. Radius
+// remembers what exists and who owns it, signs in to the cloud, and decides what to change; the plugin turns each
+// step into calls to the cloud's API and saves nothing itself.
+//
+// Generate the Go code with `make generate-plugin-protocol`.
+
+syntax = "proto3";
+
+package radius.plugin.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/radius-project/radius/pkg/plugin/protocol";
+
+// Plugin is the service every plugin serves. Radius sets a deadline on every call.
+service Plugin {
+  // Describe returns the plugin's settings and the types it serves. Radius calls it when the plugin is installed and
+  // stores the answer, so it can check a template and compare properties without the plugin.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+
+  // Read returns a resource's properties.
+  rpc Read(ReadRequest) returns (ReadResponse);
+
+  // List returns every resource of a type in a scope.
+  rpc List(ListRequest) returns (ListResponse);
+
+  // Create, Update, and Delete take the first step of an operation.
+  rpc Create(CreateRequest) returns (StepResponse);
+  rpc Update(UpdateRequest) returns (StepResponse);
+  rpc Delete(DeleteRequest) returns (StepResponse);
+
+  // Progress takes the next step of an operation: it polls the cloud, or makes the next call. Radius saves the step
+  // a response names before it calls Progress with it, so a plugin that restarts between steps loses nothing.
+  rpc Progress(ProgressRequest) returns (StepResponse);
+
+  // Find looks for the resource a create made when Radius lost its reply, for a type whose identifier the cloud
+  // picks. It never guesses: several matches, or one that may predate the create, are an error.
+  rpc Find(FindRequest) returns (FindResponse);
+}
+
+message DescribeRequest {
+  // The protocol version Radius speaks, such as v1.
+  string protocol_version = 1;
+}
+
+message DescribeResponse {
+  // The protocol version the plugin speaks. Radius refuses a plugin that speaks another.
+  string protocol_version = 1;
+  Settings settings = 2;
+  repeated Type types = 3;
+}
+
+// Settings are the plugin's cloud-wide settings, from its cloud.yaml.
+message Settings {
+  // The plane type, such as gcp.
+  string name = 1;
+  // The cloud's name in messages, such as GCP.
+  string display_name = 2;
+  // Every type's name starts with it, such as GCP.
+  string namespace = 3;
+  // The scope segments after the plane, in order, such as projects and locations.
+  repeated string scope_segments = 4;
+  string console_url = 5;
+  // How Radius signs in: the credentials blocks of cloud.yaml, as JSON. Radius turns a registered credential into a
+  // short-lived token with them and sends the plugin only the token.
+  bytes credentials_json = 6;
+  Terraform terraform = 7;
+}
+
+// Terraform is how a Terraform recipe configures the cloud's Terraform provider.
+message Terraform {
+  string source = 1;
+  string version = 2;
+  map<string, string> config = 3;
+}
+
+// Type is a resource type the plugin serves.
+message Type {
+  // The type's schema as JSON: its properties and their rules, such as read-only and create-only fields.
+  bytes schema_json = 1;
+  Options options = 2;
+}
+
+// Options say how Radius uses a type.
+message Options {
+  // The type can be listed in a scope.
+  bool list = 1;
+  Recovery recovery = 2;
+  // How long Radius waits for each operation. Zero means Radius's default.
+  int64 create_timeout_seconds = 3;
+  int64 update_timeout_seconds = 4;
+  int64 delete_timeout_seconds = 5;
+  // How long after a create the cloud may still not show the resource to a read.
+  int64 create_visibility_seconds = 6;
+}
+
+// Recovery is how Radius finds a create it lost after the cloud accepted it.
+enum Recovery {
+  // The template sets the identifier, so Radius reads the cloud by it.
+  RECOVERY_BY_IDENTIFIER = 0;
+  // Sending the create again with the same request key returns the first resource.
+  RECOVERY_BY_RESEND = 1;
+  // The cloud assigns the identifier. Radius doesn't support these types yet.
+  RECOVERY_BY_SEARCH = 2;
+}
+
+// Call is what every call about a resource carries.
+message Call {
+  // The type, such as GCP.Storage/Bucket.
+  string type_name = 1;
+  Scope scope = 2;
+  // What the plugin sends in auth_header on each call to the cloud. Radius got it with the registered credential:
+  // a short-lived token, or for an apiKey credential the key. Empty when Radius has nothing to send.
+  string access_token = 3;
+  // The header access_token goes in, such as X-Auth-Token. Empty means Authorization: Bearer <access_token>.
+  string auth_header = 4;
+}
+
+// Scope is where a resource is, such as a GCP project and location.
+message Scope {
+  string plane_type = 1;
+  string plane_name = 2;
+  repeated Segment segments = 3;
+}
+
+message Segment {
+  // The segment type, such as projects.
+  string type = 1;
+  // Its value, such as my-project.
+  string name = 2;
+}
+
+message ReadRequest {
+  Call call = 1;
+  string identifier = 2;
+}
+
+message ReadResponse {
+  // The resource exists. A resource with no properties exists with properties_json of {}: an empty answer is never
+  // taken as "not found".
+  bool exists = 1;
+  // The properties, as JSON, when it exists.
+  bytes properties_json = 2;
+  Error error = 3;
+}
+
+message ListRequest {
+  Call call = 1;
+}
+
+message ListResponse {
+  repeated Resource resources = 1;
+  Error error = 2;
+}
+
+message Resource {
+  string identifier = 1;
+  bytes properties_json = 2;
+}
+
+message CreateRequest {
+  Call call = 1;
+  // The identifier the template gives.
+  string identifier = 2;
+  // The template's properties, as JSON, including write-only values.
+  bytes properties_json = 3;
+  // The same on every attempt to create this resource, including retries after an unknown outcome. A plugin sends it
+  // as the API's idempotency token, such as a request ID.
+  string request_key = 4;
+  // The properties come from Radius's record of a create it lost, not from a template.
+  bool from_record = 5;
+}
+
+message UpdateRequest {
+  Call call = 1;
+  string identifier = 2;
+  // What a read returned, without write-only values.
+  bytes current_json = 3;
+  // The template's properties, including write-only values.
+  bytes desired_json = 4;
+  // The change Radius decided on, a JSON Patch relative to the properties.
+  bytes patch_json = 5;
+  // The same on every attempt to send this change.
+  string request_key = 6;
+}
+
+message DeleteRequest {
+  Call call = 1;
+  string identifier = 2;
+}
+
+// Operation is the operation a step belongs to.
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  OPERATION_CREATE = 1;
+  OPERATION_UPDATE = 2;
+  OPERATION_DELETE = 3;
+}
+
+message ProgressRequest {
+  Call call = 1;
+  string identifier = 2;
+  Operation operation = 3;
+  // The step the last response named, which Radius saved.
+  string step = 4;
+  // The operation's request key, the same as its start call's.
+  string request_key = 5;
+  // When Radius started the operation.
+  google.protobuf.Timestamp since = 6;
+}
+
+// StepResponse is what a step returns: done, or the next step.
+message StepResponse {
+  // The operation finished, with error set when it failed.
+  bool done = 1;
+  // The next step, when the operation isn't done. Radius saves it and sends it back in ProgressRequest.step. Empty
+  // means take the same step again, such as another poll.
+  string next_step = 2;
+  // The identifier the cloud assigned. It is kept even when error is set, because the cloud may have made the
+  // resource.
+  string identifier = 3;
+  // What the cloud reports now, such as RUNNING, and what Radius waits for, such as DONE. Both name the states in
+  // the error when Radius stops waiting.
+  string state = 4;
+  string waiting = 5;
+  Error error = 6;
+}
+
+// Error is why a call failed.
+message Error {
+  ErrorKind kind = 1;
+  // Shown to the user. It names properties, never their values.
+  string message = 2;
+  // The request caused it, such as an invalid value.
+  bool client_error = 3;
+  // The cloud can't make the change now, or the resource exists elsewhere.
+  bool conflict = 4;
+  // The cloud limited the rate of calls.
+  bool throttled = 5;
+  // How much of the operation the cloud applied.
+  Outcome outcome = 6;
+}
+
+enum ErrorKind {
+  // The call failed for a reason that isn't a verdict, such as an error the cloud's API returned that the plugin
+  // doesn't recognize. A start call's outcome is then unknown, and a progress step is tried again.
+  ERROR_KIND_UNSPECIFIED = 0;
+  // The operation failed.
+  ERROR_KIND_FAILURE = 1;
+  // The cloud has no such resource.
+  ERROR_KIND_NOT_FOUND = 2;
+  // The cloud can't take the call yet because something is busy. It changed nothing.
+  ERROR_KIND_NOT_READY = 3;
+}
+
+// Outcome is how much of a failed operation the cloud applied.
+enum Outcome {
+  OUTCOME_UNKNOWN = 0;
+  OUTCOME_REJECTED = 1;
+  OUTCOME_PARTIAL = 2;
+  OUTCOME_APPLIED = 3;
+}
+
+message FindRequest {
+  Call call = 1;
+  // The template's properties, as JSON.
+  bytes properties_json = 2;
+  // The lost create's request key.
+  string request_key = 3;
+  // When Radius saved its intent to create. A resource the cloud made before it isn't the lost create's.
+  google.protobuf.Timestamp intent_at = 4;
+}
+
+message FindResponse {
+  // The identifier of the resource the create made, or empty when the cloud has none.
+  string identifier = 1;
+  Error error = 2;
+}

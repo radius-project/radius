@@ -14,12 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package auth holds the auth blocks a cloud definition chooses from, which turn the credential registered for a
-// plane into a bearer token:
+// Package auth holds the auth blocks a plugin's cloud.yaml chooses from, which turn the credential registered for a
+// plane into the header a call to the cloud sends. UCP runs them, so a plugin gets the header, never the stored
+// credential:
 //
-//   - jwtBearer: a service account key signs a JWT, which the cloud's token endpoint exchanges for an access token
-//     (RFC 7523), as GCP does.
-//   - staticToken: the credential's token field is the token.
+//   - jwtBearer: a service account key signs a JWT, which the cloud's token endpoint exchanges for a short-lived
+//     access token (RFC 7523), as GCP does. The header is Authorization: Bearer <token>.
+//   - staticToken: the credential's token field is the bearer token.
+//   - apiKey: the credential's key goes in a header the cloud names, such as X-Auth-Token. The key is long-lived, so
+//     the plugin gets the key itself.
 //
 // A call with no credential uses the ambient token, such as a fake's, when there is one.
 package auth
@@ -55,12 +58,27 @@ type Credential struct {
 	// Fields are the credential's fields, such as key.
 	Fields []string `json:"fields"`
 
-	// Auth is the block that turns the credential into a bearer token: jwtBearer or staticToken.
+	// Auth is the block that turns the credential into a header: jwtBearer, staticToken, or apiKey.
 	Auth string `json:"auth"`
 
 	// JWTBearer configures the jwtBearer block.
 	JWTBearer *JWTBearer `json:"jwtBearer,omitempty"`
+
+	// APIKey configures the apiKey block.
+	APIKey *APIKey `json:"apiKey,omitempty"`
 }
+
+// APIKey sends a key in a header, as OpenAPI's apiKey security scheme describes.
+type APIKey struct {
+	// Header is the header's name, such as X-Auth-Token.
+	Header string `json:"header"`
+
+	// Field is the credential field that holds the key. Default key.
+	Field string `json:"field,omitempty"`
+}
+
+// HeaderBearer is the header of bearer tokens.
+const HeaderBearer = "Authorization"
 
 // JWTBearer is the OAuth 2.0 JWT bearer grant (RFC 7523) with a service account key, as GCP uses it. The key field
 // holds a JSON document. Values are templates with {path} for a value of the document, such as {client_email}.
@@ -100,8 +118,12 @@ func (c *Credential) Validate() error {
 			return fmt.Errorf("the credential %s has the unknown algorithm %q: use RS256 or RS512", c.Kind, c.JWTBearer.Algorithm)
 		}
 	case "staticToken":
+	case "apiKey":
+		if c.APIKey == nil || c.APIKey.Header == "" {
+			return fmt.Errorf("the credential %s needs apiKey.header", c.Kind)
+		}
 	default:
-		return fmt.Errorf("the credential %s has the unknown auth block %q: use jwtBearer or staticToken", c.Kind, c.Auth)
+		return fmt.Errorf("the credential %s has the unknown auth block %q: use jwtBearer, staticToken, or apiKey", c.Kind, c.Auth)
 	}
 	return nil
 }
@@ -148,14 +170,27 @@ type cached struct {
 	expires time.Time
 }
 
-// Token returns the token of the call's credential.
+// Token returns the bearer token of the call's credential.
 func (t *Tokens) Token(ctx context.Context) (string, error) {
+	header, value, err := t.Header(ctx)
+	if err != nil {
+		return "", err
+	}
+	if header != HeaderBearer {
+		return "", fmt.Errorf("the credential goes in the %s header, not as a bearer token", header)
+	}
+	return value, nil
+}
+
+// Header returns the header a call to the cloud sends for the call's credential: its name, such as Authorization,
+// and the token or key without a Bearer prefix.
+func (t *Tokens) Header(ctx context.Context) (string, string, error) {
 	credential := CredentialFrom(ctx)
 	if credential == nil {
 		if t.Ambient != "" {
-			return t.Ambient, nil
+			return HeaderBearer, t.Ambient, nil
 		}
-		return "", errors.New("no credential is registered for the cloud: register one with rad credential register cloud")
+		return "", "", errors.New("no credential is registered for the cloud: register one with rad credential register cloud")
 	}
 	var kind *Credential
 	kinds := []string{}
@@ -166,18 +201,28 @@ func (t *Tokens) Token(ctx context.Context) (string, error) {
 		}
 	}
 	if kind == nil {
-		return "", fmt.Errorf("the credential kind %q is not one of %s", credential.Kind, strings.Join(kinds, ", "))
+		return "", "", fmt.Errorf("the credential kind %q is not one of %s", credential.Kind, strings.Join(kinds, ", "))
 	}
 	switch kind.Auth {
 	case "staticToken":
 		if credential.Data["token"] == "" {
-			return "", errors.New("the credential has no token")
+			return "", "", errors.New("the credential has no token")
 		}
-		return credential.Data["token"], nil
+		return HeaderBearer, credential.Data["token"], nil
+	case "apiKey":
+		field := kind.APIKey.Field
+		if field == "" {
+			field = "key"
+		}
+		if credential.Data[field] == "" {
+			return "", "", fmt.Errorf("the credential has no %s", field)
+		}
+		return kind.APIKey.Header, credential.Data[field], nil
 	case "jwtBearer":
-		return t.jwtBearer(ctx, kind.JWTBearer, credential)
+		token, err := t.jwtBearer(ctx, kind.JWTBearer, credential)
+		return HeaderBearer, token, err
 	}
-	return "", fmt.Errorf("the credential kind %q has the unknown auth block %q", kind.Kind, kind.Auth)
+	return "", "", fmt.Errorf("the credential kind %q has the unknown auth block %q", kind.Kind, kind.Auth)
 }
 
 func (t *Tokens) jwtBearer(ctx context.Context, config *JWTBearer, credential *Stored) (string, error) {

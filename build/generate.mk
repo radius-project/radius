@@ -263,3 +263,13 @@ GOBIN=$(PROJECT_DIR)/bin go get -u $(2) ;\
 rm -rf $$TMP_DIR ;\
 }
 endef
+
+PLUGIN_PROTOCOL_TOOLS := $(abspath dist/tools/plugin-protocol)
+
+.PHONY: generate-plugin-protocol
+generate-plugin-protocol: ## Generates the Go code of the plugin protocol from pkg/plugin/protocol/plugin.proto.
+	@echo "$(ARROW) Generating the plugin protocol..."
+	GOBIN=$(PLUGIN_PROTOCOL_TOOLS) go install github.com/bufbuild/buf/cmd/buf@v1.50.0
+	GOBIN=$(PLUGIN_PROTOCOL_TOOLS) go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	GOBIN=$(PLUGIN_PROTOCOL_TOOLS) go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+	cd pkg/plugin/protocol && PATH="$(PLUGIN_PROTOCOL_TOOLS):$$PATH" buf generate

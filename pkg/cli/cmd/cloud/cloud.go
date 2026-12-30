@@ -14,12 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package cloud is rad cloud: the commands that add a cloud to Radius from a cloud definition, a folder of files,
-// without changing Radius.
+// Package cloud is rad cloud: the commands that add a cloud to Radius with a plugin, without changing Radius. A
+// plugin runs in its own pod and makes the cloud's API calls; its repo holds the cloud's API specs, field rules, and
+// examples, and Go code only for types that need it.
 //
-//	rad cloud init gcp --spec <url>   # fill in the folder from the cloud's API specs
-//	rad cloud test --dir gcp          # test it against a fake that replays the folder's examples
-//	rad cloud install ./gcp           # add it to Radius, and create its Bicep extension
+//	rad cloud init gcp --spec <url>         # fill in the plugin's repo from the cloud's API specs
+//	rad cloud test                          # test it against a fake that replays the repo's examples
+//	rad cloud publish <image>               # build the plugin's image and push it
+//	rad cloud install <image>               # run the plugin, and add its types to Radius and Bicep
 package cloud
 
 import (
@@ -32,14 +34,15 @@ import (
 func NewCommand(factory framework.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cloud",
-		Short: "Add a cloud to Radius from a folder of files",
-		Long: `Add a cloud to Radius from a cloud definition: a folder with the cloud's API specs, the field rules they leave
-out, and example requests and replies from the cloud's documentation. Radius reads the folder and calls the cloud's
-REST API itself; the folder holds no code.`,
+		Short: "Add a cloud to Radius with a plugin",
+		Long: `Add a cloud to Radius with a plugin. A plugin runs in its own pod and makes the cloud's API calls for Radius.
+Its repo holds the cloud's API specs, the field rules they leave out, and example requests and replies from the cloud's
+documentation, plus Go code only for types that files can't describe.`,
 	}
 	initCmd, _ := NewInitCommand(factory)
 	testCmd, _ := NewTestCommand(factory)
+	publishCmd, _ := NewPublishCommand(factory)
 	installCmd, _ := NewInstallCommand(factory)
-	cmd.AddCommand(initCmd, testCmd, installCmd)
+	cmd.AddCommand(initCmd, testCmd, publishCmd, installCmd)
 	return cmd
 }

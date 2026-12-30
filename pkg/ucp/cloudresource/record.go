@@ -87,6 +87,14 @@ type RecordProperties struct {
 
 	// UpdateToken is a UUID UCP saves before the first call of an update, the same on every attempt of that update.
 	UpdateToken string `json:"updateToken,omitempty"`
+
+	// CreateIntentAt is when UCP saved the intent to create, with ClientToken. A resource the cloud made before it
+	// can't be this alias's create.
+	CreateIntentAt *time.Time `json:"createIntentAt,omitempty"`
+
+	// UpdateDigest is a digest of the change UpdateToken was made for. A deploy that sends another change gets a new
+	// token.
+	UpdateDigest string `json:"updateDigest,omitempty"`
 }
 
 // Fingerprints are keyed fingerprints of write-only property values, such as passwords. The values themselves are

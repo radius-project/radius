@@ -36,10 +36,10 @@ import (
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
-	"github.com/radius-project/radius/pkg/cloud/auth"
-	"github.com/radius-project/radius/pkg/cloud/definition"
-	"github.com/radius-project/radius/pkg/cloud/rest"
-	"github.com/radius-project/radius/pkg/cloud/spec"
+	"github.com/radius-project/radius/pkg/plugin/auth"
+	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/rest"
+	"github.com/radius-project/radius/pkg/plugin/spec"
 )
 
 // NewInitCommand creates rad cloud init.
@@ -107,7 +107,7 @@ type leftOut struct {
 
 // Run fills in the folder.
 func (r *InitRunner) Run(ctx context.Context) error {
-	c := &definition.Cloud{
+	c := &folder.Cloud{
 		Name:        r.Name,
 		DisplayName: strings.ToUpper(r.Name),
 		Namespace:   strings.ToUpper(r.Name),
@@ -115,19 +115,19 @@ func (r *InitRunner) Run(ctx context.Context) error {
 			Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
 		}},
 	}
-	if existing, err := definition.Load(r.Dir); err == nil {
+	if existing, err := folder.Load(r.Dir); err == nil {
 		c = existing.Cloud
 	}
 	if r.Namespace != "" {
 		c.Namespace = r.Namespace
 	}
-	sources := []definition.Spec{}
+	sources := []folder.Spec{}
 	for _, s := range c.Specs {
 		sources = append(sources, s)
 	}
 	for _, s := range r.Specs {
-		if !slices.ContainsFunc(sources, func(e definition.Spec) bool { return e.URL == s }) {
-			sources = append(sources, definition.Spec{URL: s})
+		if !slices.ContainsFunc(sources, func(e folder.Spec) bool { return e.URL == s }) {
+			sources = append(sources, folder.Spec{URL: s})
 		}
 	}
 	if len(sources) == 0 {
@@ -191,14 +191,14 @@ func (r *InitRunner) Run(ctx context.Context) error {
 				err = fmt.Errorf("another resource in the specs has the same type name")
 			}
 			if err == nil {
-				err = definition.Supported(c.Namespace, s)
+				err = folder.Supported(c.Namespace, s)
 			}
 			if err != nil {
 				left = append(left, leftOut{Type: typeName, Resource: candidate.Resource, Reason: err.Error()})
 				continue
 			}
 			seen[strings.ToLower(typeName)] = true
-			c.Types = append(c.Types, definition.TypeRef{Type: typeName, Spec: c.Specs[i].File, Resource: candidate.Resource})
+			c.Types = append(c.Types, folder.TypeRef{Type: typeName, Spec: c.Specs[i].File, Resource: candidate.Resource})
 			r.Output.LogInfo("  %-34s %s", typeName, describeCalls(s))
 		}
 	}
@@ -209,7 +209,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		}
 	}
 
-	if err := writeCloudYAML(filepath.Join(r.Dir, definition.FileName), c, left); err != nil {
+	if err := writeCloudYAML(filepath.Join(r.Dir, folder.FileName), c, left); err != nil {
 		return err
 	}
 	for dir, readme := range map[string]string{"fixes": fixesReadme, "tests": testsReadme} {
@@ -227,11 +227,11 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		return err
 	}
 
-	folder, err := definition.Load(r.Dir)
+	loaded, err := folder.Load(r.Dir)
 	if err != nil {
 		return err
 	}
-	tests, err := folder.Tests()
+	tests, err := loaded.Tests()
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 			untested++
 		}
 	}
-	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, definition.FileName), len(c.Types), len(left), untested)
+	r.Output.LogInfo("\nWrote %s with %d types (%d left out). %d have no test yet, so rad cloud install would leave them out.", filepath.Join(r.Dir, folder.FileName), len(c.Types), len(left), untested)
 	r.Output.LogInfo("Next: choose how Radius signs in (credentials in cloud.yaml), add field rules to fixes/ and examples from the docs to tests/, then run rad cloud test --dir %s.", r.Dir)
 	r.Output.LogInfo("Copilot can do fixes/ and tests/ for you with the skill in %s.", filepath.Join(r.Dir, filepath.Dir(skillPath)))
 	return nil
@@ -319,7 +319,7 @@ func specFileName(data []byte, doc *spec.Document) string {
 }
 
 // writeCloudYAML writes cloud.yaml with its sections in order, and the types left out as comments.
-func writeCloudYAML(path string, c *definition.Cloud, left []leftOut) error {
+func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "# The %s cloud definition. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
 	b.WriteString("# again to refresh them. It keeps the other settings.\n\n")

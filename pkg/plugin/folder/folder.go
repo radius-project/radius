@@ -14,18 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package definition is a cloud definition: the folder of files that adds a cloud to Radius, and what Radius builds
-// from it.
+// Package folder reads a plugin's repo: the files that add a cloud to Radius, and what a plugin builds from them.
 //
-//	gcp/
+//	plugin-gcp/
 //	  cloud.yaml   how to sign in, what the scope is, which types to include
 //	  spec/        the cloud's own API specs, downloaded
 //	  fixes/       what the specs leave out or get wrong, one file per type
 //	  tests/       example requests and replies, copied from the cloud's documentation
+//	  code/        Go code, only for types that need it
 //
 // Build reads the specs, finds each type cloud.yaml lists, and applies its fixes. There are no generated files: the
-// types are built from the folder each time. UCP serves the built Definition in process.
-package definition
+// plugin builds the types from its files when it starts.
+package folder
 
 import (
 	"encoding/json"
@@ -38,9 +38,9 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/radius-project/radius/pkg/cloud/auth"
-	"github.com/radius-project/radius/pkg/cloud/rest"
-	"github.com/radius-project/radius/pkg/cloud/spec"
+	"github.com/radius-project/radius/pkg/plugin/auth"
+	"github.com/radius-project/radius/pkg/plugin/rest"
+	"github.com/radius-project/radius/pkg/plugin/spec"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
@@ -108,9 +108,9 @@ type Terraform struct {
 	Config map[string]string `json:"config"`
 }
 
-// Definition is what Radius serves for a cloud: cloud.yaml's settings and the built types. rad cloud install stores
-// it in Radius.
-type Definition struct {
+// Plugin is what a plugin serves: cloud.yaml's settings and the built types. UCP stores it when the plugin is
+// installed.
+type Plugin struct {
 	Name        string            `json:"name"`
 	DisplayName string            `json:"displayName"`
 	Namespace   string            `json:"namespace"`
@@ -134,7 +134,7 @@ type Info struct {
 }
 
 // Info returns what a plane shows about the cloud.
-func (d *Definition) Info() Info {
+func (d *Plugin) Info() Info {
 	info := Info{Name: d.Name, DisplayName: d.DisplayName, Namespace: d.Namespace, ScopeSegments: d.Scope, ConsoleURL: d.ConsoleURL, Terraform: d.Terraform}
 	for _, c := range d.Credentials {
 		info.CredentialKinds = append(info.CredentialKinds, c.Kind)
@@ -146,7 +146,7 @@ func (d *Definition) Info() Info {
 }
 
 // Type returns the type with the name, ignoring case, or nil.
-func (d *Definition) Type(name string) *rest.Schema {
+func (d *Plugin) Type(name string) *rest.Schema {
 	for _, t := range d.Types {
 		if strings.EqualFold(t.TypeName, name) {
 			return t
@@ -163,9 +163,9 @@ var (
 	ReservedNamespaces = []string{"radius", "applications", "microsoft", "system", "aws", "azure", "kubernetes"}
 )
 
-// Validate checks that Radius can serve the definition: its name and namespace, its credentials, and that every type
+// Validate checks that Radius can serve the plugin: its name and namespace, its credentials, and that every type
 // asks only for what Radius supports.
-func (d *Definition) Validate() error {
+func (d *Plugin) Validate() error {
 	if !namePattern.MatchString(d.Name) {
 		return fmt.Errorf("the cloud's name must be lower case letters and digits, not %q", d.Name)
 	}
@@ -199,7 +199,7 @@ func (d *Definition) Validate() error {
 		}
 		key := strings.ToLower(t.TypeName)
 		if seen[key] {
-			return fmt.Errorf("the type %s is in the definition twice", t.TypeName)
+			return fmt.Errorf("the type %s is in the plugin twice", t.TypeName)
 		}
 		seen[key] = true
 	}
@@ -214,16 +214,13 @@ func Supported(namespace string, t *rest.Schema) error {
 	if err := t.Validate(); err != nil {
 		return err
 	}
-	if t.ServerAssignedName {
-		return fmt.Errorf("the type %s has a name the cloud picks, which Radius doesn't support yet", t.TypeName)
-	}
 	if t.OnDeleteAction() == cloudresource.OnDeleteReset {
-		return fmt.Errorf("the type %s resets on delete, which a cloud definition can't do", t.TypeName)
+		return fmt.Errorf("the type %s resets on delete, which a plugin can't do yet", t.TypeName)
 	}
 	return nil
 }
 
-// Folder is a cloud definition's folder.
+// Folder is a plugin's repo.
 type Folder struct {
 	Dir   string
 	Cloud *Cloud
@@ -267,15 +264,15 @@ func (f *Folder) ReadSpecs() (map[string]*spec.Document, error) {
 	return docs, nil
 }
 
-// Build builds the definition: each listed type from its spec, with its fixes. A type that doesn't build is an
+// Build builds the plugin: each listed type from its spec, with its fixes. A type that doesn't build is an
 // error, since cloud.yaml lists it.
-func (f *Folder) Build() (*Definition, error) {
+func (f *Folder) Build() (*Plugin, error) {
 	docs, err := f.ReadSpecs()
 	if err != nil {
 		return nil, err
 	}
 	c := f.Cloud
-	d := &Definition{Name: c.Name, DisplayName: c.DisplayName, Namespace: c.Namespace, Scope: c.Scope, ConsoleURL: c.ConsoleURL, Credentials: c.Credentials, Terraform: c.Terraform}
+	d := &Plugin{Name: c.Name, DisplayName: c.DisplayName, Namespace: c.Namespace, Scope: c.Scope, ConsoleURL: c.ConsoleURL, Credentials: c.Credentials, Terraform: c.Terraform}
 	for _, ref := range c.Types {
 		doc := docs[ref.Spec]
 		if doc == nil {
@@ -326,8 +323,8 @@ func (f *Folder) Tests() (map[string][]string, error) {
 	return out, nil
 }
 
-// WithoutUntested returns the definition without the types that have no test, and their names.
-func (d *Definition) WithoutUntested(tests map[string][]string) (*Definition, []string) {
+// WithoutUntested returns the plugin without the types that have no test, and their names.
+func (d *Plugin) WithoutUntested(tests map[string][]string) (*Plugin, []string) {
 	out := *d
 	out.Types = nil
 	left := []string{}

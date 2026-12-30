@@ -129,6 +129,51 @@ type API struct {
 
 	// ListField is the field of a list response that holds the resources. Empty means the type can't be listed.
 	ListField string `json:"listField,omitempty"`
+
+	// Paging is how a list response pages. Empty means Google's pageToken and nextPageToken.
+	Paging *PagingAPI `json:"paging,omitempty"`
+
+	// RequestIDParam, when set, is the query parameter that carries a write's idempotency key, such as Compute
+	// Engine's requestId. Every attempt of a write sends the same key, so the cloud applies it once.
+	RequestIDParam string `json:"requestIdParam,omitempty"`
+
+	// Busy are the errors that mean another operation on the resource is in progress, such as Cloud SQL's 409
+	// operationInProgress. The handler waits and sends the call again with the same key, within the call's deadline,
+	// and a step that stays busy is taken again later.
+	Busy []BusyAPI `json:"busy,omitempty"`
+
+	// Find says how to find the resource a create made when its reply was lost, for a type whose identifier the
+	// cloud picks (ServerAssignedName).
+	Find *FindAPI `json:"find,omitempty"`
+}
+
+// PagingAPI says how a list pages by page number, as Scaleway's APIs do: ?page=1&page_size=100.
+type PagingAPI struct {
+	// PageParam is the page number's query parameter, such as page. Pages start at 1.
+	PageParam string `json:"pageParam"`
+
+	// SizeParam is the page size's query parameter, such as page_size, and Size the size the handler asks for.
+	SizeParam string `json:"sizeParam,omitempty"`
+	Size      int    `json:"size,omitempty"`
+}
+
+// BusyAPI is an error that means the resource is busy.
+type BusyAPI struct {
+	// Status is the HTTP status, such as 409.
+	Status int `json:"status"`
+
+	// Reason, when set, must be the error's reason or status, such as operationInProgress, or appear in its message.
+	Reason string `json:"reason,omitempty"`
+}
+
+// FindAPI finds a create's resource by listing the scope and matching a field.
+type FindAPI struct {
+	// Field is the property the template sets that the create's resource has too, such as name.
+	Field string `json:"field"`
+
+	// CreatedField is the property that holds when the cloud made the resource, in RFC 3339, such as created_at. A
+	// resource made before UCP saved its intent to create isn't the lost create's.
+	CreatedField string `json:"createdField"`
 }
 
 // CreateAPI says how a create is sent.
@@ -156,6 +201,11 @@ type CreateAPI struct {
 
 // UpdateAPI says how an update is sent.
 type UpdateAPI struct {
+	// Alone are top-level fields the cloud takes only in a write of their own, such as Cloud SQL's
+	// maintenanceVersion. An update that changes one and other fields sends it first, waits for it, and then sends
+	// the rest, one saved step at a time.
+	Alone []string `json:"alone,omitempty"`
+
 	// Method is the HTTP method. Empty means PATCH.
 	Method string `json:"method,omitempty"`
 
@@ -251,6 +301,9 @@ func (s *Schema) Validate() error {
 		}
 	default:
 		return fmt.Errorf("the api block of %s has the unknown operation style %q", s.TypeName, a.Operation)
+	}
+	if s.ServerAssignedName && (a.Find == nil || a.Find.Field == "" || a.Find.CreatedField == "" || a.ListField == "") {
+		return fmt.Errorf("the cloud picks the identifier of %s, so its api block needs find.field, find.createdField, and listField to find a create whose reply was lost", s.TypeName)
 	}
 	if a.WaitAfterCreate != "" {
 		if _, err := time.ParseDuration(a.WaitAfterCreate); err != nil {
