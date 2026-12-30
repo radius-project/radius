@@ -85,23 +85,23 @@ func readOpenAPI(data []byte, service string) (*Document, error) {
 		}
 		if c.Reason == "" {
 			c.build = func(typeName string, scope []string) (*rest.Schema, error) {
-				return buildOpenAPI(doc, typeName, path, kind, envelope, scope)
+				return buildOpenAPI(out, doc, typeName, path, kind, envelope, scope)
 			}
 		}
 		out.Candidates = append(out.Candidates, c)
 	}
-	markNested(out.Candidates)
 	return out, nil
 }
 
-func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope []string) (*rest.Schema, error) {
+func buildOpenAPI(document *Document, doc *openapi3.T, typeName, path, kind, envelope string, scope []string) (*rest.Schema, error) {
 	item := doc.Paths.Find(path)
 	component := doc.Components.Schemas[kind]
 	nameParam := lastParam(path)
-	resourcePath, err := template(path, nameParam, scope)
+	resource, err := template(path, nameParam, scope, document.PathDefaults)
 	if err != nil {
 		return nil, err
 	}
+	resourcePath := resource.path
 	collectionTemplate := resourcePath[:strings.LastIndex(resourcePath, "/")]
 	// The identifier is the property the path parameter names: the property of that name, or id for a parameter such
 	// as namespace_id, or else name.
@@ -131,6 +131,9 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 	s.PrimaryIdentifier = []string{"/properties/" + identifier}
 	api := &s.API
 	api.Host = serverHost(doc)
+	if document.Host != "" {
+		api.Host = document.Host
+	}
 	api.ResourcePath = resourcePath
 	api.ResponseField = envelope
 	if identifier != "name" {
@@ -182,8 +185,8 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		}
 		if response := responseSchema(otherItem.Get); response != nil {
 			if field := fieldOf(response, kind, true); field != "" {
-				if t, err := template(other, "", scope); err == nil {
-					api.ListField, api.CollectionPath = field, t
+				if t, err := template(other, "", scope, document.PathDefaults); err == nil && t.path == collectionTemplate {
+					api.ListField, api.CollectionPath = field, t.path
 					for _, p := range otherItem.Get.Parameters {
 						if p.Value != nil && p.Value.In == "query" && p.Value.Name == "page" {
 							api.Paging = &rest.PagingAPI{PageParam: "page"}
@@ -286,11 +289,17 @@ func buildOpenAPI(doc *openapi3.T, typeName, path, kind, envelope string, scope 
 		}
 	}
 
-	s.Required = required.sorted()
+	s.Properties = toMap(properties)
+	for _, p := range resource.parents {
+		readOnly.clear("/properties/" + p.property)
+		createOnly.add("/properties/" + p.property)
+	}
+	s.Required = addParents(s, resource, s.Properties, required.sorted())
+	slices.Sort(s.Required)
+	s.Metadata.IdentityScope = identityScope(resourcePath, scope)
 	s.ReadOnlyProperties = readOnly.sorted()
 	s.WriteOnlyProperties = writeOnly.sorted()
 	s.CreateOnlyProperties = createOnly.sorted()
-	s.Properties = toMap(properties)
 	if len(c.definitions) > 0 {
 		s.Definitions = toMap(c.definitions)
 	}

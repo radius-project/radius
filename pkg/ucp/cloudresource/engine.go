@@ -225,7 +225,7 @@ func (e *Engine) Put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	}
 
 	// Read-only values are the cloud's: a template that sets one, such as an id it copied, doesn't change it.
-	properties := withoutPaths(body.Properties, r.schema().ReadOnlyPaths())
+	properties := r.schema().WithDefaults(withoutPaths(body.Properties, r.schema().ReadOnlyPaths()), r.scope)
 	if missing := missingRequired(r.schema(), properties); len(missing) > 0 && name == "" {
 		return e.badRequest("The %s resource %q must set the properties %s.", e.cloud(), r.alias(), strings.Join(missing, ", ")), nil
 	}
@@ -856,7 +856,7 @@ func (e *Engine) GetWithPost(ctx context.Context, httpReq *http.Request) (armrpc
 		return e.badRequest("%s", err.Error()), nil
 	}
 	if identifier == "" {
-		if identifier, err = r.schema().Identifier(body.Properties); err != nil {
+		if identifier, err = r.schema().Identifier(r.schema().WithDefaults(body.Properties, r.scope)); err != nil {
 			return e.badRequest("%s", err.Error()), nil
 		}
 	}

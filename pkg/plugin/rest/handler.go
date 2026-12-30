@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
@@ -59,7 +60,7 @@ func (h *Handler) Options() cloudresource.Options {
 		Recovery:         cloudresource.RecoverByIdentifier,
 		CreateVisibility: h.schema.API.CreateWait(),
 	}
-	if h.schema.API.ListField != "" {
+	if h.canList() {
 		options.List = cloudresource.ListScope
 	}
 	if h.schema.ServerAssignedName {
@@ -70,52 +71,84 @@ func (h *Handler) Options() cloudresource.Options {
 
 func (h *Handler) api() API { return h.schema.API }
 
-// idField returns the property that holds the identifier: the last segment of the primary identifier, such as name or
-// id.
-func (h *Handler) idField() string {
-	if len(h.schema.PrimaryIdentifier) == 0 {
-		return "name"
+// canList reports whether UCP can list the type in a scope: its list path needs nothing the template would set.
+func (h *Handler) canList() bool {
+	if h.api().ListField == "" {
+		return false
 	}
-	pointer := h.schema.PrimaryIdentifier[0]
-	return pointer[strings.LastIndex(pointer, "/")+1:]
-}
-
-// expand fills a template with the scope's values by singular segment type, such as {project}, and {name}.
-func expand(template string, scope cloudresource.Scope, name string, escape func(string) string) string {
-	pairs := []string{"{name}", escape(name)}
-	for _, segment := range scope.Segments {
-		pairs = append(pairs, "{"+strings.TrimSuffix(segment.Type, "s")+"}", escape(segment.Name))
+	for _, parent := range h.parents() {
+		if _, ok := h.schema.Defaults["/properties/"+parent]; !ok {
+			return false
+		}
 	}
-	return strings.NewReplacer(pairs...).Replace(template)
-}
-
-func plain(s string) string { return s }
-
-func (h *Handler) path(template string, scope cloudresource.Scope, name string) string {
-	return strings.Trim(h.api().BasePath, "/") + "/" + expand(template, scope, name, url.PathEscape)
-}
-
-func (h *Handler) host(scope cloudresource.Scope) string {
-	return expand(h.api().Host, scope, "", plain)
-}
-
-// fullName returns the resource's full name, the resource path with its values.
-func (h *Handler) fullName(scope cloudresource.Scope, name string) string {
-	return expand(h.api().ResourcePath, scope, name, plain)
+	return true
 }
 
 // Read reads the resource.
 func (h *Handler) Read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	properties, err := h.read(ctx, scope, identifier)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusNotFound {
+		// Such as a credential that may not read the resource: the user can fix it, and trying again doesn't help.
+		return nil, h.client.startFailure(err, true)
+	}
+	return properties, err
+}
+
+func (h *Handler) read(ctx context.Context, scope cloudresource.Scope, identifier string) (map[string]any, error) {
+	v := h.valuesOf(scope, identifier, nil)
+	if read := h.api().Read; read != nil && read.FromList {
+		return h.readFromList(ctx, v, identifier)
+	}
 	body := map[string]any{}
-	err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(scope), path: h.path(h.api().ResourcePath, scope, identifier)}, &body)
+	if err := h.client.do(ctx, h.callOf(h.api().Read, http.MethodGet, v), &body); err != nil {
+		return nil, err
+	}
+	if gone := h.api().Gone; gone != nil {
+		if value, ok := fieldAt(body, gone.Field); ok && slices.Contains(gone.Values, fmt.Sprint(value)) {
+			return nil, cloudresource.ErrNotFound
+		}
+	}
+	return h.fromAPI(body, v), nil
+}
+
+// readFromList reads the resource from its collection's list.
+func (h *Handler) readFromList(ctx context.Context, v values, identifier string) (map[string]any, error) {
+	resources, err := h.listIn(ctx, v)
 	if err != nil {
 		return nil, err
 	}
-	return h.fromAPI(body), nil
+	for _, r := range resources {
+		if r.Identifier == identifier {
+			return r.Properties, nil
+		}
+	}
+	return nil, cloudresource.ErrNotFound
 }
 
-// fromAPI returns the properties of a resource the API returned.
-func (h *Handler) fromAPI(body map[string]any) map[string]any {
+// callOf returns a call on the resource, as c says, or the usual one: method on the resource's path.
+func (h *Handler) callOf(c *CallAPI, method string, v values) call {
+	out := call{method: method, host: h.host(v), path: h.path(h.api().ResourcePath, v), query: url.Values{}}
+	if c == nil {
+		return out
+	}
+	if c.Method != "" {
+		out.method = c.Method
+	}
+	if c.Path != "" {
+		out.path = h.path(c.Path, v)
+	}
+	for k, value := range c.Query {
+		out.query.Set(k, v.expand(value, plain))
+	}
+	if c.Body != nil {
+		out.body = c.Body
+	}
+	return out
+}
+
+// fromAPI returns the properties of a resource the API returned, with the parents its path has.
+func (h *Handler) fromAPI(body map[string]any, v values) map[string]any {
 	if field := h.api().ResponseField; field != "" {
 		if inner, ok := body[field].(map[string]any); ok {
 			body = inner
@@ -126,31 +159,48 @@ func (h *Handler) fromAPI(body map[string]any) map[string]any {
 		properties[k] = v
 	}
 	if nameField, idField := h.api().nameField(), h.idField(); nameField != idField {
-		if v, ok := body[nameField]; ok {
-			properties[idField] = v
+		if name, ok := fieldAt(body, nameField); ok {
+			properties[idField] = name
 		}
 	}
 	if full, ok := body["name"].(string); ok && h.api().FullName {
 		properties["id"] = full
 		properties["name"] = full[strings.LastIndex(full, "/")+1:]
+		if v["name"] != "" {
+			properties["name"] = v["name"]
+		}
+	}
+	for _, parent := range h.parents() {
+		properties[parent] = v[parent]
+	}
+	if _, ok := properties[h.idField()]; !ok && v["name"] != "" {
+		properties[h.idField()] = v["name"]
 	}
 	return properties
 }
 
-// toAPI returns the API's form of properties: without read-only values, and with name set to the identifier, or
-// the full name when the API takes one. An empty name leaves name out.
-func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, name string, properties map[string]any) map[string]any {
+// toAPI returns the API's form of properties: without read-only values and without what the path already says. With
+// named, it holds the resource's name, or its full name when the API takes one, and the fields that repeat the path.
+func (h *Handler) toAPI(v values, named bool, properties map[string]any) map[string]any {
 	body := map[string]any{}
 	data, _ := json.Marshal(properties)
 	_ = json.Unmarshal(data, &body)
 	propertypatch.RemovePaths(body, h.schema.ReadOnlyPaths())
 	delete(body, h.idField())
-	if name != "" {
-		if h.api().FullName {
-			body["name"] = h.fullName(scope, name)
-		} else {
-			body[h.api().nameField()] = name
-		}
+	for _, parent := range h.parents() {
+		delete(body, parent)
+	}
+	if !named {
+		return body
+	}
+	switch {
+	case h.api().FullName:
+		body["name"] = h.fullName(v)
+	case v["name"] != "":
+		setField(body, h.api().nameField(), v["name"])
+	}
+	for field, value := range h.api().Body {
+		setField(body, field, v.expand(value, plain))
 	}
 	return body
 }
@@ -158,46 +208,78 @@ func (h *Handler) toAPI(op cloudresource.Operation, scope cloudresource.Scope, n
 // Create sends the create the api block describes.
 func (h *Handler) Create(ctx context.Context, request cloudresource.CreateRequest) (cloudresource.Started, error) {
 	api := h.api()
-	c := call{host: h.host(request.Scope), query: url.Values{}}
-	for k, v := range api.Create.Query {
-		c.query.Set(k, expand(v, request.Scope, request.Identifier, plain))
+	if api.Create.Target == CreateNever {
+		return cloudresource.Started{}, &cloudresource.Failure{Message: h.client.cloud() + " has no " + h.schema.TypeName + " to update here. It exists on its own, and can't be created.", ClientError: true, Outcome: cloudresource.OutcomeRejected}
 	}
-	switch api.Create.Target {
-	case CreateOnResource:
-		c.method = http.MethodPut
-		c.path = h.path(api.ResourcePath, request.Scope, request.Identifier)
-		c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
+	v := h.valuesOf(request.Scope, request.Identifier, request.Properties)
+	c := call{method: http.MethodPost, host: h.host(v), query: url.Values{}}
+	for k, value := range api.Create.Query {
+		c.query.Set(k, v.expand(value, plain))
+	}
+	// The name goes in the path, a query parameter, a field next to the resource, or the resource itself.
+	named := request.Identifier != "" && api.Create.IDParam == "" && api.Create.IDField == ""
+	switch {
+	case api.Create.Target == CreateOnResource:
+		c.method, c.path, named = http.MethodPut, h.path(api.ResourcePath, v), false
+	case api.Create.Path != "":
+		c.path = h.path(api.Create.Path, v)
 	default:
-		c.method = http.MethodPost
-		c.path = h.path(api.CollectionPath, request.Scope, "")
-		if api.Create.IDParam != "" {
-			if request.Identifier != "" {
-				c.query.Set(api.Create.IDParam, request.Identifier)
-			}
-			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, "", request.Properties)
-		} else {
-			c.body = h.toAPI(cloudresource.OperationCreate, request.Scope, request.Identifier, request.Properties)
+		c.path = h.path(api.CollectionPath, v)
+	}
+	if api.Create.IDParam != "" && request.Identifier != "" {
+		c.query.Set(api.Create.IDParam, v["name"])
+	}
+	resource := h.toAPI(v, named, request.Properties)
+	later := []savedCall{}
+	for _, field := range api.Create.After {
+		if _, ok := resource[field]; ok {
+			own := api.Update.Calls[field]
+			w := write{call: h.fieldCall(own, v, field, resource), sendBack: sameFields(own.SendBack), noKey: true}
+			later = append(later, w.save())
+			delete(resource, field)
+		}
+	}
+	if !named {
+		for field, value := range api.Body {
+			setField(resource, field, v.expand(value, plain))
 		}
 	}
 	for _, property := range api.Create.QueryProperties {
-		if v, ok := request.Properties[property]; ok && v != nil {
-			c.query.Set(property, fmt.Sprint(v))
+		if value, ok := request.Properties[property]; ok && value != nil {
+			c.query.Set(property, fmt.Sprint(value))
 		}
-		if body, ok := c.body.(map[string]any); ok {
-			delete(body, property)
+		delete(resource, property)
+	}
+	body := resource
+	if api.Create.BodyField != "" {
+		body = map[string]any{api.Create.BodyField: resource}
+		for _, property := range api.Create.Beside {
+			if value, ok := resource[property]; ok {
+				body[property] = value
+				delete(resource, property)
+			}
 		}
 	}
+	if api.Create.IDField != "" && request.Identifier != "" {
+		setField(body, api.Create.IDField, v["name"])
+	}
+	c.body = body
 	if api.Create.NoBody {
 		c.body = nil
 	}
 	if api.Create.Method != "" {
 		c.method = api.Create.Method
 	}
-	return h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "")
+	started, err := h.start(ctx, h.withKey(c, request.ClientToken), true, request.Identifier == "", v)
+	if err != nil || len(later) == 0 {
+		return started, err
+	}
+	started.Token = step{Operation: started.Token, Then: later, Writes: 1}.next().encode()
+	return started, nil
 }
 
 // start sends a start call and returns the operation to poll, if the response is one.
-func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool) (cloudresource.Started, error) {
+func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool, v values) (cloudresource.Started, error) {
 	response := map[string]any{}
 	if err := h.send(ctx, c, &response); err != nil {
 		var busy *errBusy
@@ -220,102 +302,184 @@ func (h *Handler) start(ctx context.Context, c call, create bool, assigned bool)
 	}
 	started := cloudresource.Started{}
 	if assigned {
-		if name, ok := h.fromAPI(response)[h.idField()].(string); ok {
-			started.Identifier = name
-		}
+		started.Identifier = h.identifierIn(response, v)
 	}
 	return started, nil
 }
 
-// Update sends the fields the patch changes. With a mask, the mask names those fields, and a removed field is in the
-// mask and not in the body, which clears it. Without one, a removed field or map key is sent as null, as a JSON merge
-// patch. A field the cloud takes only alone (api.update.alone) goes in a first write, and the rest in a saved step
-// after it.
+// Update sends the fields the patch changes, in one write or several: a field the cloud takes only alone
+// (api.update.alone), then each field with a call of its own (api.update.calls), and then the rest. UCP saves each
+// later write as a step, so a plugin that stops between two of them loses nothing.
 func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateRequest) (cloudresource.Started, error) {
-	target, err := h.patched(request)
+	target, err := patched(request)
 	if err != nil {
 		return cloudresource.Started{}, err
 	}
-	fields := []string{}
-	for _, op := range request.Patch {
-		field := strings.SplitN(strings.TrimPrefix(op.Path, "/"), "/", 2)[0]
-		field = strings.NewReplacer("~1", "/", "~0", "~").Replace(field)
-		if field != "" && !slices.Contains(fields, field) {
-			fields = append(fields, field)
-		}
-	}
-	slices.Sort(fields)
+	fields := changedFields(request.Patch)
 	if len(fields) == 0 {
 		return cloudresource.Started{}, nil
 	}
 
-	alone, others := []string{}, []string{}
+	return h.sendAll(ctx, request, h.writes(request, target, fields))
+}
+
+// sendAll sends the first write of an update, and returns the step that sends the rest.
+func (h *Handler) sendAll(ctx context.Context, request cloudresource.UpdateRequest, writes []write) (cloudresource.Started, error) {
+	if err := h.checkSaved(writes[1:]); err != nil {
+		return cloudresource.Started{}, err
+	}
+	first := writes[0].call
+	if err := h.sendBack(&first, writes[0].sendBack, request.Current); err != nil {
+		return cloudresource.Started{}, err
+	}
+	if !writes[0].noKey {
+		first = h.withKey(first, request.Token)
+	}
+	started, err := h.start(ctx, first, false, false, nil)
+	if err != nil || len(writes) == 1 {
+		return started, err
+	}
+	next := step{Operation: started.Token, Writes: 1}
+	for _, w := range writes[1:] {
+		next.Then = append(next.Then, w.save())
+	}
+	return cloudresource.Started{Token: next.next().encode()}, nil
+}
+
+// write is one call of an update.
+type write struct {
+	call   call
+	fields []string
+
+	// sendBack are fields of the body the call repeats from the resource as it is when the call is sent, by the
+	// resource's field.
+	sendBack map[string]string
+
+	// noKey is true when the call takes no idempotency key, and always when it is sent even after an earlier one failed.
+	noKey, always bool
+}
+
+func (w write) save() savedCall {
+	return savedCall{Method: w.call.method, Path: w.call.path, Query: w.call.query, Body: w.call.body, SendBack: w.sendBack, NoKey: w.noKey, Always: w.always}
+}
+
+// sameFields returns fields that a body and the resource name the same.
+func sameFields(fields []string) map[string]string {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, field := range fields {
+		out[field] = field
+	}
+	return out
+}
+
+// writes returns the calls that set fields to their target values, in order.
+func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]any, fields []string) []write {
+	update := h.api().Update
+	v := h.valuesOf(request.Scope, request.Identifier, nil)
+	out := []write{}
+	alone, rest := []string{}, []string{}
 	for _, f := range fields {
-		if slices.Contains(h.api().Update.Alone, f) {
+		own, ok := update.Calls[f]
+		switch {
+		case ok:
+			out = append(out, write{call: h.fieldCall(own, v, f, target), fields: []string{f}, sendBack: sameFields(own.SendBack), noKey: true})
+		case slices.Contains(update.Alone, f) && update.Method != http.MethodPut:
 			alone = append(alone, f)
-		} else {
-			others = append(others, f)
+		default:
+			rest = append(rest, f)
 		}
 	}
-	if len(alone) == 0 || len(others) == 0 || h.api().Update.Method == http.MethodPut {
-		return h.start(ctx, h.withKey(h.updateCall(request, target, fields), request.Token), false, false)
+	if len(alone) > 0 {
+		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, sendBack: sameFields(update.SendBack)}}, out...)
 	}
+	if len(rest) > 0 {
+		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, sendBack: sameFields(update.SendBack)})
+	}
+	return out
+}
 
-	// Two writes: the fields that go alone, then the rest once the first finishes. UCP saves the second write as the
-	// next step, so it can't hold write-only values.
-	for _, f := range others {
-		for _, path := range h.schema.WriteOnlyPaths() {
-			if strings.SplitN(path, "/", 2)[0] == f {
-				return cloudresource.Started{}, &cloudresource.Failure{
-					Message:     fmt.Sprintf("%s takes %s only in a change of its own, and this deploy also changes %s, which holds a value Radius doesn't save between steps. Deploy the change to %s first.", h.client.cloud(), strings.Join(alone, ", "), f, strings.Join(alone, ", ")),
-					ClientError: true, Outcome: cloudresource.OutcomeRejected,
+// checkSaved refuses an update whose later writes hold a write-only value, because UCP saves them on its records.
+func (h *Handler) checkSaved(later []write) error {
+	for _, w := range later {
+		for _, f := range w.fields {
+			for _, path := range h.schema.WriteOnlyPaths() {
+				if strings.SplitN(path, "/", 2)[0] == f {
+					return &cloudresource.Failure{
+						Message:     fmt.Sprintf("%s takes these changes one at a time, and this deploy also changes %s, which holds a value Radius doesn't save between steps. Deploy the change to %s in a deploy of its own.", h.client.cloud(), f, f),
+						ClientError: true, Outcome: cloudresource.OutcomeRejected,
+					}
 				}
 			}
 		}
 	}
-	first := h.updateCall(request, target, alone)
-	second := h.updateCall(request, target, others)
-	started, err := h.start(ctx, h.withKey(first, request.Token), false, false)
-	if err != nil {
-		return started, err
-	}
-	next := step{Operation: started.Token, Then: saveCall(second), Writes: 1}
-	if started.Token == "" {
-		next = step{Send: saveCall(second), Writes: 1}
-	}
-	return cloudresource.Started{Token: next.encode()}, nil
+	return nil
 }
 
-// updateCall returns the write that sets fields to their target values.
-func (h *Handler) updateCall(request cloudresource.UpdateRequest, target map[string]any, fields []string) call {
+// fieldCall returns the call that sets one field. A field the template no longer sets is sent empty.
+func (h *Handler) fieldCall(own FieldCallAPI, v values, field string, target map[string]any) call {
+	c := call{method: http.MethodPost, host: h.host(v), path: h.path(own.Path, v), query: url.Values{}}
+	if own.Method != "" {
+		c.method = own.Method
+	}
+	name := own.BodyField
+	if name == "" {
+		name = field
+	}
+	c.body = map[string]any{name: target[field]}
+	return c
+}
+
+// sendBack sets the fields a call repeats from the resource as it is now.
+func (h *Handler) sendBack(c *call, fields map[string]string, current map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	body, ok := c.body.(map[string]any)
+	if !ok {
+		return fmt.Errorf("an update of %s has no body to send fields back in", h.schema.TypeName)
+	}
+	if field := h.api().Update.BodyField; field != "" {
+		if inner, ok := body[field].(map[string]any); ok {
+			body = inner
+		}
+	}
+	for bodyField, field := range fields {
+		if value, ok := fieldAt(current, field); ok {
+			setField(body, bodyField, value)
+		}
+	}
+	return nil
+}
+
+// updateCall returns the write that sets fields to their target values with the type's usual update. With a mask, the
+// mask names those fields, and a removed field is in the mask and not in the body, which clears it. Without one, a
+// removed field or map key is sent as null, as a JSON merge patch.
+func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, target map[string]any, fields []string) call {
 	api := h.api()
 	changed := map[string]any{}
 	for _, f := range fields {
-		if v, ok := target[f]; ok {
-			changed[f] = v
+		if value, ok := target[f]; ok {
+			changed[f] = value
 		}
 	}
-	c := call{method: http.MethodPatch, host: h.host(request.Scope), path: h.path(api.ResourcePath, request.Scope, request.Identifier), query: url.Values{}}
-	if api.Update.Method != "" {
-		c.method = api.Update.Method
-	}
+	c := h.callOf(&CallAPI{Method: api.Update.Method, Path: api.Update.Path}, http.MethodPatch, v)
 	var resource map[string]any
+	whole := c.method == http.MethodPut || api.Update.Mask == MaskWhole
 	switch {
-	case c.method == http.MethodPut:
+	case whole:
 		// A PUT replaces the resource, so it sends every field the update leaves it with, not only the changed ones,
 		// and the write-only values the template sets, which Current never has.
-		resource = h.toAPI(cloudresource.OperationUpdate, request.Scope, "", h.withWriteOnly(target, request.Desired))
-		if api.FullName {
-			resource["name"] = h.fullName(request.Scope, request.Identifier)
-		} else {
-			resource[h.api().nameField()] = request.Identifier
-		}
+		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
 	case api.Update.Mask == MaskNone:
 		resource = mergePatch(request.Current, target, fields)
 	default:
-		resource = h.toAPI(cloudresource.OperationUpdate, request.Scope, "", changed)
-		if api.FullName {
-			resource["name"] = h.fullName(request.Scope, request.Identifier)
+		resource = h.toAPI(v, api.FullName, changed)
+		if _, ok := h.schema.Properties["name"]; ok && !api.FullName && api.NameField == "" && api.Update.BodyField == "" {
+			// Compute Engine's updates check the name in the body, though the mask leaves it out.
+			resource["name"] = v["name"]
 		}
 	}
 	mask := strings.Join(fields, ",")
@@ -326,7 +490,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, target map[str
 		body = resource
 	}
 	switch {
-	case c.method == http.MethodPut || api.Update.Mask == MaskNone:
+	case whole || api.Update.Mask == MaskNone:
 	case api.Update.Mask == MaskInBody:
 		body["updateMask"] = mask
 	default:
@@ -336,23 +500,51 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, target map[str
 	return c
 }
 
-// withWriteOnly returns target with the template's top-level write-only values from desired.
+// withWriteOnly returns target with the template's write-only values from desired, which a read never returns.
 func (h *Handler) withWriteOnly(target map[string]any, desired map[string]any) map[string]any {
 	out := map[string]any{}
-	for k, v := range target {
-		out[k] = v
-	}
+	data, _ := json.Marshal(target)
+	_ = json.Unmarshal(data, &out)
 	for _, path := range h.schema.WriteOnlyPaths() {
-		field := strings.SplitN(path, "/", 2)[0]
-		if v, ok := desired[field]; ok {
-			out[field] = v
-		}
+		copyValue(out, desired, propertypatch.PathSegments(path))
 	}
 	return out
 }
 
+// copyValue copies the values at segments, where * is every item of a list or map, from one object to another that has
+// the same objects and lists on the way.
+func copyValue(to any, from any, segments []string) {
+	switch f := from.(type) {
+	case map[string]any:
+		t, ok := to.(map[string]any)
+		if !ok {
+			return
+		}
+		for key, value := range f {
+			if segments[0] != "*" && segments[0] != key {
+				continue
+			}
+			if len(segments) == 1 {
+				t[key] = value
+			} else {
+				copyValue(t[key], value, segments[1:])
+			}
+		}
+	case []any:
+		t, ok := to.([]any)
+		if !ok || segments[0] != "*" || len(segments) == 1 {
+			return
+		}
+		for i := range f {
+			if i < len(t) {
+				copyValue(t[i], f[i], segments[1:])
+			}
+		}
+	}
+}
+
 // patched returns Current with Patch applied.
-func (h *Handler) patched(request cloudresource.UpdateRequest) (map[string]any, error) {
+func patched(request cloudresource.UpdateRequest) (map[string]any, error) {
 	current, _ := json.Marshal(request.Current)
 	ops, _ := json.Marshal(request.Patch)
 	patch, err := jsonpatch.DecodePatch(ops)
@@ -360,11 +552,25 @@ func (h *Handler) patched(request cloudresource.UpdateRequest) (map[string]any, 
 		current, err = patch.Apply(current)
 	}
 	if err != nil {
-		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what " + h.client.cloud() + " has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
+		return nil, &cloudresource.Failure{Message: "UCP's update doesn't apply to what the cloud has: " + err.Error() + ". Deploy again.", Outcome: cloudresource.OutcomeRejected}
 	}
 	out := map[string]any{}
 	_ = json.Unmarshal(current, &out)
 	return out, nil
+}
+
+// changedFields returns the top-level fields a patch changes, in order.
+func changedFields(patch jsondiff.Patch) []string {
+	fields := []string{}
+	for _, op := range patch {
+		field := strings.SplitN(strings.TrimPrefix(op.Path, "/"), "/", 2)[0]
+		field = strings.NewReplacer("~1", "/", "~0", "~").Replace(field)
+		if field != "" && !slices.Contains(fields, field) {
+			fields = append(fields, field)
+		}
+	}
+	slices.Sort(fields)
+	return fields
 }
 
 // mergePatch returns a JSON merge patch (RFC 7386) of fields from current to target.
@@ -406,7 +612,8 @@ func hasKey(m map[string]any, k string) bool {
 
 // Delete deletes the resource.
 func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identifier string) (cloudresource.Started, error) {
-	started, err := h.start(ctx, call{method: http.MethodDelete, host: h.host(scope), path: h.path(h.api().ResourcePath, scope, identifier)}, false, false)
+	v := h.valuesOf(scope, identifier, nil)
+	started, err := h.start(ctx, h.callOf(h.api().Delete, http.MethodDelete, v), false, false, v)
 	if errors.Is(err, cloudresource.ErrNotFound) {
 		return cloudresource.Started{}, cloudresource.ErrNotFound
 	}
@@ -415,6 +622,11 @@ func (h *Handler) Delete(ctx context.Context, scope cloudresource.Scope, identif
 
 // List lists the resources of the type in the scope, following page tokens.
 func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudresource.Resource, error) {
+	return h.listIn(ctx, h.valuesOf(scope, "", nil))
+}
+
+// listIn lists the resources in the collection v names.
+func (h *Handler) listIn(ctx context.Context, v values) ([]cloudresource.Resource, error) {
 	api := h.api()
 	if api.ListField == "" {
 		return nil, fmt.Errorf("the type %s can't be listed", h.schema.TypeName)
@@ -423,8 +635,8 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 	pageToken := ""
 	for page := 1; ; page++ {
 		query := url.Values{}
-		for k, v := range api.Create.Query {
-			query.Set(k, expand(v, scope, "", plain))
+		for k, value := range api.Create.Query {
+			query.Set(k, v.expand(value, plain))
 		}
 		if paging := api.Paging; paging != nil {
 			query.Set(paging.PageParam, fmt.Sprint(page))
@@ -435,7 +647,7 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 			query.Set("pageToken", pageToken)
 		}
 		response := map[string]any{}
-		if err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(scope), path: h.path(api.CollectionPath, scope, ""), query: query}, &response); err != nil {
+		if err := h.client.do(ctx, call{method: http.MethodGet, host: h.host(v), path: h.path(api.CollectionPath, v), query: query}, &response); err != nil {
 			return nil, err
 		}
 		items, _ := response[api.ListField].([]any)
@@ -444,9 +656,11 @@ func (h *Handler) List(ctx context.Context, scope cloudresource.Scope) ([]cloudr
 			if !ok {
 				continue
 			}
-			properties := h.fromAPI(body)
-			name := fmt.Sprint(properties[h.idField()])
-			out = append(out, cloudresource.Resource{Identifier: name, Properties: properties})
+			identifier := h.identifierIn(body, v)
+			if identifier == "" {
+				continue
+			}
+			out = append(out, cloudresource.Resource{Identifier: identifier, Properties: h.fromAPI(body, v)})
 		}
 		if api.Paging != nil {
 			if len(items) == 0 {
@@ -486,7 +700,7 @@ func (h *Handler) Progress(ctx context.Context, request cloudresource.ProgressRe
 	if request.Operation == cloudresource.OperationCreate && request.Identifier == "" {
 		return cloudresource.Progress{Done: true}, nil
 	}
-	properties, err := h.Read(ctx, request.Scope, request.Identifier)
+	properties, err := h.read(ctx, request.Scope, request.Identifier)
 	switch {
 	case request.Operation == cloudresource.OperationDelete && err == nil:
 		if status := h.api().Status; status != nil && h.api().Operation == OperationStatus {

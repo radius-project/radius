@@ -84,27 +84,43 @@ func (h *Handler) longRunningStarted(response map[string]any) (operation bool, t
 	return true, h.operationToken(response), nil
 }
 
-// operationCall returns the call that reads the operation a token names. A link must be on the API's host, so the
-// handler never sends its credentials elsewhere.
-func (h *Handler) operationCall(scope cloudresource.Scope, token string) (call, error) {
-	host := h.host(scope)
+// operationCall returns the call that reads the operation a token names. A link's path is read on the API's own host,
+// whatever host the link has, so the handler never sends its credentials elsewhere. Compute Engine's links name
+// www.googleapis.com, for example, and its own host serves the same paths.
+func (h *Handler) operationCall(v values, token string) (call, error) {
 	if !strings.HasPrefix(token, "https://") && !strings.HasPrefix(token, "http://") {
-		return call{method: http.MethodGet, host: host, path: strings.Trim(h.api().BasePath, "/") + "/" + strings.TrimPrefix(token, "/")}, nil
+		return call{method: http.MethodGet, host: h.host(v), path: strings.TrimPrefix(strings.Trim(h.api().BasePath, "/")+"/"+strings.TrimPrefix(token, "/"), "/")}, nil
 	}
 	link, err := url.Parse(token)
 	if err != nil {
 		return call{}, fmt.Errorf("the operation link %q is not a URL: %w", token, err)
 	}
-	if !strings.EqualFold(link.Host, host) {
-		return call{}, fmt.Errorf("the operation link %q is not on the API's host %s", token, host)
+	return call{method: http.MethodGet, host: h.host(v), path: strings.TrimPrefix(link.Path, "/"), query: link.Query()}, nil
+}
+
+// operationValues returns the values of an operation's paths. While the cloud hasn't named the resource yet, the
+// operation's own name says where it is, such as projects/p/locations/us/operations/o.
+func (h *Handler) operationValues(request cloudresource.ProgressRequest) values {
+	v := h.valuesOf(request.Scope, request.Identifier, nil)
+	if request.Identifier != "" {
+		return v
 	}
-	return call{method: http.MethodGet, host: host, path: strings.TrimPrefix(link.Path, "/"), query: link.Query()}, nil
+	parts := strings.Split(request.Token, "/")
+	for _, segment := range request.Scope.Segments[1:] {
+		for i := 0; i+1 < len(parts); i++ {
+			if parts[i] == segment.Type {
+				v[strings.TrimSuffix(segment.Type, "s")] = parts[i+1]
+			}
+		}
+	}
+	return v
 }
 
 // pollLongRunning reads the operation request.Token names. When the cloud no longer has the operation, such as one
 // it expired, it reads the resource instead: errOperationGone tells Progress to.
 func (h *Handler) pollLongRunning(ctx context.Context, request cloudresource.ProgressRequest) (cloudresource.Progress, error) {
-	c, err := h.operationCall(request.Scope, request.Token)
+	v := h.operationValues(request)
+	c, err := h.operationCall(v, request.Token)
 	if err != nil {
 		return cloudresource.Progress{}, err
 	}
@@ -127,10 +143,14 @@ func (h *Handler) pollLongRunning(ctx context.Context, request cloudresource.Pro
 		return cloudresource.Progress{Done: true, Failure: failure}, nil
 	}
 	progress := cloudresource.Progress{Done: true}
+	if request.Identifier != "" {
+		return progress, nil
+	}
 	if response, ok := operation["response"].(map[string]any); ok {
-		if name, ok := h.fromAPI(response)[h.idField()].(string); ok {
-			progress.Identifier = name
-		}
+		progress.Identifier = h.identifierIn(response, v)
+	}
+	if target, ok := fieldAt(operation, "metadata.target"); ok && progress.Identifier == "" && h.api().FullName {
+		progress.Identifier = h.identifierInName(fmt.Sprint(target), v)
 	}
 	return progress, nil
 }

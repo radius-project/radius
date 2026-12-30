@@ -61,6 +61,10 @@ type Cloud struct {
 	// Scope are the scope segments after /planes/{name}/{planeName}, in order, such as projects and locations.
 	Scope []string `json:"scope"`
 
+	// PathDefaults are path parameters a template may set itself, and what they are when it doesn't, such as region:
+	// "{location}" for the environment's location. A resource can then be in another location than its environment.
+	PathDefaults map[string]string `json:"pathDefaults,omitempty"`
+
 	// ConsoleURL is a template of a link to a resource in the cloud's console.
 	ConsoleURL string `json:"consoleURL,omitempty"`
 
@@ -87,6 +91,10 @@ type Spec struct {
 
 	// Service, when set, replaces the service name the spec's title gives, such as PubSub.
 	Service string `json:"service,omitempty"`
+
+	// Host, when set, replaces the host the spec gives, for an API that has one per location, such as
+	// {location}-aiplatform.googleapis.com.
+	Host string `json:"host,omitempty"`
 }
 
 // TypeRef is a type to include: where its spec has it.
@@ -94,6 +102,9 @@ type TypeRef struct {
 	Type     string `json:"type"`
 	Spec     string `json:"spec"`
 	Resource string `json:"resource"`
+
+	// Fixed is true for a type rad cloud init leaves out, when a fixes file or Go code covers what the reason says.
+	Fixed bool `json:"fixed,omitempty"`
 }
 
 // Terraform maps an environment's scope and the plane's credential to the cloud's Terraform provider block.
@@ -194,7 +205,7 @@ func (d *Plugin) Validate() error {
 		if err := Supported(d.Namespace, t); err != nil {
 			return err
 		}
-		if scope := t.Metadata.IdentityScope; scope != cloudresource.IdentityScopeFull && !slices.Contains(d.Scope, scope.SegmentType()) {
+		if scope := t.Metadata.IdentityScope; scope != cloudresource.IdentityScopeFull && scope != cloudresource.IdentityScopePlane && !slices.Contains(d.Scope, scope.SegmentType()) {
 			return fmt.Errorf("the identityScope of %s must be a scope segment in the singular, such as %s, not %q", t.TypeName, strings.TrimSuffix(d.Scope[0], "s"), scope)
 		}
 		key := strings.ToLower(t.TypeName)
@@ -259,6 +270,7 @@ func (f *Folder) ReadSpecs() (map[string]*spec.Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.File, err)
 		}
+		doc.PathDefaults, doc.Host = f.Cloud.PathDefaults, s.Host
 		docs[s.File] = doc
 	}
 	return docs, nil
@@ -282,7 +294,11 @@ func (f *Folder) Build() (*Plugin, error) {
 		if candidate == nil {
 			return nil, fmt.Errorf("%s: %s has no resource %s", ref.Type, ref.Spec, ref.Resource)
 		}
-		s, err := doc.Build(c.Namespace, candidate, c.Scope)
+		build := doc.Build
+		if ref.Fixed {
+			build = doc.BuildAnyway
+		}
+		s, err := build(c.Namespace, candidate, c.Scope)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ref.Type, err)
 		}

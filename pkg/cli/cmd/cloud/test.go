@@ -18,6 +18,11 @@ package cloud
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -40,18 +45,32 @@ func NewTestCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 rad cloud test runs the plugin, and Radius's real engine in process, and deploys and deletes each tested type through
 them over the plugin protocol. A fake answers each of the plugin's calls with the next example reply from tests/, and
 a call the test doesn't list fails it. A plugin with Go code in code/ is built first, which needs the Go toolchain.
-Nothing calls the cloud, so it costs nothing.`,
+Nothing calls the cloud, so it costs nothing.
+
+With --live, it runs the test files you name against the real cloud instead, which costs what the resources cost. It
+deploys each file's setup and steps, checks that deploying the same template again changes nothing, deletes everything
+it made, and checks that it is gone. With --save, it writes the real requests and replies to the file. The command in
+RADIUS_CLOUD_TOKEN_COMMAND prints the access token, which only rad has: the plugin never gets it.`,
 		Example: `
 # Test the GCP plugin in the current folder
 rad cloud test
 
 # Test the AWS plugin in ./plugin-aws
-rad cloud test --dir plugin-aws`,
-		Args: cobra.ExactArgs(0),
+rad cloud test --dir plugin-aws
+
+# Run one test against real GCP as a service account, and save the real replies
+export RADIUS_CLOUD_TOKEN_COMMAND='gcloud auth print-access-token --impersonate-service-account=tester@my-project.iam.gserviceaccount.com'
+rad cloud test --live --save --scope projects=my-project,locations=us-central1 tests/gcp-pubsub-topic.yaml`,
+		Args: cobra.ArbitraryArgs,
 		RunE: framework.RunCommand(runner),
 	}
 	cmd.Flags().StringVar(&runner.Dir, "dir", ".", "The plugin's repo.")
-	cmd.Flags().DurationVar(&runner.Timeout, "timeout", time.Minute, "How long each step may take.")
+	cmd.Flags().DurationVar(&runner.Timeout, "timeout", 0, "How long each step may take. Default one minute, or 30 with --live.")
+	cmd.Flags().BoolVar(&runner.Live, "live", false, "Run the test files against the real cloud. It costs what the resources cost.")
+	cmd.Flags().BoolVar(&runner.Save, "save", false, "With --live, write the real requests and replies to the test files.")
+	cmd.Flags().BoolVar(&runner.DropReplies, "drop-replies", false, "With --live, lose the reply of each test's first create, and check that Radius finds what it made.")
+	cmd.Flags().StringToStringVar(&runner.Scope, "scope", nil, "With --live, the scope's values, such as projects=my-project,locations=us-central1.")
+	cmd.Flags().StringToStringVar(&runner.Hide, "hide", nil, "With --save, values to leave out of the test files and what to write instead, such as a project number.")
 	return cmd, runner
 }
 
@@ -61,6 +80,11 @@ type TestRunner struct {
 	Dir     string
 	Timeout time.Duration
 	folder  *folder.Folder
+
+	// Live runs Files against the real cloud, in Scope.
+	Live, Save, DropReplies bool
+	Scope, Hide             map[string]string
+	Files                   []string
 }
 
 // Validate reads the folder.
@@ -70,15 +94,79 @@ func (r *TestRunner) Validate(cmd *cobra.Command, args []string) error {
 		return clierrors.MessageWithCause(err, "Failed to read the plugin's repo")
 	}
 	r.folder = loaded
+	r.Files = args
+	if !r.Live {
+		if len(args) > 0 {
+			return clierrors.Message("Naming test files needs --live. Without it, rad cloud test runs them all.")
+		}
+		return nil
+	}
+	if len(args) == 0 {
+		return clierrors.Message("Name the test files to run against the real cloud.")
+	}
+	for _, segment := range loaded.Cloud.Scope {
+		if r.Scope[segment] == "" {
+			return clierrors.Message("Set %s in --scope.", segment)
+		}
+	}
+	if os.Getenv(tokenCommand) == "" {
+		return clierrors.Message("Set %s to a command that prints an access token.", tokenCommand)
+	}
 	return nil
+}
+
+// tokenCommand is the environment variable with the command that prints the access token of a live run.
+const tokenCommand = "RADIUS_CLOUD_TOKEN_COMMAND"
+
+// token returns a function that runs the token command, and again every half an hour.
+func token() func(ctx context.Context) (string, error) {
+	var mu sync.Mutex
+	value, at := "", time.Time{}
+	return func(ctx context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if value != "" && time.Since(at) < 30*time.Minute {
+			return value, nil
+		}
+		out, err := exec.CommandContext(ctx, "sh", "-c", os.Getenv(tokenCommand)).Output()
+		if err != nil {
+			return "", fmt.Errorf("the command in %s failed: %w", tokenCommand, err)
+		}
+		value, at = strings.TrimSpace(string(out)), time.Now()
+		return value, nil
+	}
+}
+
+func (r *TestRunner) runLive(ctx context.Context) error {
+	report := &plugintest.Report{}
+	options := plugintest.LiveOptions{
+		Token: token(), Scope: r.Scope, Timeout: r.Timeout, Hide: r.Hide, DropReplies: r.DropReplies, Save: r.Save,
+		Logf: func(format string, args ...any) { r.Output.LogInfo("      "+format, args...) },
+	}
+	for _, file := range r.Files {
+		r.Output.LogInfo("Running %s against %s", file, r.folder.Cloud.DisplayName)
+		results, err := plugintest.RunLive(ctx, r.folder, file, options)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to run %s", file)
+		}
+		report.Results = append(report.Results, results...)
+	}
+	return r.finish(report)
 }
 
 // Run runs the tests.
 func (r *TestRunner) Run(ctx context.Context) error {
+	if r.Live {
+		return r.runLive(ctx)
+	}
 	report, err := plugintest.Run(ctx, r.folder, plugintest.Options{Timeout: r.Timeout})
 	if err != nil {
 		return clierrors.MessageWithCause(err, "Failed to test the %s plugin", r.folder.Cloud.DisplayName)
 	}
+	return r.finish(report)
+}
+
+func (r *TestRunner) finish(report *plugintest.Report) error {
 	printReport(r.Output, report)
 	if report.Failed() > 0 {
 		return clierrors.Message("%d of %d steps failed.", report.Failed(), len(report.Results))

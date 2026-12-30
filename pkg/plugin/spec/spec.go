@@ -49,6 +49,13 @@ type Document struct {
 	// Candidates are the resources the spec has, whether or not they fit.
 	Candidates []*Candidate
 
+	// PathDefaults are path parameters a template may set and what they are when it doesn't, such as region:
+	// "{location}". The caller sets them before Build.
+	PathDefaults map[string]string
+
+	// Host, when set, replaces the host the spec gives, such as {location}-aiplatform.googleapis.com.
+	Host string
+
 	// Credentials are the ways to sign in the spec's security schemes describe, such as an API key in a header.
 	Credentials []auth.Credential
 }
@@ -59,6 +66,10 @@ type Candidate struct {
 	// projects.topics.
 	Kind     string
 	Resource string
+
+	// Collection is the kind its collection's name gives, such as RegionDisk for regionDisks, which tells apart
+	// resources with the same kind.
+	Collection string
 
 	// Reason is why the resource doesn't fit, or "".
 	Reason string
@@ -71,34 +82,6 @@ type Candidate struct {
 
 	// path is the resource's path with its raw parameters.
 	path string
-}
-
-// fits reports whether a candidate is a resource Radius can create, so other resources nest in it.
-func (c *Candidate) fits() bool {
-	return c.Reason == "" || (!strings.HasPrefix(c.Reason, "the API has no create") && !strings.HasPrefix(c.Reason, "the API has no delete"))
-}
-
-// markNested leaves out a resource whose path is under another resource's, such as an object in a bucket: its path
-// needs the parent's name, which no scope has.
-func markNested(candidates []*Candidate) {
-	paths := map[string]*Candidate{}
-	for _, c := range candidates {
-		if c.fits() {
-			paths[paramPattern.ReplaceAllString(c.path, "{}")] = c
-		}
-	}
-	for _, c := range candidates {
-		if c.Reason != "" {
-			continue
-		}
-		parts := strings.Split(paramPattern.ReplaceAllString(c.path, "{}"), "/")
-		for i := len(parts) - 2; i > 0; i-- {
-			if parent := paths[strings.Join(parts[:i+1], "/")]; parent != nil && parent != c && parts[i] == "{}" {
-				c.Reason = fmt.Sprintf("it is nested in %s, and its path needs that resource's name", parent.Kind)
-				break
-			}
-		}
-	}
 }
 
 var schemaPrefix = regexp.MustCompile(`^Google(Cloud)?[A-Z][A-Za-z]*?V\d+(alpha|beta)?\d*`)
@@ -117,9 +100,67 @@ func (d *Document) Type(namespace string, c *Candidate) string {
 	return namespace + "." + d.Service + "/" + c.Kind
 }
 
+// Names returns a name for each candidate's type, such as GCP.Compute/Disk, by its resource. When several candidates
+// have the same kind, the one closest to the first scope segment keeps it, and the others are named after their
+// collection, such as RegionDisk, or their parent, such as FolderSink.
+func (d *Document) Names(namespace string, scope []string) map[string]string {
+	order := slices.Clone(d.Candidates)
+	inScope := func(c *Candidate) bool {
+		return len(scope) == 0 || len(c.ScopeSegments) == 0 || normalize(c.ScopeSegments[0]) == normalize(scope[0])
+	}
+	slices.SortStableFunc(order, func(a, b *Candidate) int {
+		if inScope(a) != inScope(b) {
+			if inScope(a) {
+				return -1
+			}
+			return 1
+		}
+		// addresses has the kind Address by its own name, and globalAddresses doesn't.
+		if own := a.Collection == a.Kind; own != (b.Collection == b.Kind) {
+			if own {
+				return -1
+			}
+			return 1
+		}
+		return len(a.ScopeSegments) - len(b.ScopeSegments)
+	})
+	names, taken := map[string]string{}, map[string]bool{}
+	for _, usable := range []bool{true, false} {
+		for _, c := range order {
+			if (c.Reason == "") != usable {
+				continue
+			}
+			options := []string{c.Kind}
+			if c.Collection != "" {
+				options = append(options, c.Collection)
+			}
+			for _, segment := range slices.Backward(c.ScopeSegments) {
+				options = append(options, kindName(segment)+c.Kind)
+			}
+			names[c.Resource] = d.Type(namespace, c)
+			for _, kind := range options {
+				if name := namespace + "." + d.Service + "/" + kind; !taken[strings.ToLower(name)] {
+					names[c.Resource], taken[strings.ToLower(name)] = name, true
+					break
+				}
+			}
+		}
+	}
+	return names
+}
+
 // Build returns the candidate's schema for a scope, or the reason it doesn't fit.
 func (d *Document) Build(namespace string, c *Candidate, scope []string) (*rest.Schema, error) {
 	if c.Reason != "" {
+		return nil, fmt.Errorf("%s", c.Reason)
+	}
+	return c.build(d.Type(namespace, c), scope)
+}
+
+// BuildAnyway returns the schema of a candidate whose Reason the caller takes care of, such as with a fixes file that
+// says how it is created, or Go code.
+func (d *Document) BuildAnyway(namespace string, c *Candidate, scope []string) (*rest.Schema, error) {
+	if c.build == nil {
 		return nil, fmt.Errorf("%s", c.Reason)
 	}
 	return c.build(d.Type(namespace, c), scope)
@@ -227,25 +268,14 @@ func scopeParam(param string, scope []string) string {
 	return ""
 }
 
-// template turns a path with raw parameters into one with the scope's placeholders and {name}. A parameter that is
-// neither is an error.
-func template(path string, nameParam string, scope []string) (string, error) {
-	var bad []string
-	out := paramPattern.ReplaceAllStringFunc(path, func(match string) string {
-		param := paramPattern.FindStringSubmatch(match)[1]
-		if param == nameParam {
-			return "{name}"
-		}
-		if placeholder := scopeParam(param, scope); placeholder != "" {
-			return placeholder
-		}
-		bad = append(bad, param)
-		return match
-	})
-	if len(bad) > 0 {
-		return "", fmt.Errorf("its path needs %s, which isn't in the scope (%s)", strings.Join(bad, ", "), strings.Join(scope, ", "))
+// ownParam returns the parameter of a resource's own name, the last part of its path, or "" when the path is fixed, such
+// as projects/{projectsId}/settings.
+func ownParam(path string) string {
+	last := path[strings.LastIndex(path, "/")+1:]
+	if m := paramPattern.FindStringSubmatch(last); m != nil && m[0] == last {
+		return m[1]
 	}
-	return strings.TrimPrefix(out, "/"), nil
+	return ""
 }
 
 // lastParam returns a path's last parameter.
@@ -312,6 +342,13 @@ func describedReadOnly(description string) bool {
 	return strings.HasPrefix(d, "output only") || strings.Contains(d, "[output only]") || strings.Contains(d, "output only.")
 }
 
+// describedWriteOnly reports whether a description says the cloud takes the field and never returns it, as Google's do
+// with Input only.
+func describedWriteOnly(description string) bool {
+	d := strings.ToLower(strings.TrimSpace(first(description, 400)))
+	return strings.HasPrefix(d, "input only") || strings.HasPrefix(d, "[input only]") || strings.Contains(d, ". input only.") || strings.Contains(d, "[input only]")
+}
+
 // describedImmutable reports whether a description says the field can't change after create.
 func describedImmutable(description string) bool {
 	return strings.Contains(strings.ToLower(first(description, 400)), "immutable")
@@ -320,6 +357,46 @@ func describedImmutable(description string) bool {
 // describedRequired reports whether a description says a field is required, as Google's do with Required.
 func describedRequired(description string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(description)), "required.")
+}
+
+// describedFullName reports whether a name field's description says it holds the full resource name, such as
+// projects/{project}/topics/{topic}.
+func describedFullName(description string) bool {
+	d := strings.ToLower(description)
+	if strings.Contains(d, "client-assigned") {
+		return false
+	}
+	return containers.MatchString(d) || strings.Contains(d, "resource name") || strings.Contains(d, "full name") || strings.Contains(d, "fully qualified") || strings.Contains(d, "fully-qualified") || strings.HasPrefix(d, "identifier")
+}
+
+// containers matches a full name's first segments, such as projects/{project} or a literal example of one.
+var containers = regexp.MustCompile(`(projects?|organizations?|folders|billingaccounts|accesspolicies|sites|liens|tagkeys|tagvalues|groups|[a-z]+)/[\[{*$]|projects/|organizations/|folders/|liens/`)
+
+// referenceDescription matches a description that says a field names another resource.
+var referenceDescription = regexp.MustCompile(`(partial url|urls? of (the|an?|one)|urls? for (the|an?)|resource urls?|self[- ]?link|relative (resource )?name|resource names?|fully[- ]qualified name|projects?/[\[{*$a-z]|https://www\.googleapis\.com/compute)`)
+
+// describedReference reports whether a description says a field names another resource.
+func describedReference(description string) bool {
+	return referenceDescription.MatchString(strings.ToLower(first(description, 600)))
+}
+
+// describedLater reports whether a description says a create ignores a field, such as "can only be added or modified by
+// the setLabels method".
+func describedLater(description string) bool {
+	return strings.Contains(strings.ToLower(description), "can only be added")
+}
+
+// describedAssigned reports whether a name field's description says the cloud picks it.
+func describedAssigned(name *discoverySchema) bool {
+	d := strings.ToLower(name.Description)
+	if strings.Contains(d, "caller-specified") || strings.Contains(d, "client-assigned") {
+		return false
+	}
+	return name.ReadOnly || describedReadOnly(name.Description) || strings.Contains(d, "assigned by") || strings.Contains(d, "generated by") || strings.Contains(d, "server-assigned") || strings.Contains(d, "service-assigned") || strings.Contains(d, "server-generated") || strings.Contains(d, "system-assigned") || strings.Contains(d, "auto-generated") || strings.Contains(d, "automatically generated")
+}
+
+func describedDeprecated(description string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(description)), "deprecated")
 }
 
 func first(s string, n int) string {
@@ -339,7 +416,8 @@ func firstLine(s string) string {
 
 type set map[string]bool
 
-func (s set) add(v string) { s[v] = true }
+func (s set) add(v string)   { s[v] = true }
+func (s set) clear(v string) { s[v] = false }
 func (s set) sorted() []string {
 	out := []string{}
 	for v, on := range s {

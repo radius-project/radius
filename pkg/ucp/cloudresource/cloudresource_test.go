@@ -280,3 +280,40 @@ func TestFingerprints(t *testing.T) {
 	_, err = NewFingerprintKey([]byte("short"))
 	require.Error(t, err)
 }
+
+// A property the template leaves out takes its default from the scope before UCP reads the identifier, so a resource
+// placed in another location, from any project, is known by the same identifier.
+func TestSchema_DefaultsAndPlaneWideIdentity(t *testing.T) {
+	schema := &Schema{TypeName: "GCP.Test/Widget", PrimaryIdentifier: []string{"/properties/location", "/properties/name"}, Defaults: map[string]string{"/properties/location": "{location}"}}
+	require.NoError(t, schema.Validate())
+	id, err := resources.ParseResource(testID)
+	require.NoError(t, err)
+	scope, err := ScopeOf(id, "gcp", []string{"projects", "locations"})
+	require.NoError(t, err)
+
+	identifier, err := schema.Identifier(schema.WithDefaults(map[string]any{"name": "w1"}, scope))
+	require.NoError(t, err)
+	require.Equal(t, "l|w1", identifier)
+	identifier, err = schema.Identifier(schema.WithDefaults(map[string]any{"name": "w1", "location": "global"}, scope))
+	require.NoError(t, err)
+	require.Equal(t, "global|w1", identifier)
+
+	store := NewStore(inmemory.NewClient())
+	other := "/planes/gcp/gcp/projects/other/locations/elsewhere/providers/GCP.Test/Widget/w2"
+	otherID, err := resources.ParseResource(other)
+	require.NoError(t, err)
+	rec := NewRecord(otherID, "owner")
+	rec.Properties.Identifier = "global|w1"
+	_, err = store.Save(t.Context(), rec, "")
+	require.NoError(t, err)
+
+	holder, err := store.FindByIdentifier(t.Context(), id, scope, "global|w1", IdentityScopePlane)
+	require.NoError(t, err)
+	require.Equal(t, other, holder)
+	holder, err = store.FindByIdentifier(t.Context(), id, scope, "global|w1", IdentityScopeProject)
+	require.NoError(t, err)
+	require.Empty(t, holder)
+
+	schema.Defaults = map[string]string{"/properties/a/b": "x"}
+	require.ErrorContains(t, schema.Validate(), "not a top-level property")
+}

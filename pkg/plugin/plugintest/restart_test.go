@@ -186,7 +186,7 @@ func Test_PluginRestartsBetweenSteps(t *testing.T) {
 	plugin.start()
 	defer func() { plugin.stop() }()
 
-	h, err := start(ctx, "widgets", "token")
+	h, err := start(ctx, "widgets", "token", fakePollInterval)
 	require.NoError(t, err)
 	defer h.stop()
 	require.NoError(t, h.install(ctx, "widgets", plugin.address))

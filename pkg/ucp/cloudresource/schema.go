@@ -61,6 +61,11 @@ type Schema struct {
 	// by keyed fingerprints (see FingerprintKey).
 	WriteOnlyProperties []string `json:"writeOnlyProperties,omitempty"`
 
+	// ReferenceProperties name other resources, in a form the cloud may return longer than the template wrote it, such as
+	// https://www.googleapis.com/compute/v1/projects/p/global/networks/n for projects/p/global/networks/n. Two forms of
+	// the same reference aren't a change.
+	ReferenceProperties []string `json:"referenceProperties,omitempty"`
+
 	// PropertyTransform maps a property's JSON Pointer to an expression that turns the template's value into the form
 	// the cloud returns, as in CloudFormation schemas, such as "$uppercase(location)" for a bucket location the cloud
 	// returns in upper case. Only $lowercase, $uppercase, $join, and $string are supported (see pkg/ucp/cloudresource/propertypatch).
@@ -75,8 +80,36 @@ type Schema struct {
 	// UCP saves the identifier on the record once the create returns it.
 	ServerAssignedName bool `json:"serverAssignedName,omitempty"`
 
+	// Defaults are values of properties a template may leave out, by JSON Pointer: a placeholder of the scope, such as
+	// {location} for the environment's location, or a fixed value, such as global. UCP fills them in before it does
+	// anything else with the template, so they can be part of the identifier.
+	Defaults map[string]string `json:"defaults,omitempty"`
+
 	// Metadata says what the cloud's schema has no field for.
 	Metadata Metadata `json:"metadata,omitempty"`
+}
+
+// WithDefaults returns the properties with Defaults for the top-level ones that aren't set.
+func (s *Schema) WithDefaults(properties map[string]any, scope Scope) map[string]any {
+	if len(s.Defaults) == 0 {
+		return properties
+	}
+	pairs := []string{}
+	for _, segment := range scope.Segments {
+		pairs = append(pairs, "{"+strings.TrimSuffix(segment.Type, "s")+"}", segment.Name)
+	}
+	fill := strings.NewReplacer(pairs...)
+	out := map[string]any{}
+	for k, v := range properties {
+		out[k] = v
+	}
+	for pointer, value := range s.Defaults {
+		name := strings.TrimPrefix(pointer, "/properties/")
+		if v, ok := out[name]; !ok || v == nil {
+			out[name] = fill.Replace(value)
+		}
+	}
+	return out
 }
 
 // IdentityScope is how far a type's identity reaches: an identifier names one resource in the whole scope. Its value
@@ -92,11 +125,15 @@ const (
 	// IdentityScopeProject means an identifier names one resource in a GCP project, across locations, such as a Pub/Sub
 	// topic or a bucket.
 	IdentityScopeProject IdentityScope = "project"
+
+	// IdentityScopePlane means an identifier names one resource in the whole plane, such as an organization's role or a
+	// bucket, whose name is global.
+	IdentityScopePlane IdentityScope = "plane"
 )
 
 // SegmentType returns the scope segment type the identity scope names, such as projects, or "" for the full scope.
 func (s IdentityScope) SegmentType() string {
-	if s == IdentityScopeFull {
+	if s == IdentityScopeFull || s == IdentityScopePlane {
 		return ""
 	}
 	return string(s) + "s"
@@ -141,7 +178,12 @@ func (s *Schema) Validate() error {
 	if len(s.PrimaryIdentifier) == 0 {
 		return fmt.Errorf("the schema of %s has no primaryIdentifier", s.TypeName)
 	}
-	for _, list := range [][]string{s.PrimaryIdentifier, s.ReadOnlyProperties, s.CreateOnlyProperties, s.WriteOnlyProperties} {
+	for pointer := range s.Defaults {
+		if name, ok := strings.CutPrefix(pointer, "/properties/"); !ok || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("the schema of %s has a default for %q, which is not a top-level property", s.TypeName, pointer)
+		}
+	}
+	for _, list := range [][]string{s.PrimaryIdentifier, s.ReadOnlyProperties, s.CreateOnlyProperties, s.WriteOnlyProperties, s.ReferenceProperties} {
 		for _, p := range list {
 			if !strings.HasPrefix(p, "/properties/") {
 				return fmt.Errorf("the schema of %s has the path %q, which is not under /properties/", s.TypeName, p)
@@ -176,6 +218,11 @@ func (s *Schema) AutoIncreasedPaths() []string {
 // CreateOnlyPaths returns the create-only paths relative to the properties object.
 func (s *Schema) CreateOnlyPaths() []string {
 	return propertypatch.PropertyPaths(s.CreateOnlyProperties)
+}
+
+// ReferencePaths returns the reference paths relative to the properties object.
+func (s *Schema) ReferencePaths() []string {
+	return propertypatch.PropertyPaths(s.ReferenceProperties)
 }
 
 // WriteOnlyPaths returns the write-only paths relative to the properties object.

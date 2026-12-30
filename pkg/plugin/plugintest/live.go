@@ -1,0 +1,334 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plugintest
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/radius-project/radius/pkg/plugin/build"
+	"github.com/radius-project/radius/pkg/plugin/folder"
+	"github.com/radius-project/radius/pkg/plugin/replay"
+	"github.com/radius-project/radius/pkg/plugin/server"
+)
+
+// LiveOptions configure a run against the real cloud.
+type LiveOptions struct {
+	// Token returns the token each call to the cloud carries. Only the proxy has it: the plugin gets a fake one.
+	Token func(ctx context.Context) (string, error)
+
+	// Scope are the scope's values by segment, such as projects: my-project.
+	Scope map[string]string
+
+	// Timeout is how long a step may take. Default 30 minutes.
+	Timeout time.Duration
+
+	// Hide are values the recorded examples must not hold, and what they show instead, such as a project number.
+	Hide map[string]string
+
+	// DropReplies drops the reply of the first write of each test after the cloud answered it, as a lost connection
+	// does, so the run shows whether Radius finds what the create made.
+	DropReplies bool
+
+	// Save writes the recorded calls to the test's file.
+	Save bool
+
+	// Logf logs each call to the cloud.
+	Logf func(format string, args ...any)
+}
+
+// RunLive runs a test's steps against the real cloud: the plugin calls it through a proxy that records each call. It
+// deploys the test's setup first, and whatever happens deletes everything it made. A deploy that repeats the last one
+// must change nothing, and after a delete the cloud must not have the resource.
+func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOptions) ([]Result, error) {
+	if options.Timeout == 0 {
+		options.Timeout = 30 * time.Minute
+	}
+	s, err := replay.LoadSteps(file)
+	if err != nil {
+		return nil, err
+	}
+	types := []string{s.Type}
+	for _, setup := range s.Setup {
+		types = append(types, setup.Type)
+	}
+	dir, err := only(f, types)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+
+	proxy := &recorder{token: options.Token, client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}
+	proxyURL, stopProxy, err := serve(proxy)
+	if err != nil {
+		return nil, err
+	}
+	defer stopProxy()
+	endpoint, stopPlugin, err := startLivePlugin(ctx, f.Dir, dir, proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	defer stopPlugin()
+	h, err := start(ctx, f.Cloud.Name, fakeToken, 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer h.stop()
+	if err := h.install(ctx, f.Cloud.Name, endpoint); err != nil {
+		return nil, fmt.Errorf("UCP refused the plugin: %w", err)
+	}
+
+	l := &live{host: h, proxy: proxy, scenario: s, options: options, vars: map[string]string{}, cloud: f.Cloud}
+	return l.run(ctx)
+}
+
+// only returns a copy of the plugin's repo with only the types, so a run doesn't build the whole plugin.
+func only(f *folder.Folder, types []string) (string, error) {
+	c := *f.Cloud
+	c.Types, c.Specs = nil, nil
+	files := []string{}
+	for _, t := range f.Cloud.Types {
+		if slices.ContainsFunc(types, func(name string) bool { return strings.EqualFold(name, t.Type) }) {
+			c.Types = append(c.Types, t)
+			files = append(files, t.Spec)
+		}
+	}
+	for _, name := range types {
+		if !slices.ContainsFunc(c.Types, func(t folder.TypeRef) bool { return strings.EqualFold(name, t.Type) }) {
+			return "", fmt.Errorf("the plugin has no type %s", name)
+		}
+	}
+	for _, spec := range f.Cloud.Specs {
+		if slices.Contains(files, spec.File) {
+			c.Specs = append(c.Specs, spec)
+		}
+	}
+	dir, err := os.MkdirTemp("", "rad-cloud-live-*")
+	if err != nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(c)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, folder.FileName), data, 0o644)
+	}
+	root, _ := filepath.Abs(f.Dir)
+	for _, name := range []string{"spec", "fixes"} {
+		if err == nil {
+			err = os.Symlink(filepath.Join(root, name), filepath.Join(dir, name))
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func startLivePlugin(ctx context.Context, repo string, dir string, cloudEndpoint string) (string, func(), error) {
+	if !build.HasCode(repo) {
+		return startInProcess(server.Options{Dir: dir, Endpoint: cloudEndpoint, IncludeUntested: true})
+	}
+	tmp, err := os.MkdirTemp("", "rad-cloud-plugin-*")
+	if err != nil {
+		return "", nil, err
+	}
+	binary := filepath.Join(tmp, "plugin")
+	if err := build.Binary(ctx, repo, runtime.GOOS, runtime.GOARCH, binary); err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", nil, err
+	}
+	address, stop, err := startBinary(binary, dir, cloudEndpoint, server.EnvIncludeUntested+"=true")
+	return address, func() { stop(); _ = os.RemoveAll(tmp) }, err
+}
+
+// live is one run.
+type live struct {
+	host     *host
+	proxy    *recorder
+	scenario *replay.Scenario
+	options  LiveOptions
+	cloud    *folder.Cloud
+	vars     map[string]string
+}
+
+func (l *live) id(typeName, alias string) string {
+	id := "/planes/" + l.cloud.Name + "/" + l.cloud.Name
+	for _, segment := range l.cloud.Scope {
+		id += "/" + segment + "/" + l.options.Scope[segment]
+	}
+	return id + "/providers/" + typeName + "/" + alias
+}
+
+func (l *live) deploy(ctx context.Context, id string, properties map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, l.options.Timeout)
+	defer cancel()
+	return l.host.deploy(ctx, id, properties)
+}
+
+func (l *live) delete(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, l.options.Timeout)
+	defer cancel()
+	return l.host.delete(ctx, id)
+}
+
+func (l *live) run(ctx context.Context) (results []Result, err error) {
+	s := l.scenario
+	random := make([]byte, 3)
+	_, _ = rand.Read(random)
+	for k, v := range s.Vars {
+		l.vars[k] = v
+	}
+	l.vars["run"] = hex.EncodeToString(random)
+	for segment, value := range l.options.Scope {
+		l.vars[strings.TrimSuffix(segment, "s")] = value
+	}
+	report := func(step string, problems ...string) bool {
+		result := Result{Type: s.Type, Test: filepath.Base(s.File), Step: step}
+		if len(problems) > 0 {
+			result.Error = fmt.Errorf("%s", strings.Join(problems, "; "))
+		}
+		results = append(results, result)
+		return len(problems) == 0
+	}
+
+	// Whatever happens, delete what the run made, last made first.
+	made := []string{}
+	defer func() {
+		for _, id := range slices.Backward(made) {
+			if err := l.deleteAnyway(context.WithoutCancel(ctx), id); err != nil {
+				report("clean up "+id, err.Error()+". It may still exist in the cloud")
+			}
+		}
+	}()
+
+	for _, setup := range s.Setup {
+		id := l.id(setup.Type, setup.Alias)
+		made = append(made, id)
+		if err := l.deploy(ctx, id, replay.Substitute(setup.Deploy, l.vars).(map[string]any)); err != nil {
+			report("setup "+setup.Alias, err.Error())
+			return results, nil
+		}
+		resp, err := l.host.send(ctx, http.MethodGet, id, nil)
+		if err != nil {
+			return results, err
+		}
+		shown, _ := resp.body["properties"].(map[string]any)
+		for k, v := range shown {
+			if text, ok := v.(string); ok {
+				l.vars[setup.Alias+"_"+k] = text
+			}
+		}
+	}
+
+	id := l.id(s.Type, s.Alias)
+	made = append(made, id)
+	last := map[string]any{}
+	recorded := [][]replay.Call{}
+	for i, step := range s.Steps {
+		l.proxy.record(l.options.DropReplies && i == 0)
+		name, problems, stepErr := fmt.Sprintf("step %d: deploy", i+1), []string{}, error(nil)
+		if step.Delete {
+			name = fmt.Sprintf("step %d: delete", i+1)
+			if stepErr = l.delete(ctx, id); stepErr == nil {
+				made = made[:len(made)-1]
+			}
+		} else {
+			properties := replay.Substitute(step.Deploy, l.vars).(map[string]any)
+			stepErr = l.deploy(ctx, id, properties)
+			if l.proxy.dropped() && stepErr != nil {
+				// The reply was lost, so the deploy may fail. The next one must find what the first made.
+				name += ", its reply lost, and again"
+				stepErr = l.deploy(ctx, id, properties)
+			}
+			if stepErr == nil && reflect.DeepEqual(properties, last) {
+				problems = append(problems, l.writes()...)
+			}
+			last = properties
+		}
+		recorded = append(recorded, l.proxy.calls())
+		switch {
+		case step.Fails != "" && stepErr == nil:
+			problems = append(problems, fmt.Sprintf("the step succeeded, but the test expects it to fail with %q", step.Fails))
+		case step.Fails != "" && !strings.Contains(stepErr.Error(), step.Fails):
+			problems = append(problems, fmt.Sprintf("the step failed with %q, which doesn't contain %q", stepErr.Error(), step.Fails))
+		case step.Fails == "" && stepErr != nil:
+			problems = append(problems, stepErr.Error())
+		}
+		if len(problems) == 0 && step.Want != nil {
+			if err := l.host.want(ctx, id, replay.Substitute(step.Want, l.vars).(map[string]any)); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
+		if len(problems) == 0 && step.Delete {
+			problems = append(problems, l.left(ctx, id, last)...)
+		}
+		if !report(name, problems...) {
+			return results, nil
+		}
+	}
+	if l.options.Save {
+		return results, l.save(recorded)
+	}
+	return results, nil
+}
+
+// writes returns a problem for each call that changed the cloud, when none should have.
+func (l *live) writes() []string {
+	out := []string{}
+	for _, c := range l.proxy.calls() {
+		if c.Request.Method != http.MethodGet {
+			out = append(out, "the template didn't change, but Radius sent "+c.Request.Method+" "+c.Request.URL)
+		}
+	}
+	return out
+}
+
+// left reads the cloud for a resource that was deleted, by the properties it was deployed with, and returns what is
+// wrong when it is still there. A type whose name the cloud picks can't be looked up this way.
+func (l *live) left(ctx context.Context, id string, properties map[string]any) []string {
+	resp, err := l.host.send(ctx, http.MethodPost, id[:strings.LastIndex(id, "/")]+"/:get", map[string]any{"properties": properties})
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if resp.status == http.StatusOK {
+		return []string{"the cloud still has the resource after the delete"}
+	}
+	return nil
+}
+
+// deleteAnyway deletes a resource, trying again while the cloud says it is busy or in use.
+func (l *live) deleteAnyway(ctx context.Context, id string) error {
+	for wait := 5 * time.Second; ; wait *= 2 {
+		err := l.delete(ctx, id)
+		if err == nil || wait > time.Minute {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}

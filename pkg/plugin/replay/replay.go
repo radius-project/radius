@@ -58,7 +58,10 @@ type Scenario struct {
 	Type string `json:"type"`
 
 	// Sources link to the documentation the examples come from.
-	Sources []string `json:"sources"`
+	Sources []string `json:"sources,omitempty"`
+
+	// Recorded says when rad cloud test --live recorded the examples from the real cloud, instead of Sources.
+	Recorded string `json:"recorded,omitempty"`
 
 	// Scope are the scope's values by segment, such as projects: my-project.
 	Scope map[string]string `json:"scope"`
@@ -71,10 +74,21 @@ type Scenario struct {
 	// match any value.
 	Vars map[string]string `json:"vars,omitempty"`
 
+	// Setup are resources a live run deploys before the steps and deletes after them, such as the network of a subnet. A
+	// property of one is a variable, such as ${net_selfLink}. A replay doesn't deploy them.
+	Setup []Setup `json:"setup,omitempty"`
+
 	Steps []Step `json:"steps"`
 
 	// File is the file the scenario was read from.
 	File string `json:"-"`
+}
+
+// Setup is a resource a live run needs.
+type Setup struct {
+	Alias  string         `json:"alias"`
+	Type   string         `json:"type"`
+	Deploy map[string]any `json:"deploy"`
 }
 
 // Step is a deploy or a delete through Radius, and the calls Radius must make for it.
@@ -91,7 +105,7 @@ type Step struct {
 	// Want are properties the resource must have after a deploy, at least.
 	Want map[string]any `json:"want,omitempty"`
 
-	Calls []Call `json:"calls"`
+	Calls []Call `json:"calls,omitempty"`
 }
 
 // Call is one example request and its reply.
@@ -116,6 +130,18 @@ type Reply struct {
 
 // Load reads a test file.
 func Load(path string) (*Scenario, error) {
+	s, err := LoadSteps(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(s.Sources) == 0 && s.Recorded == "" {
+		return nil, fmt.Errorf("%s: a test needs sources, links to the documentation its examples come from", path)
+	}
+	return s, nil
+}
+
+// LoadSteps reads a test file that may have no examples yet, for a live run to record.
+func LoadSteps(path string) (*Scenario, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -130,9 +156,6 @@ func Load(path string) (*Scenario, error) {
 	}
 	if s.Type == "" || len(s.Steps) == 0 {
 		return nil, fmt.Errorf("%s: a test needs a type and steps", path)
-	}
-	if len(s.Sources) == 0 {
-		return nil, fmt.Errorf("%s: a test needs sources, links to the documentation its examples come from", path)
 	}
 	for i, step := range s.Steps {
 		if (step.Deploy == nil) == !step.Delete {

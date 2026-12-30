@@ -1,0 +1,109 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cloudresource
+
+import (
+	"strings"
+
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
+)
+
+// withCurrentReferences returns desired with each reference at paths written as current has it, when both name the same
+// resource, so the comparison doesn't take the form for a change.
+func withCurrentReferences(desired map[string]any, current map[string]any, paths []string) map[string]any {
+	if len(paths) == 0 {
+		return desired
+	}
+	out := map[string]any{}
+	_ = convert(desired, &out)
+	for _, path := range paths {
+		alignReference(out, current, propertypatch.PathSegments(path))
+	}
+	return out
+}
+
+// alignReference returns desired with the references at segments under it aligned to current's. It changes objects and
+// lists in place.
+func alignReference(desired any, current any, segments []string) any {
+	if len(segments) == 0 {
+		want, ok1 := desired.(string)
+		have, ok2 := current.(string)
+		if ok1 && ok2 && sameReference(want, have) {
+			return have
+		}
+		return desired
+	}
+	switch d := desired.(type) {
+	case map[string]any:
+		c, _ := current.(map[string]any)
+		for key := range d {
+			if segments[0] == "*" || segments[0] == key {
+				d[key] = alignReference(d[key], c[key], segments[1:])
+			}
+		}
+	case []any:
+		c, _ := current.([]any)
+		if segments[0] != "*" {
+			return desired
+		}
+		for i := range d {
+			if i < len(c) {
+				d[i] = alignReference(d[i], c[i], segments[1:])
+			}
+		}
+	}
+	return desired
+}
+
+// sameReference reports whether two strings name the same resource: they are equal, or one is the other's last
+// segments, such as projects/p/global/networks/n and a URL that ends with it. A cloud may also name the first segment's
+// value by its number, such as projects/123/secrets/s for projects/p/secrets/s.
+func sameReference(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	x, y := referenceSegments(a), referenceSegments(b)
+	if len(x) > len(y) {
+		x, y = y, x
+	}
+	tail := y[len(y)-len(x):]
+	for i := range x {
+		if x[i] == tail[i] {
+			continue
+		}
+		if i == 1 && len(x) > 2 && isNumber(x[i]) != isNumber(tail[i]) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// referenceSegments returns a reference's path segments, without a URL's scheme.
+func referenceSegments(s string) []string {
+	if _, rest, ok := strings.Cut(s, "://"); ok {
+		s = rest
+	}
+	return strings.Split(strings.Trim(s, "/"), "/")
+}
+
+func isNumber(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}

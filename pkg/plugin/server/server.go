@@ -67,6 +67,9 @@ const (
 	// cloud.
 	EnvCloudEndpoint = "RADIUS_PLUGIN_CLOUD_ENDPOINT"
 
+	// EnvIncludeUntested, when true, serves types that have no test too. rad cloud test --live sets it, to record one.
+	EnvIncludeUntested = "RADIUS_PLUGIN_INCLUDE_UNTESTED"
+
 	// DefaultPort is the port a plugin serves on.
 	DefaultPort = 50051
 
@@ -179,7 +182,7 @@ func Main() {
 	if dir == "" {
 		dir = DefaultDir
 	}
-	p, err := New(Options{Dir: dir, Endpoint: os.Getenv(EnvCloudEndpoint), Logf: log.Printf})
+	p, err := New(Options{Dir: dir, Endpoint: os.Getenv(EnvCloudEndpoint), IncludeUntested: os.Getenv(EnvIncludeUntested) == "true", Logf: log.Printf})
 	if err != nil {
 		log.Fatalf("failed to start the plugin: %v", err)
 	}

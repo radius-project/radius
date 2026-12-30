@@ -148,6 +148,7 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		if err != nil {
 			return clierrors.MessageWithCause(err, "Failed to read %s", s.URL)
 		}
+		doc.PathDefaults, doc.Host = c.PathDefaults, s.Host
 		if s.File == "" {
 			s.File = "spec/" + specFileName(data, doc)
 		}
@@ -194,8 +195,9 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	r.Output.LogInfo("\nScope: /planes/%s/{planeName}/%s", c.Name, scopePattern(c.Scope))
 	r.Output.LogInfo("\nTypes:")
 	for i, doc := range docs {
+		names := doc.Names(c.Namespace, c.Scope)
 		for _, candidate := range doc.Candidates {
-			typeName := doc.Type(c.Namespace, candidate)
+			typeName := names[candidate.Resource]
 			if name, ok := named[c.Specs[i].File+"#"+candidate.Resource]; ok {
 				typeName = name
 			}
@@ -384,6 +386,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 		{"", "displayName", c.DisplayName, false},
 		{"# Every type's name starts with it, such as " + c.Namespace + ".Storage/Bucket.\n", "namespace", c.Namespace, false},
 		{"# The scope segments after /planes/" + c.Name + "/{planeName}, in order.\n", "scope", c.Scope, false},
+		{"# Path parameters a template may set itself, and what they are when it doesn't.\n", "pathDefaults", c.PathDefaults, len(c.PathDefaults) == 0},
 		{"", "consoleURL", c.ConsoleURL, c.ConsoleURL == ""},
 		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into the header a call\n# sends: jwtBearer (a service account key, RFC 7523), staticToken, or apiKey (a key in a named header).\n", "credentials", c.Credentials, false},
 		{"\n# How a Terraform Recipe configures the cloud's Terraform provider, with {scope.<segment>} and {credential.<field>}.\n", "terraform", c.Terraform, c.Terraform == nil},

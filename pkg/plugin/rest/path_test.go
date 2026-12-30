@@ -1,0 +1,187 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package rest
+
+import (
+	"context"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
+
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+)
+
+// regionScope is a scope with a location, which a type's defaults can take.
+var regionScope = cloudresource.Scope{PlaneType: "gcp", PlaneName: "gcp", Segments: []resources.ScopeSegment{{Type: "projects", Name: "p"}, {Type: "locations", Name: "us-central1"}}}
+
+func newHandlerFor(t *testing.T, s *Schema, replies map[string][]reply) (*Handler, *fakeAPI) {
+	t.Helper()
+	fake := &fakeAPI{replies: replies, bodies: map[string][]map[string]any{}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	s.TypeName = "GCP.Test/Widget"
+	require.NoError(t, s.Validate())
+	return NewHandler(s, &Client{Endpoint: server.URL, Auth: func(context.Context) (string, string, error) { return "Authorization", "token", nil }}), fake
+}
+
+func Test_Parents_AreInThePathAndNotTheBody(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "bigquery.googleapis.com", ResourcePath: "projects/{project}/datasets/{dataset}/tables/{name}", CollectionPath: "projects/{project}/datasets/{dataset}/tables",
+		NameField: "tableReference.tableId", Body: map[string]string{"tableReference.datasetId": "{dataset}"},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/dataset", "/properties/name"}
+	stored := map[string]any{"tableReference": map[string]any{"datasetId": "d", "tableId": "t"}, "description": "x"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{
+		"POST /projects/p/datasets/d/tables":  {{200, stored}},
+		"GET /projects/p/datasets/d/tables/t": {{200, stored}},
+	})
+	properties := map[string]any{"dataset": "d", "name": "t", "description": "x"}
+
+	_, err := h.Create(context.Background(), cloudresource.CreateRequest{Scope: testScope, Identifier: "d|t", Properties: properties})
+	require.NoError(t, err)
+	require.Equal(t, stored, fake.bodies["POST /projects/p/datasets/d/tables"][0])
+
+	read, err := h.Read(context.Background(), testScope, "d|t")
+	require.NoError(t, err)
+	require.Equal(t, "d", read["dataset"])
+	require.Equal(t, "t", read["name"])
+}
+
+func Test_Create_WrapsTheResource(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "bigtableadmin.googleapis.com", ResourcePath: "projects/{project}/instances/{name}", CollectionPath: "projects/{project}/instances",
+		Create: CreateAPI{BodyField: "instance", IDField: "instanceId", Beside: []string{"clusters"}},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{"POST /projects/p/instances": {{200, map[string]any{}}}})
+
+	_, err := h.Create(context.Background(), cloudresource.CreateRequest{Scope: testScope, Identifier: "i", Properties: map[string]any{"name": "i", "type": "PRODUCTION", "clusters": map[string]any{"c": map[string]any{}}}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"instanceId": "i", "instance": map[string]any{"type": "PRODUCTION"}, "clusters": map[string]any{"c": map[string]any{}}}, fake.bodies["POST /projects/p/instances"][0])
+}
+
+func Test_CloudPickedName_KeepsTheParentsOfTheReply(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "{location}-aiplatform.googleapis.com", BasePath: "v1", FullName: true, Operation: OperationLongRunning,
+		ResourcePath: "projects/{project}/locations/{location}/datasets/{name}", CollectionPath: "projects/{project}/locations/{location}/datasets",
+		ListField: "datasets", Find: &FindAPI{Field: "displayName", CreatedField: "createTime"},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/location", "/properties/name"}
+	s.Defaults = map[string]string{"/properties/location": "{location}"}
+	s.ServerAssignedName = true
+	operation := "projects/123/locations/europe-west1/operations/7"
+	h, _ := newHandlerFor(t, s, map[string][]reply{
+		"POST /v1/projects/p/locations/europe-west1/datasets":   {{200, map[string]any{"name": operation}}},
+		"GET /v1/" + operation:                                  {{200, map[string]any{"name": operation, "done": true, "response": map[string]any{"name": "projects/123/locations/europe-west1/datasets/42"}}}},
+		"GET /v1/projects/p/locations/europe-west1/datasets/42": {{200, map[string]any{"name": "projects/123/locations/europe-west1/datasets/42"}}},
+	})
+	ctx := context.Background()
+
+	started, err := h.Create(ctx, cloudresource.CreateRequest{Scope: regionScope, Properties: map[string]any{"location": "europe-west1", "displayName": "d"}})
+	require.NoError(t, err)
+	require.Equal(t, operation, started.Token)
+
+	progress, err := h.Progress(ctx, cloudresource.ProgressRequest{Scope: regionScope, Operation: cloudresource.OperationCreate, Token: started.Token})
+	require.NoError(t, err)
+	require.True(t, progress.Done)
+	require.Equal(t, "europe-west1|42", progress.Identifier)
+}
+
+// diskAPI has one field with a call of its own and one with the usual patch, and both need a fingerprint.
+func diskSchema() *Schema {
+	s := &Schema{API: API{
+		Host: "compute.googleapis.com", ResourcePath: "projects/{project}/disks/{name}", CollectionPath: "projects/{project}/disks",
+		Operation: OperationLongRunning, LongRunning: &LongRunningAPI{StatusField: "status", DoneValue: "DONE"},
+		Update: UpdateAPI{Mask: MaskNone, SendBack: []string{"fingerprint"}, Calls: map[string]FieldCallAPI{
+			"labels": {Path: "projects/{project}/disks/{name}/setLabels", SendBack: []string{"labelFingerprint"}},
+		}},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	return s
+}
+
+func Test_Update_SendsAFieldsOwnCallThenTheRestWithAFreshFingerprint(t *testing.T) {
+	t.Parallel()
+	running := func(name string) map[string]any { return map[string]any{"name": name, "status": "RUNNING"} }
+	done := func(name string) map[string]any { return map[string]any{"name": name, "status": "DONE"} }
+	h, fake := newHandlerFor(t, diskSchema(), map[string][]reply{
+		"POST /projects/p/disks/d/setLabels": {{200, running("op1")}},
+		"GET /op1":                           {{200, done("op1")}},
+		"GET /projects/p/disks/d":            {{200, map[string]any{"name": "d", "fingerprint": "f2"}}},
+		"PATCH /projects/p/disks/d":          {{200, running("op2")}},
+		"GET /op2":                           {{200, done("op2")}},
+	})
+	ctx := context.Background()
+	request := cloudresource.UpdateRequest{Scope: testScope, Identifier: "d",
+		Current: map[string]any{"name": "d", "size": 1, "fingerprint": "f1", "labelFingerprint": "l1"},
+		Patch:   jsondiff.Patch{{Type: "add", Path: "/labels", Value: map[string]any{"a": "b"}}, {Type: "replace", Path: "/size", Value: 2}},
+	}
+
+	started, err := h.Update(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"labels": map[string]any{"a": "b"}, "labelFingerprint": "l1"}, fake.bodies["POST /projects/p/disks/d/setLabels"][0])
+	require.Empty(t, fake.bodies["PATCH /projects/p/disks/d"], "the rest waits for the first call to finish")
+
+	// Radius saves each step, so a plugin that restarts here goes on from the last one.
+	token := started.Token
+	for range 10 {
+		progress, err := h.Progress(ctx, cloudresource.ProgressRequest{Scope: testScope, Identifier: "d", Operation: cloudresource.OperationUpdate, Token: token})
+		require.NoError(t, err)
+		require.Nil(t, progress.Failure)
+		if progress.Done {
+			require.Len(t, fake.bodies["PATCH /projects/p/disks/d"], 1)
+			require.Equal(t, map[string]any{"size": float64(2), "fingerprint": "f2"}, fake.bodies["PATCH /projects/p/disks/d"][0])
+			return
+		}
+		if progress.Next != "" {
+			token = progress.Next
+		}
+	}
+	t.Fatal("the update didn't finish")
+}
+
+func Test_Read_TreatsAGoneStateAsNotFound(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "serviceusage.googleapis.com", ResourcePath: "projects/{project}/services/{name}", Create: CreateAPI{Path: "projects/{project}/services/{name}:enable", NoBody: true},
+		Delete: &CallAPI{Method: "POST", Path: "projects/{project}/services/{name}:disable"}, Gone: &GoneAPI{Field: "state", Values: []string{"DISABLED"}},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{
+		"GET /projects/p/services/run.googleapis.com":          {{200, map[string]any{"state": "DISABLED"}}, {200, map[string]any{"state": "ENABLED"}}},
+		"POST /projects/p/services/run.googleapis.com:enable":  {{200, map[string]any{}}},
+		"POST /projects/p/services/run.googleapis.com:disable": {{200, map[string]any{}}},
+	})
+	ctx := context.Background()
+
+	_, err := h.Read(ctx, testScope, "run.googleapis.com")
+	require.ErrorIs(t, err, cloudresource.ErrNotFound)
+	_, err = h.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "run.googleapis.com", Properties: map[string]any{"name": "run.googleapis.com"}})
+	require.NoError(t, err)
+	read, err := h.Read(ctx, testScope, "run.googleapis.com")
+	require.NoError(t, err)
+	require.Equal(t, "ENABLED", read["state"])
+	_, err = h.Delete(ctx, testScope, "run.googleapis.com")
+	require.NoError(t, err)
+	require.Len(t, fake.bodies["POST /projects/p/services/run.googleapis.com:disable"], 1)
+}

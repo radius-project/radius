@@ -38,7 +38,11 @@ func StartPlugin(ctx context.Context, dir string, cloudEndpoint string) (string,
 	if build.HasCode(dir) {
 		return startProcess(ctx, dir, cloudEndpoint)
 	}
-	p, err := server.New(server.Options{Dir: dir, Endpoint: cloudEndpoint})
+	return startInProcess(server.Options{Dir: dir, Endpoint: cloudEndpoint})
+}
+
+func startInProcess(options server.Options) (string, func(), error) {
+	p, err := server.New(options)
 	if err != nil {
 		return "", nil, err
 	}
@@ -65,24 +69,28 @@ func startProcess(ctx context.Context, dir string, cloudEndpoint string) (string
 		_ = os.RemoveAll(tmp)
 		return "", nil, err
 	}
+	address, stop, err := startBinary(binary, dir, cloudEndpoint)
+	return address, func() { stop(); _ = os.RemoveAll(tmp) }, err
+}
+
+// startBinary runs a plugin's binary on the files in dir, and waits until it serves.
+func startBinary(binary string, dir string, cloudEndpoint string, env ...string) (string, func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, err
+		return "", func() {}, err
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 	abs, _ := filepath.Abs(dir)
 	cmd := exec.Command(binary)
-	cmd.Env = append(os.Environ(), server.EnvDir+"="+abs, fmt.Sprintf("%s=%d", server.EnvPort, port), server.EnvCloudEndpoint+"="+cloudEndpoint)
+	cmd.Env = append(append(os.Environ(), server.EnvDir+"="+abs, fmt.Sprintf("%s=%d", server.EnvPort, port), server.EnvCloudEndpoint+"="+cloudEndpoint), env...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(tmp)
-		return "", nil, err
+		return "", func() {}, err
 	}
 	stop := func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		_ = os.RemoveAll(tmp)
 	}
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	for deadline := time.Now().Add(20 * time.Second); ; {
@@ -93,7 +101,7 @@ func startProcess(ctx context.Context, dir string, cloudEndpoint string) (string
 		}
 		if time.Now().After(deadline) {
 			stop()
-			return "", nil, fmt.Errorf("the plugin didn't start: %w", err)
+			return "", func() {}, fmt.Errorf("the plugin didn't start: %w", err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

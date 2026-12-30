@@ -77,7 +77,7 @@ func Test_Validate_Refuses(t *testing.T) {
 		{"a name Radius uses", func(d *Plugin) { d.Name = "aws" }, `the name "aws" is in use by Radius`},
 		{"a namespace Radius uses", func(d *Plugin) { d.Namespace = "Azure" }, `the namespace "Azure" is in use by Radius`},
 		{"a type outside the namespace", func(d *Plugin) { d.Types[0].TypeName = "AWS.S3/Bucket" }, "not in the namespace GCP"},
-		{"a name the cloud picks, with no way to find it", func(d *Plugin) { d.Types[0].ServerAssignedName = true }, "find.field"},
+		{"a name the cloud picks, with no way to find it", func(d *Plugin) { d.Types[0].ServerAssignedName = true }, "needs find and listField"},
 		{"reset on delete", func(d *Plugin) { d.Types[0].Metadata.OnDelete = cloudresource.OnDeleteReset }, "resets on delete"},
 		{"a type twice", func(d *Plugin) { d.Types = append(d.Types, bucketSchema()) }, "in the plugin twice"},
 		{"an identity scope that isn't a scope segment", func(d *Plugin) { d.Types[0].Metadata.IdentityScope = "global" }, `must be a scope segment in the singular, such as project, not "global"`},
