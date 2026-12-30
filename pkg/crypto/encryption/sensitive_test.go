@@ -29,6 +29,46 @@ const (
 	testResourceID = "/planes/radius/local/resourceGroups/test/providers/Test.Resource/testResources/myResource"
 )
 
+func TestRedactEncryptedValues(t *testing.T) {
+	data := func() map[string]any {
+		return map[string]any{
+			"password":    "p@ss",
+			"credentials": map[string]any{"user": "admin", "token": "t0ken"},
+			"entries":     []any{map[string]any{"name": "first", "value": "v@lue"}},
+			"empty":       "",
+			"none":        nil,
+			// The user's own objects, in fields that aren't sensitive.
+			"envelope":      map[string]any{"encrypted": "abc", "nonce": "def"},
+			"otherEnvelope": map[string]any{"encrypted": "abc", "nonce": "def", "ad": "ghi", "version": 1},
+			"textVersion":   map[string]any{"encrypted": "abc", "nonce": "MTIzNDU2Nzg5MDEy", "ad": "ghi", "version": "v1"},
+			"connections":   map[string]any{"encrypted": map[string]any{}, "nonce": map[string]any{}, "ad": map[string]any{}, "version": map[string]any{}},
+		}
+	}
+	want := data()
+	want["password"] = nil
+	want["credentials"].(map[string]any)["token"] = nil
+	want["entries"].([]any)[0].(map[string]any)["value"] = nil
+
+	key, err := GenerateKey()
+	require.NoError(t, err)
+	// Version 0 is left out of the stored value.
+	for _, version := range []int{0, 1} {
+		t.Run(fmt.Sprintf("key version %d", version), func(t *testing.T) {
+			provider, err := NewInMemoryKeyProviderWithVersions(map[int][]byte{version: key}, version)
+			require.NoError(t, err)
+			handler, err := NewSensitiveDataHandlerFromProvider(t.Context(), provider)
+			require.NoError(t, err)
+			encrypted := data()
+			require.NoError(t, handler.EncryptSensitiveFields(encrypted, []string{"password", "credentials.token", "entries[*].value", "empty", "none"}, testResourceID))
+
+			RedactEncryptedValues(encrypted)
+			require.Equal(t, want, encrypted)
+		})
+	}
+
+	require.NotPanics(t, func() { RedactEncryptedValues(nil) })
+}
+
 func TestSensitiveDataHandler_EncryptDecrypt_LiteralFieldPaths(t *testing.T) {
 	key, err := GenerateKey()
 	require.NoError(t, err)

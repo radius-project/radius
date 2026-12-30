@@ -1016,6 +1016,20 @@ func Test_getResourceDataByID(t *testing.T) {
 		require.Equal(t, resourceData.OutputResources, postgresResource.OutputResources())
 
 	})
+
+	t.Run("Encrypted values of a Dynamic Resource are not used", func(t *testing.T) {
+		resource := buildDynamicResourceWithRecipe()
+		resource.Properties["username"] = "admin"
+		resource.Properties["password"] = map[string]any{"version": float64(1), "encrypted": "Y2lwaGVydGV4dA==", "nonce": "MTIzNDU2Nzg5MDEy", "ad": "aGFzaA=="}
+		mocks.databaseClient.EXPECT().Get(gomock.Any(), gomock.Any()).Times(1).Return(&database.Object{ID: resource.ID, Data: resource}, nil)
+
+		resourceData, err := dp.getResourceDataByID(ctx, resources.MustParse(resource.ID))
+		require.NoError(t, err)
+		properties := resourceData.Resource.(*dynamicrp_dm.DynamicResource).Properties
+		require.Equal(t, "admin", properties["username"])
+		require.Contains(t, properties, "password")
+		require.Nil(t, properties["password"])
+	})
 }
 
 func Test_fetchSecrets(t *testing.T) {

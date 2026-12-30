@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/crypto/encryption"
 	"github.com/radius-project/radius/pkg/dynamicrp/datamodel"
 	"github.com/radius-project/radius/pkg/to"
 )
@@ -87,6 +88,8 @@ func (d *DynamicResource) ConvertFrom(src v1.DataModelInterface) error {
 	if properties == nil {
 		properties = map[string]any{}
 	}
+	// Every API response is converted here, including the responses to PUT and DELETE.
+	encryption.RedactEncryptedValues(properties)
 
 	d.ID = &dm.ID
 	d.Name = &dm.Name
