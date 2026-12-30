@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package replay is the one fake cloud in Radius: it answers each call with an example reply from a cloud
-// definition's tests/, in the order the test lists them, and fails any call the test doesn't expect. The examples
-// come from the cloud's documentation, so a test checks the definition against what the cloud says it does, rather
+// plugin's tests/, in the order the test lists them, and fails any call the test doesn't expect. The examples
+// come from the cloud's documentation, so a test checks the plugin against what the cloud says it does, rather
 // than against itself.
 //
 // A test file is a scenario of steps, each a deploy or a delete through Radius, with the calls Radius must make:

@@ -943,7 +943,7 @@ func newProviderConfig(resourceGroup string, envProviders coredm.Providers, owne
 		}
 	}
 
-	// The clouds cloud provider plugins serve. Their extension's name is the cloud's plane type.
+	// The clouds plugins add. Their extension's name is the cloud's plane type.
 	for name, cloud := range envProviders.Clouds {
 		if cloud.Scope == "" {
 			continue

@@ -39,10 +39,10 @@ import (
 )
 
 // CloudProvidersKey is the key, in the map GetUCPConfiguredTerraformProviders returns, of the builder for the
-// clouds installed from cloud definitions. A Recipe's required provider that no other builder serves goes to it.
+// clouds plugins add. A Recipe's required provider that no other builder serves goes to it.
 const CloudProvidersKey = "*clouds"
 
-// CloudProviders builds the Terraform provider config of a cloud installed from a cloud definition.
+// CloudProviders builds the Terraform provider config of a cloud a plugin adds.
 type CloudProviders interface {
 	Provider
 

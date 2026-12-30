@@ -29,7 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
-// Schema is one resource type of a cloud definition: a cloudresource.Schema plus an "api" block that says how the
+// Schema is one resource type of a plugin: a cloudresource.Schema plus an "api" block that says how the
 // REST handler calls the type's API.
 type Schema struct {
 	cloudresource.Schema

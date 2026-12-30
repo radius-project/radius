@@ -22,14 +22,14 @@ import (
 	"path/filepath"
 )
 
-// skill is the Copilot skill that finishes a cloud definition: it adds fixes and tests from the cloud's
+// skill is the Copilot skill that finishes a plugin's repo: it adds fixes and tests from the cloud's
 // documentation, and runs rad cloud test. It is optional; the commands work without it.
 //
 //go:embed skill/SKILL.md
 var skill []byte
 
 // skillPath is where the skill goes in the folder, where Copilot finds a repository's skills.
-var skillPath = filepath.Join(".github", "skills", "finish-cloud-definition", "SKILL.md")
+var skillPath = filepath.Join(".github", "skills", "finish-plugin", "SKILL.md")
 
 // writeSkill writes the skill into the folder, replacing an earlier copy.
 func writeSkill(dir string) error {

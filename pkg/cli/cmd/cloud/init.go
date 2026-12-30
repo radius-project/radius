@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,8 +48,8 @@ func NewInitCommand(factory framework.Factory) (*cobra.Command, framework.Runner
 	runner := &InitRunner{Output: factory.GetOutput()}
 	cmd := &cobra.Command{
 		Use:   "init <name>",
-		Short: "Fill in a cloud definition from the cloud's API specs",
-		Long: `Fill in a cloud definition from the cloud's API specs.
+		Short: "Fill in a plugin's repo from the cloud's API specs",
+		Long: `Fill in a plugin's repo from the cloud's API specs.
 
 rad cloud init downloads each spec into spec/, finds the resource types in it with their fields and API calls, and
 lists them in cloud.yaml. It reads Google's Discovery format and OpenAPI 3. A type that doesn't fit the pattern Radius
@@ -59,7 +60,7 @@ never changes fixes/ or tests/.
 
 What's left for a person: how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the specs
 leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install leaves
-out a type that has no test. init also writes a Copilot skill, .github/skills/finish-cloud-definition, that can fill
+out a type that has no test. init also writes a Copilot skill, .github/skills/finish-plugin, that can fill
 in fixes/ and tests/ from the cloud's documentation for a person to review.`,
 		Example: `
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
@@ -73,7 +74,7 @@ rad cloud init gcp`,
 		Args: cobra.ExactArgs(1),
 		RunE: framework.RunCommand(runner),
 	}
-	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The folder of the cloud definition. Default ./<name>.")
+	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The plugin's repo. Default ./plugin-<name>.")
 	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more.")
 	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
 	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
@@ -95,7 +96,7 @@ type InitRunner struct {
 func (r *InitRunner) Validate(cmd *cobra.Command, args []string) error {
 	r.Name = args[0]
 	if r.Dir == "" {
-		r.Dir = r.Name
+		r.Dir = "plugin-" + r.Name
 	}
 	return nil
 }
@@ -107,16 +108,15 @@ type leftOut struct {
 
 // Run fills in the folder.
 func (r *InitRunner) Run(ctx context.Context) error {
-	c := &folder.Cloud{
-		Name:        r.Name,
-		DisplayName: strings.ToUpper(r.Name),
-		Namespace:   strings.ToUpper(r.Name),
-		Credentials: []auth.Credential{{
-			Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
-		}},
+	// A short name such as gcp or aws is an acronym: GCP. A longer one is a name: Scaleway.
+	display := strings.ToUpper(r.Name)
+	if len(r.Name) > 3 {
+		display = strings.ToUpper(r.Name[:1]) + r.Name[1:]
 	}
+	c := &folder.Cloud{Name: r.Name, DisplayName: display, Namespace: display}
+	isNew := true
 	if existing, err := folder.Load(r.Dir); err == nil {
-		c = existing.Cloud
+		c, isNew = existing.Cloud, false
 	}
 	if r.Namespace != "" {
 		c.Namespace = r.Namespace
@@ -158,6 +158,22 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		r.Output.LogInfo("Read %s (%s, %s): %d resources", s.File, doc.Title, doc.Format, len(doc.Candidates))
 		c.Specs = append(c.Specs, s)
 		docs = append(docs, doc)
+	}
+	if isNew || len(c.Credentials) == 0 {
+		// The specs' security schemes say how to sign in, such as an API key in a header. Without one, a token.
+		c.Credentials = nil
+		for _, doc := range docs {
+			for _, credential := range doc.Credentials {
+				if !slices.ContainsFunc(c.Credentials, func(e auth.Credential) bool { return e.Kind == credential.Kind }) {
+					c.Credentials = append(c.Credentials, credential)
+				}
+			}
+		}
+		if len(c.Credentials) == 0 {
+			c.Credentials = []auth.Credential{{
+				Kind: "accessToken", Description: "An OAuth 2.0 access token, which Radius sends as it is.", Fields: []string{"token"}, Auth: "staticToken",
+			}}
+		}
 	}
 	if len(r.Scope) > 0 {
 		c.Scope = r.Scope
@@ -275,25 +291,49 @@ func scopePattern(scope []string) string {
 	return strings.Join(parts, "/")
 }
 
+// yamlString returns s, quoted when YAML would read it as something else, such as a path with braces.
+func yamlString(s string) string {
+	if strings.ContainsAny(s, "{}[],:#&*!|>'\"%@`") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
 // fetch reads a spec from a URL or a file. With no URL, it reads the file already in the folder.
 func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://"):
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-		if err != nil {
-			return nil, err
+		// Some sites refuse a request now and then, or Go's default user agent, so download sends its own and tries
+		// a few times.
+		var last error
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("User-Agent", "rad")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				last = err
+				continue
+			}
+			data, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case resp.StatusCode == http.StatusOK && err == nil:
+				return data, nil
+			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
+			default:
+				return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
+			}
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s answered %d", source, resp.StatusCode)
-		}
-		return io.ReadAll(resp.Body)
+		return nil, last
 	case source != "":
 		return os.ReadFile(source)
 	default:
@@ -323,7 +363,7 @@ func specFileName(data []byte, doc *spec.Document) string {
 // writeCloudYAML writes cloud.yaml with its sections in order, and the types left out as comments.
 func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "# The %s cloud definition. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
+	fmt.Fprintf(&b, "# The %s plugin. rad cloud init wrote the specs and types sections from the API specs; run it\n", c.DisplayName)
 	b.WriteString("# again to refresh them. It keeps the other settings.\n\n")
 	section := func(comment string, key string, value any) error {
 		if comment != "" {
@@ -348,7 +388,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 		{"# The scope segments after /planes/" + c.Name + "/{planeName}, in order.\n", "scope", c.Scope, false},
 		{"# Path parameters a template may set itself, and what they are when it doesn't.\n", "pathDefaults", c.PathDefaults, len(c.PathDefaults) == 0},
 		{"", "consoleURL", c.ConsoleURL, c.ConsoleURL == ""},
-		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into a bearer token:\n# jwtBearer (a service account key, RFC 7523) or staticToken.\n", "credentials", c.Credentials, false},
+		{"\n# How Radius signs in. Each credential kind's auth block turns a registered credential into the header a call\n# sends: jwtBearer (a service account key, RFC 7523), staticToken, or apiKey (a key in a named header).\n", "credentials", c.Credentials, false},
 		{"\n# How a Terraform Recipe configures the cloud's Terraform provider, with {scope.<segment>} and {credential.<field>}.\n", "terraform", c.Terraform, c.Terraform == nil},
 		{"\n", "specs", c.Specs, false},
 	}
@@ -362,7 +402,7 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 	}
 	b.WriteString("\n# The types to include. Delete a line to leave a type out.\ntypes:\n")
 	for _, t := range c.Types {
-		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, t.Resource)
+		fmt.Fprintf(&b, "  - {type: %s, spec: %s, resource: %s}\n", t.Type, t.Spec, yamlString(t.Resource))
 	}
 	if len(left) > 0 {
 		b.WriteString("\n# Left out, because Radius doesn't support them yet:\n")
@@ -375,26 +415,33 @@ func writeCloudYAML(path string, c *folder.Cloud, left []leftOut) error {
 
 const fixesReadme = `# Fixes
 
-One file per type, named after the type, such as gcp-storage-bucket.yaml. Each says what the specs leave out or get
-wrong, with a link to the documentation that says so:
+One file per type, named after the type, such as gcp-widgets-widget.yaml for GCP.Widgets/Widget. Each says what the
+specs leave out or get wrong, with a link to the documentation that says so. The example is a made-up type:
 
 ` + "```yaml" + `
 readOnlyProperties:
-  - path: /properties/etag
-    source: https://cloud.google.com/storage/docs/json_api/v1/buckets#resource
+  - path: /properties/revision
+    source: "https://docs.example.com/widgets/reference#Widget (revision: Output only.)"
 createOnlyProperties:
-  - path: /properties/location
-    source: https://cloud.google.com/storage/docs/locations
+  - path: /properties/region
+    source: "https://docs.example.com/widgets/create (The region can't be changed after the widget is created.)"
 propertyTransform:
-  /properties/location: $uppercase(location)
+  /properties/color: $lowercase(color)
+autoIncreasedProperties:
+  - path: /properties/capacity
+    source: "https://docs.example.com/widgets/capacity (Widgets add capacity automatically.)"
 metadata:
   identityScope: project
 api:
   waitAfterCreate: 60s
+  update:
+    alone: [firmware]
+  busy:
+    - {status: 409, reason: widgetBusy}
 ` + "```" + `
 
 Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnlyProperties, and removeRequired take
-entries away. Every other field replaces the spec's.
+entries away. The api block is merged field by field. Every other field replaces the spec's.
 `
 
 const testsReadme = `# Tests
@@ -403,31 +450,35 @@ Example requests and replies, copied from the cloud's documentation, one scenari
 and deletes through Radius, and a fake answers each call with the next example reply. A call the test doesn't list
 fails it. rad cloud install leaves out a type with no test.
 
-Never write an example from this folder's own files: a test then checks the definition against itself.
+Never write an example from this folder's own files: a test then checks the plugin against itself.
+
+The example is a made-up type:
 
 ` + "```yaml" + `
-type: GCP.Storage/Bucket
+type: GCP.Widgets/Widget
 sources:
-  - https://cloud.google.com/storage/docs/json_api/v1/buckets/insert
+  - https://docs.example.com/widgets/create
 scope: {projects: my-project, locations: us-central1}
+vars: {widget: my-widget}
 steps:
-  - deploy: {name: my-bucket, location: US}
+  - deploy: {name: "${widget}", color: blue}
     calls:
-      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
-        reply: {status: 404, body: {error: {code: 404, message: The specified bucket does not exist.}}}
+      - request: {method: GET, url: "https://widgets.example.com/v1/projects/${project}/widgets/${widget}"}
+        reply: {status: 404, body: {error: {code: 404, message: Widget not found.}}}
       - request:
           method: POST
-          url: https://storage.googleapis.com/storage/v1/b?project=my-project
-          body: {name: my-bucket, location: US}
-        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
-      - request: {method: GET, url: https://storage.googleapis.com/storage/v1/b/my-bucket}
-        reply: {status: 200, body: {kind: storage#bucket, name: my-bucket, location: US}}
+          url: https://widgets.example.com/v1/projects/${project}/widgets?widgetId=${widget}
+          body: {color: blue}
+        reply: {status: 200, body: {name: "${widget}", color: blue, revision: "1"}}
+      - request: {method: GET, url: "https://widgets.example.com/v1/projects/${project}/widgets/${widget}"}
+        reply: {status: 200, body: {name: "${widget}", color: blue, revision: "1"}}
   - delete: true
     calls:
       - ...
 ` + "```" + `
 
-` + "`${name}`" + ` in a request matches any value, and a reply uses the value it matched. A request that repeats the
-last one, such as a poll, gets the same reply. A step with ` + "`fails: <text>`" + ` must fail with that text, and
-` + "`want:`" + ` lists properties the resource must have after a deploy.
+` + "`${name}`" + ` in a request matches any value, and a reply uses the value it matched. Scope values are variables too,
+by their singular segment, such as ` + "`${project}`" + `. A request that repeats the last one, such as a poll, gets the same
+reply. A step with ` + "`fails: <text>`" + ` must fail with that text, and ` + "`want:`" + ` lists properties the resource must have
+after a deploy. A request body lists the fields it must have; a field set to null must be absent.
 `

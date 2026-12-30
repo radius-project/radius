@@ -99,7 +99,8 @@ APPS_MAP := ucpd:./deploy/images/ucpd \
 	rogue-client:./test/rogue \
 	bicep:./deploy/images/bicep \
 	argocd-plugin:./deploy/argocd-plugin \
-	pre-upgrade:./deploy/images/pre-upgrade
+	pre-upgrade:./deploy/images/pre-upgrade \
+	plugin:./deploy/images/plugin
 
 # copy_manifests copies the manifests to the output directory
 .PHONY: copy-manifests

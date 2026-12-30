@@ -316,7 +316,7 @@ func getProviderConfigs(ctx context.Context, requiredProviders map[string]*Requi
 		if builder, ok := ucpConfiguredProviders[provider]; ok {
 			config, err = builder.BuildConfig(ctx, envConfig)
 		} else if clouds, ok := ucpConfiguredProviders[providers.CloudProvidersKey].(providers.CloudProviders); ok {
-			// A cloud a cloud provider plugin serves, whose manifest maps the environment's scope and the cloud's
+			// A cloud a plugin adds, whose cloud.yaml maps the environment's scope and the cloud's
 			// credential to this provider.
 			config, err = clouds.BuildConfigFor(ctx, provider, envConfig)
 		}

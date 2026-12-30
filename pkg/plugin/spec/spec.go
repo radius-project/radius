@@ -31,6 +31,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/rest"
 )
 
@@ -54,6 +55,9 @@ type Document struct {
 
 	// Host, when set, replaces the host the spec gives, such as {location}-aiplatform.googleapis.com.
 	Host string
+
+	// Credentials are the ways to sign in the spec's security schemes describe, such as an API key in a header.
+	Credentials []auth.Credential
 }
 
 // Candidate is one resource a spec has.

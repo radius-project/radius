@@ -358,9 +358,15 @@ func (m *Manager) show(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, resource(c))
 }
 
-func resource(c *cloud) PluginResource {
+// info returns what the plane shows about the cloud, with the names of its types.
+func (c *cloud) info() folder.Info {
 	info := c.def.Info()
 	info.Types = sortedNames(c.installed.Types)
+	return info
+}
+
+func resource(c *cloud) PluginResource {
+	info := c.info()
 	return PluginResource{ID: PluginID(c.def.Name), Name: c.def.Name, Type: PluginResourceType,
 		Properties: PluginProperties{Image: c.installed.image, Endpoint: c.conn.Target, Info: &info, ProvisioningState: string(v1.ProvisioningStateSucceeded)}}
 }

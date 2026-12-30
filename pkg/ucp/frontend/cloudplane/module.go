@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package cloudplane serves the clouds installed from cloud definitions (pkg/cloud/definition), in process. For each
-// cloud it routes /planes/{cloud}/{planeName}/{scope}/providers/{type}/{alias} to the cloud-neutral core
-// (pkg/ucp/cloudresource), whose handlers call the cloud's REST API as the definition says (pkg/cloud/rest), and
-// serves the plane's credentials. Adding a cloud installs a definition and changes nothing here.
+// Package cloudplane serves the clouds installed plugins add. For each cloud it routes
+// /planes/{cloud}/{planeName}/{scope}/providers/{type}/{alias} to the cloud-neutral core (pkg/ucp/cloudresource),
+// whose handlers call the plugin (pkg/plugin/client), and serves the plane's credentials. Adding a cloud installs a
+// plugin and changes nothing here.
 package cloudplane
 
 import (
@@ -183,7 +183,7 @@ func enforceGuard(mode authz.Mode, cloud string) func(http.Handler) http.Handler
 		if mode != authz.ModeEnforce {
 			return next
 		}
-		message := errors.New(cloud + " resources aren't supported yet when component authorization is enforced: UCP's credential broker has no issuer for clouds installed from cloud definitions").Error()
+		message := errors.New(cloud + " resources aren't supported yet when component authorization is enforced: UCP's credential broker has no issuer for plugins").Error()
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)

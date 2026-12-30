@@ -101,7 +101,7 @@ func (c *Conn) GetType(ctx context.Context, name string) (*protocol.Type, error)
 func (c *Conn) transportError(err error) error {
 	switch status.Code(err) {
 	case codes.Unavailable:
-		return fmt.Errorf("the %s plugin isn't reachable at %s. Check that its pod is running in radius-system: %w", c.Name, c.Target, err)
+		return &cloudresource.Unreachable{Err: fmt.Errorf("the %s plugin isn't reachable at %s. Check that its pod is running in radius-system: %w", c.Name, c.Target, err)}
 	case codes.DeadlineExceeded:
 		return fmt.Errorf("the %s plugin at %s didn't answer within %s: %w", c.Name, c.Target, CallTimeout, err)
 	}
