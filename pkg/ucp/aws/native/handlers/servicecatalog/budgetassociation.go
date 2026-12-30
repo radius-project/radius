@@ -179,9 +179,11 @@ func (h *BudgetAssociation) Read(ctx context.Context, region string, identifier 
 	return nil, native.ErrNotFound
 }
 
-// duplicateBudget returns the failure of a create AWS answered with DuplicateResourceException, which it answers when
-// the resource has this budget or another. The budget may be one an earlier attempt of this create associated, such
-// as one whose response was lost, so then the outcome is unknown, UCP keeps the record, and the next deploy finds it.
+// duplicateBudget returns the failure of a create AWS answered with DuplicateResourceException on the call's only
+// attempt, which AWS answers when the resource has this budget or another. No earlier attempt of the call could have
+// associated the budget, so AWS had the association before the create, and the create made nothing: the outcome is
+// rejected and the create returns no identifier, so UCP keeps no record that a later delete could use on it. A create
+// the SDK sent again gets awsapi.Rejected's unknown outcome instead, because an earlier attempt may have associated it.
 func (h *BudgetAssociation) duplicateBudget(ctx context.Context, region string, budget string, resource string, err error) error {
 	names, readErr := h.budgets(ctx, region, resource)
 	switch {
@@ -189,9 +191,10 @@ func (h *BudgetAssociation) duplicateBudget(ctx context.Context, region string, 
 		return awsapi.Rejected(err)
 	case slices.Contains(names, budget):
 		return &native.Failure{
-			Message:     fmt.Sprintf("AWS already associates the budget %q with %s, which an earlier attempt of this deploy may have done. Deploy again to manage it.", budget, resource),
+			Message:     fmt.Sprintf("AWS already associates the budget %q with %s, which this deploy didn't make, so UCP changed nothing and took nothing. Deploy again to take the association over, or remove it in AWS.", budget, resource),
 			ClientError: true,
-			Outcome:     native.OutcomeUnknown,
+			Conflict:    true,
+			Outcome:     native.OutcomeRejected,
 		}
 	}
 	return awsapi.Invalid(budgetAssociationType, "ResourceId", "a portfolio or product without another budget, because AWS associates at most one budget with each")

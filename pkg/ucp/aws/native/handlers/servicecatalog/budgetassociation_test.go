@@ -18,6 +18,7 @@ package servicecatalog
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -178,8 +179,11 @@ func Test_BudgetAssociation_Create(t *testing.T) {
 	require.Equal(t, budgetProps(nil), properties)
 
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: budgetProps(nil)})
-	require.Equal(t, budgetTestID, id)
-	require.Contains(t, requireBudgetFailure(t, err, native.OutcomeUnknown, true), "an earlier attempt of this deploy may have done")
+	require.Empty(t, id, "AWS had the association before the create, which made nothing")
+	require.Contains(t, requireBudgetFailure(t, err, native.OutcomeRejected, true), "this deploy didn't make")
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Conflict, "UCP answers 409")
 
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: budgetProps(map[string]any{"BudgetName": budgetTestOther})})
 	require.Empty(t, id)
@@ -214,6 +218,44 @@ func Test_BudgetAssociation_Duplicate(t *testing.T) {
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: budgetProps(nil)})
 	require.Empty(t, id)
 	require.ErrorContains(t, err, budgetDuplicate, "AWS's answer stands when the read fails")
+}
+
+// associatedFirst is a BudgetAssociation whose create finds the association already made, as when another writer
+// associates the budget after UCP read AWS and before its create.
+type associatedFirst struct {
+	*BudgetAssociation
+	api *budgetFake
+}
+
+func (h *associatedFirst) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	_, _ = h.api.AssociateBudgetWithResource(ctx, &servicecatalog.AssociateBudgetWithResourceInput{
+		BudgetName: aws.String(awsapi.String(request.Properties, "BudgetName")),
+		ResourceId: aws.String(awsapi.String(request.Properties, "ResourceId")),
+	})
+	return h.BudgetAssociation.Create(ctx, request)
+}
+
+// Test_BudgetAssociation_DuplicateTakesNothing checks that a create AWS answers, on its only attempt, with an
+// association another writer made takes nothing: the PUT gets 409 and UCP keeps no identifier, and a DELETE of the
+// alias leaves the association in AWS.
+func Test_BudgetAssociation_DuplicateTakesNothing(t *testing.T) {
+	suite := budgetSuite(t)
+	var api *budgetFake
+	suite.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		addBudgets(store)
+		api = newBudgetFake(store)
+		return &associatedFirst{BudgetAssociation: NewBudgetAssociation(api), api: api}
+	}
+	d := nativetest.NewDeployment(t, suite)
+	status, id := d.Put(budgetProps(nil))
+	require.Equal(t, http.StatusConflict, status)
+	require.Empty(t, id, "UCP keeps no identifier a later delete could use")
+
+	clear(api.calls)
+	require.Less(t, d.Delete(), http.StatusBadRequest)
+	require.Zero(t, api.calls["DisassociateBudgetFromResource"], "UCP removes nothing in AWS")
+	_, err := NewBudgetAssociation(api).Read(t.Context(), region, budgetTestID)
+	require.NoError(t, err, "the association another writer made stays")
 }
 
 func Test_BudgetAssociation_Delete(t *testing.T) {
@@ -257,15 +299,18 @@ func Test_BudgetAssociation_ReadErrors(t *testing.T) {
 }
 
 // Test_BudgetAssociation_Retried checks a create that AWS answers with DuplicateResourceException. After a first
-// attempt that got a server error, which AWS may have applied, the create keeps the identifier and isn't taken as AWS
-// rejecting it. Without one, the handler reads the resource to tell why.
+// attempt that got a server error, which AWS may have applied, the create keeps the identifier and its outcome is
+// unknown, even when AWS lists the budget. Without one, the handler reads the resource to tell why, and a budget AWS
+// lists is an association it had before the create: the create is rejected and returns no identifier.
 func Test_BudgetAssociation_Retried(t *testing.T) {
 	for name, tc := range map[string]struct {
 		serverError bool
+		listed      bool
 		check       func(t *testing.T, id string, err error, calls map[string]int)
 	}{
 		"after a server error": {
 			serverError: true,
+			listed:      true,
 			check: func(t *testing.T, id string, err error, calls map[string]int) {
 				require.Equal(t, budgetTestID, id, "AWS may have associated the budget")
 				require.Contains(t, requireBudgetFailure(t, err, native.OutcomeUnknown, false), "an earlier attempt may have reached AWS")
@@ -279,6 +324,14 @@ func Test_BudgetAssociation_Retried(t *testing.T) {
 				require.Equal(t, 1, calls["ListBudgetsForResource"], "the handler reads why AWS answered with a duplicate")
 			},
 		},
+		"first answer for a budget AWS lists": {
+			listed: true,
+			check: func(t *testing.T, id string, err error, calls map[string]int) {
+				require.Empty(t, id, "AWS had the association before the create")
+				require.Contains(t, requireBudgetFailure(t, err, native.OutcomeRejected, true), "this deploy didn't make")
+				require.Equal(t, 1, calls["ListBudgetsForResource"])
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := map[string]int{}
@@ -289,6 +342,8 @@ func Test_BudgetAssociation_Retried(t *testing.T) {
 					op := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
 					status, body := http.StatusBadRequest, cbor.Map{"__type": cbor.String("com.amazonaws.servicecatalog#" + budgetDuplicate), "Message": cbor.String("m")}
 					switch {
+					case op == "ListBudgetsForResource" && tc.listed:
+						status, body = http.StatusOK, cbor.Map{"Budgets": cbor.List{cbor.Map{"BudgetName": cbor.String(budgetTestBudget)}}}
 					case op == "ListBudgetsForResource":
 						status, body = http.StatusOK, cbor.Map{"Budgets": cbor.List{}}
 					case calls[op] == 0 && tc.serverError:
