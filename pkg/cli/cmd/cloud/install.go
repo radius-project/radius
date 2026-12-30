@@ -73,6 +73,9 @@ Radius signs in to the cloud and sends the plugin a short-lived token for each c
 # Add GCP to the Radius installation of the current workspace
 rad cloud install ghcr.io/contoso/plugin-gcp:0.1.0
 
+# Install from a private package, with a pull secret in radius-system
+rad cloud install ghcr.io/contoso/plugin-gcp@sha256:<digest> --image-pull-secret ghcr
+
 # Send the plugin's calls to a fake, for a demo or a test. Never do this for a real cloud.
 rad cloud install localhost:5000/plugin-gcp:dev --plain-http --env RADIUS_PLUGIN_CLOUD_ENDPOINT=http://gcp-fake.radius-system:8080`,
 		Args: cobra.ExactArgs(1),
@@ -81,6 +84,7 @@ rad cloud install localhost:5000/plugin-gcp:dev --plain-http --env RADIUS_PLUGIN
 	commonflags.AddWorkspaceFlag(cmd)
 	cmd.Flags().StringArrayVar(&runner.Env, "env", nil, "An environment variable of the plugin's pod, NAME=VALUE. Repeat it for more.")
 	cmd.Flags().BoolVar(&runner.PlainHTTP, "plain-http", false, "Read the image over plain HTTP, for a local registry.")
+	cmd.Flags().StringVar(&runner.ImagePullSecret, "image-pull-secret", "", "A Secret in radius-system that the plugin's pod pulls a private image with, such as one kubectl create secret docker-registry made.")
 	return cmd, runner
 }
 
@@ -92,6 +96,9 @@ type InstallRunner struct {
 
 	Env       []string
 	PlainHTTP bool
+
+	// ImagePullSecret names a Secret in radius-system for pulling a private image.
+	ImagePullSecret string
 
 	image string
 }
@@ -197,6 +204,49 @@ func registerHint(def *folder.Plugin) string {
 func (r *InstallRunner) deploy(ctx context.Context, client k8s.Interface, name string, img string) error {
 	deploymentName := "plugin-" + name
 	labels := map[string]string{"app.kubernetes.io/name": deploymentName, "app.kubernetes.io/part-of": "radius", "radapp.io/plugin": name}
+	deployment := r.pluginDeployment(name, img)
+	port := int32(server.DefaultPort)
+	deployments := client.AppsV1().Deployments(radiusNamespace)
+	existing, err := deployments.Get(ctx, deploymentName, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		_, err = deployments.Create(ctx, deployment, metav1.CreateOptions{})
+	case err == nil:
+		deployment.ResourceVersion = existing.ResourceVersion
+		_, err = deployments.Update(ctx, deployment, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return clierrors.MessageWithCause(err, "Failed to run the plugin")
+	}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: deploymentName, Namespace: radiusNamespace, Labels: labels},
+		Spec: corev1.ServiceSpec{
+			Selector: map[string]string{"app.kubernetes.io/name": deploymentName},
+			Ports:    []corev1.ServicePort{{Name: "grpc", Port: port, TargetPort: intstr.FromInt32(port)}},
+		},
+	}
+	services := client.CoreV1().Services(radiusNamespace)
+	if existingService, err := services.Get(ctx, deploymentName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		_, err = services.Create(ctx, service, metav1.CreateOptions{})
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to run the plugin")
+		}
+	} else if err == nil {
+		service.ResourceVersion = existingService.ResourceVersion
+		service.Spec.ClusterIP = existingService.Spec.ClusterIP
+		if _, err := services.Update(ctx, service, metav1.UpdateOptions{}); err != nil {
+			return clierrors.MessageWithCause(err, "Failed to run the plugin")
+		}
+	} else {
+		return err
+	}
+	return waitReady(ctx, client, deploymentName)
+}
+
+// pluginDeployment returns the Deployment that runs the plugin's image.
+func (r *InstallRunner) pluginDeployment(name string, img string) *appsv1.Deployment {
+	deploymentName := "plugin-" + name
+	labels := map[string]string{"app.kubernetes.io/name": deploymentName, "app.kubernetes.io/part-of": "radius", "radapp.io/plugin": name}
 	env := []corev1.EnvVar{}
 	for _, e := range r.Env {
 		k, v, _ := strings.Cut(e, "=")
@@ -237,41 +287,10 @@ func (r *InstallRunner) deploy(ctx context.Context, client k8s.Interface, name s
 			},
 		},
 	}
-	deployments := client.AppsV1().Deployments(radiusNamespace)
-	existing, err := deployments.Get(ctx, deploymentName, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		_, err = deployments.Create(ctx, deployment, metav1.CreateOptions{})
-	case err == nil:
-		deployment.ResourceVersion = existing.ResourceVersion
-		_, err = deployments.Update(ctx, deployment, metav1.UpdateOptions{})
+	if r.ImagePullSecret != "" {
+		deployment.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: r.ImagePullSecret}}
 	}
-	if err != nil {
-		return clierrors.MessageWithCause(err, "Failed to run the plugin")
-	}
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: deploymentName, Namespace: radiusNamespace, Labels: labels},
-		Spec: corev1.ServiceSpec{
-			Selector: map[string]string{"app.kubernetes.io/name": deploymentName},
-			Ports:    []corev1.ServicePort{{Name: "grpc", Port: port, TargetPort: intstr.FromInt32(port)}},
-		},
-	}
-	services := client.CoreV1().Services(radiusNamespace)
-	if existingService, err := services.Get(ctx, deploymentName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		_, err = services.Create(ctx, service, metav1.CreateOptions{})
-		if err != nil {
-			return clierrors.MessageWithCause(err, "Failed to run the plugin")
-		}
-	} else if err == nil {
-		service.ResourceVersion = existingService.ResourceVersion
-		service.Spec.ClusterIP = existingService.Spec.ClusterIP
-		if _, err := services.Update(ctx, service, metav1.UpdateOptions{}); err != nil {
-			return clierrors.MessageWithCause(err, "Failed to run the plugin")
-		}
-	} else {
-		return err
-	}
-	return waitReady(ctx, client, deploymentName)
+	return deployment
 }
 
 // waitReady waits until a Deployment in radius-system has rolled out.
