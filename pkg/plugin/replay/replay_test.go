@@ -159,3 +159,28 @@ func Test_Fake_RepeatsAReadOfSeveralCalls(t *testing.T) {
 	}
 	require.Empty(t, f.Failures())
 }
+
+// A host whose writes replace each top-level field reads back only what the last write sent for that field, so a test
+// server shows a map whose other keys an update dropped.
+func Test_ServingFake_ReplacesFieldsForAHost(t *testing.T) {
+	t.Parallel()
+	s := &Scenario{Steps: []Step{{Calls: []Call{
+		{Request: Request{Method: "POST", URL: "https://api.example.com/things"}, Reply: Reply{Status: 200, Body: map[string]any{"id": "1"}}},
+		{Request: Request{Method: "PATCH", URL: "https://api.example.com/things/1"}, Reply: Reply{Status: 200, Body: map[string]any{"id": "1"}}},
+		{Request: Request{Method: "GET", URL: "https://api.example.com/things/1"}, Reply: Reply{Status: 200, Body: map[string]any{"id": "1", "env": map[string]any{"EXAMPLE": "x"}}}},
+	}}}}
+	f := NewServing(s)
+	f.ReplaceFields = []string{"api.example.com"}
+	send := func(method, path, body string) map[string]any {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set(rest.HostHeader, "api.example.com")
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, r)
+		out := map[string]any{}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	send("POST", "/things", `{"env": {"MODE": "dev", "REGION": "fr-par"}}`)
+	send("PATCH", "/things/1", `{"env": {"MODE": "prod"}}`)
+	require.Equal(t, map[string]any{"MODE": "prod"}, send("GET", "/things/1", "")["env"])
+}

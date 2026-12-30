@@ -23,7 +23,9 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/radius-project/radius/pkg/plugin/replay"
@@ -32,6 +34,7 @@ import (
 func main() {
 	tests := flag.String("tests", "/tests", "the folder of the plugin's test files")
 	addr := flag.String("addr", ":8080", "the address to listen on")
+	replace := flag.String("replace-fields", os.Getenv("CLOUD_FAKE_REPLACE_FIELDS"), "hosts whose writes replace each top-level field they send, separated by commas, such as api.scaleway.com")
 	flag.Parse()
 
 	files, err := filepath.Glob(filepath.Join(*tests, "*.yaml"))
@@ -49,6 +52,9 @@ func main() {
 	}
 	log.Printf("serving %d test files from %s on %s", len(scenarios), *tests, *addr)
 	fake := replay.NewServing(scenarios...)
+	if *replace != "" {
+		fake.ReplaceFields = strings.Split(*replace, ",")
+	}
 	for _, s := range scenarios {
 		fake.Bind(s, s.CloudVars())
 	}
