@@ -25,6 +25,8 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
 
 2. **Check sign-in and scope.** Find the cloud's authentication page. Check `credentials` in `cloud.yaml` against it: the kind of credential, and for an API key the header it goes in. Check `scope` against the URLs of the API reference, such as `regions` in `/v1/regions/{region}/...`. If `rad cloud init` got one wrong, fix it, and put the link in a comment above it.
 
+   A scope segment can also be one the API takes outside its URLs, such as a project that a request names in a header, a body field, or the credential, when the docs say resources belong to it. Add it to `scope` in `cloud.yaml` in order, and to the `scope:` of every test. A REST type can send it in its create body with an `api.body` template, such as `body: {project_id: "{project}"}`, and Go code reads it with `scope.Value("projects")`. The person's environment then sets it, such as `rad env update <env> --cloud-scope <cloud>=projects/<id>/regions/<region>`, and recipes read it from `context.clouds.<cloud>`. Radius refuses a new scope while the cloud's resources exist, so settle the scope before the plugin is installed.
+
 3. **Find the docs.** For each type, find the cloud's REST reference for the resource (its fields), the reference of each method Radius calls (create, read, update, delete, and the operation resource if calls are long-running), and the guide pages about creating and changing the resource. `cloud.yaml` and `rad cloud init`'s output list the calls. Prefer the cloud's own pages to blogs and forums.
 
 4. **Write the rules, `fixes/<type>.yaml`.** `fixes/README.md` shows the format. Add a rule when a page says:
