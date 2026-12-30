@@ -58,6 +58,7 @@ var (
 	_ native.Handler           = (*TransitGatewayPrefixListReference)(nil)
 	_ native.IdentifierEncoder = (*TransitGatewayPrefixListReference)(nil)
 	_ native.Validator         = (*TransitGatewayPrefixListReference)(nil)
+	_ native.CreateChecker     = (*TransitGatewayPrefixListReference)(nil)
 
 	referenceRouteTableID = idProperty("TransitGatewayRouteTableId", "tgw-rtb", "tgw-rtb-0123456789abcdef0")
 	referencePrefixListID = idProperty("PrefixListId", "pl", "pl-0123456789abcdef0")
@@ -218,15 +219,17 @@ func referenceError(err error) error {
 	return awsapi.Rejected(err)
 }
 
-// alreadyReferenced is the failure of a create whose route table already references the prefix list. UCP reads AWS by
-// the identifier before it creates one, so it may be one an earlier attempt of this create made, such as one whose
-// response was lost, or one AWS didn't show yet. The outcome is unknown, so UCP keeps the record and the next deploy
-// reads it again.
+// alreadyReferenced is the failure of a create AWS answered with AssociationAlreadyExists when no earlier attempt of the
+// call could have made the reference (see awsapi.Retried). The route table referenced the prefix list before the
+// create, and the create made nothing: the outcome is rejected and the create returns no identifier, so UCP keeps
+// no record that a later delete could use on it. A create the SDK sent again gets awsapi.Rejected's unknown outcome
+// instead, because an earlier attempt may have made the reference.
 func alreadyReferenced(identifier string) error {
 	return &native.Failure{
-		Message:     fmt.Sprintf("AWS already has the transit gateway prefix list reference %q, which an earlier attempt of this deploy may have made. Deploy again to manage it.", identifier),
+		Message:     fmt.Sprintf("AWS already has the transit gateway prefix list reference %q, which this deploy didn't make, so UCP changed nothing and took nothing. Deploy again to take the reference over, or delete it in AWS.", identifier),
 		ClientError: true,
-		Outcome:     native.OutcomeUnknown,
+		Conflict:    true,
+		Outcome:     native.OutcomeRejected,
 	}
 }
 
@@ -249,7 +252,7 @@ func (h *TransitGatewayPrefixListReference) Create(ctx context.Context, request 
 	case err == nil:
 		return identifier, nil
 	case awsapi.HasCode(err, referenceExists) && !awsapi.Retried(err):
-		return identifier, alreadyReferenced(identifier)
+		return "", alreadyReferenced(identifier)
 	}
 	err = referenceError(err)
 	var failure *native.Failure
@@ -259,6 +262,22 @@ func (h *TransitGatewayPrefixListReference) Create(ctx context.Context, request 
 	}
 	// AWS may have made the reference when it didn't reject the call, such as when the response was lost.
 	return identifier, err
+}
+
+// MadeByCreate reports whether the reference is what a create of properties made: it sends traffic to the create's
+// attachment, or drops it as the create's Blackhole does. Another writer can create the route table's reference to the
+// prefix list, or change where it sends traffic, under the same identifier, so finding the reference doesn't show that
+// the create made it. It returns ErrNotFound when AWS has no such reference.
+func (h *TransitGatewayPrefixListReference) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	attachment, err := referenceTarget(properties)
+	if err != nil {
+		return false, err
+	}
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	return awsapi.String(got, "TransitGatewayAttachmentId") == attachment && got["Blackhole"] == (attachment == ""), nil
 }
 
 // Update sends traffic to the template's attachment, or drops it. AWS replaces the reference's target, so a template

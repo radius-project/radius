@@ -18,9 +18,13 @@ package ec2
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -80,6 +84,11 @@ func Test_Suite_TransitGatewayPrefixListReference(t *testing.T) {
 		Busy: func(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
 			return handler.(*TransitGatewayPrefixListReference).api.(*referenceFake).holdTable(properties["TransitGatewayRouteTableId"].(string))
 		},
+		// Another writer changes the reference to drop the traffic, and AWS has finished the change, so the suite's
+		// reads don't move the fake's state on.
+		Replace: func(store *awsfake.CloudControl, identifier string) {
+			newReferenceFake(store).put(referenceTestTable, referenceTestList, nil, types.TransitGatewayPrefixListReferenceStateAvailable)
+		},
 		API: prefixListReferenceAPI,
 	})
 }
@@ -134,8 +143,21 @@ func Test_TransitGatewayPrefixListReference_Create(t *testing.T) {
 		"already referenced": {
 			err: fault(referenceExists),
 			check: func(t *testing.T, id string, err error) {
-				require.Equal(t, referenceTestID, id)
-				require.Contains(t, requireMainFailure(t, err, native.OutcomeUnknown, true), "Deploy again to manage it")
+				require.Empty(t, id, "AWS had the reference before the create, which made nothing")
+				require.Contains(t, requireMainFailure(t, err, native.OutcomeRejected, true), "this deploy didn't make")
+				var failure *native.Failure
+				require.ErrorAs(t, err, &failure)
+				require.True(t, failure.Conflict, "UCP answers 409")
+			},
+		},
+		"already referenced after a retry": {
+			err: &awsretry.MaxAttemptsError{Attempt: 2, Err: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+				Err:      fault(referenceExists),
+			}},
+			check: func(t *testing.T, id string, err error) {
+				require.Equal(t, referenceTestID, id, "an earlier attempt may have made the reference")
+				_ = requireMainFailure(t, err, native.OutcomeUnknown, false)
 			},
 		},
 		"route table busy": {
@@ -178,6 +200,42 @@ func Test_TransitGatewayPrefixListReference_Create(t *testing.T) {
 	api.errs["DeleteTransitGatewayPrefixListReference"] = fault(referenceBusy)
 	var notReady *native.NotReady
 	require.ErrorAs(t, h.Delete(ctx, testRegion, referenceTestID), &notReady)
+}
+
+// Test_TransitGatewayPrefixListReference_MadeByCreate checks that a reference counts as a create's only when it sends
+// traffic where the create sends it, so a reference another writer made or changed under the identifier isn't taken.
+func Test_TransitGatewayPrefixListReference_MadeByCreate(t *testing.T) {
+	h, _ := newReferenceHandler()
+	ctx := t.Context()
+	blackhole := referenceProps(map[string]any{"TransitGatewayAttachmentId": nil, "Blackhole": true})
+	_, err := h.MadeByCreate(ctx, testRegion, referenceTestID, referenceProps(nil))
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	_, err = h.Create(ctx, createRequest(referenceProps(nil)))
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		made       bool
+	}{
+		"the create's attachment": {referenceProps(nil), true},
+		"another attachment":      {referenceProps(map[string]any{"TransitGatewayAttachmentId": referenceTestOtherAttachment}), false},
+		"a blackhole":             {blackhole, false},
+	} {
+		made, err := h.MadeByCreate(ctx, testRegion, referenceTestID, tc.properties)
+		require.NoError(t, err, name)
+		require.Equal(t, tc.made, made, name)
+	}
+
+	require.NoError(t, h.Update(ctx, updateRequest(t, referenceTestID, referenceProps(nil), blackhole)))
+	made, err := h.MadeByCreate(ctx, testRegion, referenceTestID, blackhole)
+	require.NoError(t, err)
+	require.True(t, made, "a blackhole the create set")
+	made, err = h.MadeByCreate(ctx, testRegion, referenceTestID, referenceProps(nil))
+	require.NoError(t, err)
+	require.False(t, made, "another writer dropped the traffic the create sent to an attachment")
+
+	_, err = h.MadeByCreate(ctx, testRegion, referenceTestID, referenceProps(map[string]any{"Blackhole": true}))
+	_ = requireMainFailure(t, err, native.OutcomeRejected, true)
 }
 
 // Test_TransitGatewayPrefixListReference_Identifier checks identifiers the handler can't use, which it rejects
