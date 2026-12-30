@@ -774,9 +774,13 @@ type Call struct {
 	// a short-lived token, or for an apiKey credential the key. Empty when Radius has nothing to send.
 	AccessToken string `protobuf:"bytes,3,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
 	// The header access_token goes in, such as X-Auth-Token. Empty means Authorization: Bearer <access_token>.
-	AuthHeader    string `protobuf:"bytes,4,opt,name=auth_header,json=authHeader,proto3" json:"auth_header,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AuthHeader string `protobuf:"bytes,4,opt,name=auth_header,json=authHeader,proto3" json:"auth_header,omitempty"`
+	// Fields of the registered credential that its kind sends the plugin, for an API that signs each request with them,
+	// such as an access key and a secret key. The plugin never logs them, returns them in an error, or saves them in a
+	// step.
+	CredentialFields map[string]string `protobuf:"bytes,5,rep,name=credential_fields,json=credentialFields,proto3" json:"credential_fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Call) Reset() {
@@ -835,6 +839,13 @@ func (x *Call) GetAuthHeader() string {
 		return x.AuthHeader
 	}
 	return ""
+}
+
+func (x *Call) GetCredentialFields() map[string]string {
+	if x != nil {
+		return x.CredentialFields
+	}
+	return nil
 }
 
 // Scope is where a resource is, such as a GCP project and location.
@@ -1872,13 +1883,17 @@ const file_plugin_proto_rawDesc = "" +
 	"\x16create_timeout_seconds\x18\x03 \x01(\x03R\x14createTimeoutSeconds\x124\n" +
 	"\x16update_timeout_seconds\x18\x04 \x01(\x03R\x14updateTimeoutSeconds\x124\n" +
 	"\x16delete_timeout_seconds\x18\x05 \x01(\x03R\x14deleteTimeoutSeconds\x12:\n" +
-	"\x19create_visibility_seconds\x18\x06 \x01(\x03R\x17createVisibilitySeconds\"\x96\x01\n" +
+	"\x19create_visibility_seconds\x18\x06 \x01(\x03R\x17createVisibilitySeconds\"\xb6\x02\n" +
 	"\x04Call\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12-\n" +
 	"\x05scope\x18\x02 \x01(\v2\x17.radius.plugin.v1.ScopeR\x05scope\x12!\n" +
 	"\faccess_token\x18\x03 \x01(\tR\vaccessToken\x12\x1f\n" +
 	"\vauth_header\x18\x04 \x01(\tR\n" +
-	"authHeader\"|\n" +
+	"authHeader\x12Y\n" +
+	"\x11credential_fields\x18\x05 \x03(\v2,.radius.plugin.v1.Call.CredentialFieldsEntryR\x10credentialFields\x1aC\n" +
+	"\x15CredentialFieldsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"|\n" +
 	"\x05Scope\x12\x1d\n" +
 	"\n" +
 	"plane_type\x18\x01 \x01(\tR\tplaneType\x12\x1d\n" +
@@ -2014,7 +2029,7 @@ func file_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_plugin_proto_goTypes = []any{
 	(Recovery)(0),                 // 0: radius.plugin.v1.Recovery
 	(Operation)(0),                // 1: radius.plugin.v1.Operation
@@ -2045,7 +2060,8 @@ var file_plugin_proto_goTypes = []any{
 	(*FindRequest)(nil),           // 26: radius.plugin.v1.FindRequest
 	(*FindResponse)(nil),          // 27: radius.plugin.v1.FindResponse
 	nil,                           // 28: radius.plugin.v1.Terraform.ConfigEntry
-	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
+	nil,                           // 29: radius.plugin.v1.Call.CredentialFieldsEntry
+	(*timestamppb.Timestamp)(nil), // 30: google.protobuf.Timestamp
 }
 var file_plugin_proto_depIdxs = []int32{
 	8,  // 0: radius.plugin.v1.DescribeResponse.settings:type_name -> radius.plugin.v1.Settings
@@ -2055,47 +2071,48 @@ var file_plugin_proto_depIdxs = []int32{
 	11, // 4: radius.plugin.v1.Type.options:type_name -> radius.plugin.v1.Options
 	0,  // 5: radius.plugin.v1.Options.recovery:type_name -> radius.plugin.v1.Recovery
 	13, // 6: radius.plugin.v1.Call.scope:type_name -> radius.plugin.v1.Scope
-	14, // 7: radius.plugin.v1.Scope.segments:type_name -> radius.plugin.v1.Segment
-	12, // 8: radius.plugin.v1.ReadRequest.call:type_name -> radius.plugin.v1.Call
-	25, // 9: radius.plugin.v1.ReadResponse.error:type_name -> radius.plugin.v1.Error
-	12, // 10: radius.plugin.v1.ListRequest.call:type_name -> radius.plugin.v1.Call
-	19, // 11: radius.plugin.v1.ListResponse.resources:type_name -> radius.plugin.v1.Resource
-	25, // 12: radius.plugin.v1.ListResponse.error:type_name -> radius.plugin.v1.Error
-	12, // 13: radius.plugin.v1.CreateRequest.call:type_name -> radius.plugin.v1.Call
-	12, // 14: radius.plugin.v1.UpdateRequest.call:type_name -> radius.plugin.v1.Call
-	12, // 15: radius.plugin.v1.DeleteRequest.call:type_name -> radius.plugin.v1.Call
-	12, // 16: radius.plugin.v1.ProgressRequest.call:type_name -> radius.plugin.v1.Call
-	1,  // 17: radius.plugin.v1.ProgressRequest.operation:type_name -> radius.plugin.v1.Operation
-	29, // 18: radius.plugin.v1.ProgressRequest.since:type_name -> google.protobuf.Timestamp
-	25, // 19: radius.plugin.v1.StepResponse.error:type_name -> radius.plugin.v1.Error
-	2,  // 20: radius.plugin.v1.Error.kind:type_name -> radius.plugin.v1.ErrorKind
-	3,  // 21: radius.plugin.v1.Error.outcome:type_name -> radius.plugin.v1.Outcome
-	12, // 22: radius.plugin.v1.FindRequest.call:type_name -> radius.plugin.v1.Call
-	29, // 23: radius.plugin.v1.FindRequest.intent_at:type_name -> google.protobuf.Timestamp
-	25, // 24: radius.plugin.v1.FindResponse.error:type_name -> radius.plugin.v1.Error
-	4,  // 25: radius.plugin.v1.Plugin.Describe:input_type -> radius.plugin.v1.DescribeRequest
-	7,  // 26: radius.plugin.v1.Plugin.GetType:input_type -> radius.plugin.v1.GetTypeRequest
-	15, // 27: radius.plugin.v1.Plugin.Read:input_type -> radius.plugin.v1.ReadRequest
-	17, // 28: radius.plugin.v1.Plugin.List:input_type -> radius.plugin.v1.ListRequest
-	20, // 29: radius.plugin.v1.Plugin.Create:input_type -> radius.plugin.v1.CreateRequest
-	21, // 30: radius.plugin.v1.Plugin.Update:input_type -> radius.plugin.v1.UpdateRequest
-	22, // 31: radius.plugin.v1.Plugin.Delete:input_type -> radius.plugin.v1.DeleteRequest
-	23, // 32: radius.plugin.v1.Plugin.Progress:input_type -> radius.plugin.v1.ProgressRequest
-	26, // 33: radius.plugin.v1.Plugin.Find:input_type -> radius.plugin.v1.FindRequest
-	5,  // 34: radius.plugin.v1.Plugin.Describe:output_type -> radius.plugin.v1.DescribeResponse
-	10, // 35: radius.plugin.v1.Plugin.GetType:output_type -> radius.plugin.v1.Type
-	16, // 36: radius.plugin.v1.Plugin.Read:output_type -> radius.plugin.v1.ReadResponse
-	18, // 37: radius.plugin.v1.Plugin.List:output_type -> radius.plugin.v1.ListResponse
-	24, // 38: radius.plugin.v1.Plugin.Create:output_type -> radius.plugin.v1.StepResponse
-	24, // 39: radius.plugin.v1.Plugin.Update:output_type -> radius.plugin.v1.StepResponse
-	24, // 40: radius.plugin.v1.Plugin.Delete:output_type -> radius.plugin.v1.StepResponse
-	24, // 41: radius.plugin.v1.Plugin.Progress:output_type -> radius.plugin.v1.StepResponse
-	27, // 42: radius.plugin.v1.Plugin.Find:output_type -> radius.plugin.v1.FindResponse
-	34, // [34:43] is the sub-list for method output_type
-	25, // [25:34] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	29, // 7: radius.plugin.v1.Call.credential_fields:type_name -> radius.plugin.v1.Call.CredentialFieldsEntry
+	14, // 8: radius.plugin.v1.Scope.segments:type_name -> radius.plugin.v1.Segment
+	12, // 9: radius.plugin.v1.ReadRequest.call:type_name -> radius.plugin.v1.Call
+	25, // 10: radius.plugin.v1.ReadResponse.error:type_name -> radius.plugin.v1.Error
+	12, // 11: radius.plugin.v1.ListRequest.call:type_name -> radius.plugin.v1.Call
+	19, // 12: radius.plugin.v1.ListResponse.resources:type_name -> radius.plugin.v1.Resource
+	25, // 13: radius.plugin.v1.ListResponse.error:type_name -> radius.plugin.v1.Error
+	12, // 14: radius.plugin.v1.CreateRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 15: radius.plugin.v1.UpdateRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 16: radius.plugin.v1.DeleteRequest.call:type_name -> radius.plugin.v1.Call
+	12, // 17: radius.plugin.v1.ProgressRequest.call:type_name -> radius.plugin.v1.Call
+	1,  // 18: radius.plugin.v1.ProgressRequest.operation:type_name -> radius.plugin.v1.Operation
+	30, // 19: radius.plugin.v1.ProgressRequest.since:type_name -> google.protobuf.Timestamp
+	25, // 20: radius.plugin.v1.StepResponse.error:type_name -> radius.plugin.v1.Error
+	2,  // 21: radius.plugin.v1.Error.kind:type_name -> radius.plugin.v1.ErrorKind
+	3,  // 22: radius.plugin.v1.Error.outcome:type_name -> radius.plugin.v1.Outcome
+	12, // 23: radius.plugin.v1.FindRequest.call:type_name -> radius.plugin.v1.Call
+	30, // 24: radius.plugin.v1.FindRequest.intent_at:type_name -> google.protobuf.Timestamp
+	25, // 25: radius.plugin.v1.FindResponse.error:type_name -> radius.plugin.v1.Error
+	4,  // 26: radius.plugin.v1.Plugin.Describe:input_type -> radius.plugin.v1.DescribeRequest
+	7,  // 27: radius.plugin.v1.Plugin.GetType:input_type -> radius.plugin.v1.GetTypeRequest
+	15, // 28: radius.plugin.v1.Plugin.Read:input_type -> radius.plugin.v1.ReadRequest
+	17, // 29: radius.plugin.v1.Plugin.List:input_type -> radius.plugin.v1.ListRequest
+	20, // 30: radius.plugin.v1.Plugin.Create:input_type -> radius.plugin.v1.CreateRequest
+	21, // 31: radius.plugin.v1.Plugin.Update:input_type -> radius.plugin.v1.UpdateRequest
+	22, // 32: radius.plugin.v1.Plugin.Delete:input_type -> radius.plugin.v1.DeleteRequest
+	23, // 33: radius.plugin.v1.Plugin.Progress:input_type -> radius.plugin.v1.ProgressRequest
+	26, // 34: radius.plugin.v1.Plugin.Find:input_type -> radius.plugin.v1.FindRequest
+	5,  // 35: radius.plugin.v1.Plugin.Describe:output_type -> radius.plugin.v1.DescribeResponse
+	10, // 36: radius.plugin.v1.Plugin.GetType:output_type -> radius.plugin.v1.Type
+	16, // 37: radius.plugin.v1.Plugin.Read:output_type -> radius.plugin.v1.ReadResponse
+	18, // 38: radius.plugin.v1.Plugin.List:output_type -> radius.plugin.v1.ListResponse
+	24, // 39: radius.plugin.v1.Plugin.Create:output_type -> radius.plugin.v1.StepResponse
+	24, // 40: radius.plugin.v1.Plugin.Update:output_type -> radius.plugin.v1.StepResponse
+	24, // 41: radius.plugin.v1.Plugin.Delete:output_type -> radius.plugin.v1.StepResponse
+	24, // 42: radius.plugin.v1.Plugin.Progress:output_type -> radius.plugin.v1.StepResponse
+	27, // 43: radius.plugin.v1.Plugin.Find:output_type -> radius.plugin.v1.FindResponse
+	35, // [35:44] is the sub-list for method output_type
+	26, // [26:35] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_plugin_proto_init() }
@@ -2109,7 +2126,7 @@ func file_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plugin_proto_rawDesc), len(file_plugin_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   25,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

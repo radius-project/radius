@@ -222,10 +222,18 @@ func (p *Plugin) handler(ctx context.Context, call *protocol.Call) (context.Cont
 	if t == nil {
 		return ctx, nil, &protocol.Error{Kind: protocol.ErrorKind_ERROR_KIND_FAILURE, Message: fmt.Sprintf("the %s plugin has no type %s", p.plugin.DisplayName, call.GetTypeName()), ClientError: true, Outcome: protocol.Outcome_OUTCOME_REJECTED}
 	}
+	return callContext(ctx, call), t.Handler, nil
+}
+
+// callContext returns the context a call signs in with: the header and the credential's fields UCP sent.
+func callContext(ctx context.Context, call *protocol.Call) context.Context {
 	if call.GetAccessToken() != "" {
 		ctx = rest.WithAuth(ctx, call.GetAuthHeader(), call.GetAccessToken())
 	}
-	return ctx, t.Handler, nil
+	if len(call.GetCredentialFields()) > 0 {
+		ctx = rest.WithCredentialFields(ctx, call.GetCredentialFields())
+	}
+	return ctx
 }
 
 // Describe returns the plugin's settings and the names and digests of its types.

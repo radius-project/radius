@@ -245,12 +245,18 @@ func (m *Manager) build(ctx context.Context, properties PluginProperties) (*clou
 	}
 	tokens := &auth.Tokens{Credentials: def.Credentials, Ambient: m.options.Config.Plugins.StaticTokens[def.Name]}
 	load := credentialLoader(def.Name, secretClient)
-	signIn := func(ctx context.Context, scope cloudresource.Scope) (string, string, error) {
+	signIn := func(ctx context.Context, scope cloudresource.Scope) (client.SignIn, error) {
 		credential, err := load(ctx, scope.PlaneName)
 		if err != nil {
-			return "", "", err
+			return client.SignIn{}, err
 		}
-		return tokens.Header(auth.WithCredential(ctx, credential))
+		ctx = auth.WithCredential(ctx, credential)
+		header, value, err := tokens.Header(ctx)
+		if err != nil {
+			return client.SignIn{}, err
+		}
+		fields, err := tokens.Sent(ctx)
+		return client.SignIn{Header: header, Value: value, Fields: fields}, err
 	}
 	// Types are loaded when a call first needs them, from their stored records.
 	registry := cloudresource.NewLazyRegistry(func(ctx context.Context, typeName string) (*cloudresource.Type, error) {

@@ -131,6 +131,10 @@ message Call {
   string access_token = 3;
   // The header access_token goes in, such as X-Auth-Token. Empty means Authorization: Bearer <access_token>.
   string auth_header = 4;
+  // Fields of the registered credential that its kind sends the plugin, for an API that signs each request with them,
+  // such as an access key and a secret key. The plugin never logs them, returns them in an error, or saves them in a
+  // step.
+  map<string, string> credential_fields = 5;
 }
 
 // Scope is where a resource is, such as a GCP project and location.

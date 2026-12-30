@@ -198,4 +198,10 @@ func printReport(out output.Interface, report *plugintest.Report) {
 			out.LogInfo("  %s", t)
 		}
 	}
+	if len(report.Review) > 0 {
+		out.LogInfo("Check these, which the tests and rules don't show: %d", len(report.Review))
+		for _, r := range report.Review {
+			out.LogInfo("  %s", r)
+		}
+	}
 }

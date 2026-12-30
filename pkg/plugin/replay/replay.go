@@ -198,6 +198,10 @@ type Fake struct {
 
 	// serving is a fake for a live demo, which NewServing makes.
 	serving bool
+
+	// ReplaceFields are the hosts whose writes replace each top-level field they send, as Scaleway's do, rather than
+	// merge into it. A serving fake uses it.
+	ReplaceFields []string
 }
 
 type track struct {
@@ -386,7 +390,18 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call, body map[string]any) {
 	f.seen = append(f.seen, Seen{Method: r.Method, URL: r.URL.RequestURI(), Status: c.Reply.Status, Test: filepath.Base(t.scenario.File)})
 	out := substituteAll(c.Reply.Body, t.vars)
-	if f.serving && c.Reply.Status < 300 {
+	if f.serving && c.Reply.Status < 300 && slices.Contains(f.ReplaceFields, r.Header.Get(rest.HostHeader)) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			t.written = replaceFields(t.written, body)
+		case http.MethodDelete:
+			t.written = nil
+		case http.MethodGet:
+			if m, ok := out.(map[string]any); ok && len(t.written) > 0 {
+				out = replaceFields(m, t.written)
+			}
+		}
+	} else if f.serving && c.Reply.Status < 300 {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut:
 			t.written = merge(t.written, body)
@@ -403,6 +418,22 @@ func (f *Fake) answer(w http.ResponseWriter, r *http.Request, t *track, c Call, 
 		return
 	}
 	reply(w, c.Reply.Status, out)
+}
+
+// replaceFields returns base with each top-level field of over in place of base's, and without those over sets to null.
+func replaceFields(base, over map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // merge returns base with over's values on top, object by object.

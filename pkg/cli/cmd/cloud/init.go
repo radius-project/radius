@@ -268,6 +268,22 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	built, err := loaded.Build()
+	if err != nil {
+		return err
+	}
+	secrets := []string{}
+	for _, t := range built.Types {
+		for _, pointer := range folder.SecretSuspects(t) {
+			secrets = append(secrets, fmt.Sprintf("  %-34s %s", t.TypeName, strings.TrimPrefix(pointer, "/properties/")))
+		}
+	}
+	if len(secrets) > 0 {
+		r.Output.LogInfo("\nThese look like secrets and have no write-only rule, so Radius would store their values. Add a writeOnlyProperties rule to fixes/ for each, or a notSecretProperties rule if the docs say it isn't one:")
+		for _, line := range secrets {
+			r.Output.LogInfo("%s", line)
+		}
+	}
 	untested := 0
 	for _, t := range c.Types {
 		if len(tests[strings.ToLower(t.Type)]) == 0 {
@@ -497,11 +513,16 @@ propertyTransform:
 autoIncreasedProperties:
   - path: /properties/capacity
     source: "https://docs.example.com/widgets/capacity (Widgets add capacity automatically.)"
+notSecretProperties:
+  - path: /properties/passwordVault
+    source: "https://docs.example.com/widgets/reference#Widget (passwordVault: The name of the vault that holds the password.)"
 metadata:
   identityScope: project
 api:
   waitAfterCreate: 60s
   update:
+    # https://docs.example.com/widgets/update (Fields in the request body are merged into the widget.)
+    mask: none
     alone: [firmware]
   busy:
     - {status: 409, reason: widgetBusy}
@@ -511,7 +532,9 @@ Lists add to what the spec gives, and removeReadOnlyProperties, removeCreateOnly
 entries away. The api block is merged field by field. Every other field replaces the spec's.
 
 Radius works these out from the spec, so they need no fix unless it gets one wrong: a path's parents, field masks, calls
-that change one field, secrets such as passwords, optional names, and resources that a read shows as deleted. A type that
+that change one field, secrets such as passwords, optional names, and resources that a read shows as deleted. Without a
+field mask, an update sends each changed top-level field whole (api.update.mask: fields), unless the spec says it takes
+a JSON merge patch (none); rad cloud test lists what it can't tell, such as a field that may be a secret. A type that
 needs calls in an order, or conditions, gets Go code in code/ instead of more settings.
 `
 

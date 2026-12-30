@@ -515,7 +515,7 @@ func (h *Handler) sendBack(c *call, fields map[string]string, current map[string
 }
 
 // updateCall returns the write that sets fields to their target values with the type's usual update. Without a mask, the
-// body is a JSON merge patch of those fields. Otherwise it is the whole resource, with a mask that names the fields: a
+// body is a JSON merge patch of those fields, or each of them whole (MaskFields). Otherwise it is the whole resource, with a mask that names the fields: a
 // removed field is in the mask and not in the body, which clears it. The body has the other fields too, because some
 // APIs, such as Network Services, clear or check the fields a request leaves out, whatever the mask says.
 func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, target map[string]any, fields []string) call {
@@ -523,8 +523,10 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	c := h.callOf(&CallAPI{Method: update.Method, Path: update.Path, Query: update.Query}, http.MethodPatch, v)
 	var resource map[string]any
 	switch {
-	case h.patchesFields():
+	case update.Mask == MaskNone:
 		resource = mergePatch(request.Current, target, fields)
+	case update.Mask == MaskFields:
+		resource = wholeFields(h.withWriteOnly(target, request.Desired), fields)
 	case update.Mask == MaskWhole:
 		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
 	default:
@@ -544,7 +546,7 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	}
 	masked := h.maskOf(request, fields)
 	switch {
-	case update.Mask == MaskNone || update.Mask == MaskWhole:
+	case update.Mask == MaskNone || update.Mask == MaskFields || update.Mask == MaskWhole:
 	case update.Mask == MaskInBody:
 		maskField := update.MaskField
 		if maskField == "" {
@@ -602,11 +604,6 @@ func (h *Handler) leaves(segments []string, value any) []string {
 		out = append(out, h.leaves(append(slices.Clone(segments), name), field)...)
 	}
 	return out
-}
-
-// patchesFields reports whether an update's body has only the fields it changes, rather than the whole resource.
-func (h *Handler) patchesFields() bool {
-	return h.api().Update.Mask == MaskNone
 }
 
 // withWriteOnly returns target with the template's write-only values from desired, which a read never returns.
@@ -683,6 +680,15 @@ func changedFields(patch jsondiff.Patch) []string {
 }
 
 // mergePatch returns a JSON merge patch (RFC 7386) of fields from current to target.
+// wholeFields returns each field's target value whole, or null for a field the target doesn't have.
+func wholeFields(target map[string]any, fields []string) map[string]any {
+	out := map[string]any{}
+	for _, f := range fields {
+		out[f] = target[f]
+	}
+	return out
+}
+
 func mergePatch(current map[string]any, target map[string]any, fields []string) map[string]any {
 	out := map[string]any{}
 	for _, f := range fields {

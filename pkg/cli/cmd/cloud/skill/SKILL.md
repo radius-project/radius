@@ -36,6 +36,8 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - a field can change only in a call of its own: `api.update.alone`
    - an error means another operation on the resource is in progress, and the call can be sent again: `api.busy`
    - the spec has a rule wrong: `removeReadOnlyProperties`, `removeCreateOnlyProperties`, or `removeRequired`
+   - a field looks like a secret, by name or description, but the docs say it only names one, such as a reference to a stored secret: `notSecretProperties`
+   - how an update without a field mask treats an object or a map it gets: `api.update.mask`. `fields`, the default, sends each changed top-level field whole, for an API that replaces each field it gets. `none` sends a JSON merge patch, for an API whose docs say it merges objects, such as one that takes `application/merge-patch+json`. If the docs don't say, leave the default: a merge patch to an API that replaces fields would drop the other keys of a map.
 
    Check nested fields too. When the resource page links another page for a field, such as the resource of each entry of a list, read that page and add its rules under the field's path, such as `/properties/parts/*/serial`.
 
@@ -45,6 +47,7 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - create: the read that finds nothing, the create call, the polls of its operation, and the read after
    - the same deploy again, which only reads
    - one or two common changes, and a change the docs say can't be made, with `fails:`
+   - for each map or object the template can change, such as environment variables or labels, a change to one key that keeps another, so the test shows what the update sends
    - an operation that fails, if the docs show how one reports it
    - delete
 
@@ -55,7 +58,9 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - A request body that doesn't match means the example or a rule is wrong. A field Radius sends that the docs say is set by the cloud needs a read-only rule. A field the update sends that can't change needs a create-only rule.
    - An unchanged deploy that updates means the reply differs from what was deployed: the cloud fills in a default, changes case, or reorders a list. Find the rule the docs give.
 
-   Fix it with a rule from the docs, or by correcting a copied example, and run the test again until it passes. If an error says Radius doesn't support something, don't work around it in the test: go to step 7.
+   Fix it with a rule from the docs, or by correcting a copied example, and run the test again until it passes.
+
+   Then read the "Check these" list at the end of the output, and resolve each item from the docs: a field that looks like a secret gets `writeOnlyProperties` or `notSecretProperties`, and a map or object no test changes gets the step from step 5. An item the docs don't settle goes in your report. If an error says Radius doesn't support something, don't work around it in the test: go to step 7.
 
 7. **Write Go code, only when files can't say it.** Some types need calls no rule describes, such as an action after create before the resource is ready, a call that must come before an update, or a reply Radius can't read. Then the type gets Go code in `code/`, which wraps the REST handler Radius builds from the files and adds only what is missing. It needs the Go toolchain.
 
@@ -64,6 +69,8 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - Keep the code small, give each call a documentation link in a comment, and cover it in the type's test like any other call.
 
    Code is the last resort: first check the docs for a rule in step 4 that fits.
+
+   An API that signs each request, such as one that speaks the S3 or SQS protocol, needs more of the credential than the header. List each field the person registers in the credential kind's `fields` in `cloud.yaml`, and the ones the code needs in its `send`, such as `send: [access_key, secret_key]`, with a link to the page that says the API needs them. The code reads them with `rest.CredentialField(ctx, "access_key")`. Keep them out of logs, errors, and the bodies of calls given to `Send`, which Radius saves.
 
 8. **Report** to the person, per type: each rule added with its link; the rules left out because the docs don't say, with what you'd need to know; every example that isn't a direct copy and where its values came from; any Go code and why files couldn't do it; and the `rad cloud test` result.
 

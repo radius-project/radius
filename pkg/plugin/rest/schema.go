@@ -36,6 +36,10 @@ type Schema struct {
 
 	// API says how the handler calls the type's REST API.
 	API API `json:"api"`
+
+	// NotSecretProperties are fields that look like they hold a secret, by name or description, and that the cloud's
+	// documentation says don't, such as a reference to a Secret Manager secret. rad cloud test doesn't ask about them.
+	NotSecretProperties []string `json:"notSecretProperties,omitempty"`
 }
 
 // CreateTarget is where a create call goes.
@@ -64,8 +68,14 @@ const (
 	// MaskInBody sends the mask in the request body next to the resource.
 	MaskInBody MaskLocation = "body"
 
-	// MaskNone sends no mask: the body is a JSON merge patch of the changed fields.
+	// MaskNone sends no mask: the body is a JSON merge patch (RFC 7396) of the changed fields, for an API that merges
+	// objects, such as one that takes application/merge-patch+json.
 	MaskNone MaskLocation = "none"
+
+	// MaskFields sends no mask, and each changed top-level field whole, for an API whose PATCH replaces each field it
+	// gets. A field the template no longer sets is null. It is the safe choice when an API doesn't say how it merges:
+	// a merge patch to such an API would drop the other keys of a map that changed.
+	MaskFields MaskLocation = "fields"
 
 	// MaskWhole sends no mask and the whole resource, for a PUT, and for an API whose PATCH replaces every field it gets.
 	MaskWhole MaskLocation = "whole"
@@ -426,7 +436,7 @@ func (s *Schema) Validate() error {
 		return fmt.Errorf("the api block of %s needs gone.field", s.TypeName)
 	}
 	switch a.Update.Mask {
-	case "", MaskInQuery, MaskInBody, MaskNone, MaskWhole:
+	case "", MaskInQuery, MaskInBody, MaskNone, MaskFields, MaskWhole:
 	default:
 		return fmt.Errorf("the api block of %s has the unknown mask location %q", s.TypeName, a.Update.Mask)
 	}

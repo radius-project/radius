@@ -365,6 +365,12 @@ func holdsSecret(name string, description string) bool {
 	return SecretName(name) && !secretNamed.MatchString(description)
 }
 
+// NamesASecret reports whether a description says its field only names a secret, such as a Secret Manager version,
+// rather than holding one.
+func NamesASecret(description string) bool {
+	return secretNamed.MatchString(description)
+}
+
 // SecretName reports whether a field's name says it holds a secret.
 func SecretName(name string) bool {
 	return secretName.MatchString(name) && !strings.HasPrefix(name, "secretVersion") && !strings.HasPrefix(name, "secretManager")

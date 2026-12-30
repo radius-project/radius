@@ -17,6 +17,7 @@ limitations under the License.
 package spec
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -365,4 +366,52 @@ func Test_OpenAPI31_IdentifierTheCloudPicks(t *testing.T) {
 	require.Equal(t, &rest.FindAPI{Field: "name", CreatedField: "created_at"}, s.API.Find)
 	require.Equal(t, &rest.PagingAPI{PageParam: "page", SizeParam: "page_size", Size: 100}, s.API.Paging)
 	require.Equal(t, &rest.StatusAPI{Field: "status", Succeeded: []string{"ready"}, Failed: []string{"error"}}, s.API.Status)
+}
+
+// An OpenAPI PATCH is a JSON merge patch only when the spec says so. Otherwise init can't tell whether the API merges
+// objects or replaces each field, so it sends each changed field whole, which can't drop a map's other keys.
+func Test_OpenAPI_PatchIsAMergePatchOnlyWhenTheSpecSaysSo(t *testing.T) {
+	t.Parallel()
+	for contentType, want := range map[string]rest.MaskLocation{
+		"application/json":             rest.MaskFields,
+		"application/merge-patch+json": rest.MaskNone,
+	} {
+		t.Run(contentType, func(t *testing.T) {
+			t.Parallel()
+			doc := strings.Replace(openAPIDoc, `    delete:
+      responses: {"204": {description: deleted}}`, `    patch:
+      requestBody: {content: {`+contentType+`: {schema: {$ref: "#/components/schemas/bucket"}}}}
+      responses: {"200": {description: updated, content: {application/json: {schema: {$ref: "#/components/schemas/bucket"}}}}}
+    delete:
+      responses: {"204": {description: deleted}}`, 1)
+			parsed, err := Read([]byte(doc), "Storage")
+			require.NoError(t, err)
+			s, err := parsed.Build("AWS", parsed.Candidates[0], []string{"projects"})
+			require.NoError(t, err)
+			require.Equal(t, rest.UpdateAPI{Method: "PATCH", Mask: want}, s.API.Update)
+			require.NotContains(t, s.CreateOnlyProperties, "/properties/createdAt")
+		})
+	}
+}
+
+// Scaleway's specs write a map as an object with additionalProperties: true and one placeholder field, <keyName>,
+// which holds the values' schema. It is a map, not an object with a field named <keyName>.
+func Test_OpenAPI_PlaceholderFieldIsAMap(t *testing.T) {
+	t.Parallel()
+	doc := strings.Replace(openAPIDoc, `        createdAt: {type: string, readOnly: true}`, `        createdAt: {type: string, readOnly: true}
+        environment_variables:
+          type: object
+          properties:
+            <environment_variableKey>: {type: string}
+          additionalProperties: true
+        tags: {type: object, additionalProperties: true}`, 1)
+	parsed, err := Read([]byte(doc), "Storage")
+	require.NoError(t, err)
+	s, err := parsed.Build("AWS", parsed.Candidates[0], []string{"projects"})
+	require.NoError(t, err)
+	for _, field := range []string{"environment_variables", "tags"} {
+		require.True(t, s.IsMap([]string{field}), field)
+		require.False(t, s.HasFields([]string{field}), field)
+	}
+	require.Equal(t, "string", s.NodeAt([]string{"environment_variables"})["additionalProperties"].(map[string]any)["type"])
 }
