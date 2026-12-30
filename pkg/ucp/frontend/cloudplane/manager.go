@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/radius-project/radius/pkg/plugin/rest"
 
 	"github.com/go-chi/chi/v5"
 
@@ -372,8 +374,8 @@ func resource(c *cloud) PluginResource {
 }
 
 // install asks the plugin at the PUT's endpoint what it serves, stores that, and serves it. It refuses a plugin
-// Radius can't serve, a name or namespace in use, and a change to a cloud whose resources exist. A new image that
-// describes the same cloud is always allowed.
+// Radius can't serve, a name or namespace in use, and dropping a type or changing how its resources are identified
+// while it has resources. Other changes, such as new rules or calls, are allowed.
 func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	name := chi.URLParam(r, "pluginName")
@@ -417,23 +419,29 @@ func (m *Manager) install(w http.ResponseWriter, r *http.Request) {
 	current := m.clouds[name]
 	m.mu.RUnlock()
 	if current != nil && !bytes.Equal(current.raw, c.raw) {
-		// Types the new image changes or drops can't have resources; new types and unchanged ones can.
-		changed := []string{}
-		for typeName, digest := range current.installed.Types {
-			if installed.Types[typeName] != digest {
-				changed = append(changed, typeName)
-			}
-		}
-		sort.Strings(changed)
-		count, err := m.countResources(ctx, changed)
+		// A new image may add types and change rules and calls. It can't drop a type, or change how a type's resources
+		// are identified, while the type has resources: Radius would lose track of them.
+		breaking, err := m.breakingChanges(ctx, name, current.installed, installed, types)
 		if err != nil {
 			_ = c.conn.Close()
 			fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
 			return
 		}
-		if count > 0 {
+		refused := []string{}
+		for _, typeName := range sortedNames(breaking) {
+			count, err := m.countResources(ctx, []string{typeName})
+			if err != nil {
+				_ = c.conn.Close()
+				fail(w, http.StatusInternalServerError, v1.CodeInternal, err.Error())
+				return
+			}
+			if count > 0 {
+				refused = append(refused, fmt.Sprintf("%s (%s, and %d resources exist)", typeName, breaking[typeName], count))
+			}
+		}
+		if len(refused) > 0 {
 			_ = c.conn.Close()
-			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't change or drop the types %s while %d of their resources exist. Delete them first, or install an image that keeps those types the same", name, strings.Join(changed, ", "), count))
+			fail(w, http.StatusConflict, v1.CodeConflict, fmt.Sprintf("the %s plugin can't install this image: %s. Delete those resources first, or install an image that keeps those types", name, strings.Join(refused, "; ")))
 			return
 		}
 	}
@@ -636,4 +644,49 @@ func fingerprintKeyLoader(ctx context.Context, options *ucp.Options) func() (*cl
 		})
 		return key, keyErr
 	}
+}
+
+// breakingChanges returns the types of the installed plugin that the new one drops or identifies differently, each with
+// the reason.
+func (m *Manager) breakingChanges(ctx context.Context, plugin string, current *Installed, next *Installed, types []*TypeProperties) (map[string]string, error) {
+	nextTypes := map[string]*TypeProperties{}
+	for _, t := range types {
+		nextTypes[t.TypeName] = t
+	}
+	out := map[string]string{}
+	scopeChanged := !slices.Equal(current.Plugin.Scope, next.Plugin.Scope)
+	for typeName, digest := range current.Types {
+		n, ok := nextTypes[typeName]
+		switch {
+		case !ok:
+			out[typeName] = "it is dropped"
+		case scopeChanged:
+			out[typeName] = "the plugin's scope changed"
+		case n.Digest != digest:
+			old, err := m.loadType(ctx, plugin, typeName)
+			if err != nil {
+				return nil, err
+			}
+			if old == nil || old.Schema == nil {
+				out[typeName] = "Radius has no record of it"
+			} else if reason := identityChange(old.Schema, n.Schema); reason != "" {
+				out[typeName] = reason
+			}
+		}
+	}
+	return out, nil
+}
+
+// identityChange says how a new version of a type would identify existing resources differently, or "" when it
+// wouldn't.
+func identityChange(old *rest.Schema, next *rest.Schema) string {
+	switch {
+	case !slices.Equal(old.PrimaryIdentifier, next.PrimaryIdentifier):
+		return "its primary identifier changes"
+	case old.ServerAssignedName != next.ServerAssignedName:
+		return "whether the cloud picks its identifier changes"
+	case old.Metadata.IdentityScope != next.Metadata.IdentityScope:
+		return "its identity scope changes"
+	}
+	return ""
 }

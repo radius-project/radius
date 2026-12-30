@@ -361,11 +361,12 @@ func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 			case resp.StatusCode == http.StatusOK && err == nil:
 				return data, nil
 			case resp.StatusCode == http.StatusForbidden && browserCheck(resp, data):
-				// Some CDNs check Go's TLS client but let curl through, so try curl when it is installed.
+				// Some CDNs check Go's TLS client but let curl through, so try curl, once, when it is installed. If
+				// the site refuses curl too, stop: only the person can download the file.
 				if data, err := curlGet(ctx, source); err == nil {
 					return data, nil
 				}
-				last = fmt.Errorf("%s is refusing requests for now with a browser check, which rad can't pass. Sites often do this after many requests", source)
+				return nil, fmt.Errorf("%s asks for a browser check, which rad can't pass. Download it with a browser, and pass the file to --spec", source)
 			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			default:

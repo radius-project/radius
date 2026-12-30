@@ -323,6 +323,20 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A read again, such as the one that checks a step's want, gets the latest example it already used. A read can
+	// take several calls, so the last example alone isn't enough.
+	if r.Method == http.MethodGet {
+		for _, t := range f.tracks {
+			for i := t.last - 1; i >= 0; i-- {
+				if strings.EqualFold(t.calls[i].Request.Method, http.MethodGet) {
+					if _, ok := f.match(t.calls[i].Request, r.Method, host, r.URL, body, t.vars); ok {
+						f.answer(w, r, t, t.calls[i], body)
+						return
+					}
+				}
+			}
+		}
+	}
 	if f.serving {
 		for _, t := range f.tracks {
 			for i := t.next; i < len(t.calls); i++ {

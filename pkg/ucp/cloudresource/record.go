@@ -71,6 +71,10 @@ type RecordProperties struct {
 	// google.longrunning.Operation.
 	OperationToken string `json:"operationToken,omitempty"`
 
+	// SteppedOn is true once the worker saved a next step of PendingOperation, so its first call is done: a create
+	// that fails after it may have made the resource, whatever the step's outcome.
+	SteppedOn bool `json:"steppedOn,omitempty"`
+
 	// OperationStartedAt is when UCP started PendingOperation.
 	OperationStartedAt *time.Time `json:"operationStartedAt,omitempty"`
 

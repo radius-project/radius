@@ -108,7 +108,10 @@ func ErrorOf(err error) *Error {
 	}
 	var failure *cloudresource.Failure
 	var notReady *cloudresource.NotReady
+	var credential *cloudresource.CredentialError
 	switch {
+	case errors.As(err, &credential):
+		return &Error{Kind: ErrorKind_ERROR_KIND_CREDENTIAL, Message: err.Error()}
 	case errors.As(err, &failure):
 		return &Error{Kind: ErrorKind_ERROR_KIND_FAILURE, Message: failure.Message, ClientError: failure.ClientError, Conflict: failure.Conflict, Throttled: failure.Throttled, Outcome: Outcome(failure.Outcome)}
 	case errors.As(err, &notReady):
@@ -120,7 +123,7 @@ func ErrorOf(err error) *Error {
 }
 
 // Err returns the error of a message, or nil: a *cloudresource.Failure, a *cloudresource.NotReady,
-// cloudresource.ErrNotFound, or another error.
+// cloudresource.ErrNotFound, a *cloudresource.CredentialError, or another error.
 func (e *Error) Err() error {
 	if e == nil {
 		return nil
@@ -132,6 +135,8 @@ func (e *Error) Err() error {
 		return &cloudresource.NotReady{Reason: e.GetMessage()}
 	case ErrorKind_ERROR_KIND_NOT_FOUND:
 		return cloudresource.ErrNotFound
+	case ErrorKind_ERROR_KIND_CREDENTIAL:
+		return &cloudresource.CredentialError{Err: errors.New(e.GetMessage())}
 	}
 	return errors.New(e.GetMessage())
 }

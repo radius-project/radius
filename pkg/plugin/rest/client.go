@@ -178,6 +178,10 @@ func (cl *Client) do(ctx context.Context, c call, out any) error {
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		// The cloud refused the credential, such as an expired token: only a new credential helps.
+		return &cloudresource.CredentialError{Err: apiError(resp.StatusCode, data)}
+	}
 	if resp.StatusCode >= 300 {
 		return apiError(resp.StatusCode, data)
 	}

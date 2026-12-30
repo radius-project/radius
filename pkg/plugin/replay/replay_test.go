@@ -134,3 +134,26 @@ func Test_Scenario_CloudVars(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{"id": "7b2c0f6a"}, s.CloudVars())
 }
+
+// A read that takes two calls is made again after the step, such as to check its want, and both calls get replies.
+func Test_Fake_RepeatsAReadOfSeveralCalls(t *testing.T) {
+	t.Parallel()
+	s := newScenario()
+	s.Steps[0].Calls = append(s.Steps[0].Calls, Call{
+		Request: Request{Method: "GET", URL: "https://pubsub.googleapis.com/v1/projects/${project}/topics/${topic}:getIamPolicy"},
+		Reply:   Reply{Status: 200, Body: map[string]any{"bindings": []any{}}},
+	})
+	f := New(s)
+	f.Bind(s, map[string]string{"project": "p1", "topic": "orders"})
+	f.Step(s, 0)
+
+	status, _ := call(t, f, http.MethodPut, "/v1/projects/p1/topics/orders", `{}`)
+	require.Equal(t, 200, status)
+	for range 2 {
+		status, _ = call(t, f, http.MethodGet, "/v1/projects/p1/topics/orders", "")
+		require.Equal(t, 200, status)
+		status, _ = call(t, f, http.MethodGet, "/v1/projects/p1/topics/orders:getIamPolicy", "")
+		require.Equal(t, 200, status)
+	}
+	require.Empty(t, f.Failures())
+}

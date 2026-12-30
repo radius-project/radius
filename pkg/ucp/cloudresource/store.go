@@ -233,6 +233,7 @@ func (r *Record) clearOperation() {
 	r.Properties.PendingOperation = ""
 	r.Properties.OperationID = ""
 	r.Properties.OperationToken = ""
+	r.Properties.SteppedOn = false
 	r.Properties.OperationStartedAt = nil
 	r.Properties.PendingLastApplied = nil
 	r.Properties.PendingFingerprints = nil

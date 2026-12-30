@@ -268,6 +268,9 @@ enum ErrorKind {
   ERROR_KIND_NOT_FOUND = 2;
   // The cloud can't take the call yet because something is busy. It changed nothing.
   ERROR_KIND_NOT_READY = 3;
+  // The cloud refused the credential, such as an expired token (HTTP 401). A progress step is tried again once a
+  // person registers a new credential.
+  ERROR_KIND_CREDENTIAL = 4;
 }
 
 // Outcome is how much of a failed operation the cloud applied.
