@@ -25,10 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/cli/framework"
-	corerpv20250801 "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/sdk"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
-	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/test/radcli"
 )
 
@@ -48,22 +46,6 @@ func Test_ValidateCloud(t *testing.T) {
 			},
 		},
 	})
-}
-
-func Test_CloudScope(t *testing.T) {
-	providers := &corerpv20250801.Providers{Clouds: map[string]*corerpv20250801.ProvidersCloud{
-		"gcp": {Scope: to.Ptr("/planes/gcp/gcp/projects/p/locations/l")},
-	}}
-
-	scope, cloud := cloudScope(providers, "GCP.PubSub/Topic")
-	require.Equal(t, "/planes/gcp/gcp/projects/p/locations/l", scope)
-	require.Equal(t, "GCP", cloud)
-
-	scope, _ = cloudScope(providers, "STACKIT.ObjectStorage/Bucket")
-	require.Empty(t, scope)
-
-	scope, _ = cloudScope(nil, "GCP.PubSub/Topic")
-	require.Empty(t, scope)
 }
 
 func Test_DeleteWithOwner(t *testing.T) {

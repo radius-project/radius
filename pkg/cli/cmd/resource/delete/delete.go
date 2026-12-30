@@ -25,6 +25,7 @@ import (
 	generated "github.com/radius-project/radius/pkg/cli/clients_new/generated"
 	"github.com/radius-project/radius/pkg/cli/cmd"
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
+	"github.com/radius-project/radius/pkg/cli/cmd/resource/cloud"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
@@ -133,7 +134,7 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	r.FullyQualifiedResourceTypeName = resourceProviderName + "/" + resourceTypeName
 	r.ResourceName = resourceName
 
-	if mayBeCloudType(r.FullyQualifiedResourceTypeName) {
+	if cloud.MayBeType(r.FullyQualifiedResourceTypeName) {
 		// The environment's clouds decide whether the type is a cloud's; without an environment it isn't.
 		r.EnvironmentNameOrID, _ = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace)
 		if r.ApplicationName, err = cmd.Flags().GetString("application"); err != nil {
@@ -168,7 +169,7 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // Run checks if the user has confirmed the deletion of the resource, and if so, attempts to delete the resource and
 // logs the result. If an error occurs, it is returned.
 func (r *Runner) Run(ctx context.Context) error {
-	if r.EnvironmentNameOrID != "" && mayBeCloudType(r.FullyQualifiedResourceTypeName) {
+	if r.EnvironmentNameOrID != "" && cloud.MayBeType(r.FullyQualifiedResourceTypeName) {
 		if handled, err := r.deleteCloudResource(ctx); handled || err != nil {
 			return err
 		}

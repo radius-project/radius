@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd"
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
+	"github.com/radius-project/radius/pkg/cli/cmd/resource/cloud"
 	"github.com/radius-project/radius/pkg/cli/cmd/resourcetype/common"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/framework"
@@ -74,6 +75,9 @@ rad resource list -e not-default-env
 
 # list all resources of any type in an application
 rad resource list -a icecream-store
+
+# list the resources of a cloud type that templates deployed in the environment's scope for the cloud
+rad resource list GCP.Storage/Bucket -e my-env
 `,
 		Args: cobra.MaximumNArgs(1),
 		RunE: framework.RunCommand(runner),
@@ -103,6 +107,10 @@ type Runner struct {
 	ResourceType              string
 	ResourceTypeSuffix        string
 	ResourceProviderNamespace string
+
+	// cloudEnvironment is the environment whose scope for a cloud holds a cloud type's resources, such as a
+	// GCP.Storage/Bucket's. The environment's clouds decide whether the type is a cloud's.
+	cloudEnvironment string
 }
 
 // NewRunner creates a new instance of the `rad resource list` runner.
@@ -168,6 +176,12 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
+		if cloud.MayBeType(r.ResourceType) && r.ApplicationName == "" {
+			r.cloudEnvironment = r.EnvironmentNameOrID
+			if r.cloudEnvironment == "" {
+				r.cloudEnvironment, _ = cli.RequireEnvironmentNameOrID(cmd, args, *r.Workspace)
+			}
+		}
 	} else if r.ApplicationName == "" {
 		// No resource type or application was given, so list all resources (of any type) in an environment.
 		r.EnvironmentNameOrID, err = r.requireEnvironmentNameOrID(cmd, args)
@@ -194,6 +208,26 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // environment. If no resource type is given, all resources of any type are listed instead. An error is returned if
 // the application does not exist in the workspace.
 func (r *Runner) Run(ctx context.Context) error {
+	env, err := cloud.Find(ctx, r.Workspace, r.cloudEnvironment, r.ResourceType)
+	if err != nil {
+		return err
+	}
+	if env != nil {
+		connection, err := r.Workspace.Connect(ctx)
+		if err != nil {
+			return err
+		}
+		found, err := cloud.List(ctx, connection, env, r.ResourceType)
+		if err != nil {
+			return err
+		}
+		resourceList := []generated.GenericResource{}
+		for _, resource := range found {
+			resourceList = append(resourceList, *resource)
+		}
+		return r.Output.WriteFormatted(r.Format, resourceList, objectformats.GetGenericResourceTableFormat())
+	}
+
 	client, err := r.ConnectionFactory.CreateApplicationsManagementClient(ctx, *r.Workspace)
 	if err != nil {
 		return err
