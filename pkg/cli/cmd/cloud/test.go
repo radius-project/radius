@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/plugintest"
 )
@@ -51,7 +52,12 @@ With --live, it runs the test files you name against the real cloud instead, whi
 deploys each file's setup and steps, checks that deploying the same template again changes nothing, deletes everything
 it made, and checks that it is gone. With --save, it writes the real requests and replies to the file. The command in
 RADIUS_CLOUD_TOKEN_COMMAND prints the access token, or the API key of a cloud that takes one, which only rad has: the
-plugin never gets it.`,
+plugin never gets it.
+
+A type whose Go code signs each request with the credential's fields, such as one that speaks the S3 protocol, needs
+the real fields. Give a credential with --credential-kind and --credential-file, as for rad credential register cloud.
+The plugin then signs in with it, as an installed one does, and RADIUS_CLOUD_TOKEN_COMMAND isn't needed. The fields
+stay out of the output and the saved files.`,
 		Example: `
 # Test the GCP plugin in the current folder
 rad cloud test
@@ -61,7 +67,10 @@ rad cloud test --dir plugin-aws
 
 # Run one test against real GCP as a service account, and save the real replies
 export RADIUS_CLOUD_TOKEN_COMMAND='gcloud auth print-access-token --impersonate-service-account=tester@my-project.iam.gserviceaccount.com'
-rad cloud test --live --save --scope projects=my-project,locations=us-central1 tests/gcp-pubsub-topic.yaml`,
+rad cloud test --live --save --scope projects=my-project,locations=us-central1 tests/gcp-pubsub-topic.yaml
+
+# Run one test against real AWS with a credential whose keys the plugin's Go code signs each request with
+rad cloud test --live --scope accounts=123456789012,regions=us-east-1 --credential-kind accessKey --credential-file access_key_id=./key-id --credential-file secret_access_key=./secret tests/aws-s3-bucket.yaml`,
 		Args: cobra.ArbitraryArgs,
 		RunE: framework.RunCommand(runner),
 	}
@@ -73,6 +82,8 @@ rad cloud test --live --save --scope projects=my-project,locations=us-central1 t
 	cmd.Flags().DurationVar(&runner.Pause, "pause", 0, "With --live, how long to wait between steps, for an API whose reads show an old value for some time after a write.")
 	cmd.Flags().BoolVar(&runner.AllowPermanent, "allow-permanent", false, "With --live, also run tests that make something that can't be undone, such as a setting the cloud has no way to clear.")
 	cmd.Flags().StringToStringVar(&runner.Scope, "scope", nil, "With --live, the scope's values, such as projects=my-project,locations=us-central1.")
+	cmd.Flags().StringVar(&runner.CredentialKind, "credential-kind", "", "With --live, the kind of a credential to sign in with, one of cloud.yaml's.")
+	cmd.Flags().StringArrayVar(&runner.CredentialFiles, "credential-file", nil, "With --credential-kind, a field of the credential read from a file, FIELD=PATH.")
 	cmd.Flags().StringToStringVar(&runner.Hide, "hide", nil, "With --save, values to leave out of the test files and what to write instead, such as a project number.")
 	return cmd, runner
 }
@@ -89,6 +100,11 @@ type TestRunner struct {
 	Pause                                   time.Duration
 	Scope, Hide                             map[string]string
 	Files                                   []string
+
+	// CredentialKind and CredentialFiles, FIELD=PATH, are a credential the live run registers.
+	CredentialKind  string
+	CredentialFiles []string
+	credential      *plugintest.LiveCredential
 }
 
 // Validate reads the folder.
@@ -113,9 +129,47 @@ func (r *TestRunner) Validate(cmd *cobra.Command, args []string) error {
 			return clierrors.Message("Set %s in --scope.", segment)
 		}
 	}
-	if os.Getenv(tokenCommand) == "" {
-		return clierrors.Message("Set %s to a command that prints an access token.", tokenCommand)
+	if r.CredentialKind == "" && len(r.CredentialFiles) > 0 {
+		return clierrors.Message("--credential-file needs --credential-kind.")
 	}
+	if r.CredentialKind != "" {
+		return r.readCredential()
+	}
+	if os.Getenv(tokenCommand) == "" {
+		return clierrors.Message("Set %s to a command that prints an access token, or give a credential with --credential-kind.", tokenCommand)
+	}
+	return nil
+}
+
+// readCredential reads the credential of --credential-kind from its files.
+func (r *TestRunner) readCredential() error {
+	var kind *auth.Credential
+	kinds := []string{}
+	for i, c := range r.folder.Cloud.Credentials {
+		kinds = append(kinds, c.Kind)
+		if strings.EqualFold(c.Kind, r.CredentialKind) {
+			kind = &r.folder.Cloud.Credentials[i]
+		}
+	}
+	if kind == nil {
+		return clierrors.Message("The credential kind %q is not one of cloud.yaml's: %s.", r.CredentialKind, strings.Join(kinds, ", "))
+	}
+	data := map[string]string{}
+	for _, f := range r.CredentialFiles {
+		field, path, ok := strings.Cut(f, "=")
+		if !ok {
+			return clierrors.Message("--credential-file takes FIELD=PATH.")
+		}
+		value, err := os.ReadFile(path)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to read the %s field", field)
+		}
+		data[field] = strings.TrimSpace(string(value))
+	}
+	if missing := kind.Missing(data); len(missing) > 0 {
+		return clierrors.Message("The %s credential needs --credential-file for %s.", kind.Kind, strings.Join(missing, ", "))
+	}
+	r.credential = &plugintest.LiveCredential{Kind: kind.Kind, Data: data}
 	return nil
 }
 
@@ -144,8 +198,16 @@ func token() func(ctx context.Context) (string, error) {
 func (r *TestRunner) runLive(ctx context.Context) error {
 	report := &plugintest.Report{}
 	options := plugintest.LiveOptions{
-		Token: token(), Scope: r.Scope, Timeout: r.Timeout, Hide: r.Hide, DropReplies: r.DropReplies, Pause: r.Pause, Save: r.Save, AllowPermanent: r.AllowPermanent,
+		Token: token(), Credential: r.credential, Scope: r.Scope, Timeout: r.Timeout, Hide: r.Hide, DropReplies: r.DropReplies, Pause: r.Pause, Save: r.Save, AllowPermanent: r.AllowPermanent,
 		Logf: func(format string, args ...any) { r.Output.LogInfo("      "+format, args...) },
+	}
+	if r.credential == nil {
+		for _, kind := range r.folder.Cloud.Credentials {
+			if len(kind.Send) > 0 {
+				r.Output.LogInfo("Warning: without --credential-kind, Go code that signs requests with %s gets fake values, and the cloud refuses its calls.", strings.Join(kind.Send, ", "))
+				break
+			}
+		}
 	}
 	for _, file := range r.Files {
 		r.Output.LogInfo("Running %s against %s", file, r.folder.Cloud.DisplayName)

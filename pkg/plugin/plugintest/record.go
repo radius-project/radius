@@ -42,11 +42,15 @@ import (
 
 // recorder is a proxy that sends the plugin's calls to the real cloud with a real token, and records them.
 type recorder struct {
+	// token returns the token of a call the plugin sent with the fake token or none. nil when a registered credential
+	// signs the plugin in, as it does when installed.
 	token func(ctx context.Context) (string, error)
 	// header is where the token goes: Authorization, as a bearer token, or the header of an apiKey credential.
 	header string
 	client *http.Client
 	logf   func(format string, args ...any)
+	// secrets are values the logs must not show, such as the fields of a registered credential.
+	secrets []string
 
 	mu       sync.Mutex
 	recorded []replay.Call
@@ -74,7 +78,15 @@ func (r *recorder) calls() []replay.Call {
 	return slices.Clone(r.recorded)
 }
 
-// ServeHTTP sends a call to the host the plugin meant it for, and records it with its reply.
+// notForwarded are the headers of the plugin's call that belong to its connection to the proxy, not to the cloud.
+var notForwarded = []string{
+	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer",
+	"Transfer-Encoding", "Upgrade", "Host", "Content-Length", "Accept-Encoding", rest.HostHeader,
+}
+
+// ServeHTTP sends a call to the host the plugin meant it for, and records it with its reply. The call keeps its own
+// headers, so a request that Go code signed, such as with AWS Signature Version 4, reaches the cloud as it was signed.
+// The proxy's token replaces only the fake one the plugin gets when no credential is registered.
 func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	body, _ := io.ReadAll(req.Body)
 	target := "https://" + req.Header.Get(rest.HostHeader) + req.URL.RequestURI()
@@ -83,18 +95,25 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	token, err := r.token(req.Context())
-	if err != nil {
-		http.Error(w, "failed to get a token: "+err.Error(), http.StatusBadGateway)
-		return
+	out.Header = req.Header.Clone()
+	for _, name := range notForwarded {
+		out.Header.Del(name)
 	}
-	if r.header == "" || r.header == auth.HeaderBearer {
-		out.Header.Set(auth.HeaderBearer, "Bearer "+token)
-	} else {
-		out.Header.Set(r.header, token)
+	header := r.header
+	if header == "" {
+		header = auth.HeaderBearer
 	}
-	if contentType := req.Header.Get("Content-Type"); contentType != "" {
-		out.Header.Set("Content-Type", contentType)
+	if sent := strings.TrimPrefix(out.Header.Get(header), "Bearer "); r.token != nil && (sent == "" || sent == fakeToken) {
+		token, err := r.token(req.Context())
+		if err != nil {
+			http.Error(w, "failed to get a token: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if header == auth.HeaderBearer {
+			out.Header.Set(header, "Bearer "+token)
+		} else {
+			out.Header.Set(header, token)
+		}
 	}
 	resp, err := r.client.Do(out)
 	if err != nil {
@@ -105,15 +124,28 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	data, _ := io.ReadAll(resp.Body)
 
 	call := replay.Call{Request: replay.Request{Method: req.Method, URL: target}, Reply: replay.Reply{Status: resp.StatusCode}}
-	_ = json.Unmarshal(body, &call.Request.Body)
-	_ = json.Unmarshal(data, &call.Reply.Body)
+	if len(body) > 0 && json.Unmarshal(body, &call.Request.Body) != nil {
+		call.Request.Text = string(body)
+	}
+	if len(data) > 0 && json.Unmarshal(data, &call.Reply.Body) != nil {
+		// A reply that isn't JSON, such as S3's XML, is kept as it is, with its type, so the fake can send it back.
+		call.Reply.Body, call.Reply.Text = nil, string(data)
+		if contentType := resp.Header.Get("Content-Type"); contentType != "" {
+			call.Reply.Headers = map[string]string{"Content-Type": contentType}
+		}
+	}
 	if r.logf != nil {
 		note := ""
 		if resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound {
 			note = " " + strings.Join(strings.Fields(string(data)), " ")
 			note = note[:min(len(note), 600)]
 		}
-		r.logf("%s %s %d%s", req.Method, target, resp.StatusCode, note)
+		// An error can repeat a credential's field, as S3's repeats the access key.
+		hide := []string{}
+		for _, secret := range r.secrets {
+			hide = append(hide, secret, "***")
+		}
+		r.logf("%s", strings.NewReplacer(hide...).Replace(fmt.Sprintf("%s %s %d%s", req.Method, target, resp.StatusCode, note)))
 		if resp.StatusCode == http.StatusNotFound && strings.Contains(req.URL.Path, "/operations/") {
 			// Radius then reads the resource, which may show a create that is about to fail.
 			r.logf("Warning: the cloud has no operation there. Check that the type polls the right address.")

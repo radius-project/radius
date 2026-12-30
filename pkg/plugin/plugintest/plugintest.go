@@ -452,6 +452,19 @@ func (h *host) install(ctx context.Context, name string, endpoint string) error 
 	return nil
 }
 
+// register registers credential for the cloud's plane, as rad credential register cloud does.
+func (h *host) register(ctx context.Context, cloud string, credential LiveCredential) error {
+	path := "/planes/" + cloud + "/" + cloud + "/providers/System.Cloud/credentials/default"
+	resp, err := h.send(ctx, http.MethodPut, path, map[string]any{"properties": map[string]any{"kind": credential.Kind, "data": credential.Data}})
+	if err != nil {
+		return err
+	}
+	if resp.status >= 300 {
+		return fmt.Errorf("%d %s", resp.status, resp.raw)
+	}
+	return nil
+}
+
 func (h *host) deploy(ctx context.Context, id string, properties map[string]any) error {
 	resp, err := h.send(ctx, http.MethodPut, id, map[string]any{"properties": properties})
 	if err != nil {

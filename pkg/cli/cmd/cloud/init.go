@@ -554,6 +554,10 @@ resources cost, and deletes them at the end:
 
     RADIUS_CLOUD_TOKEN_COMMAND="<a command that prints a token>" rad cloud test --live --save --scope <scope> tests/<file>
 
+A type whose Go code signs each request with the credential's fields needs a real credential instead:
+
+    rad cloud test --live --save --scope <scope> --credential-kind <kind> --credential-file <field>=<path> tests/<file>
+
 rad cloud test deploys and deletes through Radius, and a fake answers each call with the next reply. A call the test
 doesn't list fails it. rad cloud install leaves out a type with no test.
 

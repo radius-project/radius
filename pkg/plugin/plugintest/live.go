@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,6 +47,10 @@ type LiveOptions struct {
 	// Token returns the token each call to the cloud carries. Only the proxy has it: the plugin gets a fake one.
 	Token func(ctx context.Context) (string, error)
 
+	// Credential, when set, is registered in the run's UCP, so the plugin signs in with it as an installed one does,
+	// and gets the fields its kind sends, such as the keys Go code signs requests with. The proxy then adds no token.
+	Credential *LiveCredential
+
 	// Scope are the scope's values by segment, such as projects: my-project.
 	Scope map[string]string
 
@@ -70,6 +75,12 @@ type LiveOptions struct {
 
 	// Logf logs each call to the cloud.
 	Logf func(format string, args ...any)
+}
+
+// LiveCredential is a credential of one of the cloud's kinds, with its fields.
+type LiveCredential struct {
+	Kind string
+	Data map[string]string
 }
 
 // RunLive runs a test's steps against the real cloud: the plugin calls it through a proxy that records each call. It
@@ -110,6 +121,21 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	}
 
 	proxy := &recorder{token: options.Token, header: liveHeader(f), client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}
+	if options.Credential != nil {
+		proxy.token = nil
+		options.Hide = maps.Clone(options.Hide)
+		if options.Hide == nil {
+			options.Hide = map[string]string{}
+		}
+		for _, value := range options.Credential.Data {
+			if value == "" {
+				continue
+			}
+			proxy.secrets = append(proxy.secrets, value)
+			// The tests' plugin gets the fake token for each field it is sent, so a saved call matches it there.
+			options.Hide[value] = fakeToken
+		}
+	}
 	proxyURL, stopProxy, err := serve(proxy)
 	if err != nil {
 		return nil, err
@@ -127,6 +153,11 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	defer h.stop()
 	if err := h.install(ctx, f.Cloud.Name, endpoint); err != nil {
 		return nil, fmt.Errorf("UCP refused the plugin: %w", err)
+	}
+	if options.Credential != nil {
+		if err := h.register(ctx, f.Cloud.Name, *options.Credential); err != nil {
+			return nil, fmt.Errorf("UCP refused the credential: %w", err)
+		}
 	}
 
 	l := &live{host: h, proxy: proxy, scenario: s, options: options, vars: map[string]string{}, cloud: f.Cloud}
