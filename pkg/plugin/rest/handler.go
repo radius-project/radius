@@ -105,7 +105,7 @@ func (h *Handler) read(ctx context.Context, scope cloudresource.Scope, identifie
 		return nil, err
 	}
 	if gone := h.api().Gone; gone != nil {
-		if value, ok := fieldAt(body, gone.Field); ok && slices.Contains(gone.Values, fmt.Sprint(value)) {
+		if value, ok := fieldAt(body, gone.Field); ok && value != nil && (len(gone.Values) == 0 || slices.Contains(gone.Values, fmt.Sprint(value))) {
 			return nil, cloudresource.ErrNotFound
 		}
 	}

@@ -171,8 +171,9 @@ func Binary(ctx context.Context, dir string, name string, goos string, goarch st
 	if err != nil {
 		return err
 	}
-	mainDir := filepath.Join(dir, ".plugin-build")
-	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+	// A folder of its own, so several builds can run at once.
+	mainDir, err := os.MkdirTemp(dir, ".plugin-build-*")
+	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(mainDir)
@@ -200,7 +201,7 @@ func main() {
 	if err := goCommand(ctx, dir, "mod", "tidy"); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", absOut, "./.plugin-build")
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", absOut, "./"+filepath.Base(mainDir))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 	output, err := cmd.CombinedOutput()

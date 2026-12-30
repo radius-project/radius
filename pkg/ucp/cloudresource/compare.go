@@ -44,7 +44,7 @@ type comparison struct {
 //
 // It uses the patch generator of pkg/ucp/cloudresource/propertypatch, which works on any schema with CloudFormation-style JSON
 // Pointer paths.
-func compare(rec *Record, schema *Schema, current map[string]any, desired map[string]any, fingerprints *Fingerprints) (comparison, error) {
+func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, desired map[string]any, fingerprints *Fingerprints) (comparison, error) {
 	schemaJSON, err := schema.patchSchema()
 	if err != nil {
 		return comparison{}, err
@@ -53,7 +53,7 @@ func compare(rec *Record, schema *Schema, current map[string]any, desired map[st
 		return comparison{createOnly: changed}, nil
 	}
 	desired = withoutPaths(desired, schema.setAtCreatePaths())
-	desired = withCurrentReferences(desired, current, schema.ReferencePaths())
+	desired = withCurrentReferences(desired, current, schema.ReferencePaths(), scope)
 
 	removed := []string{}
 	if rec.Properties.LastApplied != nil {

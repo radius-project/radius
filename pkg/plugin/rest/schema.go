@@ -221,8 +221,9 @@ type CallAPI struct {
 
 // GoneAPI is a field whose value means the resource no longer exists, such as state: DELETED.
 type GoneAPI struct {
-	Field  string   `json:"field"`
-	Values []string `json:"values"`
+	Field string `json:"field"`
+	// Values are the values that mean it. Empty means any value does, such as a deleteTime.
+	Values []string `json:"values,omitempty"`
 }
 
 // CreateAPI says how a create is sent.
@@ -394,8 +395,8 @@ func (s *Schema) Validate() error {
 			return fmt.Errorf("the update call of %s in the api block of %s needs a path", field, s.TypeName)
 		}
 	}
-	if a.Gone != nil && (a.Gone.Field == "" || len(a.Gone.Values) == 0) {
-		return fmt.Errorf("the api block of %s needs gone.field and gone.values", s.TypeName)
+	if a.Gone != nil && a.Gone.Field == "" {
+		return fmt.Errorf("the api block of %s needs gone.field", s.TypeName)
 	}
 	switch a.Update.Mask {
 	case "", MaskInQuery, MaskInBody, MaskNone, MaskWhole:

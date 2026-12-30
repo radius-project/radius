@@ -160,6 +160,20 @@ func Test_Update_SendsAFieldsOwnCallThenTheRestWithAFreshFingerprint(t *testing.
 	t.Fatal("the update didn't finish")
 }
 
+func Test_Read_TreatsADeleteTimeAsNotFound(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "apikeys.googleapis.com", ResourcePath: "projects/{project}/keys/{name}", CollectionPath: "projects/{project}/keys", Gone: &GoneAPI{Field: "deleteTime"}}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	h, _ := newHandlerFor(t, s, map[string][]reply{
+		"GET /projects/p/keys/k": {{200, map[string]any{"uid": "1"}}, {200, map[string]any{"uid": "1", "deleteTime": "2026-12-29T00:00:00Z"}}},
+	})
+
+	_, err := h.Read(context.Background(), testScope, "k")
+	require.NoError(t, err)
+	_, err = h.Read(context.Background(), testScope, "k")
+	require.ErrorIs(t, err, cloudresource.ErrNotFound)
+}
+
 func Test_Read_TreatsAGoneStateAsNotFound(t *testing.T) {
 	t.Parallel()
 	s := &Schema{API: API{

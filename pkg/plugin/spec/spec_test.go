@@ -165,6 +165,11 @@ const shapesDoc = `{
       "getSettings":    {"httpMethod": "GET",   "path": "projects/{projectId}/settings", "response": {"$ref": "Settings"}},
       "updateSettings": {"httpMethod": "PATCH", "path": "projects/{projectId}/settings", "parameters": {"updateMask": {"location": "query"}}, "request": {"$ref": "Settings"}, "response": {"$ref": "Settings"}}
     }},
+    "channels": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "projects/{projectsId}/channels/{channelsId}", "response": {"$ref": "Channel"}},
+      "create": {"httpMethod": "POST",   "path": "{+parent}/channels", "flatPath": "projects/{projectsId}/channels", "parameters": {"channelId": {"location": "query"}}, "request": {"$ref": "Channel"}, "response": {"$ref": "Channel"}},
+      "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "projects/{projectsId}/channels/{channelsId}"}
+    }},
     "contacts": {"methods": {
       "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "organizations/{organizationsId}/contacts/{contactsId}", "response": {"$ref": "Contact"}},
       "create": {"httpMethod": "POST",   "path": "{+parent}/contacts", "flatPath": "organizations/{organizationsId}/contacts", "request": {"$ref": "Contact"}, "response": {"$ref": "Contact"}},
@@ -185,6 +190,7 @@ const shapesDoc = `{
     "TableReference": {"type": "object", "properties": {"projectId": {"type": "string"}, "datasetId": {"type": "string"}, "tableId": {"type": "string"}}},
     "Settings": {"type": "object", "properties": {"mode": {"type": "string"}}},
     "Contact": {"type": "object", "properties": {"name": {"type": "string", "description": "Output only. The resource name, organizations/{organization}/contacts/{contact}."}, "displayName": {"type": "string"}, "createTime": {"type": "string"}}},
+    "Channel": {"type": "object", "properties": {"name": {"type": "string", "description": "Required. The resource name, projects/{project}/channels/{channel}."}, "deleteTime": {"type": "string", "readOnly": true}}},
     "Contacts": {"type": "object", "properties": {"contacts": {"type": "array", "items": {"$ref": "Contact"}}}},
     "Operation": {"type": "object", "properties": {"name": {"type": "string"}, "selfLink": {"type": "string"}, "status": {"type": "string", "enum": ["PENDING", "DONE"]}}}
   }
@@ -237,6 +243,12 @@ func Test_Discovery_Shapes(t *testing.T) {
 	require.Equal(t, cloudresource.OnDeleteNothing, settings.Metadata.OnDelete)
 	require.Equal(t, map[string]string{"/properties/name": "settings"}, settings.Defaults)
 	require.Empty(t, settings.Required)
+
+	// The create needs the full name in the body too, and a read shows a deleted channel by its deleteTime.
+	channel := build("channels")
+	require.Equal(t, "channelId", channel.API.Create.IDParam)
+	require.Equal(t, map[string]string{"name": "projects/{project}/channels/{name}"}, channel.API.Body)
+	require.Equal(t, &rest.GoneAPI{Field: "deleteTime"}, channel.API.Gone)
 
 	// The cloud picks the ID, outside any project.
 	contact := build("contacts")
