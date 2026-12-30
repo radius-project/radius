@@ -22,16 +22,20 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
+	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
@@ -609,4 +613,33 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 	}
 	// The enum's first value, which the cloud leaves out, isn't a change, and an emptied object stays.
 	require.ElementsMatch(t, []string{"remove /http", "remove /labels/a", "remove /source", "remove /trigger/onDemand", "add /trigger/daily", "remove /expiry/ttl"}, paths)
+}
+
+// A client polls an operation's status as often as Retry-After says, so a status in progress carries it. Without it,
+// an SDK poller waits its own default of 30 seconds, as rad resource delete did.
+func TestOperationStatus_RetryAfterWhileInProgress(t *testing.T) {
+	for _, tt := range []struct {
+		state v1.ProvisioningState
+		want  string
+	}{
+		{v1.ProvisioningStateDeleting, strconv.Itoa(int(RetryAfter.Seconds()))},
+		{v1.ProvisioningStateSucceeded, ""},
+	} {
+		t.Run(string(tt.state), func(t *testing.T) {
+			mctrl := gomock.NewController(t)
+			sm := statusmanager.NewMockStatusManager(mctrl)
+			sm.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(&statusmanager.Status{AsyncOperationStatus: v1.AsyncOperationStatus{Status: tt.state}}, nil)
+			c, err := NewOperationStatusController(armrpc_controller.Options{StatusManager: sm})
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodGet, "/planes/gcp/gcp/projects/p/locations/l/providers/GCP.Test/locations/global/operationStatuses/"+uuid.NewString(), nil)
+			req = req.WithContext(rpctest.NewARMRequestContext(req))
+			resp, err := c.Run(req.Context(), nil, req)
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			require.NoError(t, resp.Apply(t.Context(), w, req))
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, tt.want, w.Header().Get("Retry-After"))
+		})
+	}
 }

@@ -84,6 +84,12 @@ func NewOperationStatusController(opts armrpc_controller.Options) (armrpc_contro
 		if err != nil || status == nil {
 			return notFoundOr(id, err)
 		}
+		if !status.Status.IsTerminal() {
+			// A client polls again after Retry-After. Without it, an SDK poller waits its own default, 30 seconds.
+			return armrpc_rest.NewOKResponseWithHeaders(status.AsyncOperationStatus, map[string]string{
+				"Retry-After": strconv.Itoa(int(RetryAfter.Seconds())),
+			}), nil
+		}
 		return armrpc_rest.NewOKResponse(status.AsyncOperationStatus), nil
 	}}, nil
 }
