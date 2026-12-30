@@ -139,14 +139,12 @@ func Generic(ctx context.Context, goos string, goarch string, out string) error 
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if err := writeModule(ctx, dir, "radius-plugin"); err != nil {
-		return err
-	}
+	// main.go comes first: the module's go mod tidy would otherwise drop the Radius version it pins.
 	main := "package main\n\nimport \"" + RadiusModule + "/pkg/plugin/server\"\n\nfunc main() {\n\tserver.Main()\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(main), 0o644); err != nil {
 		return err
 	}
-	if err := goCommand(ctx, dir, "mod", "tidy"); err != nil {
+	if err := writeModule(ctx, dir, "radius-plugin"); err != nil {
 		return err
 	}
 	absOut, err := filepath.Abs(out)

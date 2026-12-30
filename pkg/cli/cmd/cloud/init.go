@@ -343,7 +343,7 @@ func fetch(ctx context.Context, source, dir, file string) ([]byte, error) {
 			case resp.StatusCode == http.StatusOK && err == nil:
 				return data, nil
 			case resp.StatusCode == http.StatusForbidden && browserCheck(resp, data):
-				last = fmt.Errorf("%s asked for a browser check, which rad can't pass", source)
+				last = fmt.Errorf("%s is refusing requests for now with a browser check, which rad can't pass. Sites often do this after many requests", source)
 			case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				last = fmt.Errorf("%s answered %d", source, resp.StatusCode)
 			default:
