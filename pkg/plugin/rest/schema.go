@@ -298,6 +298,10 @@ type UpdateAPI struct {
 	// that changes several fields sends one call at a time, and the other fields last.
 	Calls map[string]FieldCallAPI `json:"calls,omitempty"`
 
+	// Dropped are the values to send for fields the template no longer sets, by the field's dotted path, for an API that
+	// ignores a null or refuses one, such as retentionDays: 30.
+	Dropped map[string]any `json:"dropped,omitempty"`
+
 	// Mask is where the update sends its field mask. Empty means MaskInQuery.
 	Mask MaskLocation `json:"mask,omitempty"`
 

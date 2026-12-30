@@ -158,6 +158,10 @@ type PatchOptions struct {
 	// which AWS cannot clear.
 	Removed []string
 
+	// RemoveReadOnly makes a removed object go with the read-only values in it. Otherwise they keep the object, and the
+	// cloud gets it without the values it needs.
+	RemoveReadOnly bool
+
 	// Equivalent, when set, reports whether AWS's value at path, a key of FlattenProperties, means the same as the
 	// template's, for a value AWS returns in another form that the schema's rules don't cover. Such a value counts as
 	// unchanged. It is used at a path only when Radius knows it owns nothing there that the template drops (see
@@ -389,7 +393,7 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 		isWriteOnlyProperty := slices.Contains(resourceTypeSchema.WriteOnlyProperties, property)
 
 		if _, exists := flattenedDesiredStateObject[k]; !exists && (underAny(k, opts.Removed) || omitted[k] || legacyOmitted[legacyPath(k)]) &&
-			!overlapsAny(k, PropertyPaths(resourceTypeSchema.ReadOnlyProperties)) && !overlapsAny(k, PropertyPaths(resourceTypeSchema.CreateOnlyProperties)) {
+			!overlapsAny(k, readOnlyKept(resourceTypeSchema.ReadOnlyProperties, k, opts)) && !overlapsAny(k, PropertyPaths(resourceTypeSchema.CreateOnlyProperties)) {
 			// Radius set this property in the last deploy and the template no longer sets it: leave it out, so the
 			// patch clears it.
 			continue
@@ -621,6 +625,20 @@ func PropertyPaths(schemaPaths []string) []string {
 		}
 	}
 	return out
+}
+
+// readOnlyKept returns the paths of the read-only properties that keep the flattened path k from being removed: all of
+// them, but with opts.RemoveReadOnly, not those inside a removed object that holds k.
+func readOnlyKept(readOnly []string, k string, opts PatchOptions) []string {
+	paths := PropertyPaths(readOnly)
+	if !opts.RemoveReadOnly {
+		return paths
+	}
+	return slices.DeleteFunc(paths, func(path string) bool {
+		return slices.ContainsFunc(opts.Removed, func(object string) bool {
+			return strings.Count(path, "/") > strings.Count(object, "/") && underAny(k, []string{object}) && overlapsAny(object, []string{path})
+		})
+	})
 }
 
 // overlapsAny reports whether removing the flattened path k removes one of paths or a value inside one: k is one of

@@ -587,12 +587,13 @@ func TestCompare_ADroppedObjectIsRemovedAsAWhole(t *testing.T) {
 			"name": text, "labels": map[string]any{"type": "object", "additionalProperties": text}, "http": map[string]any{"$ref": "#/definitions/Http"},
 			"valueType": map[string]any{"type": "string", "enum": []any{"STRING", "BOOL"}},
 		},
-		Definitions: map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text}}},
+		Definitions:        map[string]any{"Http": map[string]any{"type": "object", "properties": map[string]any{"port": map[string]any{"type": "integer"}, "header": text, "state": text}}},
+		ReadOnlyProperties: []string{"/properties/http/state"},
 	}
 	scope := Scope{PlaneType: "gcp", PlaneName: "gcp", Segments: []resources.ScopeSegment{{Type: "projects", Name: "p"}}}
 	rec := &Record{}
 	rec.Properties.LastApplied = map[string]any{"name": "c", "http": map[string]any{"port": 80}, "labels": map[string]any{"a": "b"}, "valueType": "STRING"}
-	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE"}, "labels": map[string]any{"a": "b", "added": "x"}}
+	current := map[string]any{"name": "c", "http": map[string]any{"port": 80, "header": "NONE", "state": "UP"}, "labels": map[string]any{"a": "b", "added": "x"}}
 
 	cmp, err := compare(rec, scope, schema, current, map[string]any{"name": "c", "valueType": "STRING"}, nil)
 	require.NoError(t, err)

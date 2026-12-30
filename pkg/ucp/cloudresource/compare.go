@@ -76,8 +76,9 @@ func compare(rec *Record, scope Scope, schema *Schema, current map[string]any, d
 		return comparison{}, err
 	}
 	patch, err := propertypatch.GeneratePatchWithOptions(currentJSON, desiredJSON, schemaJSON, propertypatch.PatchOptions{
-		Removed:     wholeObjects(schema, desired, removed),
-		LastApplied: rec.Properties.LastApplied,
+		Removed:        wholeObjects(schema, desired, removed),
+		RemoveReadOnly: true,
+		LastApplied:    rec.Properties.LastApplied,
 	})
 	if err != nil {
 		return comparison{}, err

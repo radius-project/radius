@@ -360,8 +360,23 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 	if len(fields) == 0 {
 		return cloudresource.Started{}, nil
 	}
-
+	h.setDropped(request.Current, target)
 	return h.sendAll(ctx, request, h.writes(request, target, fields))
+}
+
+// setDropped sets each field the update clears to the value its type says to send instead (api.update.dropped).
+func (h *Handler) setDropped(current map[string]any, target map[string]any) {
+	for path, value := range h.api().Update.Dropped {
+		_, was := fieldAt(current, path)
+		_, is := fieldAt(target, path)
+		if i := strings.LastIndex(path, "."); i > 0 && was {
+			// The object that held the field may be gone too.
+			_, was = fieldAt(target, path[:i])
+		}
+		if was && !is {
+			setField(target, path, value)
+		}
+	}
 }
 
 // sendAll sends the first write of an update, and returns the step that sends the rest.

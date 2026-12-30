@@ -15,7 +15,7 @@ code/        optional Go code, only for types that files can't describe
 Four commands work on the repo:
 
 - `rad cloud init <name> --spec <url>` downloads the specs, finds the resource types with their fields and API calls, writes `cloud.yaml`, and lists the types it leaves out with the reason. It also writes a Copilot skill, `.github/skills/finish-plugin`, which a person can use to have Copilot fill in `fixes/` and `tests/` from the docs. rad makes no AI calls.
-- `rad cloud test` runs the plugin and UCP's engine, in process, against a fake that replays `tests/`. A call the tests don't list fails. With `--live`, it runs against the real cloud, and with `--save` records the replies as tests.
+- `rad cloud test` runs the plugin and UCP's engine, in process, against a fake that replays `tests/`. A call the tests don't list fails, and so does a value the template dropped that the cloud still has, unless the step lists it in `keeps`. With `--live`, it runs against the real cloud, and with `--save` records the replies as tests.
 - `rad cloud publish <image>` tests the repo, builds the plugin's binary with the Go toolchain, and pushes an image with the repo's files. No Dockerfile is needed.
 - `rad cloud install <image>` runs the plugin in its own pod, stores its tested types in Radius, and writes the Bicep extension.
 
@@ -25,13 +25,15 @@ Most types need no fix, because the reader finds these in the spec:
 
 - The parents in a path, such as a table's dataset, are properties the template sets. A location defaults to the environment's.
 - An update with a field mask sends the whole resource. Some of GCP's APIs drop the labels when the body leaves them out, whatever the mask says.
+- Without a field mask, an update is a PUT when the API has one. Compute Engine's PATCH says it follows JSON merge patch, but ignores a `null` for many fields, so a value the template drops would stay.
+- A read asks for every field when the docs say it shows only some.
 - A field that changes with a call of its own, such as `setLabels`, gets that call, and fingerprints are sent back.
 - A field that holds a secret by its name, such as `password`, is write-only, though most specs don't say so. Radius keeps only a fingerprint of it.
 - A name the docs don't require is optional, and the cloud picks one.
 - A resource with a `deleteTime`, or a state of `DELETED`, is gone, though the API still returns it.
 - A new resource may take a minute to show up in reads.
 
-`fixes/` corrects the rest. `rest.API` lists every setting. A setting says where something is or what it is called. When a type needs conditions, or calls in an order, it gets Go code in `code/` instead.
+`fixes/` corrects the rest, such as `api.update.dropped`, the value to send for a field the template drops when the API ignores a `null`. `rest.API` lists every setting. A setting says where something is or what it is called. When a type needs conditions, or calls in an order, it gets Go code in `code/` instead.
 
 ## Go code
 

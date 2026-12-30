@@ -197,7 +197,7 @@ func (l *live) save(recorded [][]replay.Call) error {
 				}
 				return keys[match]
 			})
-			out.Reply.Body = withoutSecrets(out.Reply.Body)
+			out.Reply.Body = withoutSecrets(out.Reply.Body, given)
 			s.Steps[i].Calls = append(s.Steps[i].Calls, out)
 		}
 	}
@@ -206,20 +206,21 @@ func (l *live) save(recorded [][]replay.Call) error {
 }
 
 // withoutSecrets returns a reply with each secret in it replaced, by the names of its fields, such as a client secret the
-// cloud made. A recording is a file people commit.
-func withoutSecrets(value any) any {
+// cloud made. A recording is a file people commit. A value the template gives, in given, is in the file already, such as
+// the name of a secret.
+func withoutSecrets(value any, given []byte) any {
 	switch t := value.(type) {
 	case map[string]any:
 		for name, field := range t {
-			if text, ok := field.(string); ok && text != "" && spec.SecretName(name) {
+			if text, ok := field.(string); ok && text != "" && spec.SecretName(name) && !bytes.Contains(given, []byte(`"`+text+`"`)) {
 				t[name] = "hidden"
 				continue
 			}
-			t[name] = withoutSecrets(field)
+			t[name] = withoutSecrets(field, given)
 		}
 	case []any:
 		for i := range t {
-			t[i] = withoutSecrets(t[i])
+			t[i] = withoutSecrets(t[i], given)
 		}
 	}
 	return value

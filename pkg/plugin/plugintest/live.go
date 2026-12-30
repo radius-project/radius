@@ -263,7 +263,7 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 
 	id := l.id(s.Type, s.Alias)
 	made = append(made, id)
-	last := map[string]any{}
+	last, before := map[string]any{}, map[string]any{}
 	recorded := [][]replay.Call{}
 	for i, step := range s.Steps {
 		l.proxy.record(l.options.DropReplies && i == 0)
@@ -284,7 +284,7 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 			if stepErr == nil && reflect.DeepEqual(properties, last) {
 				problems = append(problems, l.writes()...)
 			}
-			last = properties
+			last, before = properties, last
 		}
 		recorded = append(recorded, l.proxy.calls())
 		switch {
@@ -299,6 +299,9 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 			if err := l.host.want(ctx, id, replay.Substitute(step.Want, l.vars).(map[string]any)); err != nil {
 				problems = append(problems, err.Error())
 			}
+		}
+		if len(problems) == 0 && !step.Delete && step.Fails == "" {
+			problems = append(problems, l.host.kept(ctx, id, before, last, step.Keeps)...)
 		}
 		if len(problems) == 0 && step.Delete && !l.stays {
 			problems = append(problems, l.left(ctx, id, last)...)

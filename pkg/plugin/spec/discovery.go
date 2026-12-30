@@ -766,33 +766,35 @@ func scopeInQuery(m *discoveryMethod, scope []string) map[string]string {
 	return query
 }
 
-// readUpdate works out how the resource changes: a PATCH, with a field mask or as a merge patch, or a PUT of the whole
-// resource, and the fields that have a call of their own.
+// readUpdate works out how the resource changes: a PATCH with a field mask, a PUT of the whole resource, or a PATCH as a
+// merge patch, and the fields that have a call of their own.
 func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, nameParam string, scope []string, defaults map[string]string, conv *discoveryConverter) {
 	api, kind := &s.API, d.Schemas[calls.kind]
 	method := calls.patch
+	masked := calls.patch != nil && calls.patch.Parameters["updateMask"] != nil
 	switch {
-	case calls.patch != nil && calls.patch.request() == calls.kind:
-		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskNone
-		switch _, ok := calls.patch.Parameters["updateMask"]; {
-		case ok:
-			api.Update.Mask = rest.MaskInQuery
-		case strings.Contains(calls.patch.Path, "{+"):
-			// An API of this style without a mask replaces every field the body has, with all of its own fields.
-			api.Update.Mask = rest.MaskWhole
-		}
+	case masked && calls.patch.request() == calls.kind:
+		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskInQuery
 	case calls.patch != nil && d.fieldOf(calls.patch.request(), calls.kind) != "" && d.maskField(calls.patch.request()) != "":
 		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskInBody
 		if field := d.maskField(calls.patch.request()); field != "updateMask" {
 			api.Update.MaskField = field
 		}
 		api.Update.BodyField = d.fieldOf(calls.patch.request(), calls.kind)
+	case calls.update != nil && calls.update.request() == calls.kind && calls.update.HTTPMethod == http.MethodPut:
+		// Without a mask, many a PATCH ignores a null, so the value a template drops would stay. A PUT clears it.
+		method = calls.update
+		api.Update.Method, api.Update.Mask = http.MethodPut, rest.MaskWhole
+	case calls.patch != nil && calls.patch.request() == calls.kind:
+		api.Update.Method, api.Update.Mask = calls.patch.HTTPMethod, rest.MaskNone
+		if strings.Contains(calls.patch.Path, "{+") {
+			// An API of this style without a mask replaces every field the body has, with all of its own fields.
+			api.Update.Mask = rest.MaskWhole
+		}
 	case calls.update != nil && calls.update.request() == calls.kind:
 		method = calls.update
 		api.Update.Method, api.Update.Mask = calls.update.HTTPMethod, rest.MaskNone
-		if calls.update.HTTPMethod == http.MethodPut {
-			api.Update.Mask = rest.MaskWhole
-		} else if _, ok := calls.update.Parameters["updateMask"]; ok {
+		if _, ok := calls.update.Parameters["updateMask"]; ok {
 			api.Update.Mask = rest.MaskInQuery
 		}
 	}

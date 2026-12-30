@@ -344,3 +344,31 @@ func Test_ReadFromAList_SendsTheReadsQuery(t *testing.T) {
 	_, err = h.Read(t.Context(), testScope, "none")
 	require.ErrorIs(t, err, cloudresource.ErrNotFound)
 }
+
+// An API that ignores a null gets the value the type says to send for a dropped field, and only when it is dropped.
+func Test_Update_SendsAValueForADroppedField(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		patch jsondiff.Patch
+		body  map[string]any
+	}{
+		"dropped":           {patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/retentionDays"}, {Type: jsondiff.OperationRemove, Path: "/log"}}, body: map[string]any{"retentionDays": float64(30), "log": nil}},
+		"dropped in object": {patch: jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/log/rate"}}, body: map[string]any{"log": map[string]any{"rate": float64(1)}}},
+		"kept":              {patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/description", Value: "new"}}, body: map[string]any{"description": "new"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := &Schema{API: API{
+				Host: "logging.googleapis.com", ResourcePath: "projects/{project}/buckets/{name}", CollectionPath: "projects/{project}/buckets",
+				Update: UpdateAPI{Mask: MaskNone, Dropped: map[string]any{"retentionDays": 30, "log.rate": 1}},
+			}}
+			s.PrimaryIdentifier = []string{"/properties/name"}
+			h, fake := newHandlerFor(t, s, map[string][]reply{"PATCH /projects/p/buckets/b": {{200, map[string]any{}}}})
+			current := map[string]any{"name": "b", "description": "old", "retentionDays": float64(90), "log": map[string]any{"rate": float64(5), "enable": true}}
+
+			_, err := h.Update(t.Context(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "b", Current: current, Desired: map[string]any{"name": "b"}, Patch: tt.patch})
+			require.NoError(t, err)
+			require.Equal(t, []map[string]any{tt.body}, fake.bodies["PATCH /projects/p/buckets/b"])
+		})
+	}
+}

@@ -77,3 +77,12 @@ func Test_LiveSave(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, saved.Steps[0].Deploy)
 }
+
+// A deploy that drops a value the cloud keeps must fail its test, because the next deploy has nothing to change.
+func Test_StillThere(t *testing.T) {
+	last := map[string]any{"tier": "small", "description": "old", "logging": map[string]any{"enable": true, "rate": 5}}
+	shown := map[string]any{"tier": "small", "description": "old", "logging": map[string]any{"enable": false, "rate": 5}}
+	problems := stillThere(last, map[string]any{"tier": "small"}, shown, []string{"logging.rate"})
+	require.Len(t, problems, 1)
+	require.Contains(t, problems[0], "the template dropped description, but the cloud still has old")
+}

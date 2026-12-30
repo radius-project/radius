@@ -149,6 +149,7 @@ const shapesDoc = `{
       "get":    {"httpMethod": "GET",    "path": "projects/{project}/regions/{region}/subnets/{subnet}", "response": {"$ref": "Subnet"}},
       "insert": {"httpMethod": "POST",   "path": "projects/{project}/regions/{region}/subnets", "request": {"$ref": "Subnet"}, "response": {"$ref": "Operation"}},
       "patch":  {"httpMethod": "PATCH",  "path": "projects/{project}/regions/{region}/subnets/{subnet}", "request": {"$ref": "Subnet"}, "response": {"$ref": "Operation"}},
+      "update": {"httpMethod": "PUT",    "path": "projects/{project}/regions/{region}/subnets/{subnet}", "request": {"$ref": "Subnet"}, "response": {"$ref": "Operation"}},
       "delete": {"httpMethod": "DELETE", "path": "projects/{project}/regions/{region}/subnets/{subnet}", "response": {"$ref": "Operation"}}
     }},
     "clusters": {"methods": {
@@ -242,11 +243,12 @@ func Test_Discovery_Shapes(t *testing.T) {
 	require.Contains(t, disk.CreateOnlyProperties, "/properties/sizeGb")
 	require.NotContains(t, disk.CreateOnlyProperties, "/properties/labels")
 
-	// The region defaults to the environment's location, and an update repeats the fingerprint.
+	// The region defaults to the environment's location, and an update repeats the fingerprint. It is a PUT, since the
+	// PATCH has no mask to say what a template dropped.
 	subnet := build("subnets")
 	require.Equal(t, map[string]string{"/properties/region": "{location}"}, subnet.Defaults)
 	require.Equal(t, []string{"name"}, subnet.Required)
-	require.Equal(t, []string{"fingerprint"}, subnet.API.Update.SendBack)
+	require.Equal(t, rest.UpdateAPI{Method: "PUT", Mask: rest.MaskWhole, SendBack: []string{"fingerprint"}}, subnet.API.Update)
 
 	// The create wraps the resource, with its ID and other options next to it.
 	cluster := build("clusters")

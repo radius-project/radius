@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ import (
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/cloudresource"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
 	"github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/frontend/cloudplane"
 	"github.com/radius-project/radius/pkg/ucp/server"
@@ -233,6 +235,7 @@ func (h *host) run(ctx context.Context, def *folder.Plugin, s *replay.Scenario, 
 	id += "/providers/" + s.Type + "/" + s.Alias
 
 	results := []Result{}
+	last := map[string]any{}
 	for i, step := range s.Steps {
 		name := fmt.Sprintf("step %d: deploy", i+1)
 		if step.Delete {
@@ -264,6 +267,13 @@ func (h *host) run(ctx context.Context, def *folder.Plugin, s *replay.Scenario, 
 			if err := h.want(ctx, id, replay.Substitute(step.Want, vars).(map[string]any)); err != nil {
 				problems = append(problems, err.Error())
 			}
+		}
+		if !step.Delete {
+			properties := replay.Substitute(step.Deploy, vars).(map[string]any)
+			if len(problems) == 0 && step.Fails == "" {
+				problems = append(problems, h.kept(ctx, id, last, properties, step.Keeps)...)
+			}
+			last = properties
 		}
 		result := Result{Type: s.Type, Test: filepath.Base(s.File), Step: name}
 		if len(problems) > 0 {
@@ -494,6 +504,32 @@ func (h *host) want(ctx context.Context, id string, want map[string]any) error {
 	}
 	got, _ := resp.body["properties"].(map[string]any)
 	return subset("", want, got)
+}
+
+// kept returns a problem for each value the last deploy set and this one doesn't that the cloud still has, except those
+// at allowed. An API that ignores the change leaves the next deploy with nothing to do, so nothing else shows it.
+func (h *host) kept(ctx context.Context, id string, last map[string]any, properties map[string]any, allowed []string) []string {
+	if len(propertypatch.RemovedPaths(last, properties)) == 0 {
+		return nil
+	}
+	resp, err := h.send(ctx, http.MethodGet, id, nil)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	shown, _ := resp.body["properties"].(map[string]any)
+	return stillThere(last, properties, shown, allowed)
+}
+
+func stillThere(last map[string]any, properties map[string]any, shown map[string]any, allowed []string) []string {
+	before, now := propertypatch.FlattenProperties(last), propertypatch.FlattenProperties(shown)
+	out := []string{}
+	for _, path := range propertypatch.RemovedPaths(last, properties) {
+		dotted := strings.ReplaceAll(path, "/", ".")
+		if value, still := now[path]; still && fmt.Sprint(value) == fmt.Sprint(before[path]) && !slices.Contains(allowed, dotted) {
+			out = append(out, fmt.Sprintf("the template dropped %s, but the cloud still has %v. If the cloud has no way to clear it, or that is its default, list it in the step's keeps", dotted, value))
+		}
+	}
+	return out
 }
 
 func message(resp response) string {

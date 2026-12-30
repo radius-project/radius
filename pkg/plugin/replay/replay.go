@@ -107,6 +107,10 @@ type Step struct {
 	// Want are properties the resource must have after a deploy, at least.
 	Want map[string]any `json:"want,omitempty"`
 
+	// Keeps are dotted paths of values the template dropped in this step that the cloud keeps, because they are its own
+	// defaults or it has no way to clear them. A test fails on any other.
+	Keeps []string `json:"keeps,omitempty"`
+
 	Calls []Call `json:"calls,omitempty"`
 }
 
