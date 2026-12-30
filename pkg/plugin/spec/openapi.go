@@ -243,7 +243,7 @@ func buildOpenAPI(document *Document, doc *openapi3.T, typeName, path, kind, env
 			}
 		}
 	case item.Put != nil && create != item.Put:
-		api.Update.Method, api.Update.Mask = http.MethodPut, rest.MaskNone
+		api.Update.Method, api.Update.Mask = http.MethodPut, rest.MaskWhole
 	default:
 		for name := range properties {
 			createOnly.add("/properties/" + name)
@@ -408,7 +408,7 @@ func (c *collector) flags(ref *openapi3.SchemaRef, pointer string, readOnly, wri
 			readOnly.add(child)
 			continue
 		}
-		if sub.Value != nil && sub.Value.WriteOnly {
+		if sub.Value != nil && (sub.Value.WriteOnly || (sub.Value.Type.Is("string") && holdsSecret(name, sub.Value.Description))) {
 			writeOnly.add(child)
 		}
 		c.flags(sub, child, readOnly, writeOnly, visiting)

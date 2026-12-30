@@ -72,16 +72,22 @@ func (h *Handler) operationToken(operation map[string]any) string {
 	return name
 }
 
-// longRunningStarted reads a start call's response. It returns whether the response is an operation; if so, its
-// token when it hasn't finished, and its failure when it finished with an error.
+// longRunningStarted reads a start call's response. It returns whether the response is an operation; if so, its token
+// unless it finished well. An operation that already failed is polled too, so its failure is the answer of the operation
+// UCP tracks, and not of a call that callers may send again.
 func (h *Handler) longRunningStarted(response map[string]any) (operation bool, token string, failure *cloudresource.Failure) {
 	if !h.isOperation(response) {
 		return false, "", nil
 	}
-	if h.operationDone(response) {
-		return true, "", h.operationFailure(response)
+	token = h.operationToken(response)
+	if !h.operationDone(response) {
+		return true, token, nil
 	}
-	return true, h.operationToken(response), nil
+	failure = h.operationFailure(response)
+	if failure != nil && token != "" {
+		return true, token, nil
+	}
+	return true, "", failure
 }
 
 // operationCall returns the call that reads the operation a token names. A link's path is read on the API's own host,
@@ -184,7 +190,16 @@ func (h *Handler) operationFailure(operation map[string]any) *cloudresource.Fail
 			code, message := fmt.Sprint(m["code"]), fmt.Sprint(m["message"])
 			messages = append(messages, code+": "+message)
 		}
-		return &cloudresource.Failure{Message: "the operation failed: " + strings.Join(messages, "; ")}
+		failure := &cloudresource.Failure{Message: "the operation failed: " + strings.Join(messages, "; ")}
+		// Compute Engine's operations say which HTTP status the failure has, such as 403 for a quota. With a 4xx, the
+		// request was refused and nothing changed.
+		switch status, _ := operation["httpErrorStatusCode"].(float64); {
+		case status == http.StatusConflict:
+			failure.Conflict, failure.Outcome = true, cloudresource.OutcomeRejected
+		case status >= 400 && status < 500:
+			failure.ClientError, failure.Outcome = true, cloudresource.OutcomeRejected
+		}
+		return failure
 	}
 	return nil
 }

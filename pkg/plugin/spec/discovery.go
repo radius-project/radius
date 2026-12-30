@@ -396,7 +396,18 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 		}
 	}
 	d.repeatPath(s, kindSchema, nameParam, resource, scope, conv)
-	d.readUpdate(s, calls, resource, scope, doc.PathDefaults, conv)
+	d.readUpdate(s, calls, resource, nameParam, scope, doc.PathDefaults, conv)
+	if query := nameInQuery(calls.delete, nameParam); query != nil {
+		_, path := d.split(calls.delete)
+		if t, err := template(path, ownParam(path), scope, doc.PathDefaults); err == nil {
+			api.Delete = &rest.CallAPI{Path: t.path, Query: query}
+		}
+	} else if query := scopeInQuery(calls.delete, scope); query != nil {
+		api.Delete = &rest.CallAPI{Query: query}
+	}
+	if query := scopeInQuery(calls.get, scope); query != nil {
+		api.Read = &rest.CallAPI{Query: query}
+	}
 
 	if list := calls.verbs["list"]; list != nil && d.Schemas[list.response()] != nil {
 		for _, field := range sortedKeys(d.Schemas[list.response()].Properties) {
@@ -436,7 +447,9 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	}
 	s.Metadata.IdentityScope = identityScope(resource.path, scope)
 	if s.ServerAssignedName {
-		conv.readOnly.add("/properties/name")
+		if !conv.nameOptional {
+			conv.readOnly.add("/properties/name")
+		}
 		required = slices.DeleteFunc(required, func(name string) bool { return name == "name" })
 	}
 	if api.Update.Method == "" {
@@ -550,13 +563,16 @@ func (d *discoveryDocument) readCreate(s *rest.Schema, calls *discoveryCalls, co
 
 	kind := d.Schemas[calls.kind]
 	name := kind.Properties["name"]
+	listed := calls.verbs["list"] != nil
 	switch {
-	case name != nil && !(describedAssigned(name) && api.FullName):
+	case name != nil && (!api.FullName || (!describedAssigned(name) && (describedGiven(name.Description) || !listed))):
 	case name == nil && d.nameField(kind, calls.get, nameParam) != "":
 		api.NameField = d.nameField(kind, calls.get, nameParam)
 	default:
-		// The cloud picks the name. A create whose reply is lost is found by the display name it was made with.
+		// The cloud picks the name, unless the template sets one and the API may take it. A create whose reply is lost is
+		// found by the display name it was made with.
 		s.ServerAssignedName = true
+		conv.nameOptional = name != nil && !describedAssigned(name)
 		find := &rest.FindAPI{}
 		for _, field := range []string{"displayName", "title", "description"} {
 			if kind.Properties[field] != nil && find.Field == "" {
@@ -630,6 +646,9 @@ func (d *discoveryDocument) nameField(kind *discoverySchema, get *discoveryMetho
 		if kind.Properties[param] != nil {
 			return param
 		}
+		if field := param + "Name"; kind.Properties[field] != nil && kind.Properties[field].Type == "string" && !kind.Properties[field].ReadOnly {
+			return field
+		}
 		for _, field := range sortedKeys(kind.Properties) {
 			if strings.HasSuffix(field, "Reference") && d.resolve(kind.Properties[field]).Properties[param] != nil {
 				return field + "." + param
@@ -662,7 +681,10 @@ func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, na
 			}
 		}
 	}
-	repeat("", kind.Properties)
+	if !s.API.FullName {
+		// With a full name in the body, a locationId says something else, such as a Redis instance's zone.
+		repeat("", kind.Properties)
+	}
 	if reference, _, ok := strings.Cut(s.API.NameField, "."); ok {
 		repeat(reference+".", d.resolve(kind.Properties[reference]).Properties)
 		conv.readOnly.add("/properties/" + reference)
@@ -671,9 +693,35 @@ func (d *discoveryDocument) repeatPath(s *rest.Schema, kind *discoverySchema, na
 	}
 }
 
+// nameInQuery returns the query that names the resource in a call on its collection, such as DELETE users?name=, or nil
+// when the call's path names it.
+func nameInQuery(m *discoveryMethod, nameParam string) map[string]string {
+	if m == nil || nameParam == "" || m.Parameters[nameParam] == nil || m.Parameters[nameParam].Location != "query" {
+		return nil
+	}
+	return map[string]string{nameParam: "{name}"}
+}
+
+// scopeInQuery returns the query parameters a call requires that are parts of the scope, such as projectId, or nil.
+func scopeInQuery(m *discoveryMethod, scope []string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	var query map[string]string
+	for name, p := range m.Parameters {
+		if value := scopeParam(name, scope); p.Location == "query" && p.Required && value != "" {
+			if query == nil {
+				query = map[string]string{}
+			}
+			query[name] = value
+		}
+	}
+	return query
+}
+
 // readUpdate works out how the resource changes: a PATCH, with a field mask or as a merge patch, or a PUT of the whole
 // resource, and the fields that have a call of their own.
-func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, scope []string, defaults map[string]string, conv *discoveryConverter) {
+func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, resource resourceTemplate, nameParam string, scope []string, defaults map[string]string, conv *discoveryConverter) {
 	api, kind := &s.API, d.Schemas[calls.kind]
 	method := calls.patch
 	switch {
@@ -692,7 +740,9 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 	case calls.update != nil && calls.update.request() == calls.kind:
 		method = calls.update
 		api.Update.Method, api.Update.Mask = calls.update.HTTPMethod, rest.MaskNone
-		if _, ok := calls.update.Parameters["updateMask"]; ok && calls.update.HTTPMethod != http.MethodPut {
+		if calls.update.HTTPMethod == http.MethodPut {
+			api.Update.Mask = rest.MaskWhole
+		} else if _, ok := calls.update.Parameters["updateMask"]; ok {
 			api.Update.Mask = rest.MaskInQuery
 		}
 	}
@@ -700,6 +750,7 @@ func (d *discoveryDocument) readUpdate(s *rest.Schema, calls *discoveryCalls, re
 		_, path := d.split(method)
 		if t, err := template(path, ownParam(path), scope, defaults); err == nil && t.path != api.ResourcePath {
 			api.Update.Path = t.path
+			api.Update.Query = nameInQuery(method, nameParam)
 		}
 		if kind.Properties["fingerprint"] != nil {
 			api.Update.SendBack = []string{"fingerprint"}
@@ -749,6 +800,9 @@ type discoveryConverter struct {
 	definitions                                map[string]any
 	readOnly, writeOnly, createOnly, reference set
 	createID                                   string
+
+	// nameOptional is true when the cloud picks the name of a resource that has none.
+	nameOptional bool
 }
 
 func (c *discoveryConverter) convert(s *discoverySchema) map[string]any {
@@ -823,7 +877,7 @@ func (c *discoveryConverter) rules(s *discoverySchema, pointer string, stack []s
 	if describedImmutable(s.Description) {
 		c.createOnly.add(pointer)
 	}
-	if describedWriteOnly(s.Description) {
+	if describedWriteOnly(s.Description) || (s.Type == "string" && holdsSecret(pointer[strings.LastIndex(pointer, "/")+1:], s.Description)) {
 		c.writeOnly.add(pointer)
 	}
 	if describedReference(s.Description) {

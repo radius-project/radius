@@ -192,6 +192,11 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 			// Kept even when the operation failed, because the cloud may have made the resource.
 			rec.Properties.Identifier = progress.Identifier
 		}
+		if failure == nil && op == OperationCreate && rec.Properties.Identifier == "" {
+			// Without it, the next deploy would make the resource again.
+			progress.Failure = &Failure{Message: fmt.Sprintf("the cloud made the %s, but the reply doesn't say which one it is. This is a bug in the plugin", request.ResourceID)}
+			failure = &v1.ErrorDetails{Code: v1.CodeInternal, Message: progress.Failure.Message, Target: request.ResourceID}
+		}
 		if failure == nil {
 			if op == OperationDelete {
 				return true
@@ -205,8 +210,10 @@ func (w *Worker) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, e
 			return true
 		}
 		if op == OperationCreate && progress.Failure.Outcome != OutcomeApplied {
-			// The cloud may have made the resource. The record keeps the client token and identifier, so the next
-			// deploy looks for it first.
+			// The cloud may have made the resource. The record keeps a client token and the identifier, so the next
+			// deploy looks for it first. The token is a new one: the operation is over, and a cloud that got the same
+			// token again would answer with this failure and not try again.
+			rec.Properties.ClientToken = uuid.New().String()
 			rec.Properties.LastError = failure
 			rec.clearOperation()
 			rec.SetProvisioningState(v1.ProvisioningStateFailed)

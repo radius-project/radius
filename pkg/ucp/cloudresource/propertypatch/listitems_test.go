@@ -775,3 +775,31 @@ func Test_RemovePaths(t *testing.T) {
 	}, properties)
 	require.NotPanics(t, func() { RemovePaths(nil, []string{"A"}) })
 }
+
+// Test_GeneratePatchWithOptions_Zero covers a template's false or 0 where the cloud reports nothing, as Google's APIs
+// leave it out: it is unchanged unless the last deploy may have set another value there.
+func Test_GeneratePatchWithOptions_Zero(t *testing.T) {
+	t.Parallel()
+
+	schema := []byte(`{"properties": {}}`)
+	for name, tt := range map[string]struct {
+		lastApplied, current, desired map[string]any
+		want                          []string
+	}{
+		"false":                  {lastApplied: map[string]any{"cdn": false}, desired: map[string]any{"cdn": false}},
+		"0":                      {lastApplied: map[string]any{"size": 0}, desired: map[string]any{"size": 0}},
+		"a 64-bit 0":             {lastApplied: map[string]any{"slots": "0"}, desired: map[string]any{"slots": "0"}},
+		"inside a list item":     {lastApplied: map[string]any{"disks": []any{map[string]any{"name": "a", "boot": false}}}, current: map[string]any{"disks": []any{map[string]any{"name": "a"}}}, desired: map[string]any{"disks": []any{map[string]any{"name": "a", "boot": false}}}},
+		"the last deploy set it": {lastApplied: map[string]any{"cdn": true}, desired: map[string]any{"cdn": false}, want: []string{"add /cdn"}},
+		"the cloud has true":     {lastApplied: map[string]any{"cdn": false}, current: map[string]any{"cdn": true}, desired: map[string]any{"cdn": false}, want: []string{"replace /cdn"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			current := tt.current
+			if current == nil {
+				current = map[string]any{}
+			}
+			require.ElementsMatch(t, orEmpty(tt.want), patchOps(t, current, tt.desired, schema, PatchOptions{LastApplied: tt.lastApplied}))
+		})
+	}
+}

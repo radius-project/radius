@@ -233,3 +233,25 @@ func Test_Update_RefusesToSaveAWriteOnlyValueForALaterCall(t *testing.T) {
 		})
 	}
 }
+
+func Test_Update_SendsTheWholeResourceWithAMask(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{
+		Host: "monitoring.googleapis.com", ResourcePath: "projects/{project}/checks/{name}", CollectionPath: "projects/{project}/checks", Update: UpdateAPI{Mask: MaskInQuery},
+	}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.WriteOnlyProperties = []string{"/properties/http/auth/password"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{"PATCH /projects/p/checks/c": {{200, map[string]any{}}}})
+
+	// Some APIs clear the labels when the body leaves them out, though the mask doesn't name them. And the cloud replaces
+	// http as a whole, so an update of its path without the password would remove the password.
+	_, err := h.Update(context.Background(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "c",
+		Current: map[string]any{"name": "c", "labels": map[string]any{"a": "b"}, "http": map[string]any{"path": "/", "auth": map[string]any{"user": "u"}}},
+		Desired: map[string]any{"name": "c", "http": map[string]any{"path": "/live", "auth": map[string]any{"user": "u", "password": "x"}}},
+		Patch:   jsondiff.Patch{{Type: "replace", Path: "/http/path", Value: "/live"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{
+		"name": "c", "labels": map[string]any{"a": "b"}, "http": map[string]any{"path": "/live", "auth": map[string]any{"user": "u", "password": "x"}},
+	}, fake.bodies["PATCH /projects/p/checks/c"][0])
+}

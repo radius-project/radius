@@ -288,8 +288,8 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 		current, ok := flattenedCurrentStateObject[k]
 		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
 			((owned != nil && ownsSame(owned, k, v)) || (underAny(k, createOnly) && !overlapsAny(k, writeOnlyPaths))) {
-			// AWS reports nothing, and a read may leave out an empty list or string, such as a native handler's read
-			// of Tags or a Description. The last deploy set the same value, so leave AWS's value as it is. Without a
+			// AWS reports nothing, and a read may leave out an empty value, such as a native handler's read of Tags or a
+			// Description, or a false in a reply of Google's. The last deploy set the same value, so leave AWS's value as it is. Without a
 			// record, such as on a take-over, the template's value is sent, because AWS may not have reported values
 			// it has, except at a create-only path: an update can't change it, so sending it can only fail. A value
 			// at, inside, or holding a write-only path is still sent, because AWS never reports it, and the
@@ -501,10 +501,20 @@ func ownsSame(owned map[string]any, k string, v any) bool {
 	return ok && reflect.DeepEqual(applied, v)
 }
 
-// isEmptyValue reports whether v is a list with no items or "".
+// isEmptyValue reports whether v is a value a read may leave out: a list with no items, "", false, or 0. Google's APIs
+// leave out all of them, and write a 64-bit 0 as "0".
 func isEmptyValue(v any) bool {
-	list, ok := v.([]any)
-	return (ok && len(list) == 0) || v == ""
+	switch t := v.(type) {
+	case []any:
+		return len(t) == 0
+	case string:
+		return t == "" || t == "0"
+	case bool:
+		return !t
+	case float64:
+		return t == 0
+	}
+	return false
 }
 
 // reportsNothingAt reports whether the flattened state has no value at, under, or over path, other than null at path

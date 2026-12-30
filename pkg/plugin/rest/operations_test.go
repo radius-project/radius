@@ -134,6 +134,26 @@ func Test_StatusOperation_DoneWithErrorsFails(t *testing.T) {
 	require.Contains(t, progress.Failure.Message, "INVALID_INSTANCE_PROPERTY: The instance property is invalid.")
 }
 
+// Compute Engine can answer a create with an operation that already failed, such as for a quota. It is polled like any
+// other, so its failure is the operation's result and nobody sends the create again.
+func Test_StatusOperation_AlreadyFailedIsPolled(t *testing.T) {
+	t.Parallel()
+	failed := sqlOperation("DONE")
+	failed["error"] = map[string]any{"errors": []any{map[string]any{"code": "QUOTA_EXCEEDED", "message": "Quota 'CPUS' exceeded."}}}
+	failed["httpErrorStatusCode"] = 403
+	h, _ := newTestHandler(t, sqlAPI, map[string][]reply{
+		"POST /v1/projects/p/instances":     {{200, failed}},
+		"GET /v1/projects/p/operations/op1": {{200, failed}},
+	})
+	ctx := context.Background()
+
+	started, err := h.Create(ctx, cloudresource.CreateRequest{Scope: testScope, Identifier: "db", Properties: map[string]any{"name": "db"}})
+	require.NoError(t, err)
+	progress, err := h.Progress(ctx, cloudresource.ProgressRequest{Scope: testScope, Identifier: "db", Operation: cloudresource.OperationCreate, Token: started.Token})
+	require.NoError(t, err)
+	require.Equal(t, &cloudresource.Failure{Message: "the operation failed: QUOTA_EXCEEDED: Quota 'CPUS' exceeded.", ClientError: true, Outcome: cloudresource.OutcomeRejected}, progress.Failure)
+}
+
 func Test_StatusOperation_LinkOnAnotherHostIsReadOnTheAPIsHost(t *testing.T) {
 	t.Parallel()
 	h, _ := newTestHandler(t, sqlAPI, nil)

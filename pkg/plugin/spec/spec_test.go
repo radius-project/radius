@@ -170,6 +170,18 @@ const shapesDoc = `{
       "create": {"httpMethod": "POST",   "path": "{+parent}/channels", "flatPath": "projects/{projectsId}/channels", "parameters": {"channelId": {"location": "query"}}, "request": {"$ref": "Channel"}, "response": {"$ref": "Channel"}},
       "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "projects/{projectsId}/channels/{channelsId}"}
     }},
+    "dashboards": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "projects/{projectsId}/dashboards/{dashboardsId}", "response": {"$ref": "Dashboard"}},
+      "create": {"httpMethod": "POST",   "path": "{+parent}/dashboards", "flatPath": "projects/{projectsId}/dashboards", "request": {"$ref": "Dashboard"}, "response": {"$ref": "Dashboard"}},
+      "list":   {"httpMethod": "GET",    "path": "{+parent}/dashboards", "flatPath": "projects/{projectsId}/dashboards", "response": {"$ref": "Dashboards"}},
+      "delete": {"httpMethod": "DELETE", "path": "{+name}", "flatPath": "projects/{projectsId}/dashboards/{dashboardsId}"}
+    }},
+    "users": {"methods": {
+      "get":    {"httpMethod": "GET",    "path": "projects/{project}/users/{name}", "response": {"$ref": "User"}},
+      "insert": {"httpMethod": "POST",   "path": "projects/{project}/users", "request": {"$ref": "User"}, "response": {"$ref": "Operation"}},
+      "update": {"httpMethod": "PUT",    "path": "projects/{project}/users", "parameters": {"name": {"location": "query"}}, "request": {"$ref": "User"}, "response": {"$ref": "Operation"}},
+      "delete": {"httpMethod": "DELETE", "path": "projects/{project}/users", "parameters": {"name": {"location": "query"}}, "response": {"$ref": "Operation"}}
+    }},
     "contacts": {"methods": {
       "get":    {"httpMethod": "GET",    "path": "{+name}", "flatPath": "organizations/{organizationsId}/contacts/{contactsId}", "response": {"$ref": "Contact"}},
       "create": {"httpMethod": "POST",   "path": "{+parent}/contacts", "flatPath": "organizations/{organizationsId}/contacts", "request": {"$ref": "Contact"}, "response": {"$ref": "Contact"}},
@@ -191,6 +203,10 @@ const shapesDoc = `{
     "Settings": {"type": "object", "properties": {"mode": {"type": "string"}}},
     "Contact": {"type": "object", "properties": {"name": {"type": "string", "description": "Output only. The resource name, organizations/{organization}/contacts/{contact}."}, "displayName": {"type": "string"}, "createTime": {"type": "string"}}},
     "Channel": {"type": "object", "properties": {"name": {"type": "string", "description": "Required. The resource name, projects/{project}/channels/{channel}."}, "deleteTime": {"type": "string", "readOnly": true}}},
+    "Dashboard": {"type": "object", "properties": {"name": {"type": "string", "description": "Identifier. The resource name of the dashboard."}, "displayName": {"type": "string"}}},
+    "Dashboards": {"type": "object", "properties": {"dashboards": {"type": "array", "items": {"$ref": "Dashboard"}}}},
+    "User": {"type": "object", "properties": {"name": {"type": "string"}, "password": {"type": "string", "description": "The password for the user."}, "auth": {"$ref": "Auth"}}},
+    "Auth": {"type": "object", "properties": {"sharedSecret": {"type": "string"}, "secretManagerStoredPassword": {"type": "string"}, "secret": {"type": "string", "description": "The name of the secret in Secret Manager."}}},
     "Contacts": {"type": "object", "properties": {"contacts": {"type": "array", "items": {"$ref": "Contact"}}}},
     "Operation": {"type": "object", "properties": {"name": {"type": "string"}, "selfLink": {"type": "string"}, "status": {"type": "string", "enum": ["PENDING", "DONE"]}}}
   }
@@ -249,6 +265,19 @@ func Test_Discovery_Shapes(t *testing.T) {
 	require.Equal(t, "channelId", channel.API.Create.IDParam)
 	require.Equal(t, map[string]string{"name": "projects/{project}/channels/{name}"}, channel.API.Body)
 	require.Equal(t, &rest.GoneAPI{Field: "deleteTime"}, channel.API.Gone)
+
+	// A template may set the ID, and the cloud picks one otherwise.
+	dashboard := build("dashboards")
+	require.True(t, dashboard.ServerAssignedName)
+	require.Empty(t, dashboard.Required)
+	require.NotContains(t, dashboard.ReadOnlyProperties, "/properties/name")
+
+	// A secret is write-only though the spec doesn't say so, and the name of a stored secret isn't.
+	user := build("users")
+	require.Equal(t, []string{"/properties/auth/sharedSecret", "/properties/password"}, user.WriteOnlyProperties)
+	// The update and the delete name the resource in the query.
+	require.Equal(t, rest.UpdateAPI{Method: "PUT", Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}, Mask: rest.MaskWhole}, user.API.Update)
+	require.Equal(t, &rest.CallAPI{Path: "projects/{project}/users", Query: map[string]string{"name": "{name}"}}, user.API.Delete)
 
 	// The cloud picks the ID, outside any project.
 	contact := build("contacts")

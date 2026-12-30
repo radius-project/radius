@@ -66,8 +66,7 @@ const (
 	// MaskNone sends no mask: the body is a JSON merge patch of the changed fields.
 	MaskNone MaskLocation = "none"
 
-	// MaskWhole sends no mask and the whole resource, as a PUT does, for an API whose PATCH replaces every field it
-	// gets.
+	// MaskWhole sends no mask and the whole resource, for a PUT, and for an API whose PATCH replaces every field it gets.
 	MaskWhole MaskLocation = "whole"
 )
 
@@ -146,7 +145,8 @@ type API struct {
 	// response}. Empty means that shape.
 	LongRunning *LongRunningAPI `json:"longRunning,omitempty"`
 
-	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration.
+	// WaitAfterCreate is how long after a create the API may still answer 404 to a read, as a Go duration. Empty means a
+	// minute.
 	WaitAfterCreate string `json:"waitAfterCreate,omitempty"`
 
 	// ListField is the field of a list response that holds the resources. Empty means the type can't be listed.
@@ -281,6 +281,10 @@ type UpdateAPI struct {
 	// Path, when set, is the update's path relative to BasePath. Empty means ResourcePath.
 	Path string `json:"path,omitempty"`
 
+	// Query are the update's query parameters, with templates as in paths, such as autoscaler: "{name}" for an API
+	// that updates on the collection.
+	Query map[string]string `json:"query,omitempty"`
+
 	// SendBack are fields the update must repeat from the resource as it is now, such as fingerprint, which the API
 	// uses to refuse an update made from an old copy.
 	SendBack []string `json:"sendBack,omitempty"`
@@ -345,8 +349,15 @@ type LongRunningAPI struct {
 	ErrorsField string `json:"errorsField,omitempty"`
 }
 
-// CreateWait returns WaitAfterCreate as a duration, or zero.
+// defaultCreateWait covers the clouds whose reads lag their writes. A create the cloud accepted rarely disappears, so
+// waiting costs little.
+const defaultCreateWait = time.Minute
+
+// CreateWait returns WaitAfterCreate as a duration, or its default.
 func (a API) CreateWait() time.Duration {
+	if a.WaitAfterCreate == "" {
+		return defaultCreateWait
+	}
 	d, _ := time.ParseDuration(a.WaitAfterCreate)
 	return d
 }
