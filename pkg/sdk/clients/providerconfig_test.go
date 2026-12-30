@@ -109,13 +109,13 @@ func Test_ProviderConfig_GCPIsACloud(t *testing.T) {
 
 func TestProviderConfig_Clouds(t *testing.T) {
 	config := NewDefaultProviderConfig("rg")
-	config.Clouds = map[string]*Cloud{"stackit": {Type: "stackit", Value: Value{Scope: "/planes/stackit/stackit/projects/p/regions/eu01", Owner: "o"}}}
+	config.Clouds = map[string]*Cloud{"gcp": {Type: "gcp", Value: Value{Scope: "/planes/gcp/gcp/projects/p/locations/us-central1", Owner: "o"}}}
 
 	data, err := json.Marshal(config)
 	require.NoError(t, err)
 	raw := map[string]any{}
 	require.NoError(t, json.Unmarshal(data, &raw))
-	require.Equal(t, map[string]any{"type": "stackit", "value": map[string]any{"scope": "/planes/stackit/stackit/projects/p/regions/eu01", "owner": "o"}}, raw["stackit"])
+	require.Equal(t, map[string]any{"type": "gcp", "value": map[string]any{"scope": "/planes/gcp/gcp/projects/p/locations/us-central1", "owner": "o"}}, raw["gcp"])
 	require.Contains(t, raw, "radius")
 
 	parsed := ProviderConfig{}

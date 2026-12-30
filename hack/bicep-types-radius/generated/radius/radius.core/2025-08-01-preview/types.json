@@ -1343,7 +1343,7 @@
           "$ref": "#/123"
         },
         "flags": 0,
-        "description": "(Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane type, such as `stackit`."
+        "description": "(Optional) Configuration for deploying resources to clouds that plugins add to Radius, keyed by the cloud's plane type, such as `gcp`."
       }
     }
   },
@@ -1416,7 +1416,7 @@
           "$ref": "#/0"
         },
         "flags": 1,
-        "description": "(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`. The scope's segments are the ones the cloud's provider declares."
+        "description": "(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/gcp/gcp/projects/{project}/locations/{location}`. The scope's segments are the ones the cloud's plugin declares."
       }
     }
   },

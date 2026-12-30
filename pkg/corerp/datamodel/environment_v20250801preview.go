@@ -66,7 +66,7 @@ type Providers_v20250801preview struct {
 	// AWS provider configuration
 	AWS *ProvidersAWS_v20250801preview `json:"aws,omitempty"`
 
-	// Clouds are the clouds cloud provider plugins serve, keyed by plane type, such as stackit.
+	// Clouds are the clouds plugins add to Radius, keyed by plane type, such as gcp.
 	Clouds map[string]ProvidersCloud_v20250801preview `json:"clouds,omitempty"`
 
 	// Kubernetes provider configuration
@@ -105,8 +105,8 @@ type ProvidersAWS_v20250801preview struct {
 	Region string `json:"region"`
 }
 
-// ProvidersCloud_v20250801preview is a cloud a cloud provider plugin serves.
+// ProvidersCloud_v20250801preview is a cloud that a plugin adds to Radius.
 type ProvidersCloud_v20250801preview struct {
-	// Scope is the UCP scope of the cloud's resources, such as /planes/stackit/stackit/projects/p/regions/eu01.
+	// Scope is the UCP scope of the cloud's resources, such as /planes/gcp/gcp/projects/p/locations/us-central1.
 	Scope string `json:"scope"`
 }

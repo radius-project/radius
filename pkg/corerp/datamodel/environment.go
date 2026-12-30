@@ -80,7 +80,7 @@ type Providers struct {
 	Azure ProvidersAzure `json:"azure"`
 	// AWS provider information
 	AWS ProvidersAWS `json:"aws"`
-	// Clouds are the clouds cloud provider plugins serve, keyed by plane type, such as stackit.
+	// Clouds are the clouds plugins add to Radius, keyed by plane type, such as gcp.
 	Clouds map[string]ProvidersCloud `json:"clouds,omitempty"`
 }
 
@@ -89,9 +89,9 @@ func (p Providers) IsZero() bool {
 	return p.Azure == (ProvidersAzure{}) && p.AWS == (ProvidersAWS{}) && len(p.Clouds) == 0
 }
 
-// ProvidersCloud is a cloud a cloud provider plugin serves.
+// ProvidersCloud is a cloud that a plugin adds to Radius.
 type ProvidersCloud struct {
-	// Scope is the UCP scope of the cloud's resources, such as /planes/stackit/stackit/projects/p/regions/eu01.
+	// Scope is the UCP scope of the cloud's resources, such as /planes/gcp/gcp/projects/p/locations/us-central1.
 	Scope string `json:"scope,omitempty"`
 }
 

@@ -203,9 +203,9 @@ model ProvidersAws {
   region: string;
 }
 
-@doc("A cloud a cloud provider plugin serves, such as STACKIT.")
+@doc("A cloud that a plugin adds to Radius, such as GCP.")
 model ProvidersCloud {
-  @doc("(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`. The scope's segments are the ones the cloud's provider declares.")
+  @doc("(Required) UCP scope that the cloud's resources are deployed into, for example `/planes/gcp/gcp/projects/{project}/locations/{location}`. The scope's segments are the ones the cloud's plugin declares.")
   scope: string;
 }
 
@@ -219,7 +219,7 @@ model Providers {
   @doc("(Optional) Configuration for deploying resources to AWS.")
   aws?: ProvidersAws;
 
-  @doc("(Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane type, such as `stackit`.")
+  @doc("(Optional) Configuration for deploying resources to clouds that plugins add to Radius, keyed by the cloud's plane type, such as `gcp`.")
   clouds?: Record<ProvidersCloud>;
 }
 

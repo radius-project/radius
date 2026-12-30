@@ -100,12 +100,12 @@ type ProviderConfig struct {
 	AWS         *AWS         `json:"aws,omitempty"`
 	Deployments *Deployments `json:"deployments,omitempty"`
 
-	// Clouds are the configs of the clouds cloud provider plugins serve, keyed by the Bicep extension's name, which
-	// is the cloud's plane type, such as stackit. They are written next to the other providers.
+	// Clouds are the configs of the clouds plugins add to Radius, keyed by the Bicep extension's name, which is the
+	// cloud's plane type, such as gcp. They are written next to the other providers.
 	Clouds map[string]*Cloud `json:"-"`
 }
 
-// Cloud is the provider config of a cloud a cloud provider plugin serves.
+// Cloud is the provider config of a cloud that a plugin adds to Radius.
 type Cloud struct {
 	Type  string `json:"type,omitempty"`
 	Value Value  `json:"value"`

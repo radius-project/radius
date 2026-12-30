@@ -169,7 +169,7 @@ func toProvidersDataModel(providers *Providers) *datamodel.Providers_v20250801pr
 		}
 	}
 
-	// Convert the clouds cloud provider plugins serve
+	// Convert the clouds plugins add to Radius
 	for name, cloud := range providers.Clouds {
 		if cloud == nil {
 			continue
@@ -223,7 +223,7 @@ func fromProvidersDataModel(providers *datamodel.Providers_v20250801preview) *Pr
 		}
 	}
 
-	// Convert the clouds cloud provider plugins serve
+	// Convert the clouds plugins add to Radius
 	for name, cloud := range providers.Clouds {
 		if result.Clouds == nil {
 			result.Clouds = map[string]*ProvidersCloud{}

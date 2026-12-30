@@ -591,8 +591,8 @@ type Providers struct {
 	// (Optional) Configuration for deploying resources to Azure.
 	Azure *ProvidersAzure
 
-	// (Optional) Configuration for deploying resources to clouds that cloud provider plugins serve, keyed by the cloud's plane
-	// type, such as `stackit`.
+	// (Optional) Configuration for deploying resources to clouds that plugins add to Radius, keyed by the cloud's plane type,
+	// such as `gcp`.
 	Clouds map[string]*ProvidersCloud
 
 	// (Optional) Configuration for deploying resources to Kubernetes.
@@ -621,10 +621,10 @@ type ProvidersAzure struct {
 	ResourceGroupName *string
 }
 
-// ProvidersCloud - A cloud a cloud provider plugin serves, such as STACKIT.
+// ProvidersCloud - A cloud that a plugin adds to Radius, such as GCP.
 type ProvidersCloud struct {
-	// REQUIRED; (Required) UCP scope that the cloud's resources are deployed into, for example `/planes/stackit/stackit/projects/{project}/regions/{region}`.
-	// The scope's segments are the ones the cloud's provider declares.
+	// REQUIRED; (Required) UCP scope that the cloud's resources are deployed into, for example `/planes/gcp/gcp/projects/{project}/locations/{location}`.
+	// The scope's segments are the ones the cloud's plugin declares.
 	Scope *string
 }
 
