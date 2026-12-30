@@ -205,6 +205,12 @@ func (l *live) save(recorded [][]replay.Call) error {
 	return writeScenario(&s)
 }
 
+// opaque matches the name of a field whose value may hold more than it shows, such as a project number in base64.
+var opaque = regexp.MustCompile(`(?i)(source_?token|encrypted_?credential)$`)
+
+// signedLink matches a link that gives access to whoever has it, such as a signed URL of Cloud Storage or S3.
+var signedLink = regexp.MustCompile(`(?i)[?&](x-[a-z]+-)?(signature|sig)=`)
+
 // withoutSecrets returns a reply with each secret in it replaced, by the names of its fields, such as a client secret the
 // cloud made. A recording is a file people commit. A value the template gives, in given, is in the file already, such as
 // the name of a secret.
@@ -212,7 +218,7 @@ func withoutSecrets(value any, given []byte) any {
 	switch t := value.(type) {
 	case map[string]any:
 		for name, field := range t {
-			if text, ok := field.(string); ok && text != "" && spec.SecretName(name) && !bytes.Contains(given, []byte(`"`+text+`"`)) {
+			if text, ok := field.(string); ok && text != "" && (spec.SecretName(name) || opaque.MatchString(name) || signedLink.MatchString(text)) && !bytes.Contains(given, []byte(`"`+text+`"`)) {
 				t[name] = "hidden"
 				continue
 			}

@@ -64,13 +64,13 @@ func Test_LiveSave(t *testing.T) {
 	}
 	call := replay.Call{
 		Request: replay.Request{Method: "GET", URL: "https://keys.googleapis.com/v1/projects/real-project/keys/run1"},
-		Reply:   replay.Reply{Status: 200, Body: map[string]any{"owner": "projects/987654", "keyString": "s3cret"}},
+		Reply:   replay.Reply{Status: 200, Body: map[string]any{"owner": "projects/987654", "keyString": "s3cret", "upload": "https://storage.googleapis.com/b/o?X-Goog-Date=1&X-Goog-Signature=f00d"}},
 	}
 	require.NoError(t, l.save([][]replay.Call{{call}, {call}}))
 
 	data, err := os.ReadFile(file)
 	require.NoError(t, err)
-	for _, hidden := range []string{"987654", "real-project", "s3cret"} {
+	for _, hidden := range []string{"987654", "real-project", "s3cret", "f00d"} {
 		require.NotContains(t, string(data), hidden)
 	}
 	saved, err := replay.Load(file)
