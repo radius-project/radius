@@ -42,7 +42,7 @@ func Test_Find(t *testing.T) {
 		{"one made after the intent", []any{item("1", "web", intent.Add(time.Second)), item("2", "other", intent)}, "1", ""},
 		{"one made well before is another resource", []any{item("1", "web", intent.Add(-time.Hour))}, "", ""},
 		{"one made around the intent", []any{item("1", "web", intent.Add(-time.Minute))}, "", "1 resources have name"},
-		{"several", []any{item("1", "web", intent.Add(time.Second)), item("2", "web", intent.Add(2 * time.Second))}, "", "2 resources have name"},
+		{"several", []any{item("1", "web", intent.Add(time.Second)), item("2", "web", intent.Add(2*time.Second))}, "", "2 resources have name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
