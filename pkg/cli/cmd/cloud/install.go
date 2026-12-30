@@ -70,8 +70,8 @@ func NewInstallCommand(factory framework.Factory) (*cobra.Command, framework.Run
 rad cloud install runs the plugin's image in its own pod in radius-system, asks Radius to add the types the plugin
 serves, and writes the Bicep extension for them. Radius stores the types, so a plugin that is down fails only its own
 cloud's deploys. The plugin leaves out a type with no test. Radius refuses a plugin that asks for something it doesn't
-support, a name or namespace already in use, and a change to the types while the cloud's resources exist. An image
-that describes the same types, such as a fix, can always replace the one installed; if Radius refuses the new image,
+support, a name or namespace already in use, and an image that drops a type, or changes how a type's resources are
+identified, while that type has resources. New types, rules, and calls are allowed. If Radius refuses the new image,
 the plugin goes back to the one before.
 
 Radius signs in to the cloud and sends the plugin a short-lived token for each call, never the stored credential.`,
