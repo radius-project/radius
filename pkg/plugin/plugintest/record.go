@@ -114,6 +114,10 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			note = note[:min(len(note), 600)]
 		}
 		r.logf("%s %s %d%s", req.Method, target, resp.StatusCode, note)
+		if resp.StatusCode == http.StatusNotFound && strings.Contains(req.URL.Path, "/operations/") {
+			// Radius then reads the resource, which may show a create that is about to fail.
+			r.logf("Warning: the cloud has no operation there. Check that the type polls the right address.")
+		}
 	}
 	r.mu.Lock()
 	r.recorded = append(r.recorded, call)
