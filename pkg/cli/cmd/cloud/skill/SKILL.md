@@ -38,7 +38,10 @@ A plugin adds a cloud to Radius. Its repo holds `cloud.yaml`, the cloud's API sp
    - the API takes an idempotency key or request ID on writes, so a write sent twice applies once: `api.requestIdParam`, set to the query parameter's name. Radius sends a write again when it can't tell whether the cloud got it, such as when the plugin restarts in between
    - the spec has a rule wrong: `removeReadOnlyProperties`, `removeCreateOnlyProperties`, or `removeRequired`
    - a field looks like a secret, by name or description, but the docs say it only names one, such as a reference to a stored secret: `notSecretProperties`
+   - creating the resource, or turning it on, can't be undone, though the API has a delete, such as a commitment that lasts until it ends: `permanent`, set to the reason. `rad cloud test --live` then refuses the type unless the person passes `--allow-permanent`
    - how an update without a field mask treats an object or a map it gets: `api.update.mask`. `fields`, the default, sends each changed top-level field whole, for an API that replaces each field it gets. `none` sends a JSON merge patch, for an API whose docs say it merges objects, such as one that takes `application/merge-patch+json`. If the docs don't say, leave the default: a merge patch to an API that replaces fields would drop the other keys of a map.
+
+   Never add a parameter that skips one of the cloud's safety checks or a grace period, such as `force`, `ignoreWarnings`, or `skipGracePeriod`. The person hasn't asked for it, so the cloud must refuse, and Radius shows its answer.
 
    Check nested fields too. When the resource page links another page for a field, such as the resource of each entry of a list, read that page and add its rules under the field's path, such as `/properties/parts/*/serial`.
 

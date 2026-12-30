@@ -19,6 +19,7 @@ package plugintest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,4 +95,26 @@ func Test_RunLive_RefusesATestThatIsForTheFakeOnly(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte("type: GCP.Contacts/Contact\nfakeOnly: Google emails each contact.\nsteps: [{delete: true}]\n"), 0o600))
 	_, err := RunLive(t.Context(), &folder.Folder{}, file, LiveOptions{})
 	require.ErrorContains(t, err, "Google emails each contact.")
+}
+
+// A live run must not make something that nobody can undo unless the person says so, not even as another test's setup.
+func Test_RunLive_RefusesWhatCannotBeUndone(t *testing.T) {
+	const widget = "type: Widgets.Widgets/Widget\nsteps: [{deploy: {name: w}}]\n"
+	for _, tt := range []struct{ name, fixes, test, want string }{
+		{"a fix says so", "permanent: A widget lasts a year.\n", widget, "A widget lasts a year. Pass --allow-permanent"},
+		{"the API has no delete", "metadata: {onDelete: nothing}\n", widget, "Radius can't delete it"},
+		{"the setup of another type's test", "permanent: A widget lasts a year.\n", "type: Widgets.Widgets/Gadget\nsetup: [{alias: w, type: Widgets.Widgets/Widget, deploy: {name: w}}]\nsteps: [{deploy: {name: g}}]\n", "makes a Widgets.Widgets/Widget"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := widgetFolder(t, tt.fixes)
+			gadget := strings.Replace(widgetCloud, "types:\n", "types:\n  - {type: Widgets.Widgets/Gadget, spec: spec/widgets.json, resource: projects.widgets}\n", 1)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, folder.FileName), []byte(gadget), 0o600))
+			f, err := folder.Load(dir)
+			require.NoError(t, err)
+			file := filepath.Join(dir, "test.yaml")
+			require.NoError(t, os.WriteFile(file, []byte(tt.test), 0o600))
+			_, err = RunLive(t.Context(), f, file, LiveOptions{})
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
 }

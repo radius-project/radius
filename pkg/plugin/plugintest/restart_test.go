@@ -194,15 +194,20 @@ func (p *pluginProcess) start() {
 
 func (p *pluginProcess) stop() { p.server.Stop() }
 
-// startWidgets starts the widget cloud, a plugin for it with fixes, and UCP, and installs the plugin.
-func startWidgets(ctx context.Context, t *testing.T, fixes string) (*widgetCloudAPI, *pluginProcess, *host) {
+// widgetFolder writes the repo of a plugin for the widget cloud with fixes, and returns its path.
+func widgetFolder(t *testing.T, fixes string) string {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "spec"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "fixes"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "spec", "widgets.json"), []byte(widgetSpec), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cloud.yaml"), []byte(widgetCloud), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixes", "widgets-widgets-widget.yaml"), []byte(fixes), 0o644))
+	return dir
+}
 
+// startWidgets starts the widget cloud, a plugin for it with fixes, and UCP, and installs the plugin.
+func startWidgets(ctx context.Context, t *testing.T, fixes string) (*widgetCloudAPI, *pluginProcess, *host) {
+	dir := widgetFolder(t, fixes)
 	cloud := &widgetCloudAPI{done: map[string]bool{}, pending: map[string]map[string]any{}, requests: map[string]string{}}
 	cloudServer := httptest.NewServer(cloud)
 	t.Cleanup(cloudServer.Close)

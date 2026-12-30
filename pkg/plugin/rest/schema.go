@@ -40,6 +40,20 @@ type Schema struct {
 	// NotSecretProperties are fields that look like they hold a secret, by name or description, and that the cloud's
 	// documentation says don't, such as a reference to a Secret Manager secret. rad cloud test doesn't ask about them.
 	NotSecretProperties []string `json:"notSecretProperties,omitempty"`
+
+	// Permanent is why creating a resource of the type, or turning it on, can't be undone, such as a commitment that the
+	// cloud keeps until it ends. rad cloud test --live refuses the type without --allow-permanent. A type that Radius
+	// doesn't delete, because the API has no delete, is permanent without it.
+	Permanent string `json:"permanent,omitempty"`
+}
+
+// PermanentReason returns why creating a resource of the type can't be undone, or "" when a delete undoes it.
+func (s *Schema) PermanentReason() string {
+	action := s.OnDeleteAction()
+	if s.Permanent == "" && action != cloudresource.OnDeleteDelete && action != cloudresource.OnDeleteReset {
+		return "Radius can't delete it, so it stays in the cloud."
+	}
+	return s.Permanent
 }
 
 // CreateTarget is where a create call goes.

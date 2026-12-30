@@ -65,6 +65,9 @@ type LiveOptions struct {
 	// Save writes the recorded calls to the test's file.
 	Save bool
 
+	// AllowPermanent runs a test that makes something that can't be undone (see rest.Schema.Permanent).
+	AllowPermanent bool
+
 	// Logf logs each call to the cloud.
 	Logf func(format string, args ...any)
 }
@@ -99,6 +102,11 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	plugin, err := repo.Build()
 	if err != nil {
 		return nil, err
+	}
+	for _, name := range types {
+		if why := plugin.Type(name).PermanentReason(); why != "" && !options.AllowPermanent {
+			return nil, fmt.Errorf("%s makes a %s, which can't be undone: %s Pass --allow-permanent to run it anyway", file, name, why)
+		}
 	}
 
 	proxy := &recorder{token: options.Token, header: liveHeader(f), client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}

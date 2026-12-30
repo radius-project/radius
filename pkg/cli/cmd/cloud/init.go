@@ -516,6 +516,8 @@ autoIncreasedProperties:
 notSecretProperties:
   - path: /properties/passwordVault
     source: "https://docs.example.com/widgets/reference#Widget (passwordVault: The name of the vault that holds the password.)"
+# https://docs.example.com/widgets/delete (A widget can't be deleted until its contract ends.)
+permanent: The cloud keeps a widget until its contract ends.
 metadata:
   identityScope: project
 api:
