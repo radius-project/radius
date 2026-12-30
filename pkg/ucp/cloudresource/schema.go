@@ -284,6 +284,11 @@ func (s *Schema) IsMap(segments []string) bool {
 	return s.nodeAt(segments)["additionalProperties"] != nil
 }
 
+// NodeAt returns the JSON Schema of the property at segments, with references resolved, or nil when there is none.
+func (s *Schema) NodeAt(segments []string) map[string]any {
+	return s.nodeAt(segments)
+}
+
 // nodeAt returns the schema of the property at segments, or nil when the schema has none there.
 func (s *Schema) nodeAt(segments []string) map[string]any {
 	node := map[string]any{"properties": s.Properties}

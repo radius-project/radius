@@ -75,6 +75,10 @@ type Report struct {
 
 	// Untested are the types with no test. rad cloud install leaves them out.
 	Untested []string
+
+	// Review are things a person should check that the tests and rules don't show, such as a field that looks like a
+	// secret and has no write-only rule.
+	Review []string
 }
 
 // Failed returns how many steps failed.
@@ -109,6 +113,9 @@ func Run(ctx context.Context, folder *folder.Folder, options Options) (*Report, 
 	}
 	tested, untested := def.WithoutUntested(tests)
 	report := &Report{Untested: untested}
+	if report.Review, err = review(tested, tests); err != nil {
+		return nil, err
+	}
 	if len(tested.Types) == 0 {
 		return report, nil
 	}

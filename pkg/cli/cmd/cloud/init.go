@@ -268,6 +268,22 @@ func (r *InitRunner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	built, err := loaded.Build()
+	if err != nil {
+		return err
+	}
+	secrets := []string{}
+	for _, t := range built.Types {
+		for _, pointer := range folder.SecretSuspects(t) {
+			secrets = append(secrets, fmt.Sprintf("  %-34s %s", t.TypeName, strings.TrimPrefix(pointer, "/properties/")))
+		}
+	}
+	if len(secrets) > 0 {
+		r.Output.LogInfo("\nThese look like secrets and have no write-only rule, so Radius would store their values. Add a writeOnlyProperties rule to fixes/ for each, or a notSecretProperties rule if the docs say it isn't one:")
+		for _, line := range secrets {
+			r.Output.LogInfo("%s", line)
+		}
+	}
 	untested := 0
 	for _, t := range c.Types {
 		if len(tests[strings.ToLower(t.Type)]) == 0 {
