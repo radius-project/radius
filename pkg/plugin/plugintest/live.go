@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -138,7 +139,7 @@ func only(f *folder.Folder, types []string) (string, error) {
 		err = os.WriteFile(filepath.Join(dir, folder.FileName), data, 0o644)
 	}
 	root, _ := filepath.Abs(f.Dir)
-	for _, name := range []string{"spec", "fixes"} {
+	for _, name := range []string{"spec", "fixes", build.CodeDir} {
 		if err == nil {
 			err = os.Symlink(filepath.Join(root, name), filepath.Join(dir, name))
 		}
@@ -298,11 +299,14 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 	return results, nil
 }
 
+// readsWithPost matches a POST that only reads, such as projects/p/topics/t:getIamPolicy.
+var readsWithPost = regexp.MustCompile(`[:/]get[A-Za-z]*$`)
+
 // writes returns a problem for each call that changed the cloud, when none should have.
 func (l *live) writes() []string {
 	out := []string{}
 	for _, c := range l.proxy.calls() {
-		if c.Request.Method != http.MethodGet {
+		if c.Request.Method != http.MethodGet && !readsWithPost.MatchString(c.Request.URL) {
 			out = append(out, "the template didn't change, but Radius sent "+c.Request.Method+" "+c.Request.URL)
 		}
 	}

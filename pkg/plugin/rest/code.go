@@ -68,6 +68,28 @@ func (h *Handler) Send(ctx context.Context, request cloudresource.UpdateRequest,
 	return h.sendAll(ctx, request, writes)
 }
 
+// Request is a call that a type served only by Go code makes itself.
+type Request struct {
+	Method, Host, Path string
+	Query              url.Values
+	Body               any
+}
+
+// Do sends a request with the credential of the operation, and decodes the reply into out, when out is not nil. An error
+// status is an *APIError.
+func (cl *Client) Do(ctx context.Context, request Request, out any) error {
+	return cl.do(ctx, call{method: request.Method, host: request.Host, path: request.Path, query: request.Query, body: request.Body}, out)
+}
+
+// Failure returns the cloudresource.Failure of a call that failed with err: the cloud rejected it and changed nothing when
+// the status is below 500. It returns nil when err is nil, and other errors as they are.
+func (cl *Client) Failure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return cl.startFailure(err, true)
+}
+
 // Changes returns the top-level fields an update changes, with the values they get. A field the template no longer sets
 // is nil.
 func Changes(request cloudresource.UpdateRequest) (map[string]any, error) {

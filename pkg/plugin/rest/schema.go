@@ -364,6 +364,10 @@ func (s *Schema) Validate() error {
 		return err
 	}
 	a := s.API
+	if a.Host == "" && a.ResourcePath == "" {
+		// Only Go code serves the type.
+		return nil
+	}
 	if a.Host == "" || a.ResourcePath == "" {
 		return fmt.Errorf("the api block of %s needs host and resourcePath", s.TypeName)
 	}

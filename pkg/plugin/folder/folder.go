@@ -100,8 +100,11 @@ type Spec struct {
 // TypeRef is a type to include: where its spec has it.
 type TypeRef struct {
 	Type     string `json:"type"`
-	Spec     string `json:"spec"`
-	Resource string `json:"resource"`
+	Spec     string `json:"spec,omitempty"`
+	Resource string `json:"resource,omitempty"`
+
+	// Schema is the type's own schema file, such as code/iam-member.yaml, for a type no spec describes. Go code serves it.
+	Schema string `json:"schema,omitempty"`
 
 	// Fixed is true for a type rad cloud init leaves out, when a fixes file or Go code covers what the reason says.
 	Fixed bool `json:"fixed,omitempty"`
@@ -286,6 +289,15 @@ func (f *Folder) Build() (*Plugin, error) {
 	c := f.Cloud
 	d := &Plugin{Name: c.Name, DisplayName: c.DisplayName, Namespace: c.Namespace, Scope: c.Scope, ConsoleURL: c.ConsoleURL, Credentials: c.Credentials, Terraform: c.Terraform}
 	for _, ref := range c.Types {
+		if ref.Schema != "" {
+			s, err := readSchema(filepath.Join(f.Dir, ref.Schema))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", ref.Type, err)
+			}
+			s.TypeName = ref.Type
+			d.Types = append(d.Types, s)
+			continue
+		}
 		doc := docs[ref.Spec]
 		if doc == nil {
 			return nil, fmt.Errorf("%s: cloud.yaml lists no spec %s", ref.Type, ref.Spec)
@@ -312,6 +324,19 @@ func (f *Folder) Build() (*Plugin, error) {
 		d.Types = append(d.Types, s)
 	}
 	return d, d.Validate()
+}
+
+// readSchema reads a type's own schema file.
+func readSchema(path string) (*rest.Schema, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &rest.Schema{}
+	if err := yaml.UnmarshalStrict(data, s); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return s, nil
 }
 
 // Tests returns the folder's test files by the type each tests, from each file's type field.
