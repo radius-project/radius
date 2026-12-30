@@ -1,0 +1,75 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_REJECTED_ATTACHMENT_ID": "attachment-06f661c8605ed0cc8"
+  },
+  "interactions": [
+    {
+      "service": "NetworkManager",
+      "operation": "AcceptAttachment",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ValidationException"
+      },
+      "body": "{\"Fields\":[{\"Message\":\"Attachment state is invalid\",\"Name\":\"attachmentState\"}],\"Message\":\"Attachment state is invalid\",\"Reason\":\"FieldValidationFailed\"}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "ListAttachments",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Attachments\":[{\"AttachmentId\":\"attachment-06f661c8605ed0cc8\",\"AttachmentPolicyRuleNumber\":100,\"AttachmentType\":\"VPC\",\"CoreNetworkArn\":\"arn:aws:networkmanager::123456789012:core-network/core-network-0465920aa6490304e\",\"CoreNetworkId\":\"core-network-0465920aa6490304e\",\"CreatedAt\":1.797557975E9,\"EdgeLocation\":\"us-west-2\",\"NatGatewaySupport\":\"DISABLED\",\"NatSystemRouteSupport\":true,\"OwnerAccountId\":\"123456789012\",\"ProposedNetworkFunctionGroupChange\":{},\"ProposedSegmentChange\":{},\"ResourceArn\":\"arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0943b16b592ea5636\",\"SegmentName\":\"rec\",\"State\":\"REJECTED\",\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670\"},{\"Key\":\"Name\",\"Value\":\"radius-rec-13670-cwan-att-c\"}],\"UpdatedAt\":1.797557979E9}]}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eae43e7d8-40f8-4254-aea5-3024cd1ee1be\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "ListAttachments",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Attachments\":[{\"AttachmentId\":\"attachment-06f661c8605ed0cc8\",\"AttachmentPolicyRuleNumber\":100,\"AttachmentType\":\"VPC\",\"CoreNetworkArn\":\"arn:aws:networkmanager::123456789012:core-network/core-network-0465920aa6490304e\",\"CoreNetworkId\":\"core-network-0465920aa6490304e\",\"CreatedAt\":1.797557975E9,\"EdgeLocation\":\"us-west-2\",\"NatGatewaySupport\":\"DISABLED\",\"NatSystemRouteSupport\":true,\"OwnerAccountId\":\"123456789012\",\"ProposedNetworkFunctionGroupChange\":{},\"ProposedSegmentChange\":{},\"ResourceArn\":\"arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0943b16b592ea5636\",\"SegmentName\":\"rec\",\"State\":\"REJECTED\",\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670\"},{\"Key\":\"Name\",\"Value\":\"radius-rec-13670-cwan-att-c\"}],\"UpdatedAt\":1.797557979E9}]}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ef52c15a1-e0c5-4768-931c-b66ae4b3ec56\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "AcceptAttachment",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"Message\":\"Resource not found.\",\"ResourceId\":\"attachment-0fedcba9876543210\"}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "ListAttachments",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Attachments\":[{\"AttachmentId\":\"attachment-06f661c8605ed0cc8\",\"AttachmentPolicyRuleNumber\":100,\"AttachmentType\":\"VPC\",\"CoreNetworkArn\":\"arn:aws:networkmanager::123456789012:core-network/core-network-0465920aa6490304e\",\"CoreNetworkId\":\"core-network-0465920aa6490304e\",\"CreatedAt\":1.797557975E9,\"EdgeLocation\":\"us-west-2\",\"NatGatewaySupport\":\"DISABLED\",\"NatSystemRouteSupport\":true,\"OwnerAccountId\":\"123456789012\",\"ProposedNetworkFunctionGroupChange\":{},\"ProposedSegmentChange\":{},\"ResourceArn\":\"arn:aws:ec2:us-west-2:123456789012:vpc/vpc-0943b16b592ea5636\",\"SegmentName\":\"rec\",\"State\":\"REJECTED\",\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670\"},{\"Key\":\"Name\",\"Value\":\"radius-rec-13670-cwan-att-c\"}],\"UpdatedAt\":1.797557979E9}]}"
+    }
+  ]
+}

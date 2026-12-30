@@ -1,0 +1,73 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321",
+    "RADIUS_REC_REJECTED_SHARE_ARN": "arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7"
+  },
+  "interactions": [
+    {
+      "service": "RAM",
+      "operation": "GetResourceShareInvitations",
+      "request": "{\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShareInvitations\":[{\"invitationTimestamp\":1.797554808053E9,\"receiverAccountId\":\"123456789012\",\"resourceShareArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7\",\"resourceShareInvitationArn\":\"arn:aws:ram:us-west-2:210987654321:resource-share-invitation/759e35ea-1912-49e0-a8e4-a4432ec3ddfe\",\"resourceShareName\":\"radius-rec-13670-ramcheck\",\"senderAccountId\":\"210987654321\",\"status\":\"REJECTED\"}]}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7\"]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "UnknownResourceException"
+      },
+      "body": "{\"__type\":\"UnknownResourceException\",\"message\":\"ResourceShare arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7 could not be found.\"}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7\"]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "UnknownResourceException"
+      },
+      "body": "{\"__type\":\"UnknownResourceException\",\"message\":\"ResourceShare arn:aws:ram:us-west-2:210987654321:resource-share/77a51cf5-84c6-4c5c-adac-9045754597a7 could not be found.\"}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShareInvitations",
+      "request": "{\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/01234567-89ab-cdef-0123-456789abcdef\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"resourceShareInvitations\":[]}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/01234567-89ab-cdef-0123-456789abcdef\"]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "UnknownResourceException"
+      },
+      "body": "{\"__type\":\"UnknownResourceException\",\"message\":\"ResourceShare arn:aws:ram:us-west-2:210987654321:resource-share/01234567-89ab-cdef-0123-456789abcdef could not be found.\"}"
+    },
+    {
+      "service": "RAM",
+      "operation": "GetResourceShares",
+      "request": "{\"resourceOwner\":\"OTHER-ACCOUNTS\",\"resourceShareArns\":[\"arn:aws:ram:us-west-2:210987654321:resource-share/01234567-89ab-cdef-0123-456789abcdef\"]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "UnknownResourceException"
+      },
+      "body": "{\"__type\":\"UnknownResourceException\",\"message\":\"ResourceShare arn:aws:ram:us-west-2:210987654321:resource-share/01234567-89ab-cdef-0123-456789abcdef could not be found.\"}"
+    }
+  ]
+}

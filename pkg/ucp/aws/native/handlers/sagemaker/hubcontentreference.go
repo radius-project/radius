@@ -18,7 +18,6 @@ package sagemaker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -29,7 +28,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sagemaker"
 	"github.com/aws/aws-sdk-go-v2/service/sagemaker/types"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -309,13 +307,8 @@ func (h *HubContentReference) Create(ctx context.Context, request native.CreateR
 	case awsapi.HasCode(err, hubInUse) && !awsapi.Retried(err):
 		return identifier, alreadyReferenced(identifier)
 	}
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
 	// AWS may have made the reference when it didn't reject the call, such as when the response was lost.
-	return identifier, err
+	return awsapi.CreateOutcome(identifier, err)
 }
 
 // Update changes MinVersion and the tags. AWS has no call that removes MinVersion, so a template that leaves it out

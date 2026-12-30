@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::RAM::AcceptedResourceShare",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

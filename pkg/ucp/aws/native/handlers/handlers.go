@@ -42,10 +42,14 @@ import (
 	kmssdk "github.com/aws/aws-sdk-go-v2/service/kms"
 	lakeformationsdk "github.com/aws/aws-sdk-go-v2/service/lakeformation"
 	lambdamicrovmssdk "github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
+	licensemanagersdk "github.com/aws/aws-sdk-go-v2/service/licensemanager"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
+	networkfirewallsdk "github.com/aws/aws-sdk-go-v2/service/networkfirewall"
+	networkmanagersdk "github.com/aws/aws-sdk-go-v2/service/networkmanager"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
+	ramsdk "github.com/aws/aws-sdk-go-v2/service/ram"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
 	redshiftsdk "github.com/aws/aws-sdk-go-v2/service/redshift"
 	redshiftserverlesssdk "github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
@@ -85,10 +89,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lakeformation"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lambda"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/licensemanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkfirewall"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/networkmanager"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ram"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
@@ -133,6 +141,12 @@ func All(cfg aws.Config) []native.Handler {
 		ec2.NewNetworkInterfacePermission(ec2API),
 		ec2.NewVPNGatewayRoutePropagation(ec2API),
 		ec2.NewInstanceState(ec2API),
+		ec2.NewAcceptedVPCPeeringConnection(ec2API, stsAPI),
+		ec2.NewAcceptedTransitGatewayPeeringAttachment(ec2API, stsAPI),
+		ec2.NewAcceptedTransitGatewayVpcAttachment(ec2API, stsAPI),
+		ec2.NewAcceptedVPCEndpointConnection(ec2API),
+		networkmanager.NewAcceptedAttachment(networkmanagersdk.NewFromConfig(cfg), stsAPI),
+		networkfirewall.NewAcceptedTransitGatewayAttachment(networkfirewallsdk.NewFromConfig(cfg), ec2API, stsAPI),
 		elbv2.NewListenerCertificate(elbv2sdk.NewFromConfig(cfg)),
 		lakeformation.NewDataLakeSettings(lakeformationAPI),
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
@@ -147,6 +161,8 @@ func All(cfg aws.Config) []native.Handler {
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
+		ram.NewAcceptedResourceShare(ramsdk.NewFromConfig(cfg), stsAPI),
+		licensemanager.NewAcceptedGrant(licensemanagersdk.NewFromConfig(cfg), stsAPI),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
 		amplify.NewBackendEnvironment(amplifysdk.NewFromConfig(cfg)),
 		lambda.NewMicrovm(lambdamicrovmssdk.NewFromConfig(cfg)),
@@ -177,6 +193,7 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
 		opensearch.NewVpcEndpointAccess(opensearchAPI),
 		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
+		opensearch.NewAcceptedInboundConnection(opensearchAPI, stsAPI),
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
 		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),

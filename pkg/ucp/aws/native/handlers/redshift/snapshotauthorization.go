@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
 	"github.com/aws/aws-sdk-go-v2/service/redshift/types"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -268,13 +267,8 @@ func (h *SnapshotAuthorization) Create(ctx context.Context, request native.Creat
 			return "", &native.NotReady{Reason: fmt.Sprintf("the Redshift snapshot %q is %s", arn, snapshotCreating)}
 		}
 	}
-	err = awsapi.Rejected(err)
-	var failure *native.Failure
-	if errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected || !errors.As(err, &failure) && ucp_aws.IsClientFault(err) {
-		return "", err
-	}
 	// AWS may have authorized the account when it didn't reject the call, such as when the response was lost.
-	return identifier, err
+	return awsapi.CreateOutcome(identifier, err)
 }
 
 // Update changes nothing: every property identifies the authorization, so UCP rejects a change to any of them before

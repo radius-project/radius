@@ -1,0 +1,6 @@
+{
+  "typeName": "AWS::EC2::AcceptedTransitGatewayVpcAttachment",
+  "identityScope": "region",
+  "onDelete": "delete",
+  "arnProperty": ""
+}

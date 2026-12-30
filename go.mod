@@ -52,10 +52,14 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.65.0
 	github.com/aws/aws-sdk-go-v2/service/lakeformation v1.62.0
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.15.0
+	github.com/aws/aws-sdk-go-v2/service/licensemanager v1.50.0
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.121.0
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.57.0
+	github.com/aws/aws-sdk-go-v2/service/networkfirewall v1.84.0
+	github.com/aws/aws-sdk-go-v2/service/networkmanager v1.57.0
 	github.com/aws/aws-sdk-go-v2/service/opensearch v1.92.0
 	github.com/aws/aws-sdk-go-v2/service/quicksight v1.144.0
+	github.com/aws/aws-sdk-go-v2/service/ram v1.48.0
 	github.com/aws/aws-sdk-go-v2/service/rds v1.138.0
 	github.com/aws/aws-sdk-go-v2/service/redshift v1.75.0
 	github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.50.0

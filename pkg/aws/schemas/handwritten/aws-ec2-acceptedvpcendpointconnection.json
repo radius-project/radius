@@ -1,0 +1,58 @@
+{
+  "typeName": "AWS::EC2::AcceptedVPCEndpointConnection",
+  "description": "A connection a VPC endpoint requested with an endpoint service of this account that requires acceptance, accepted with AcceptVpcEndpointConnections. The resource is the acceptance: a deploy accepts the connection the template names, and takes over one this account already accepted. A service or endpoint AWS doesn't have, including an endpoint that was deleted, fails the deploy with AWS's error, and so does an endpoint the requester is deleting. Delete rejects the connection, which is how the service owner ends it; AWS accepts a rejected connection again, so a later deploy accepts it again. Nothing can change after the accept.",
+  "properties": {
+    "ServiceId": {
+      "type": "string",
+      "description": "The ID of the endpoint service of this account, such as vpce-svc-0123456789abcdef0.",
+      "pattern": "^vpce-svc-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "VpcEndpointId": {
+      "type": "string",
+      "description": "The ID of the VPC endpoint whose connection to accept, such as vpce-0123456789abcdef0.",
+      "pattern": "^vpce-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "VpcEndpointOwner": {
+      "type": "string",
+      "description": "The ID of the AWS account that owns the VPC endpoint."
+    },
+    "VpcEndpointConnectionId": {
+      "type": "string",
+      "description": "The ID AWS gives the connection."
+    }
+  },
+  "required": ["ServiceId", "VpcEndpointId"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/ServiceId", "/properties/VpcEndpointId"],
+  "createOnlyProperties": [
+    "/properties/ServiceId",
+    "/properties/VpcEndpointId"
+  ],
+  "readOnlyProperties": [
+    "/properties/VpcEndpointOwner",
+    "/properties/VpcEndpointConnectionId"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:AcceptVpcEndpointConnections",
+        "ec2:DescribeVpcEndpointConnections"
+      ]
+    },
+    "read": {
+      "permissions": ["ec2:DescribeVpcEndpointConnections"]
+    },
+    "update": {
+      "permissions": ["ec2:DescribeVpcEndpointConnections"]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:RejectVpcEndpointConnections",
+        "ec2:DescribeVpcEndpointConnections"
+      ]
+    },
+    "list": {
+      "permissions": ["ec2:DescribeVpcEndpointConnections"]
+    }
+  }
+}

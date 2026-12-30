@@ -1,0 +1,248 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_PEERING_ID": "pcx-091660de0b0e76d5c"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "AcceptVpcPeeringConnection",
+      "request": "Action=AcceptVpcPeeringConnection\u0026Version=2016-11-15\u0026VpcPeeringConnectionId=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cAcceptVpcPeeringConnectionResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e08e1319d-bda1-46d3-acdc-e3f3b327460b\u003c/requestId\u003e\u003cvpcPeeringConnection\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eprovisioning\u003c/code\u003e\u003cmessage\u003eProvisioning\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/vpcPeeringConnection\u003e\u003c/AcceptVpcPeeringConnectionResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ed8ef9a13-8f50-44f8-8747-45908099d9cd\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eprovisioning\u003c/code\u003e\u003cmessage\u003eProvisioning\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea94a3fd0-a3b2-43e8-a801-7233a41b2c24\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eprovisioning\u003c/code\u003e\u003cmessage\u003eProvisioning\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e62fa9871-7445-4d6e-b4a7-8ad18708cdeb\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "ModifyVpcPeeringConnectionOptions",
+      "request": "AccepterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc=true\u0026Action=ModifyVpcPeeringConnectionOptions\u0026Version=2016-11-15\u0026VpcPeeringConnectionId=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cModifyVpcPeeringConnectionOptionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7d02a14d-8a6e-4f5e-ba23-a9ea7a0788b1\u003c/requestId\u003e\u003crequesterPeeringConnectionOptions\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003c/requesterPeeringConnectionOptions\u003e\u003caccepterPeeringConnectionOptions\u003e\u003callowDnsResolutionFromRemoteVpc\u003etrue\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003c/accepterPeeringConnectionOptions\u003e\u003c/ModifyVpcPeeringConnectionOptionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0a1c2163-16fd-4525-9bf0-5530a914e39d\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003etrue\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e653fb87f-4a5c-43ca-afd4-621be7667c5f\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eea5246a9-cb6c-44b7-93a1-b9c044830867\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003etrue\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eea8099eb-3d94-4f82-a875-0d4cb107717d\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea3203d88-c0b6-4a9a-934f-e07fc7780468\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003etrue\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "ModifyVpcPeeringConnectionOptions",
+      "request": "AccepterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc=false\u0026Action=ModifyVpcPeeringConnectionOptions\u0026Version=2016-11-15\u0026VpcPeeringConnectionId=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cModifyVpcPeeringConnectionOptionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003edae64adf-b204-45b8-ae32-06c2408eeaf2\u003c/requestId\u003e\u003crequesterPeeringConnectionOptions\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003c/requesterPeeringConnectionOptions\u003e\u003caccepterPeeringConnectionOptions\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003c/accepterPeeringConnectionOptions\u003e\u003c/ModifyVpcPeeringConnectionOptionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e8014ea70-2af7-4f98-b307-254e1121b065\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eacda05a9-2730-4ac4-ae45-d27382215af0\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ec31a008e-6b02-4aed-8a0e-02429f119241\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ebcfacff6-acac-435d-9f4b-c0f1386b849f\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7f4eea5c-3c42-4a43-8966-5a75dfa21e2a\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.74.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003ccidrBlockSet\u003e\u003citem\u003e\u003ccidrBlock\u003e10.73.0.0/16\u003c/cidrBlock\u003e\u003c/item\u003e\u003c/cidrBlockSet\u003e\u003cpeeringOptions\u003e\u003callowEgressFromLocalClassicLinkToRemoteVpc\u003efalse\u003c/allowEgressFromLocalClassicLinkToRemoteVpc\u003e\u003callowEgressFromLocalVpcToRemoteClassicLink\u003efalse\u003c/allowEgressFromLocalVpcToRemoteClassicLink\u003e\u003callowDnsResolutionFromRemoteVpc\u003efalse\u003c/allowDnsResolutionFromRemoteVpc\u003e\u003callowMultipathResilience\u003efalse\u003c/allowMultipathResilience\u003e\u003c/peeringOptions\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003eactive\u003c/code\u003e\u003cmessage\u003eActive\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e4bdc8296-df04-43e4-b0a2-ad5ab6a4c803\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteVpcPeeringConnection",
+      "request": "Action=DeleteVpcPeeringConnection\u0026Version=2016-11-15\u0026VpcPeeringConnectionId=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteVpcPeeringConnectionResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e939279c4-54dc-45f1-a12d-67e7a7393338\u003c/requestId\u003e\u003creturn\u003etrue\u003c/return\u003e\u003c/DeleteVpcPeeringConnectionResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ed45e41df-e62d-4dc8-b4c0-d3e1c133a3b6\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleting\u003c/code\u003e\u003cmessage\u003eDeleting Initiated by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003edbc9af83-4486-4c0c-911e-217777a4f63a\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleting\u003c/code\u003e\u003cmessage\u003eDeleting Initiated by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea96d9198-7b26-40ec-bcf5-5b53c4e86313\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleting\u003c/code\u003e\u003cmessage\u003eDeleting Initiated by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ea1936ba8-2dcb-4b18-bc93-0d0d18386887\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleting\u003c/code\u003e\u003cmessage\u003eDeleting Initiated by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eeff84966-2256-4879-9658-4bbe24c991ee\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleting\u003c/code\u003e\u003cmessage\u003eDeleting Initiated by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeVpcPeeringConnections",
+      "request": "Action=DescribeVpcPeeringConnections\u0026Version=2016-11-15\u0026VpcPeeringConnectionId.1=pcx-091660de0b0e76d5c",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeVpcPeeringConnectionsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ebf358460-096b-4b2c-a5e7-435d48f54566\u003c/requestId\u003e\u003cvpcPeeringConnectionSet\u003e\u003citem\u003e\u003cvpcPeeringConnectionId\u003epcx-091660de0b0e76d5c\u003c/vpcPeeringConnectionId\u003e\u003crequesterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-05aa7ef2cf5093048\u003c/vpcId\u003e\u003cregion\u003eus-west-1\u003c/region\u003e\u003c/requesterVpcInfo\u003e\u003caccepterVpcInfo\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003cvpcId\u003evpc-03158b87e212190c0\u003c/vpcId\u003e\u003cregion\u003eus-west-2\u003c/region\u003e\u003c/accepterVpcInfo\u003e\u003cstatus\u003e\u003ccode\u003edeleted\u003c/code\u003e\u003cmessage\u003eDeleted by 123456789012\u003c/message\u003e\u003c/status\u003e\u003ctagSet/\u003e\u003cmultipathResilienceStatus\u003edisabled\u003c/multipathResilienceStatus\u003e\u003c/item\u003e\u003c/vpcPeeringConnectionSet\u003e\u003c/DescribeVpcPeeringConnectionsResponse\u003e"
+    }
+  ]
+}

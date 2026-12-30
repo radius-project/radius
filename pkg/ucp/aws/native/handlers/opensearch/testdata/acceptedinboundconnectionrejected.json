@@ -1,0 +1,99 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DELETED_CONNECTION_ID": "cc-168c59a7-ba8e-498e-acee-ee598ac2e83a",
+    "RADIUS_REC_REJECTED_CONNECTION_ID": "cc-8fdec863-65fe-4365-aa8d-6911f1672d87"
+  },
+  "interactions": [
+    {
+      "service": "OpenSearch",
+      "operation": "AcceptInboundConnection",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ValidationException"
+      },
+      "body": "{\"message\":\"Connection cc-8fdec863-65fe-4365-aa8d-6911f1672d87 existing status is REJECTED, unable to make necessary change\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-8fdec863-65fe-4365-aa8d-6911f1672d87\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-8fdec863-65fe-4365-aa8d-6911f1672d87\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"REJECTED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eb276cb76-58a0-4e93-9a41-863aa9de9a34\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-8fdec863-65fe-4365-aa8d-6911f1672d87\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionId\":\"cc-8fdec863-65fe-4365-aa8d-6911f1672d87\",\"ConnectionMode\":\"DIRECT\",\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"REJECTED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-rec-13670-aic-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:federated-user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e6931e142-6527-4425-adf9-a0df45694b85\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "AcceptInboundConnection",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"Connection ID cc-168c59a7-ba8e-498e-acee-ee598ac2e83a does not exist\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-168c59a7-ba8e-498e-acee-ee598ac2e83a\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "AcceptInboundConnection",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"Connection ID cc-00000000-0000-0000-0000-000000000000 does not exist\"}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeInboundConnections",
+      "request": "{\"Filters\":[{\"Name\":\"connection-id\",\"Values\":[\"cc-00000000-0000-0000-0000-000000000000\"]}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[],\"NextToken\":null}"
+    }
+  ]
+}
