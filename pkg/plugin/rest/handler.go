@@ -325,7 +325,7 @@ func (h *Handler) Update(ctx context.Context, request cloudresource.UpdateReques
 
 // sendAll sends the first write of an update, and returns the step that sends the rest.
 func (h *Handler) sendAll(ctx context.Context, request cloudresource.UpdateRequest, writes []write) (cloudresource.Started, error) {
-	if err := h.checkSaved(writes[1:]); err != nil {
+	if err := h.checkSaved(writes[1:], request.Desired); err != nil {
 		return cloudresource.Started{}, err
 	}
 	first := writes[0].call
@@ -402,11 +402,12 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 }
 
 // checkSaved refuses an update whose later writes hold a write-only value, because UCP saves them on its records.
-func (h *Handler) checkSaved(later []write) error {
+func (h *Handler) checkSaved(later []write, desired map[string]any) error {
 	for _, w := range later {
 		for _, f := range w.fields {
 			for _, path := range h.schema.WriteOnlyPaths() {
-				if strings.SplitN(path, "/", 2)[0] == f {
+				segments := propertypatch.PathSegments(path)
+				if segments[0] == f && propertypatch.SetsAt(desired, segments) {
 					return &cloudresource.Failure{
 						Message:     fmt.Sprintf("%s takes these changes one at a time, and this deploy also changes %s, which holds a value Radius doesn't save between steps. Deploy the change to %s in a deploy of its own.", h.client.cloud(), f, f),
 						ClientError: true, Outcome: cloudresource.OutcomeRejected,
