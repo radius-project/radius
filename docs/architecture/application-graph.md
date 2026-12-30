@@ -671,6 +671,25 @@ different hashes across the static vs runtime graphs. Icons still render
 correctly — they just don't hash-compare across the two graphs. The static
 graph's icon set reflects the CLI's build-time snapshot.
 
+### Resources in the template
+
+`readEntry` reads each resource of the compiled template:
+
+| Resource                                                        | Node name           | Shows `properties` |
+|-----------------------------------------------------------------|---------------------|--------------------|
+| Radius type, or a custom type that a Bicep extension defines    | `properties.name`   | Yes, redacted      |
+| AWS type, such as `AWS.S3/Bucket`                               | `properties.alias`  | No                 |
+| Azure type, or any other type that no Bicep extension defines   | `name` on the entry | No                 |
+| Bicep module                                                    | Not a node          |                    |
+
+An AWS resource can also set `properties.name`, which is the AWS identifier of a resource to take over. The alias still names the node, because it ends the [ID of a resource that Radius deploys](../ucp/aws.md#resource-records-and-alias-ids).
+
+The control plane isn't involved, so every node ID uses a placeholder Radius scope. An Azure resource that the template places in another resource group, or that extends another resource, has that place in its ID, so two resources with the same name stay apart. The ID of a cloud resource therefore doesn't match its ID in the deployed graph, and enriched mode drops `dependsOn` edges to cloud resources.
+
+Only a type that a Bicep extension defines, and that has no alias, shows its `properties`. For any other type the graph can't tell which properties are secret, and the graph can be published where the template is not. The `diffHash` of those nodes also leaves out text, except in `type`, `name`, `alias`, `kind`, `location`, and `sku`. A change to other text in an AWS or Azure resource, such as an instance class, therefore does not mark the node as modified. A change to a number, or an added or removed property, does.
+
+A connection to a resource whose name is an expression is resolved only when its source is the ID expression that Bicep writes for a resource in the same template. Anything else is left out, such as an ID in another resource group, unless `dependsOn` also names the resource. A resource loop is one node, and resources inside a Bicep module are not in the modeled graph.
+
 ### Modeled graph output and archival
 
 Outside GitHub Actions, `rad app graph app.bicep` writes `./app-graph.json` without a registry or control-plane connection. With `GITHUB_ACTIONS=true`, it saves to the `radius-graph` OCI archive instead and requires `RADIUS_GRAPH_REGISTRY` plus registry authentication. Missing configuration or persistence failures return an error rather than falling back to a file.
@@ -693,6 +712,13 @@ The CLI uses `GITHUB_HEAD_REF`, falling back to `GITHUB_REF_NAME`, as the source
 - **Transitive inclusion**: Environment-scoped resources that aren't directly
   part of the application are included in the graph if any application-scoped
   resource connects to them (transitively).
+
+- **Cloud resources declared in the template**: An AWS or Azure resource that
+  `app.bicep` declares directly is in the modeled graph, but it is in the
+  deployed graph only when a Radius resource connects to it by resource ID. The
+  controller lists Radius resources only, and finds the ones in the application
+  by their `application` property, which cloud resources do not have. Resources
+  that a recipe creates are shown as output resources.
 
 - **Resource type discovery**: The controller queries UCP's resource provider
   registry to enumerate all known types, rather than hard-coding a list.
