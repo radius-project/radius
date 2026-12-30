@@ -181,7 +181,20 @@ type InternalMetadata struct {
 	UpdatedAPIVersion string `json:"updatedApiVersion,omitempty"`
 	// AsyncProvisioningState is the provisioning state for async operation.
 	AsyncProvisioningState ProvisioningState `json:"provisioningState,omitempty"`
+	// SensitiveFieldsState tells whether the stored sensitive property values can still be used. It is empty when the
+	// resource type has no sensitive fields, or when a version that didn't record the state saved the resource.
+	SensitiveFieldsState SensitiveFieldsState `json:"sensitiveFieldsState,omitempty"`
 }
+
+// SensitiveFieldsState is the state of the stored values of a resource's sensitive fields.
+type SensitiveFieldsState string
+
+const (
+	// SensitiveFieldsStateEncrypted means the values are as the request set them, encrypted. A null was set by the user.
+	SensitiveFieldsStateEncrypted SensitiveFieldsState = "Encrypted"
+	// SensitiveFieldsStateRedacted means the values were replaced with null after they were read for a recipe.
+	SensitiveFieldsStateRedacted SensitiveFieldsState = "Redacted"
+)
 
 // BaseResource represents common resource properties used for all resources.
 type BaseResource struct {

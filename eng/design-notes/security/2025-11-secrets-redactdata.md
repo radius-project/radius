@@ -419,6 +419,13 @@ No changes required to Core RP. The implementation is isolated to dynamic-rp.
 - Handling: GET controller checks schema for `x-radius-sensitive` fields and redacts them before returning response
 - User Experience: User sees `data: null` in response even if encrypted data still in database. No exposure of encrypted or plaintext data.
 
+**Scenario 9: Radius stops while the recipe runs**
+
+- Error: The process stops after redaction and before the operation finishes. The queue delivers the operation again, but the sensitive data is gone from the database.
+- Handling: Fail the operation before the recipe runs. The resource's `sensitiveFieldsState` is set to `Redacted` in the same save that removes the data, which tells a removed value from one the user never set.
+- User Experience: Operation marked as `Failed` with a message that asks the user to deploy again.
+- Alternative considered: Keep the encrypted data until the operation ends, so the second run can finish. The encrypted data would stay in the database for the whole recipe run, and it would stay there after the operation ends when the worker fails it for too many retries, because the controller doesn't run then.
+
 
 ## Test plan
 

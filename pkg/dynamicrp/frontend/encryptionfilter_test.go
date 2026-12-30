@@ -80,6 +80,7 @@ func TestMakeEncryptionFilter_NoSensitiveFields(t *testing.T) {
 	// Values should remain unchanged
 	require.Equal(t, "test", resource.Properties["name"])
 	require.Equal(t, "not-sensitive", resource.Properties["value"])
+	require.Empty(t, resource.SensitiveFieldsState)
 }
 
 func TestMakeEncryptionFilter_WithSensitiveFields(t *testing.T) {
@@ -111,6 +112,7 @@ func TestMakeEncryptionFilter_WithSensitiveFields(t *testing.T) {
 	require.Contains(t, encryptedData, "encrypted")
 	require.Contains(t, encryptedData, "nonce")
 	require.Contains(t, encryptedData, "version")
+	require.Equal(t, v1.SensitiveFieldsStateEncrypted, resource.SensitiveFieldsState)
 }
 
 func TestMakeEncryptionFilter_NilProperties(t *testing.T) {

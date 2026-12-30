@@ -291,6 +291,22 @@ func ParseFieldPath(path string) []FieldPathSegment {
 // Paths support dot notation, wildcards [*], and array indices [N].
 // Missing fields and invalid paths are silently skipped.
 func RedactFields(data map[string]any, paths []string) {
+	replaceFields(data, paths, func(any) any { return nil })
+}
+
+// GetFieldValues returns the values at the given field paths in the data map, including nil values.
+// Missing fields and invalid paths are silently skipped.
+func GetFieldValues(data map[string]any, paths []string) []any {
+	var values []any
+	replaceFields(data, paths, func(value any) any {
+		values = append(values, value)
+		return value
+	})
+	return values
+}
+
+// replaceFields replaces each value at the given field paths with the result of calling replace on it.
+func replaceFields(data map[string]any, paths []string, replace func(any) any) {
 	if data == nil {
 		return
 	}
@@ -302,12 +318,12 @@ func RedactFields(data map[string]any, paths []string) {
 		if len(segments) == 0 {
 			continue
 		}
-		redactAtSegments(data, segments)
+		replaceAtSegments(data, segments, replace)
 	}
 }
 
-// redactAtSegments traverses the data following the path segments and sets the final value to nil.
-func redactAtSegments(current any, segments []FieldPathSegment) {
+// replaceAtSegments traverses the data following the path segments and replaces the final value.
+func replaceAtSegments(current any, segments []FieldPathSegment, replace func(any) any) {
 	if len(segments) == 0 {
 		return
 	}
@@ -321,17 +337,17 @@ func redactAtSegments(current any, segments []FieldPathSegment) {
 		case []any:
 			for i := range v {
 				if len(remaining) == 0 {
-					v[i] = nil
+					v[i] = replace(v[i])
 				} else {
-					redactAtSegments(v[i], remaining)
+					replaceAtSegments(v[i], remaining, replace)
 				}
 			}
 		case map[string]any:
 			for key := range v {
 				if len(remaining) == 0 {
-					v[key] = nil
+					v[key] = replace(v[key])
 				} else {
-					redactAtSegments(v[key], remaining)
+					replaceAtSegments(v[key], remaining, replace)
 				}
 			}
 		}
@@ -351,9 +367,9 @@ func redactAtSegments(current any, segments []FieldPathSegment) {
 		}
 
 		if len(remaining) == 0 {
-			arr[idx] = nil
+			arr[idx] = replace(arr[idx])
 		} else {
-			redactAtSegments(arr[idx], remaining)
+			replaceAtSegments(arr[idx], remaining, replace)
 		}
 		return
 	}
@@ -370,9 +386,9 @@ func redactAtSegments(current any, segments []FieldPathSegment) {
 	}
 
 	if len(remaining) == 0 {
-		dataMap[segment.Value] = nil
+		dataMap[segment.Value] = replace(value)
 		return
 	}
 
-	redactAtSegments(value, remaining)
+	replaceAtSegments(value, remaining, replace)
 }

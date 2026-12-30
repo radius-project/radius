@@ -18,6 +18,7 @@ package schema
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -935,6 +936,24 @@ func TestRedactFields_MapWildcardWithNestedField(t *testing.T) {
 	require.Nil(t, azure["token"])
 	require.Equal(t, "http://vault", kv["url"])
 	require.Equal(t, "http://azure", azure["url"])
+}
+
+func TestGetFieldValues(t *testing.T) {
+	properties := map[string]any{
+		"password": nil,
+		"items":    []any{map[string]any{"value": "one"}, map[string]any{"name": "no value"}},
+		"data":     map[string]any{"key": map[string]any{"value": "two"}},
+		"empty":    map[string]any{},
+	}
+	before, err := json.Marshal(properties)
+	require.NoError(t, err)
+
+	require.Equal(t, []any{nil, "one", "two"}, GetFieldValues(properties, []string{"password", "missing", "items[*].value", "data[*].value", "empty[*].value"}))
+	require.Empty(t, GetFieldValues(nil, []string{"password"}))
+
+	after, err := json.Marshal(properties)
+	require.NoError(t, err)
+	require.JSONEq(t, string(before), string(after), "reading the values must not change them")
 }
 
 func TestRedactFields_NestedPathFieldNotFound(t *testing.T) {

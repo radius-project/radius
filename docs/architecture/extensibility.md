@@ -377,6 +377,8 @@ accepted resource is stored. During backend processing,
 a redacted resource, and passes the decrypted copy to the recipe engine. This
 keeps recipe input usable without storing sensitive plaintext.
 
+When redaction removes a value, the same save sets `sensitiveFieldsState` to `Redacted` on the stored resource. If Radius stops while the recipe runs, the operation is delivered again but its sensitive values are gone. `CreateOrUpdateResource` then fails the operation before the recipe runs and asks the user to deploy again. The frontend sets the state to `Encrypted` on every PUT with sensitive fields, so a null that the user set isn't mistaken for a removed value.
+
 ### How The Recipe Runs
 
 [pkg/portableresources/backend/controller/createorupdateresource.go](../../pkg/portableresources/backend/controller/createorupdateresource.go)

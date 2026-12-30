@@ -43,6 +43,14 @@ import (
 
 const securitySecretsResourceType = "Radius.Security/secrets"
 
+// ErrSensitiveValuesRemoved is the failure of an operation that was interrupted after it removed the resource's
+// sensitive values. Running the recipe again without them could clear a password that is in use.
+var ErrSensitiveValuesRemoved = &v1.ErrClientRP{
+	Code: v1.CodeInternal,
+	Message: "The deployment was interrupted, for example by a Radius restart. Radius had already removed the resource's " +
+		"sensitive values, such as passwords, so it can't finish the deployment. Deploy again to send them.",
+}
+
 // CreateOrUpdateResource is the async operation controller to create or update portable resources.
 type CreateOrUpdateResource[P interface {
 	*T
@@ -88,6 +96,12 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
+	// The recorded state is checked without the schema, which may no longer mark the removed values as sensitive.
+	base := resource.GetBaseResource()
+	if base.SensitiveFieldsState == v1.SensitiveFieldsStateRedacted {
+		return sensitiveValuesRemovedResult(), nil
+	}
+
 	currentETag := storedResource.ETag
 	var recipeProperties map[string]any
 	redactionCompleted := false
@@ -107,6 +121,10 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 				properties, err := resourceutil.GetPropertiesFromResource(resource)
 				if err != nil {
 					return ctrl.Result{}, err
+				}
+
+				if SensitiveValuesRemoved(base.SensitiveFieldsState, properties, sensitiveFieldPaths) {
+					return sensitiveValuesRemovedResult(), nil
 				}
 
 				recipeProperties, err = deepCopyProperties(properties)
@@ -144,6 +162,11 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 				if err = applyPropertiesToResource(resource, redactedProperties); err != nil {
 					logger.Error(err, "Failed to apply redacted properties", "resourceID", req.ResourceID)
 					return ctrl.NewFailedResult(v1.ErrorDetails{Message: err.Error()}), err
+				}
+				// Saved together with the redaction, so a later run of this operation knows it can't run the recipe.
+				// When there was nothing to remove, a later run has the same input and can continue.
+				if hasNonNilValue(schemautil.GetFieldValues(properties, sensitiveFieldPaths)) {
+					base.SensitiveFieldsState = v1.SensitiveFieldsStateRedacted
 				}
 
 				update := &database.Object{
@@ -250,6 +273,27 @@ func (c *CreateOrUpdateResource[P, T]) Run(ctx context.Context, req *ctrl.Reques
 	}
 
 	return ctrl.Result{}, err
+}
+
+// SensitiveValuesRemoved reports whether an earlier run of the operation already replaced the resource's sensitive values
+// with null. A null that the user set, or a field the user never set, doesn't count.
+func SensitiveValuesRemoved(state v1.SensitiveFieldsState, properties map[string]any, sensitiveFieldPaths []string) bool {
+	if state != "" {
+		return state == v1.SensitiveFieldsStateRedacted
+	}
+
+	// An older version saved the resource. Redaction replaces every sensitive value at once, so it didn't run if any
+	// value is left. If all of them are null, the user may have set them to null, but the recipe can't run on a guess.
+	values := schemautil.GetFieldValues(properties, sensitiveFieldPaths)
+	return len(values) > 0 && !hasNonNilValue(values)
+}
+
+func hasNonNilValue(values []any) bool {
+	return slices.ContainsFunc(values, func(value any) bool { return value != nil })
+}
+
+func sensitiveValuesRemovedResult() ctrl.Result {
+	return ctrl.NewFailedResult(v1.ErrorDetails{Code: ErrSensitiveValuesRemoved.Code, Message: ErrSensitiveValuesRemoved.Message})
 }
 
 func retainFailedRecipeOutput(resource rpv1.RadiusResourceModel, output *recipes.RecipeOutput) error {

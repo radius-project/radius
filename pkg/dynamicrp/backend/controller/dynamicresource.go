@@ -26,6 +26,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/processor"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
+	recipecontroller "github.com/radius-project/radius/pkg/portableresources/backend/controller"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/recipes/engine"
 	"github.com/radius-project/radius/pkg/schema"
@@ -173,6 +174,10 @@ func (c *DynamicResourceController) validateRequestSchema(ctx context.Context, r
 
 	err = schema.ValidateResourceAgainstSchema(ctx, resourceData, schemaData)
 	if err != nil {
+		// An earlier run of the operation may have replaced required values with null. That isn't the request's fault.
+		if sensitiveValuesRemoved(resourceData, schemaData) {
+			return recipecontroller.ErrSensitiveValuesRemoved
+		}
 		return &v1.ErrClientRP{
 			Code:    v1.CodeInvalidRequestContent,
 			Message: fmt.Sprintf("Schema validation failed: %v", err),
@@ -180,6 +185,14 @@ func (c *DynamicResourceController) validateRequestSchema(ctx context.Context, r
 	}
 
 	return nil
+}
+
+// sensitiveValuesRemoved reports whether the sensitive values of the stored resource were already removed.
+func sensitiveValuesRemoved(resourceData map[string]any, schemaData any) bool {
+	state, _ := resourceData["sensitiveFieldsState"].(string)
+	properties, _ := resourceData["properties"].(map[string]any)
+	schemaMap, _ := schemaData.(map[string]any)
+	return recipecontroller.SensitiveValuesRemoved(v1.SensitiveFieldsState(state), properties, schema.ExtractSensitiveFieldPaths(schemaMap, ""))
 }
 
 // fetchResourceTypeDetails fetches the resource type details from the UCP API for the given resource ID.
