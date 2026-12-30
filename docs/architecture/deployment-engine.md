@@ -665,9 +665,11 @@ goroutines when it detects `Microsoft.Resources/deployments` sub-operations.
 
 ### Diagnose Bicep recipe execution
 
-Start with `Submitting Bicep recipe deployment` in the resource provider logs. Use `deploymentId` to find `Bound Bicep recipe deployment to engine operation` in the UCP logs. Resource ID casing can differ between these logs. `recipeResourceId` identifies the resource that owns the recipe. In UCP, `resourceId`, when present, identifies the request target. `Bicep recipe deployment dispatch finished` gives the HTTP status when the engine responded, or distinguishes a request that was not sent from one whose outcome is unknown.
+Start with `Submitting Bicep recipe deployment` in the resource provider logs. For a poll failure, `statusCode` gives the HTTP status of the poll and `errorCode` gives the deployment error code when available. A poll can return HTTP 200 even when the deployment failed.
 
-In Enforce mode, use `recordId` and `operationId` from the binding log to find `Deployment engine lease result` in UCP. Compare the claim, release, and completion results by `attemptId` and `generation`. Use `traceId` to match service logs when the services share a trace. These events do not log lease proofs or deployment contents. If UCP granted one claim but the engine reports a second attachment, inspect the engine's execution registry; UCP does not see those in-process attachments.
+In Enforce mode only, use `deploymentId` to find `Bound Bicep recipe deployment to engine operation` in the UCP logs. Resource ID casing can differ between these logs. `recipeResourceId` identifies the resource that owns the recipe. In UCP, `resourceId`, when present, identifies the request target. `Bicep recipe deployment dispatch finished` gives the HTTP status when the engine responded, or distinguishes a request that was not sent from one whose outcome is unknown.
+
+Use `recordId` and `operationId` from the binding log to find `Deployment engine lease result` in UCP. Compare the claim, release, and completion results by `attemptId` and `generation`. Use `traceId` to match service logs when the services share a trace. These events do not log lease proofs or deployment contents. The engine's execution registry is in memory. UCP does not see its attachments, and the engine's duplicate-attachment error does not identify the sequence or the operations involved.
 
 ### DeploymentProcessor vs. Deployment Engine
 

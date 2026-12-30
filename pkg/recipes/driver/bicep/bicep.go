@@ -289,7 +289,13 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 
 	resp, err := poller.PollUntilDone(ctx, &clients.PollUntilDoneOptions{Frequency: pollFrequency})
 	if err != nil {
-		deploymentLog.Info("Bicep recipe deployment failed", "stage", "poll", "statusCode", recipeDeploymentHTTPStatus(err))
+		statusCode := 0
+		var errorCode string
+		if responseErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
+			statusCode = responseErr.StatusCode
+			errorCode = responseErr.ErrorCode
+		}
+		deploymentLog.Info("Bicep recipe deployment failed", "stage", "poll", "statusCode", statusCode, "errorCode", errorCode)
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 	completedDeployment = &resp
