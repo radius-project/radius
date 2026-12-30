@@ -71,11 +71,12 @@ func Dial(target string, name string) (*Conn, error) {
 // Close closes the connection.
 func (c *Conn) Close() error { return c.cc.Close() }
 
-// Describe asks the plugin what it serves, and checks that it speaks this protocol version.
+// Describe asks the plugin what it serves, and checks that it speaks this protocol version. Like GetType, it waits
+// within CallTimeout for the plugin to be reachable, since install calls it right after the plugin's pod starts.
 func (c *Conn) Describe(ctx context.Context) (*protocol.DescribeResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
-	response, err := c.client.Describe(ctx, &protocol.DescribeRequest{ProtocolVersion: protocol.Version})
+	response, err := c.client.Describe(ctx, &protocol.DescribeRequest{ProtocolVersion: protocol.Version}, grpc.WaitForReady(true))
 	if err != nil {
 		return nil, c.transportError(err)
 	}
@@ -89,7 +90,7 @@ func (c *Conn) Describe(ctx context.Context) (*protocol.DescribeResponse, error)
 func (c *Conn) GetType(ctx context.Context, name string) (*protocol.Type, error) {
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
-	t, err := c.client.GetType(ctx, &protocol.GetTypeRequest{Name: name})
+	t, err := c.client.GetType(ctx, &protocol.GetTypeRequest{Name: name}, grpc.WaitForReady(true))
 	if err != nil {
 		return nil, c.transportError(err)
 	}
