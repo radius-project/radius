@@ -803,3 +803,30 @@ func Test_GeneratePatchWithOptions_Zero(t *testing.T) {
 		})
 	}
 }
+
+// Test_GeneratePatchWithOptions_EmptyObject covers a template's {} that is a choice, such as which backup a database has.
+func Test_GeneratePatchWithOptions_EmptyObject(t *testing.T) {
+	t.Parallel()
+
+	hourly := map[string]any{"backup": map[string]any{"hourly": map[string]any{}}}
+	schema := []byte(`{"properties": {}}`)
+	for name, tt := range map[string]struct {
+		lastApplied, current map[string]any
+		want                 []string
+	}{
+		"the cloud has it":              {current: hourly},
+		"the cloud has more in it":      {current: map[string]any{"backup": map[string]any{"hourly": map[string]any{"keep": 1}}}},
+		"the cloud has another choice":  {current: map[string]any{"backup": map[string]any{"daily": map[string]any{}}}, want: []string{"add /backup/hourly"}},
+		"the last deploy set it too":    {current: map[string]any{}, lastApplied: hourly},
+		"the last deploy set something": {current: map[string]any{"name": "a"}, lastApplied: map[string]any{"name": "a"}, want: []string{"add /backup"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			desired := map[string]any{"backup": hourly["backup"]}
+			if v, ok := tt.current["name"]; ok {
+				desired["name"] = v
+			}
+			require.ElementsMatch(t, orEmpty(tt.want), patchOps(t, tt.current, desired, schema, PatchOptions{LastApplied: tt.lastApplied}))
+		})
+	}
+}

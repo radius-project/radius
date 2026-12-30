@@ -345,7 +345,7 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	api := &s.API
 	api.Host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(d.RootURL, "https://"), "http://"), "/")
 	if doc.Host != "" {
-		api.Host = doc.Host
+		api.Host, api.GlobalHost = doc.Host, doc.GlobalHost
 	}
 	api.BasePath = base
 	api.ResourcePath = resource.path
@@ -353,7 +353,7 @@ func (d *discoveryDocument) build(doc *Document, typeName string, calls *discove
 	// A path that takes the full resource name, such as v1/{+name}, means the API's name field holds it too, unless its
 	// description says it is only the last part.
 	if name := kindSchema.Properties["name"]; name != nil {
-		api.FullName = strings.Contains(calls.get.Path, "{+") && describedFullName(name.Description)
+		api.FullName = strings.Contains(calls.get.Path, "{+") && (name.Description == "" || describedFullName(name.Description))
 	}
 
 	// The fields, and what their descriptions say about them.
@@ -870,14 +870,19 @@ func (c *discoveryConverter) rules(s *discoverySchema, pointer string, stack []s
 	if s == nil {
 		return
 	}
+	secret := s.Type == "string" && holdsSecret(pointer[strings.LastIndex(pointer, "/")+1:], s.Description)
 	if s.ReadOnly || describedReadOnly(s.Description) {
 		c.readOnly.add(pointer)
+		if secret {
+			// A secret the cloud made and shows in every read. Radius doesn't pass it on.
+			c.writeOnly.add(pointer)
+		}
 		return
 	}
 	if describedImmutable(s.Description) {
 		c.createOnly.add(pointer)
 	}
-	if describedWriteOnly(s.Description) || (s.Type == "string" && holdsSecret(pointer[strings.LastIndex(pointer, "/")+1:], s.Description)) {
+	if describedWriteOnly(s.Description) || secret {
 		c.writeOnly.add(pointer)
 	}
 	if describedReference(s.Description) {

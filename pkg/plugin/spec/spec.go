@@ -56,6 +56,9 @@ type Document struct {
 	// Host, when set, replaces the host the spec gives, such as {location}-aiplatform.googleapis.com.
 	Host string
 
+	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location.
+	GlobalHost string
+
 	// Credentials are the ways to sign in the spec's security schemes describe, such as an API key in a header.
 	Credentials []auth.Credential
 }
@@ -350,7 +353,7 @@ func describedWriteOnly(description string) bool {
 }
 
 // secretName matches the name of a field that holds a secret, such as password, clientSecret or sharedSecret.
-var secretName = regexp.MustCompile(`(?i)(password|passphrase|private_?key|raw_?key|secret|access_?key|api_?key|(access|refresh|id|sas|security|session)_?token)$|^token$`)
+var secretName = regexp.MustCompile(`(?i)(password|passphrase|private_?key|raw_?key|secret|access_?key|api_?key|signer_?key|webhook_?key|client_?key|(access|refresh|id|sas|security|session)_?token)$|^token$`)
 
 // secretNamed matches a field that only names a secret, such as a Secret Manager version.
 var secretNamed = regexp.MustCompile(`(?i)secret ?manager|resource name|fully qualified|name of (the|a) secret|parameter name|\$context`)
@@ -359,12 +362,18 @@ var secretNamed = regexp.MustCompile(`(?i)secret ?manager|resource name|fully qu
 // don't, such as Cloud SQL's for a user's password. Radius keeps only a fingerprint of a write-only value, so a wrong yes
 // costs little, and a wrong no would store a password.
 func holdsSecret(name string, description string) bool {
-	return secretName.MatchString(name) && !strings.HasPrefix(name, "secretVersion") && !strings.HasPrefix(name, "secretManager") && !secretNamed.MatchString(description)
+	return SecretName(name) && !secretNamed.MatchString(description)
+}
+
+// SecretName reports whether a field's name says it holds a secret.
+func SecretName(name string) bool {
+	return secretName.MatchString(name) && !strings.HasPrefix(name, "secretVersion") && !strings.HasPrefix(name, "secretManager")
 }
 
 // describedImmutable reports whether a description says the field can't change after create.
 func describedImmutable(description string) bool {
-	return strings.Contains(strings.ToLower(first(description, 400)), "immutable")
+	d := strings.ToLower(first(description, 400))
+	return strings.Contains(d, "immutable") || strings.Contains(d, "cannot be mutated")
 }
 
 // describedRequired reports whether a description says a field is required, as Google's do with Required.
@@ -386,7 +395,7 @@ func describedFullName(description string) bool {
 var containers = regexp.MustCompile(`(projects?|organizations?|folders|billingaccounts|accesspolicies|sites|liens|tagkeys|tagvalues|groups|[a-z]+)/[\[{*$]|projects/|organizations/|folders/|liens/`)
 
 // referenceDescription matches a description that says a field names another resource.
-var referenceDescription = regexp.MustCompile(`(partial url|urls? of (the|an?|one)|urls? for (the|an?)|resource urls?|self[- ]?link|relative (resource )?name|resource names?|fully[- ]qualified name|projects?/[\[{*$a-z]|https://www\.googleapis\.com/compute)`)
+var referenceDescription = regexp.MustCompile(`(partial url|urls? of (the|an?|one)|urls? for (the|an?)|resource urls?|self[- ]?link|relative (resource )?name|resource names?|references? to (the|an?|one)|fully[- ]qualified name|projects?/[\[{*$a-z]|https://www\.googleapis\.com/compute)`)
 
 // describedReference reports whether a description says a field names another resource.
 func describedReference(description string) bool {

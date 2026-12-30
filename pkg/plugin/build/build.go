@@ -198,13 +198,20 @@ func main() {
 	if err != nil {
 		return err
 	}
-	if err := goCommand(ctx, dir, "mod", "tidy"); err != nil {
-		return err
+	build := func() ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", absOut, "./"+filepath.Base(mainDir))
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		return cmd.CombinedOutput()
 	}
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", absOut, "./"+filepath.Base(mainDir))
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
-	output, err := cmd.CombinedOutput()
+	// Tidying writes go.mod, so it runs only when the build needs it, and builds that run at once leave the file alone.
+	output, err := build()
+	if err != nil {
+		if tidyErr := goCommand(ctx, dir, "mod", "tidy"); tidyErr != nil {
+			return tidyErr
+		}
+		output, err = build()
+	}
 	if err != nil {
 		return fmt.Errorf("failed to build the plugin's Go code: %w\n%s", err, output)
 	}

@@ -95,6 +95,9 @@ type Spec struct {
 	// Host, when set, replaces the host the spec gives, for an API that has one per location, such as
 	// {location}-aiplatform.googleapis.com.
 	Host string `json:"host,omitempty"`
+
+	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location.
+	GlobalHost string `json:"globalHost,omitempty"`
 }
 
 // TypeRef is a type to include: where its spec has it.
@@ -273,7 +276,7 @@ func (f *Folder) ReadSpecs() (map[string]*spec.Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.File, err)
 		}
-		doc.PathDefaults, doc.Host = f.Cloud.PathDefaults, s.Host
+		doc.PathDefaults, doc.Host, doc.GlobalHost = f.Cloud.PathDefaults, s.Host, s.GlobalHost
 		docs[s.File] = doc
 	}
 	return docs, nil

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -148,9 +149,30 @@ func (h *Handler) callOf(c *CallAPI, method string, v values) call {
 		out.query.Set(k, v.expand(value, plain))
 	}
 	if c.Body != nil {
-		out.body = c.Body
+		out.body = expandBody(c.Body, v)
 	}
 	return out
+}
+
+// expandBody returns a body with the templates in its strings expanded.
+func expandBody(value any, v values) any {
+	switch t := value.(type) {
+	case string:
+		return v.expand(t, plain)
+	case map[string]any:
+		out := map[string]any{}
+		for name, field := range t {
+			out[name] = expandBody(field, v)
+		}
+		return out
+	case []any:
+		out := []any{}
+		for _, item := range t {
+			out = append(out, expandBody(item, v))
+		}
+		return out
+	}
+	return value
 }
 
 // fromAPI returns the properties of a resource the API returned, with the parents its path has.
@@ -214,6 +236,16 @@ func (h *Handler) toAPI(v values, named bool, properties map[string]any) map[str
 // Create sends the create the api block describes.
 func (h *Handler) Create(ctx context.Context, request cloudresource.CreateRequest) (cloudresource.Started, error) {
 	api := h.api()
+	if api.Create.Target == CreateNever && api.Update.Method != "" {
+		// Some settings don't exist until the first update.
+		update := cloudresource.UpdateRequest{Scope: request.Scope, Identifier: request.Identifier, Current: map[string]any{}, Desired: request.Properties, Token: request.ClientToken}
+		for _, name := range slices.Sorted(maps.Keys(request.Properties)) {
+			if !slices.Contains(h.schema.CreateOnlyPaths(), name) {
+				update.Patch = append(update.Patch, jsondiff.Operation{Type: jsondiff.OperationAdd, Path: "/" + name, Value: request.Properties[name]})
+			}
+		}
+		return h.Update(ctx, update)
+	}
 	if api.Create.Target == CreateNever {
 		return cloudresource.Started{}, &cloudresource.Failure{Message: h.client.cloud() + " has no " + h.schema.TypeName + " to update here. It exists on its own, and can't be created.", ClientError: true, Outcome: cloudresource.OutcomeRejected}
 	}
@@ -402,10 +434,10 @@ func (h *Handler) writes(request cloudresource.UpdateRequest, target map[string]
 		}
 	}
 	if len(alone) > 0 {
-		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, whole: !h.patchesFields(), sendBack: sameFields(update.SendBack)}}, out...)
+		out = append([]write{{call: h.updateCall(request, v, target, alone), fields: alone, whole: update.Mask == MaskWhole, sendBack: sameFields(update.SendBack)}}, out...)
 	}
 	if len(rest) > 0 {
-		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, whole: !h.patchesFields(), sendBack: sameFields(update.SendBack)})
+		out = append(out, write{call: h.updateCall(request, v, target, rest), fields: rest, whole: update.Mask == MaskWhole, sendBack: sameFields(update.SendBack)})
 	}
 	return out
 }
@@ -472,10 +504,19 @@ func (h *Handler) updateCall(request cloudresource.UpdateRequest, v values, targ
 	update := h.api().Update
 	c := h.callOf(&CallAPI{Method: update.Method, Path: update.Path, Query: update.Query}, http.MethodPatch, v)
 	var resource map[string]any
-	if h.patchesFields() {
+	switch {
+	case h.patchesFields():
 		resource = mergePatch(request.Current, target, fields)
-	} else {
+	case update.Mask == MaskWhole:
 		resource = h.toAPI(v, true, h.withWriteOnly(target, request.Desired))
+	default:
+		// Each masked field goes with the write-only values in it, which the cloud would clear otherwise. Those of other
+		// fields stay out: some APIs refuse a secret the mask doesn't name.
+		masked := map[string]any{}
+		for _, field := range fields {
+			masked[field] = request.Desired[field]
+		}
+		resource = h.toAPI(v, true, h.withWriteOnly(target, masked))
 	}
 	body := resource
 	if update.BodyField != "" {

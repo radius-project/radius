@@ -38,6 +38,7 @@ import (
 	"github.com/radius-project/radius/pkg/plugin/folder"
 	"github.com/radius-project/radius/pkg/plugin/replay"
 	"github.com/radius-project/radius/pkg/plugin/server"
+	"github.com/radius-project/radius/pkg/ucp/cloudresource"
 )
 
 // LiveOptions configure a run against the real cloud.
@@ -85,6 +86,14 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
+	repo, err := folder.Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	plugin, err := repo.Build()
+	if err != nil {
+		return nil, err
+	}
 
 	proxy := &recorder{token: options.Token, header: liveHeader(f), client: &http.Client{Timeout: 2 * time.Minute}, logf: options.Logf}
 	proxyURL, stopProxy, err := serve(proxy)
@@ -107,6 +116,7 @@ func RunLive(ctx context.Context, f *folder.Folder, file string, options LiveOpt
 	}
 
 	l := &live{host: h, proxy: proxy, scenario: s, options: options, vars: map[string]string{}, cloud: f.Cloud}
+	l.stays = plugin.Type(s.Type).OnDeleteAction() == cloudresource.OnDeleteNothing
 	return l.run(ctx)
 }
 
@@ -177,6 +187,9 @@ type live struct {
 	options  LiveOptions
 	cloud    *folder.Cloud
 	vars     map[string]string
+
+	// stays is true when a delete leaves the resource in the cloud, such as a setting that always exists.
+	stays bool
 }
 
 func (l *live) id(typeName, alias string) string {
@@ -287,7 +300,7 @@ func (l *live) run(ctx context.Context) (results []Result, err error) {
 				problems = append(problems, err.Error())
 			}
 		}
-		if len(problems) == 0 && step.Delete {
+		if len(problems) == 0 && step.Delete && !l.stays {
 			problems = append(problems, l.left(ctx, id, last)...)
 		}
 		if !report(name, problems...) {

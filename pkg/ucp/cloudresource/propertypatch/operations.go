@@ -283,6 +283,16 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 	uncertain := []string{}
 	createOnly := PropertyPaths(resourceTypeSchema.CreateOnlyProperties)
 	writeOnlyPaths := PropertyPaths(resourceTypeSchema.WriteOnlyProperties)
+	// An empty object can be a choice, such as backup: {hourly: {}}. FlattenProperties leaves it out, so add the ones the
+	// cloud has nothing for. A read may leave out an empty object, so one the last deploy set too is unchanged. One with
+	// read-only or write-only fields may be empty only because those were taken out.
+	ownedEmpty := emptyObjects(applied, "")
+	hiddenPaths := append(PropertyPaths(resourceTypeSchema.ReadOnlyProperties), writeOnlyPaths...)
+	for path := range emptyObjects(desiredStateObject, "") {
+		if reportsNothingAt(flattenedCurrentStateObject, path) && !ownedEmpty[path] && !underAny(path, createOnly) && !overlapsAny(path, hiddenPaths) {
+			flattenedDesiredStateObject[path] = map[string]any{}
+		}
+	}
 	emptied := []string{}
 	for k, v := range flattenedDesiredStateObject {
 		current, ok := flattenedCurrentStateObject[k]

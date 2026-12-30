@@ -49,7 +49,8 @@ const (
 	// CreateOnResource sends the create to the resource's own path, such as PUT v2/project/p/region/r/bucket/b.
 	CreateOnResource CreateTarget = "resource"
 
-	// CreateNever means the resource always exists, such as a project's settings, so a deploy only updates it.
+	// CreateNever means the resource always exists, such as a project's settings, so a deploy only updates it. When the
+	// cloud has none until the first update, the update makes it.
 	CreateNever CreateTarget = "never"
 )
 
@@ -92,6 +93,10 @@ type API struct {
 	// Host is the API's host, such as storage.googleapis.com. Calls go to https://{host}/{basePath}/..., or
 	// to the provider's endpoint override.
 	Host string `json:"host"`
+
+	// GlobalHost, when set, is the host of the resources in the global location, for an API whose Host has a location,
+	// such as {location}-aiplatform.googleapis.com.
+	GlobalHost string `json:"globalHost,omitempty"`
 
 	// BasePath is the path prefix of every call, such as v1.
 	BasePath string `json:"basePath,omitempty"`
@@ -211,7 +216,7 @@ type CallAPI struct {
 	// Query are the call's query parameters, with templates as in paths.
 	Query map[string]string `json:"query,omitempty"`
 
-	// Body is the call's body.
+	// Body is the call's body, with templates as in paths in its strings.
 	Body map[string]any `json:"body,omitempty"`
 
 	// FromList, on a read, means the API has no call that reads one resource, so the handler looks for it in the

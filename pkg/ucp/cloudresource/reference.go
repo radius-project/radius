@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/radius-project/radius/pkg/ucp/cloudresource/propertypatch"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 // withCurrentReferences returns desired with each reference written as current has it, when both name the same resource,
@@ -32,30 +33,35 @@ func withCurrentReferences(desired map[string]any, current map[string]any, paths
 		alignReference(out, current, propertypatch.PathSegments(path))
 	}
 	if len(scope.Segments) > 0 {
-		alignFullNames(out, current, scope.Segments[0].Type+"/")
+		alignFullNames(out, current, scope.Segments[0])
 	}
 	return out
 }
 
-// alignFullNames returns desired with the full names under it, which start with prefix, aligned to current's. It changes
-// objects and lists in place.
-func alignFullNames(desired any, current any, prefix string) any {
+// alignFullNames returns desired with the full names under it, which start with the scope's first segment, aligned to
+// current's. It changes objects and lists in place.
+func alignFullNames(desired any, current any, first resources.ScopeSegment) any {
+	prefix := first.Type + "/"
 	switch d := desired.(type) {
 	case string:
 		c, ok := current.(string)
+		if ok && d == prefix+first.Name && isNumber(strings.TrimPrefix(c, prefix)) {
+			// The scope itself, such as projects/my-project, by its number.
+			return c
+		}
 		if ok && (strings.HasPrefix(d, prefix) || strings.HasPrefix(c, prefix)) && sameReference(d, c) {
 			return c
 		}
 	case map[string]any:
 		c, _ := current.(map[string]any)
 		for key := range d {
-			d[key] = alignFullNames(d[key], c[key], prefix)
+			d[key] = alignFullNames(d[key], c[key], first)
 		}
 	case []any:
 		c, _ := current.([]any)
 		for i := range d {
 			if i < len(c) {
-				d[i] = alignFullNames(d[i], c[i], prefix)
+				d[i] = alignFullNames(d[i], c[i], first)
 			}
 		}
 	}
@@ -114,7 +120,7 @@ func sameReference(a, b string) bool {
 		if x[i] == tail[i] {
 			continue
 		}
-		if i == 1 && len(x) > 2 && isNumber(x[i]) != isNumber(tail[i]) {
+		if i > 0 && len(x) > i+1 && (i == 1 || x[i-1] == "projects") && isNumber(x[i]) != isNumber(tail[i]) {
 			continue
 		}
 		return false

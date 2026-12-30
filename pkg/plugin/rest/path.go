@@ -124,6 +124,10 @@ func (h *Handler) identifierInName(full string, v values) string {
 	names := []string{}
 	pattern := placeholder.ReplaceAllStringFunc(regexp.QuoteMeta(h.api().ResourcePath), func(match string) string {
 		names = append(names, placeholder.FindStringSubmatch(match)[1])
+		if names[len(names)-1] == "name" {
+			// The name itself may have slashes.
+			return `(.+)`
+		}
 		return `([^/]+)`
 	})
 	found := regexp.MustCompile("^(?:.*/)?" + pattern + "$").FindStringSubmatch(full)
@@ -140,12 +144,33 @@ func (h *Handler) identifierInName(full string, v values) string {
 	return h.identifier(in, in["name"])
 }
 
-// path returns a call's path from its template.
+// path returns a call's path from its template. A type whose API takes the full name in the path, as v1/{+name}, can have
+// a name with slashes, such as a metric's custom.googleapis.com/orders, which stay as they are.
 func (h *Handler) path(template string, v values) string {
-	return strings.TrimPrefix(strings.Trim(h.api().BasePath, "/")+"/"+v.expand(template, url.PathEscape), "/")
+	escape := url.PathEscape
+	if h.api().FullName {
+		escape = escapeSegments
+	}
+	return strings.TrimPrefix(strings.Trim(h.api().BasePath, "/")+"/"+v.expand(template, escape), "/")
+}
+
+// escapeSegments escapes each segment of a name with slashes. A name with an empty segment, or one of dots, which could
+// lead to another resource's path, is escaped as a whole.
+func escapeSegments(name string) string {
+	segments := strings.Split(name, "/")
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return url.PathEscape(name)
+		}
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 func (h *Handler) host(v values) string {
+	if h.api().GlobalHost != "" && v["location"] == "global" {
+		return h.api().GlobalHost
+	}
 	return v.expand(h.api().Host, plain)
 }
 

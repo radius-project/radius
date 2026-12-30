@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/plugin/auth"
 	"github.com/radius-project/radius/pkg/plugin/replay"
 	"github.com/radius-project/radius/pkg/plugin/rest"
+	"github.com/radius-project/radius/pkg/plugin/spec"
 )
 
 // recorder is a proxy that sends the plugin's calls to the real cloud with a real token, and records them.
@@ -169,7 +170,14 @@ func (l *live) save(recorded [][]replay.Call) error {
 	}
 
 	keys := map[string]string{}
-	s.Steps = slices.Clone(l.scenario.Steps)
+	// The steps can have a hidden value too, such as a project number in a reference.
+	steps, err := json.Marshal(l.scenario.Steps)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(hidden.Replace(string(steps))), &s.Steps); err != nil {
+		return err
+	}
 	for i := range s.Steps {
 		s.Steps[i].Calls = []replay.Call{}
 		for _, c := range collapse(recorded[i]) {
@@ -187,11 +195,32 @@ func (l *live) save(recorded [][]replay.Call) error {
 				}
 				return keys[match]
 			})
+			out.Reply.Body = withoutSecrets(out.Reply.Body)
 			s.Steps[i].Calls = append(s.Steps[i].Calls, out)
 		}
 	}
 	s.Recorded = time.Now().UTC().Format(time.DateOnly) + ", from " + l.cloud.DisplayName
 	return writeScenario(&s)
+}
+
+// withoutSecrets returns a reply with each secret in it replaced, by the names of its fields, such as a client secret the
+// cloud made. A recording is a file people commit.
+func withoutSecrets(value any) any {
+	switch t := value.(type) {
+	case map[string]any:
+		for name, field := range t {
+			if text, ok := field.(string); ok && text != "" && spec.SecretName(name) {
+				t[name] = "hidden"
+				continue
+			}
+			t[name] = withoutSecrets(field)
+		}
+	case []any:
+		for i := range t {
+			t[i] = withoutSecrets(t[i])
+		}
+	}
+	return value
 }
 
 // requestID matches an idempotency key, which is new in each run.

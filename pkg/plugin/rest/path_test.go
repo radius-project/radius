@@ -19,6 +19,7 @@ package rest
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -254,4 +255,57 @@ func Test_Update_SendsTheWholeResourceWithAMask(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"name": "c", "labels": map[string]any{"a": "b"}, "http": map[string]any{"path": "/live", "auth": map[string]any{"user": "u", "password": "x"}},
 	}, fake.bodies["PATCH /projects/p/checks/c"][0])
+}
+
+func Test_Create_OfASettingThatDoesNotExistYetUpdatesIt(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "accessapproval.googleapis.com", BasePath: "v1", ResourcePath: "projects/{project}/accessApprovalSettings", Create: CreateAPI{Target: CreateNever}, Update: UpdateAPI{Method: "PATCH", Mask: MaskInQuery}, FullName: true}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.CreateOnlyProperties = []string{"/properties/name"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{"PATCH /v1/projects/p/accessApprovalSettings": {{200, map[string]any{}}}})
+
+	_, err := h.Create(context.Background(), cloudresource.CreateRequest{Scope: testScope, Identifier: "accessApprovalSettings", Properties: map[string]any{"name": "accessApprovalSettings", "notificationEmails": []any{"a@example.com"}}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"name": "projects/p/accessApprovalSettings", "notificationEmails": []any{"a@example.com"}}, fake.bodies["PATCH /v1/projects/p/accessApprovalSettings"][0])
+}
+
+func Test_Update_LeavesOutSecretsOfFieldsTheMaskDoesNotName(t *testing.T) {
+	t.Parallel()
+	s := &Schema{API: API{Host: "agentidentity.googleapis.com", ResourcePath: "projects/{project}/providers/{name}", CollectionPath: "projects/{project}/providers", Update: UpdateAPI{Mask: MaskInQuery}}}
+	s.PrimaryIdentifier = []string{"/properties/name"}
+	s.WriteOnlyProperties = []string{"/properties/auth/apiKey"}
+	h, fake := newHandlerFor(t, s, map[string][]reply{"PATCH /projects/p/providers/c": {{200, map[string]any{}}}})
+
+	_, err := h.Update(context.Background(), cloudresource.UpdateRequest{Scope: testScope, Identifier: "c",
+		Current: map[string]any{"name": "c", "auth": map[string]any{"kind": "key"}},
+		Desired: map[string]any{"name": "c", "auth": map[string]any{"kind": "key", "apiKey": "x"}, "note": "n"},
+		Patch:   jsondiff.Patch{{Type: "add", Path: "/note", Value: "n"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"name": "c", "auth": map[string]any{"kind": "key"}, "note": "n"}, fake.bodies["PATCH /projects/p/providers/c"][0])
+}
+
+func Test_Paths_KeepTheSlashesOfAFullName(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		location, resource, path string
+		host                     string
+	}{
+		"a name with slashes":              {location: "us-central1", resource: "custom.googleapis.com/orders", path: "projects/p/locations/us-central1/metrics/custom.googleapis.com/orders", host: "us-central1-m.googleapis.com"},
+		"a name that would leave its path": {location: "us-central1", resource: "../secrets/s", path: "projects/p/locations/us-central1/metrics/..%2Fsecrets%2Fs", host: "us-central1-m.googleapis.com"},
+		"the global location's host":       {location: "global", resource: "m", path: "projects/p/locations/global/metrics/m", host: "m.googleapis.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := &Schema{API: API{Host: "{location}-m.googleapis.com", GlobalHost: "m.googleapis.com", ResourcePath: "projects/{project}/locations/{location}/metrics/{name}", CollectionPath: "projects/{project}/locations/{location}/metrics", FullName: true}}
+			s.PrimaryIdentifier = []string{"/properties/location", "/properties/name"}
+			h := NewHandler(s, &Client{})
+			v := h.valuesOf(testScope, tt.location+"|"+tt.resource, nil)
+			require.Equal(t, tt.path, h.path(s.API.ResourcePath, v))
+			require.Equal(t, tt.host, h.host(v))
+			if !strings.Contains(tt.path, "%") {
+				require.Equal(t, tt.location+"|"+tt.resource, h.identifierInName(tt.path, v))
+			}
+		})
+	}
 }
