@@ -112,8 +112,11 @@ func (r *InitRunner) checkRepo(ctx context.Context) error {
 			}
 		}
 	}
-	if _, err := run(ctx, "gh", "repo", "view", r.repoName(), "--json", "name"); err == nil {
-		return clierrors.Message("%s already exists on GitHub, and init doesn't touch it. Choose another --org, or run init without --org.", r.repoName())
+	// GitHub answers for the old name of a renamed repo with the new one, and that old name is free.
+	if found, err := run(ctx, "gh", "repo", "view", r.repoName(), "--json", "nameWithOwner", "--jq", ".nameWithOwner"); err == nil {
+		if strings.EqualFold(found, r.repoName()) {
+			return clierrors.Message("%s already exists on GitHub, and init doesn't touch it. Choose another --org, or run init without --org.", r.repoName())
+		}
 	} else if !strings.Contains(err.Error(), "Could not resolve") {
 		return clierrors.Message("Couldn't check whether %s exists on GitHub: %s.", r.repoName(), err.Error())
 	}

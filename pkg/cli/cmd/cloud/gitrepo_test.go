@@ -100,7 +100,7 @@ func Test_Init_Org_ChecksFirst(t *testing.T) {
 		want    string
 	}{
 		{"not signed in", map[string]string{"auth status": "1:You are not logged into any GitHub hosts."}, "gh isn't signed in"},
-		{"the repo exists", map[string]string{"auth status": "0:", "api user --jq .login": "0:me", "repo view me/plugin-widgets": "0:{}"}, "me/plugin-widgets already exists"},
+		{"the repo exists", map[string]string{"auth status": "0:", "api user --jq .login": "0:me", "repo view me/plugin-widgets": "0:me/plugin-widgets"}, "me/plugin-widgets already exists"},
 		{"no such org", map[string]string{"auth status": "0:", "api user --jq .login": "0:me", "api orgs/acme": "1:Not Found"}, "no organization acme"},
 		{"members can't create repos", member, "acme doesn't let its members create private repos"},
 	} {
@@ -157,4 +157,12 @@ func Test_Init_Org_CommitFails(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, "cloud.yaml"))
 	require.NotContains(t, calls(t, log), "repo create")
 	require.Contains(t, err.Error(), "gh repo create me/plugin-widgets --private")
+}
+
+// GitHub answers for a renamed repo's old name, which is free again, so init can create a new repo there.
+func Test_Init_Org_OldNameOfARenamedRepo(t *testing.T) {
+	log := fakeGH(t, map[string]string{"auth status": "0:", "api user --jq .login": "0:me", "repo view me/plugin-widgets": "0:me/plugin-widgets-run1"})
+	dir := filepath.Join(t.TempDir(), "plugin-widgets")
+	require.NoError(t, (&InitRunner{Output: &output.MockOutput{}, Name: "widgets", Dir: dir, Org: "me"}).Run(t.Context()))
+	require.Contains(t, calls(t, log), "repo create me/plugin-widgets --private")
 }
