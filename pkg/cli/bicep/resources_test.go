@@ -582,7 +582,7 @@ func Test_InspectDeprecatedResources(t *testing.T) {
 			},
 		},
 		{
-			name: "Deprecated type without a known replacement",
+			name: "Deprecated Dapr type with a known replacement",
 			template: map[string]any{
 				"resources": map[string]any{
 					"store": map[string]any{
@@ -592,7 +592,24 @@ func Test_InspectDeprecatedResources(t *testing.T) {
 				},
 			},
 			expected: []DeprecatedResource{
-				{FullType: "Applications.Dapr/stateStores@2023-10-01-preview"},
+				{
+					FullType:    "Applications.Dapr/stateStores@2023-10-01-preview",
+					Replacement: "Radius.Dapr/stateStores@2025-08-01-preview",
+				},
+			},
+		},
+		{
+			name: "Deprecated type without a known replacement",
+			template: map[string]any{
+				"resources": map[string]any{
+					"extender": map[string]any{
+						"type": "Applications.Core/extenders@2023-10-01-preview",
+						"name": "my-extender",
+					},
+				},
+			},
+			expected: []DeprecatedResource{
+				{FullType: "Applications.Core/extenders@2023-10-01-preview"},
 			},
 		},
 		{
