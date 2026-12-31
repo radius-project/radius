@@ -14,7 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-
 package cloud
 
 import (
@@ -87,7 +86,9 @@ func indexSite(t *testing.T) (*httptest.Server, *int) {
 			http.NotFound(w, r)
 		}
 	})
-	mux.HandleFunc("/blog/", func(w http.ResponseWriter, r *http.Request) { t.Errorf("init followed a link outside the index: %s", r.URL) })
+	mux.HandleFunc("/blog/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("init followed a link outside the index: %s", r.URL)
+	})
 	server = httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server, &pages
