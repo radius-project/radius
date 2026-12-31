@@ -121,44 +121,20 @@ func (h *SnapshotAuthorization) Options() native.Options {
 	}
 }
 
-// invalidSnapshotAuth is the failure of a template value the handler can't send. It names the property and what it
-// must be, never the value.
-func invalidSnapshotAuth(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, snapshotAuthType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // snapshotChecks are the rules of the template's values, so UCP rejects one AWS wouldn't take, such as "", before any
 // AWS call.
-var snapshotChecks = []struct {
-	name  string
-	want  string
-	valid func(string) bool
-}{
-	{"SnapshotArn", "the ARN of a cluster snapshot, in lowercase", func(s string) bool {
+var snapshotChecks = []awsapi.StringRule{
+	{Name: "SnapshotArn", Want: "the ARN of a cluster snapshot, in lowercase", Valid: func(s string) bool {
 		return len(s) <= snapshotMaxArn && snapshotArn.MatchString(s)
 	}},
-	{"AccountWithRestoreAccess", "a 12-digit AWS account ID", snapshotAccount.MatchString},
+	{Name: "AccountWithRestoreAccess", Want: "a 12-digit AWS account ID", Valid: snapshotAccount.MatchString},
 }
 
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns
 // SnapshotArn and AccountWithRestoreAccess joined with "|", or "" when the template leaves either out.
 func (h *SnapshotAuthorization) Identifier(properties map[string]any) (string, error) {
-	for _, check := range snapshotChecks {
-		value, ok := properties[check.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return "", awsapi.Empty(check.name, check.want)
-		case !ok || !check.valid(s):
-			return "", invalidSnapshotAuth(check.name, check.want)
-		}
+	if err := awsapi.CheckStrings(snapshotAuthType, properties, snapshotChecks...); err != nil {
+		return "", err
 	}
 	arn, account := awsapi.String(properties, "SnapshotArn"), awsapi.String(properties, "AccountWithRestoreAccess")
 	if arn == "" || account == "" {
@@ -238,13 +214,13 @@ func (h *SnapshotAuthorization) Create(ctx context.Context, request native.Creat
 		return "", err
 	}
 	if identifier == "" {
-		return "", invalidSnapshotAuth("SnapshotArn and AccountWithRestoreAccess", "set")
+		return "", awsapi.Invalid(snapshotAuthType, "SnapshotArn and AccountWithRestoreAccess", "set")
 	}
 	arn, account, _ := strings.Cut(identifier, "|")
 	snapshot, err := h.snapshot(ctx, request.Region, arn)
 	switch {
 	case errors.Is(err, native.ErrNotFound):
-		return "", invalidSnapshotAuth("SnapshotArn", "a snapshot AWS has")
+		return "", awsapi.Invalid(snapshotAuthType, "SnapshotArn", "a snapshot AWS has")
 	case err != nil:
 		return "", awsapi.RejectedRead(err)
 	case aws.ToString(snapshot.Status) == snapshotCreating:

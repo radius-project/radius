@@ -1,0 +1,37 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCOUNT_ID": "123456789012",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "S3 Control",
+      "operation": "GetAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceNotExistsError\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eEJNMD9SQ76JJVJ9X\u003c/RequestId\u003e\u003cHostId\u003eLS9104oNvrhk9h0jqT4OfwZcr0sB9jGeU0oyoJZ38mNvn/Yc98OLIzRzXfo0iFuvm9oxRtQwEt4=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "DeleteAccessGrantsInstanceResourcePolicy",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceNotExistsError\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eEJNWTCDYK1ZCA01D\u003c/RequestId\u003e\u003cHostId\u003eGUD2hdKDGTlog+OzDB6TrLibZ1PmuMqM5TFhTNVOrbtuExnZ+6fShJ5872ygJMd8NlJg5b7msTQ=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "S3 Control",
+      "operation": "PutAccessGrantsInstanceResourcePolicy",
+      "request": "\u003cPutAccessGrantsInstanceResourcePolicyRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"\u003e\u003cPolicy\u003e{\u0026#34;Version\u0026#34;:\u0026#34;2012-10-17\u0026#34;,\u0026#34;Statement\u0026#34;:[{\u0026#34;Effect\u0026#34;:\u0026#34;Allow\u0026#34;,\u0026#34;Principal\u0026#34;:{\u0026#34;AWS\u0026#34;:\u0026#34;210987654321\u0026#34;},\u0026#34;Action\u0026#34;:\u0026#34;s3:ListAccessGrants\u0026#34;,\u0026#34;Resource\u0026#34;:\u0026#34;arn:aws:s3:us-west-2:123456789012:access-grants/default\u0026#34;}]}\u003c/Policy\u003e\u003c/PutAccessGrantsInstanceResourcePolicyRequest\u003e",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/xml"
+      },
+      "body": "\u003cErrorResponse\u003e\u003cError\u003e\u003cCode\u003eAccessGrantsInstanceNotExistsError\u003c/Code\u003e\u003cMessage\u003eAccess Grants Instance does not exist\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003eEJNN3WQ4WYBSG9XV\u003c/RequestId\u003e\u003cHostId\u003eZ0xHG/lzjWTDnVsUS6NT5DAOEjBLAuKfWuFzstiTGlKTJQ5p+kPBErm24IFGPyW+m2e8ELoLeSo=\u003c/HostId\u003e\u003c/ErrorResponse\u003e"
+    }
+  ]
+}

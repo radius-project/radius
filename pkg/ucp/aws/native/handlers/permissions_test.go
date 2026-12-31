@@ -33,19 +33,23 @@ import (
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"acmpca":                   "acm-pca",
 	"amplify":                  "amplify",
 	"appsync":                  "appsync",
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
+	"codecommit":               "codecommit",
 	"connect":                  "connect",
 	"databasemigrationservice": "dms",
+	"datazone":                 "datazone",
 	"dax":                      "dax",
 	"docdb":                    "rds",
 	"ec2":                      "ec2",
 	"elasticloadbalancingv2":   "elasticloadbalancing",
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
+	"globalaccelerator":        "globalaccelerator",
 	"glue":                     "glue",
 	"grafana":                  "grafana",
 	"iam":                      "iam",
@@ -54,13 +58,17 @@ var iamPrefixes = map[string]string{
 	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
 	"lambdamicrovms":           "lambda",
+	"licensemanager":           "license-manager",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
+	"networkfirewall":          "network-firewall",
+	"networkmanager":           "networkmanager",
 	"opensearch":               "es",
 	"quicksight":               "quicksight",
 	"rds":                      "rds",
 	"redshift":                 "redshift",
 	"redshiftserverless":       "redshift-serverless",
+	"route53":                  "route53",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
@@ -77,12 +85,14 @@ var iamPrefixes = map[string]string{
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
 // update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
 // (native.UpdatePreparer). ReadScoped also runs before a create, to read which members the template lists the parent
-// already has (native.CreateRequest.Current).
+// already has (native.CreateRequest.Current). MadeByCreate runs when a PUT or a DELETE finds a lost create by its
+// identifier (native.CreateChecker).
 var operationsOf = map[string][]string{
-	"Create":     {"create"},
-	"Find":       {"create", "delete"},
-	"Read":       {"read"},
-	"ReadScoped": {"read", "create"},
+	"Create":       {"create"},
+	"Find":         {"create", "delete"},
+	"MadeByCreate": {"create", "delete"},
+	"Read":         {"read"},
+	"ReadScoped":   {"read", "create"},
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
@@ -193,7 +203,7 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 		"create": {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
-			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags",
+			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags", "redshift:CreateTags", "globalaccelerator:TagResource",
 			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
 			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},

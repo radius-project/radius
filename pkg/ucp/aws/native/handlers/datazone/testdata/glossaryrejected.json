@@ -1,0 +1,30 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-akfyo2zn0wmets",
+    "RADIUS_REC_PROJECT": "5u3fvkj2ei3xn4"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossary",
+      "request": "{\"clientToken\":\"radius-rec-13670c-rejected\",\"name\":\"radius-rec-13670c-glossary\",\"owningProjectIdentifier\":\"5u3fvkj2ei3xn4\"}",
+      "status": 409,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ConflictException"
+      },
+      "body": "{\"message\":\"Conflict with businessGlossary 6sp6i0r2v57w5s\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given Glossary doesn't exist. Try creating Glossary before accessing it.\"}"
+    }
+  ]
+}

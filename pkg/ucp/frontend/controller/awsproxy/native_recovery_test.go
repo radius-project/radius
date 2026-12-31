@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -444,6 +445,18 @@ func Test_Native_FindLostCreate_Delete(t *testing.T) {
 
 		require.Equal(t, http.StatusInternalServerError, h.delete(assignedPath, testOwner).status)
 		h.requireCreateKept(assignedPath)
+	})
+
+	t.Run("search: Find shows the create didn't make the match", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.assigned.Opts.Recovery = native.RecoverBySearch
+		h.loseCreate(h.assigned, assignedPath, assigned)
+		h.assigned.Errors["Find"] = &native.Failure{Message: "another writer's", ClientError: true, Conflict: true, Outcome: native.OutcomeRejected, NotMadeByCreate: true}
+
+		require.Equal(t, http.StatusNoContent, h.delete(assignedPath, testOwner).status)
+		require.Equal(t, []string{"Find"}, methods(h.assigned.Calls()), "UCP deletes nothing in AWS")
+		require.Nil(t, h.record(assignedPath))
+		require.Equal(t, 1, h.cc.Count(assignedType), "the match stays")
 	})
 
 	t.Run("reading the create fails", func(t *testing.T) {
@@ -1244,4 +1257,67 @@ func Test_Native_FindFailure(t *testing.T) {
 			require.NotEmpty(t, h.record(assignedPath).Properties.ClientToken)
 		}
 	}
+}
+
+// sizeChecker is a native handler that tells whether what AWS has is what a create made (native.CreateChecker) by its
+// Size, as a resource policy handler does by its policy.
+type sizeChecker struct {
+	*nativefake.Handler
+}
+
+func (h sizeChecker) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	got, err := h.Read(ctx, region, identifier)
+	if err != nil {
+		return false, err
+	}
+	return fmt.Sprint(got["Size"]) == fmt.Sprint(properties["Size"]), nil
+}
+
+// Test_Native_LostCreate_NotMadeByCreate checks a create whose answer was lost, after which another writer replaced
+// what AWS has under the identifier. A handler that can tell (native.CreateChecker) says the create didn't make it, so
+// a PUT gets 409 and changes nothing, and a DELETE removes only the record and leaves the resource in AWS.
+func Test_Native_LostCreate_NotMadeByCreate(t *testing.T) {
+	setup := func(t *testing.T) *nativeHarness {
+		h := newNativeHarness(t)
+		registry, err := native.NewRegistry(schemas.Catalog{Native: map[string]string{nativeType: nativeSchemas[nativeType]}}, sizeChecker{h.fake})
+		require.NoError(t, err)
+		h.native = registry
+		h.loseCreate(h.fake, nativePath, nativeProperties(1))
+		return h
+	}
+	replaced := map[string]any{"Name": "app-native", "Size": 9}
+
+	t.Run("PUT", func(t *testing.T) {
+		h := setup(t)
+		h.cc.Put(nativeType, "app-native", replaced)
+		before := h.record(nativePath)
+
+		resp := h.put(nativePath, nativeProperties(2))
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), `not as the interrupted create of "app-native" made it`)
+		require.Equal(t, []string{"Read"}, methods(h.fake.Calls()), "UCP only reads")
+		require.EqualValues(t, 9, h.cc.Resource(nativeType, "app-native")["Size"])
+		require.Equal(t, before, h.record(nativePath), "the record still holds the lost create")
+	})
+
+	t.Run("DELETE", func(t *testing.T) {
+		h := setup(t)
+		h.cc.Put(nativeType, "app-native", replaced)
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+		require.Equal(t, []string{"Read"}, methods(h.fake.Calls()), "UCP deletes nothing in AWS")
+		require.Nil(t, h.record(nativePath))
+		require.EqualValues(t, 9, h.cc.Resource(nativeType, "app-native")["Size"], "the resource another writer made stays")
+	})
+
+	t.Run("the create made it", func(t *testing.T) {
+		h := setup(t)
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		require.Equal(t, []string{"Read", "Delete"}, methods(h.fake.Calls()))
+		h.finish()
+		require.Nil(t, h.record(nativePath))
+		require.Zero(t, h.cc.Count(nativeType))
+	})
 }

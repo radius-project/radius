@@ -1,0 +1,59 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_HOSTED_ZONE": "Z030467511RQIKR8Q8Y8C",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321",
+    "RADIUS_REC_OTHER_VPC": "vpc-02b6acb56bb8f57a0",
+    "RADIUS_REC_OTHER_VPC_REGION": "us-west-2"
+  },
+  "interactions": [
+    {
+      "service": "Route 53",
+      "operation": "ListVPCAssociationAuthorizations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003c?xml version=\"1.0\"?\u003e\n\u003cListVPCAssociationAuthorizationsResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cHostedZoneId\u003eZ030467511RQIKR8Q8Y8C\u003c/HostedZoneId\u003e\u003cVPCs/\u003e\u003c/ListVPCAssociationAuthorizationsResponse\u003e"
+    },
+    {
+      "service": "Route 53",
+      "operation": "ListVPCAssociationAuthorizations",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003c?xml version=\"1.0\"?\u003e\n\u003cErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cError\u003e\u003cType\u003eSender\u003c/Type\u003e\u003cCode\u003eNoSuchHostedZone\u003c/Code\u003e\u003cMessage\u003eNo hosted zone found with ID: Z0000000000000000000A\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003e45f3def3-2d47-4330-9af9-0c6e3b74757e\u003c/RequestId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "Route 53",
+      "operation": "DeleteVPCAssociationAuthorization",
+      "request": "\u003cDeleteVPCAssociationAuthorizationRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cVPC\u003e\u003cVPCId\u003evpc-02b6acb56bb8f57a0\u003c/VPCId\u003e\u003cVPCRegion\u003eeu-west-1\u003c/VPCRegion\u003e\u003c/VPC\u003e\u003c/DeleteVPCAssociationAuthorizationRequest\u003e",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003c?xml version=\"1.0\"?\u003e\n\u003cErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cError\u003e\u003cType\u003eSender\u003c/Type\u003e\u003cCode\u003eVPCAssociationAuthorizationNotFound\u003c/Code\u003e\u003cMessage\u003eNo authorization exists for hosted zone: Z030467511RQIKR8Q8Y8C and vpc: vpc-02b6acb56bb8f57a0, eu-west-1\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003e4484f45c-02c2-4090-a010-96823332380e\u003c/RequestId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "Route 53",
+      "operation": "DeleteVPCAssociationAuthorization",
+      "request": "\u003cDeleteVPCAssociationAuthorizationRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cVPC\u003e\u003cVPCId\u003evpc-02b6acb56bb8f57a0\u003c/VPCId\u003e\u003cVPCRegion\u003eus-west-2\u003c/VPCRegion\u003e\u003c/VPC\u003e\u003c/DeleteVPCAssociationAuthorizationRequest\u003e",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003c?xml version=\"1.0\"?\u003e\n\u003cErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cError\u003e\u003cType\u003eSender\u003c/Type\u003e\u003cCode\u003eNoSuchHostedZone\u003c/Code\u003e\u003cMessage\u003eNo hosted zone found with ID: Z0000000000000000000A\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003ee9a46dd3-ce8e-4cfb-b157-e0a1ec02c797\u003c/RequestId\u003e\u003c/ErrorResponse\u003e"
+    },
+    {
+      "service": "Route 53",
+      "operation": "CreateVPCAssociationAuthorization",
+      "request": "\u003cCreateVPCAssociationAuthorizationRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cVPC\u003e\u003cVPCId\u003evpc-02b6acb56bb8f57a0\u003c/VPCId\u003e\u003cVPCRegion\u003eus-west-2\u003c/VPCRegion\u003e\u003c/VPC\u003e\u003c/CreateVPCAssociationAuthorizationRequest\u003e",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003c?xml version=\"1.0\"?\u003e\n\u003cErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"\u003e\u003cError\u003e\u003cType\u003eSender\u003c/Type\u003e\u003cCode\u003eNoSuchHostedZone\u003c/Code\u003e\u003cMessage\u003eNo hosted zone found with ID: Z0000000000000000000A\u003c/Message\u003e\u003c/Error\u003e\u003cRequestId\u003ee7118e65-94a2-4535-a181-9c5576182a30\u003c/RequestId\u003e\u003c/ErrorResponse\u003e"
+    }
+  ]
+}

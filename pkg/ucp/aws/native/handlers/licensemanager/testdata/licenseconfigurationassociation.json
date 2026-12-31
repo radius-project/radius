@@ -1,0 +1,69 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_AMI_ARN": "arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d",
+    "RADIUS_REC_LICENSE_CONFIGURATION_ARN": "arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301"
+  },
+  "interactions": [
+    {
+      "service": "License Manager",
+      "operation": "UpdateLicenseSpecificationsForResource",
+      "request": "{\"AddLicenseSpecifications\":[{\"AmiAssociationScope\":\"cross-account\",\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}],\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[{\"AmiAssociationScope\":\"cross-account\",\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}]}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[{\"AmiAssociationScope\":\"cross-account\",\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}]}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[{\"AmiAssociationScope\":\"cross-account\",\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}]}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "UpdateLicenseSpecificationsForResource",
+      "request": "{\"RemoveLicenseSpecifications\":[{\"LicenseConfigurationArn\":\"arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-62d14347b07acf20820557a678ac7301\"}],\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "License Manager",
+      "operation": "ListLicenseSpecificationsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:ec2:us-west-2::image/ami-0cf0ecdcd1096b20d\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"LicenseSpecifications\":[]}"
+    }
+  ]
+}

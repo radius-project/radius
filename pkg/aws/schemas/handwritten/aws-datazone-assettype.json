@@ -1,0 +1,92 @@
+{
+  "typeName": "AWS::DataZone::AssetType",
+  "description": "A custom asset type in an Amazon DataZone domain, made with DataZone's CreateAssetType. AWS keeps revisions of an asset type, and has no call that changes one, so a deploy that changes the type makes a new revision with the change applied, keeping forms the template never set, and a delete deletes every revision.",
+  "definitions": {
+    "FormEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "TypeIdentifier": {
+          "type": "string",
+          "description": "The name of the metadata form type, such as amazon.datazone.SuggestionFormType.",
+          "minLength": 1,
+          "maxLength": 385,
+          "pattern": "^[a-zA-Z0-9_]([a-zA-Z0-9_.]*[a-zA-Z0-9_])?$"
+        },
+        "TypeRevision": {
+          "type": "string",
+          "description": "The revision of the metadata form type.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "Required": {
+          "type": "boolean",
+          "description": "Whether an asset of the type must have the form. AWS makes a form optional when the template leaves it out."
+        }
+      },
+      "required": ["TypeIdentifier", "TypeRevision"]
+    }
+  },
+  "properties": {
+    "DomainIdentifier": {
+      "type": "string",
+      "description": "The ID of the DataZone domain, such as dzd-1a2b3c4d5e6f7g.",
+      "minLength": 5,
+      "maxLength": 40,
+      "pattern": "^dzd[-_][a-zA-Z0-9_-]{1,36}$"
+    },
+    "Name": {
+      "type": "string",
+      "description": "The name of the asset type: letters, digits, and underscores, starting with a letter or with underscores and a letter or digit. Names are case sensitive.",
+      "minLength": 2,
+      "maxLength": 231,
+      "pattern": "^([a-zA-Z][a-zA-Z0-9_]*|_+[a-zA-Z0-9][a-zA-Z0-9_]*)$"
+    },
+    "OwningProjectIdentifier": {
+      "type": "string",
+      "description": "The ID of the project in the domain that owns the asset type.",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+    },
+    "Description": {
+      "type": "string",
+      "description": "The description of the asset type.",
+      "maxLength": 2048
+    },
+    "FormsInput": {
+      "type": "object",
+      "description": "The metadata forms of the asset type, by form name of 2 to 128 characters. AWS also adds the form AssetCommonDetailsForm to every asset type, which a template can't set.",
+      "maxProperties": 10,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^([a-zA-Z][a-zA-Z0-9_]*|_+[a-zA-Z0-9][a-zA-Z0-9_]*)$": {
+          "$ref": "#/definitions/FormEntry"
+        }
+      }
+    },
+    "Revision": {
+      "type": "string",
+      "description": "The latest revision of the asset type."
+    }
+  },
+  "required": ["DomainIdentifier", "Name", "OwningProjectIdentifier"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/DomainIdentifier", "/properties/Name"],
+  "createOnlyProperties": ["/properties/DomainIdentifier", "/properties/Name"],
+  "readOnlyProperties": ["/properties/Revision"],
+  "handlers": {
+    "create": {
+      "permissions": ["datazone:CreateAssetType", "datazone:GetAssetType"]
+    },
+    "read": {
+      "permissions": ["datazone:GetAssetType"]
+    },
+    "update": {
+      "permissions": ["datazone:CreateAssetType", "datazone:GetAssetType"]
+    },
+    "delete": {
+      "permissions": ["datazone:DeleteAssetType", "datazone:GetAssetType"]
+    }
+  }
+}

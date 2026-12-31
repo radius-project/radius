@@ -117,11 +117,7 @@ func partnerValues(properties map[string]any) ([]string, bool, error) {
 		}
 		s, ok := value.(string)
 		if !ok || !field.pattern.MatchString(s) {
-			return nil, false, &native.Failure{
-				Message:     fmt.Sprintf("%s of an %s must be %s", field.name, partnerType, field.want),
-				ClientError: true,
-				Outcome:     native.OutcomeRejected,
-			}
+			return nil, false, awsapi.Invalid(partnerType, field.name, field.want)
 		}
 		values = append(values, s)
 	}

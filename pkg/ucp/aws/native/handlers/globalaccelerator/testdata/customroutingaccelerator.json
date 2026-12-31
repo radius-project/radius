@@ -1,0 +1,509 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_FLOWLOGS_BUCKET": "radius-rec-13670c-galogs-123456789012",
+    "RADIUS_REC_TOKEN": "9397a2e4-cc20-4093-aa59-5065e72ad97a"
+  },
+  "interactions": [
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingAccelerator",
+      "request": "{\"Enabled\":true,\"IdempotencyToken\":\"9397a2e4-cc20-4093-aa59-5065e72ad97a\",\"IpAddressType\":\"IPV4\",\"Name\":\"radius-rec-13670c-acc\",\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"},{\"Key\":\"radius-operation-id\",\"Value\":\"9397a2e4-cc20-4093-aa59-5065e72ad97a\"}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564089E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":false}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79756409E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79756409E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79756409E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingAccelerators",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerators\":[{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79756409E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"DEPLOYED\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-operation-id\",\"Value\":\"9397a2e4-cc20-4093-aa59-5065e72ad97a\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-operation-id\",\"Value\":\"9397a2e4-cc20-4093-aa59-5065e72ad97a\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UntagResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"TagKeys\":[\"radius-operation-id\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.79756409E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"FlowLogsEnabled\":false}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":false,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012-missing\",\"FlowLogsS3Prefix\":\"radius\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidArgumentException\",\"Message\":\"Looks like your S3 bucket has some permissions issue or does not exist.\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564131E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564131E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564131E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564131E9,\"Name\":\"radius-rec-13670c-acc\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-rec\",\"Value\":\"13670c\"},{\"Key\":\"radius-rec-type\",\"Value\":\"CustomRoutingAccelerator\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":true,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"FlowLogsEnabled\":false}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":false,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"Name\":\"radius-rec-13670c-acc2\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564133E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UntagResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"TagKeys\":[\"radius-rec\",\"radius-rec-type\"]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564133E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564133E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564133E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":false,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564133E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingListeners",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"MaxResults\":1}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listeners\":[]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "TagResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"Tags\":[{\"Key\":\"radius-disabled-for-delete\",\"Value\":\"true\"}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"Enabled\":false}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":false,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564154E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":false,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564154E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAcceleratorAttributes",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"AcceleratorAttributes\":{\"FlowLogsEnabled\":false,\"FlowLogsS3Bucket\":\"radius-rec-13670c-galogs-123456789012\",\"FlowLogsS3Prefix\":\"radius\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListTagsForResource",
+      "request": "{\"ResourceArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Tags\":[{\"Key\":\"radius-disabled-for-delete\",\"Value\":\"true\"}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"CreatedTime\":1.797564089E9,\"DnsName\":\"a1ac58d88976b46d8.awsglobalaccelerator.com\",\"Enabled\":false,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"15.197.70.36\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"3.33.133.252\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"15.197.70.36\",\"3.33.133.252\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.797564154E9,\"Name\":\"radius-rec-13670c-acc2\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingListeners",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\",\"MaxResults\":1}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listeners\":[]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DeleteCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"AcceleratorNotFoundException\",\"Message\":\"Accelerator arn:aws:globalaccelerator::123456789012:accelerator/a3791411-db31-4f62-8708-89ff3d0d7151 not found.\"}"
+    }
+  ]
+}

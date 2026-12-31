@@ -1,0 +1,46 @@
+{
+  "typeName": "AWS::CodeBuild::ResourcePolicy",
+  "description": "The resource policy of an AWS CodeBuild project or report group, which shares it with other accounts. Set it with CodeBuild's PutResourcePolicy. Deleting the resource deletes the policy.",
+  "additionalProperties": false,
+  "properties": {
+    "ResourceArn": {
+      "type": "string",
+      "description": "The ARN of the project or report group, in the account and Region of the deployment, such as the Arn of an AWS::CodeBuild::Project or AWS::CodeBuild::ReportGroup.",
+      "pattern": "^arn:aws[a-z-]*:codebuild:[a-z0-9-]+:[0-9]{12}:(project|report-group)/[^/|]+$"
+    },
+    "Policy": {
+      "type": "string",
+      "description": "The policy, as JSON. CodeBuild takes only Allow statements, whose resource is ResourceArn, and only the actions it lets a project or report group share: codebuild:BatchGetProjects, codebuild:BatchGetBuilds, and codebuild:ListBuildsForProject for a project, and codebuild:BatchGetReportGroups, codebuild:BatchGetReports, codebuild:ListReportsForReportGroup, and codebuild:DescribeTestCases for a report group. CodeBuild stores it in its own form, such as an account ID as the account's root ARN, a list of one value as the value, and Version 2008-10-17 when the policy has none; a value in either form counts as the same.",
+      "minLength": 1
+    }
+  },
+  "tagging": {
+    "taggable": false
+  },
+  "required": ["ResourceArn", "Policy"],
+  "createOnlyProperties": ["/properties/ResourceArn"],
+  "primaryIdentifier": ["/properties/ResourceArn"],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "codebuild:PutResourcePolicy",
+        "codebuild:GetResourcePolicy"
+      ]
+    },
+    "read": {
+      "permissions": ["codebuild:GetResourcePolicy"]
+    },
+    "update": {
+      "permissions": [
+        "codebuild:PutResourcePolicy",
+        "codebuild:GetResourcePolicy"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "codebuild:DeleteResourcePolicy",
+        "codebuild:GetResourcePolicy"
+      ]
+    }
+  }
+}

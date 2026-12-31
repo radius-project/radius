@@ -117,59 +117,24 @@ func (h *CustomDomainAssociation) Options() native.Options {
 	}
 }
 
-// invalidDomain is the failure of a template value the handler can't send. It names the property and what it must be,
-// never the value.
-func invalidDomain(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, domainType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
-// domainCheck is a rule of a template value, so UCP rejects one AWS wouldn't take, such as "", before any AWS call.
-type domainCheck struct {
-	name  string
-	want  string
-	valid func(string) bool
-}
-
 // domainIdentifierChecks are the rules of the values that identify an association, and domainCertificateCheck the
 // rule of its certificate.
 var (
-	domainIdentifierChecks = []domainCheck{
-		{"ClusterIdentifier", "1 to 63 lowercase letters, digits, and hyphens, starting with a letter", registrationClusterName.MatchString},
-		{"CustomDomainName", "a domain name in lowercase, of at most 253 characters", func(s string) bool {
+	domainIdentifierChecks = []awsapi.StringRule{
+		{Name: "ClusterIdentifier", Want: "1 to 63 lowercase letters, digits, and hyphens, starting with a letter", Valid: registrationClusterName.MatchString},
+		{Name: "CustomDomainName", Want: "a domain name in lowercase, of at most 253 characters", Valid: func(s string) bool {
 			return len(s) <= domainMaxName && domainName.MatchString(s)
 		}},
 	}
-	domainCertificateCheck = domainCheck{"CustomDomainCertificateArn", "the ARN of an ACM certificate", func(s string) bool {
+	domainCertificateCheck = awsapi.StringRule{Name: "CustomDomainCertificateArn", Want: "the ARN of an ACM certificate", Valid: func(s string) bool {
 		return len(s) <= domainMaxCertificate && domainCertificate.MatchString(s)
 	}}
 )
 
-// checkDomain checks the values properties set against checks.
-func checkDomain(properties map[string]any, checks ...domainCheck) error {
-	for _, check := range checks {
-		value, ok := properties[check.name]
-		if !ok || value == nil {
-			continue
-		}
-		s, ok := value.(string)
-		switch {
-		case ok && s == "":
-			return awsapi.Empty(check.name, check.want)
-		case !ok || !check.valid(s):
-			return invalidDomain(check.name, check.want)
-		}
-	}
-	return nil
-}
-
 // Identifier checks the values that identify the association, so UCP rejects one AWS wouldn't take before any AWS
 // call, and returns ClusterIdentifier and CustomDomainName joined with "|", or "" when the template leaves either out.
 func (h *CustomDomainAssociation) Identifier(properties map[string]any) (string, error) {
-	if err := checkDomain(properties, domainIdentifierChecks...); err != nil {
+	if err := awsapi.CheckStrings(domainType, properties, domainIdentifierChecks...); err != nil {
 		return "", err
 	}
 	cluster, domain := awsapi.String(properties, "ClusterIdentifier"), awsapi.String(properties, "CustomDomainName")
@@ -181,7 +146,7 @@ func (h *CustomDomainAssociation) Identifier(properties map[string]any) (string,
 
 // Validate checks every value of a template before UCP saves anything for it.
 func (h *CustomDomainAssociation) Validate(properties map[string]any) error {
-	return checkDomain(properties, append(domainIdentifierChecks, domainCertificateCheck)...)
+	return awsapi.CheckStrings(domainType, properties, append(domainIdentifierChecks, domainCertificateCheck)...)
 }
 
 // splitDomain returns the cluster and domain of an identifier.
@@ -308,12 +273,12 @@ func (h *CustomDomainAssociation) Create(ctx context.Context, request native.Cre
 	identifier, _ := h.Identifier(request.Properties)
 	certificate := awsapi.String(request.Properties, "CustomDomainCertificateArn")
 	if identifier == "" || certificate == "" {
-		return "", invalidDomain("ClusterIdentifier, CustomDomainName, and CustomDomainCertificateArn", "set")
+		return "", awsapi.Invalid(domainType, "ClusterIdentifier, CustomDomainName, and CustomDomainCertificateArn", "set")
 	}
 	name, domain, _ := strings.Cut(identifier, "|")
 	cluster, err := h.readyCluster(ctx, request.Region, name)
 	if errors.Is(err, native.ErrNotFound) {
-		return "", invalidDomain("ClusterIdentifier", "a cluster AWS has")
+		return "", awsapi.Invalid(domainType, "ClusterIdentifier", "a cluster AWS has")
 	}
 	if err != nil {
 		return "", err
@@ -367,7 +332,7 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 	}
 	certificate := awsapi.String(request.Desired, "CustomDomainCertificateArn")
 	if certificate == "" {
-		return invalidDomain("CustomDomainCertificateArn", "set")
+		return awsapi.Invalid(domainType, "CustomDomainCertificateArn", "set")
 	}
 	name, domain, err := h.splitDomain(request.Identifier)
 	if err != nil {

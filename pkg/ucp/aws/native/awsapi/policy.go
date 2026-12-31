@@ -19,9 +19,11 @@ package awsapi
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -30,7 +32,9 @@ var accountID = regexp.MustCompile(`^[0-9]{12}$`)
 
 // SamePolicy reports whether two resource policies, as JSON, mean the same in the forms services store them: with any
 // whitespace and key order, a list in any order and without duplicates, a list of one value as the value, an account
-// ID in a principal as the account's root ARN in the partition of the policy's resource, and defaultVersion, the
+// ID in a principal as the account's root ARN in the partition of the policy's resource, a boolean or number as the
+// string services store it as, such as true in a Condition as "true", which the IAM policy grammar allows, and
+// defaultVersion, the
 // Version the service gives a policy that has none, such as 2008-10-17 for SES. With defaultVersion "", a policy with
 // no Version differs from one with any. A root ARN counts only as itself, so one in another partition never matches.
 // It reports false when either isn't a JSON object.
@@ -57,8 +61,11 @@ func PolicyEquivalent(property string, defaultVersion string) func(path string, 
 // canonicalPolicy returns policy in one form for each meaning, as SamePolicy describes, and whether it is a JSON
 // object.
 func canonicalPolicy(policy string, defaultVersion string) (any, bool) {
+	// UseNumber keeps a number as written, so two large integers that differ past float64's precision stay different.
+	decoder := json.NewDecoder(strings.NewReader(policy))
+	decoder.UseNumber()
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(policy), &doc); err != nil || doc == nil {
+	if err := decoder.Decode(&doc); err != nil || doc == nil || decoder.More() {
 		return nil, false
 	}
 	if _, ok := doc["Version"]; !ok && defaultVersion != "" {
@@ -128,6 +135,10 @@ func canonical(v any, partition string, principal bool) any {
 			out[i] = item.value
 		}
 		return out
+	case bool:
+		return canonical(strconv.FormatBool(v), partition, principal)
+	case json.Number:
+		return canonical(numberString(v), partition, principal)
 	case string:
 		if principal && accountID.MatchString(v) {
 			return "arn:" + partition + ":iam::" + v + ":root"
@@ -135,6 +146,20 @@ func canonical(v any, partition string, principal bool) any {
 		return v
 	}
 	return v
+}
+
+// numberString returns n as services store a number in a policy, as a string: a whole number exactly, in any size,
+// such as 1e3 as "1000" and 1700000000 as "1700000000", and any other number in its shortest decimal form.
+func numberString(n json.Number) string {
+	r, ok := new(big.Rat).SetString(string(n))
+	if !ok {
+		return string(n)
+	}
+	if r.IsInt() {
+		return r.Num().String()
+	}
+	f, _ := r.Float64()
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 // withAWSPrincipals returns principals with its AWS principals in canonical form, for a policy in partition.

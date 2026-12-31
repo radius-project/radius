@@ -1,0 +1,107 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-3lx843114bsu8g",
+    "RADIUS_REC_PROJECT": "cle65wiu63k9hs"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateAssetType",
+      "request": "{\"description\":\"Made outside Radius\",\"formsInput\":{},\"name\":\"RadiusRec13670cOwned\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\"}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Made outside Radius\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"revision\":\"6\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664719618E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Made outside Radius\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"owningProjectId\":\"cle65wiu63k9hs\",\"revision\":\"6\",\"updatedAt\":1.798664719618E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given AssetType doesn't exist. Try creating AssetType before accessing it.\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateAssetType",
+      "request": "{\"description\":\"Radius recording\",\"formsInput\":{},\"name\":\"RadiusRec13670cOwned\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\"}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"revision\":\"7\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664719618E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"owningProjectId\":\"cle65wiu63k9hs\",\"revision\":\"7\",\"updatedAt\":1.79866472049E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664719618E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Made outside Radius\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"owningProjectId\":\"cle65wiu63k9hs\",\"revision\":\"6\",\"updatedAt\":1.798664719618E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "DeleteAssetType",
+      "status": 204,
+      "body": ""
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateAssetType",
+      "request": "{\"description\":\"Radius recording\",\"formsInput\":{},\"name\":\"RadiusRec13670cOwned\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\"}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"revision\":\"9\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664721747E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"formsOutput\":{\"AssetCommonDetailsForm\":{\"required\":false,\"typeName\":\"amazon.datazone.AssetCommonDetailsFormType\",\"typeRevision\":\"8\"}},\"name\":\"RadiusRec13670cOwned\",\"owningProjectId\":\"cle65wiu63k9hs\",\"revision\":\"9\",\"updatedAt\":1.798664721747E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetAssetType",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given AssetType doesn't exist. Try creating AssetType before accessing it.\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "DeleteAssetType",
+      "status": 204,
+      "body": ""
+    }
+  ]
+}

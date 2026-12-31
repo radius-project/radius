@@ -1,0 +1,168 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-3lx843114bsu8g",
+    "RADIUS_REC_PROJECT": "cle65wiu63k9hs"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossary",
+      "request": "{\"clientToken\":\"91907934-ae3a-4352-bf82-9d722e0f5270\",\"description\":\"Radius recording\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "Search",
+      "request": "{\"filters\":{\"filter\":{\"attribute\":\"name\",\"value\":\"radius-rec-13670c-sales\"}},\"maxResults\":50,\"owningProjectIdentifier\":\"cle65wiu63k9hs\",\"searchScope\":\"GLOSSARY\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"aggregations\":[],\"items\":[{\"glossaryItem\":{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}}],\"totalMatchCount\":1}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossary",
+      "request": "{\"clientToken\":\"91907934-ae3a-4352-bf82-9d722e0f5270\",\"description\":\"Radius recording\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "Search",
+      "request": "{\"filters\":{\"filter\":{\"attribute\":\"name\",\"value\":\"radius-rec-13670c-sales\"}},\"maxResults\":50,\"owningProjectIdentifier\":\"cle65wiu63k9hs\",\"searchScope\":\"GLOSSARY\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"aggregations\":[],\"items\":[{\"glossaryItem\":{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}}],\"totalMatchCount\":1}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\",\"updatedAt\":1.79866434715E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossary",
+      "request": "{\"clientToken\":\"radius-rec-13670c-outside\",\"description\":\"Radius recording\",\"name\":\"radius-rec-13670c-sales\",\"owningProjectIdentifier\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}",
+      "status": 409,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ConflictException"
+      },
+      "body": "{\"message\":\"Conflict with businessGlossary 61mjdk1g86znrk\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "UpdateGlossary",
+      "request": "{\"clientToken\":\"fc9536c2-3169-44ca-8264-0dd62149caa3\",\"description\":\"Radius recording, renamed\",\"name\":\"radius-rec-13670c-sales-2026\",\"status\":\"ENABLED\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"ENABLED\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"ENABLED\",\"updatedAt\":1.798664350364E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"ENABLED\",\"updatedAt\":1.798664350364E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"ENABLED\",\"updatedAt\":1.798664350364E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.79866434715E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"ENABLED\",\"updatedAt\":1.798664350364E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "UpdateGlossary",
+      "request": "{\"clientToken\":\"4f346a7e-19c9-40ba-9dc6-9998b87f0f4d\",\"status\":\"DISABLED\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"description\":\"Radius recording, renamed\",\"domainId\":\"dzd-3lx843114bsu8g\",\"id\":\"61mjdk1g86znrk\",\"name\":\"radius-rec-13670c-sales-2026\",\"owningProjectId\":\"cle65wiu63k9hs\",\"status\":\"DISABLED\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "DeleteGlossary",
+      "status": 204,
+      "body": ""
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossary",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given Glossary doesn't exist. Try creating Glossary before accessing it.\"}"
+    }
+  ]
+}

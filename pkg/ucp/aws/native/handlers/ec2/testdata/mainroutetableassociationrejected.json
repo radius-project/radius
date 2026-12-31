@@ -1,0 +1,240 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_MAIN_DISPOSABLE": "rtb-08ce30b62bf6abf9a",
+    "RADIUS_REC_MAIN_ORIGINAL": "rtb-0fa6f500f3810705e",
+    "RADIUS_REC_MAIN_VPC": "vpc-03f34bf1cdeb75f03"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7fde79c1-a96e-4f2d-9afe-0ca0102008a1\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2cc02d14-522d-41c9-ae46-0eb49aa0ee3e\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e4099fc67-1008-4235-bccc-d94a2ad484f5\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e39a5ef70-aa86-4d7c-8cdf-7e70ce28a086\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e1f307070-5d76-41aa-9ef0-d0187b6b30f1\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7ae73535-33b9-465a-9f56-8d006e83b0a1\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e4a694a21-e3cc-4699-8791-b9de6c10689f\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e34745bee-302d-4a8b-a6dc-56d2f006b9cc\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eaafc92fd-a84a-47d4-87f5-c8f89fec9111\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eedbef611-4b4d-46e4-a29d-237bf92b14d3\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e909ee68a-a964-412c-9c51-4235f2bdab8f\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ec321facc-fcc9-4b7a-bfb1-6dcdce6b67d4\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e9b00cb45-4d03-4eba-8d95-bddb4ff91025\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ec04f940b-8da7-48ab-9c87-0bcfe34f6890\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=tag-key\u0026Filter.1.Value.1=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e5563df16-70a4-4f60-beda-ea596839c7f3\u003c/requestId\u003e\u003crouteTableSet/\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e0aaf59d1-e665-44bb-853e-ccc50547cae8\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-08ce30b62bf6abf9a\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "CreateTags",
+      "request": "Action=CreateTags\u0026ResourceId.1=rtb-0fa6f500f3810705e\u0026Tag.1.Key=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Tag.1.Value=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cCreateTagsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003eb8160836-30d9-497e-ac80-801e542dc01a\u003c/requestId\u003e\u003creturn\u003etrue\u003c/return\u003e\u003c/CreateTagsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteRouteTable",
+      "request": "Action=DeleteRouteTable\u0026RouteTableId=rtb-08ce30b62bf6abf9a\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteRouteTableResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e007482fe-9e95-4dad-87cf-91872a70083b\u003c/requestId\u003e\u003creturn\u003etrue\u003c/return\u003e\u003c/DeleteRouteTableResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e45888d2b-e944-4a7c-8a15-fce11d342102\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-original-main-route-table/radius-f8838169b5af\u003c/key\u003e\u003cvalue\u003evpc-03f34bf1cdeb75f03\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e924c40f7-6b6d-41c2-ac26-1a63e9f9c33e\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-original-main-route-table/radius-f8838169b5af\u003c/key\u003e\u003cvalue\u003evpc-03f34bf1cdeb75f03\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "ReplaceRouteTableAssociation",
+      "request": "Action=ReplaceRouteTableAssociation\u0026AssociationId=rtbassoc-0487d97f4ab69aa95\u0026RouteTableId=rtb-08ce30b62bf6abf9a\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidRouteTableID.NotFound\u003c/Code\u003e\u003cMessage\u003eThe routeTable ID 'rtb-08ce30b62bf6abf9a' does not exist\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e08d13ca5-fcca-4f7c-bd98-80b06745ee3e\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTags",
+      "request": "Action=DeleteTags\u0026ResourceId.1=rtb-0fa6f500f3810705e\u0026Tag.1.Key=radius-original-main-route-table%2Fradius-f8838169b5af\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteTagsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e9f379bb3-63b5-463f-9fa6-e4639849922e\u003c/requestId\u003e\u003creturn\u003etrue\u003c/return\u003e\u003c/DeleteTagsResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeRouteTables",
+      "request": "Action=DescribeRouteTables\u0026Filter.1.Name=vpc-id\u0026Filter.1.Value.1=vpc-03f34bf1cdeb75f03\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003efd53d88d-5306-4e28-9473-710665cfffcd\u003c/requestId\u003e\u003crouteTableSet\u003e\u003citem\u003e\u003crouteTableId\u003ertb-03412e77c89bfff34\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet\u003e\u003citem\u003e\u003crouteTableAssociationId\u003ertbassoc-0487d97f4ab69aa95\u003c/routeTableAssociationId\u003e\u003crouteTableId\u003ertb-0fa6f500f3810705e\u003c/routeTableId\u003e\u003cmain\u003etrue\u003c/main\u003e\u003cassociationState\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003c/associationState\u003e\u003c/item\u003e\u003c/associationSet\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet/\u003e\u003c/item\u003e\u003citem\u003e\u003crouteTableId\u003ertb-05e548263b090f15d\u003c/routeTableId\u003e\u003cvpcId\u003evpc-03f34bf1cdeb75f03\u003c/vpcId\u003e\u003cownerId\u003e123456789012\u003c/ownerId\u003e\u003crouteSet\u003e\u003citem\u003e\u003cdestinationCidrBlock\u003e10.99.0.0/24\u003c/destinationCidrBlock\u003e\u003cgatewayId\u003elocal\u003c/gatewayId\u003e\u003cstate\u003eactive\u003c/state\u003e\u003corigin\u003eCreateRouteTable\u003c/origin\u003e\u003c/item\u003e\u003c/routeSet\u003e\u003cassociationSet/\u003e\u003cpropagatingVgwSet/\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eMainRouteTableAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003c/item\u003e\u003c/routeTableSet\u003e\u003c/DescribeRouteTablesResponse\u003e"
+    }
+  ]
+}

@@ -102,26 +102,16 @@ func (h *AuthenticationProfile) Options() native.Options {
 	}
 }
 
-// invalidProfile is the failure of a template value the handler can't send. It names the property and what it must
-// be, never the value.
-func invalidProfile(name string, want string) error {
-	return &native.Failure{
-		Message:     fmt.Sprintf("%s of an %s must be %s", name, profileType, want),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
-	}
-}
-
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns
 // AuthenticationProfileName.
 func (h *AuthenticationProfile) Identifier(properties map[string]any) (string, error) {
 	if value, ok := properties["AuthenticationProfileContent"]; ok && value != nil {
 		content, ok := value.(string)
 		if !ok {
-			return "", invalidProfile("AuthenticationProfileContent", "a string")
+			return "", awsapi.Invalid(profileType, "AuthenticationProfileContent", "a string")
 		}
 		if _, ok := profileContent(content); !ok {
-			return "", invalidProfile("AuthenticationProfileContent", "a JSON object whose values are strings, numbers, or booleans")
+			return "", awsapi.Invalid(profileType, "AuthenticationProfileContent", "a JSON object whose values are strings, numbers, or booleans")
 		}
 	}
 	value, ok := properties["AuthenticationProfileName"]
@@ -130,7 +120,7 @@ func (h *AuthenticationProfile) Identifier(properties map[string]any) (string, e
 	}
 	name, ok := value.(string)
 	if !ok || !profileName.MatchString(name) {
-		return "", invalidProfile("AuthenticationProfileName", "1 to 63 letters, digits, and hyphens")
+		return "", awsapi.Invalid(profileType, "AuthenticationProfileName", "1 to 63 letters, digits, and hyphens")
 	}
 	return name, nil
 }
@@ -223,7 +213,7 @@ func (h *AuthenticationProfile) Read(ctx context.Context, region string, identif
 func profileContentOf(properties map[string]any) (string, error) {
 	content, ok := properties["AuthenticationProfileContent"].(string)
 	if !ok {
-		return "", invalidProfile("AuthenticationProfileContent", "set")
+		return "", awsapi.Invalid(profileType, "AuthenticationProfileContent", "set")
 	}
 	return content, nil
 }
@@ -235,7 +225,7 @@ func (h *AuthenticationProfile) Create(ctx context.Context, request native.Creat
 		return "", err
 	}
 	if name == "" {
-		return "", invalidProfile("AuthenticationProfileName", "set")
+		return "", awsapi.Invalid(profileType, "AuthenticationProfileName", "set")
 	}
 	content, err := profileContentOf(request.Properties)
 	if err != nil {

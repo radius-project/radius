@@ -250,6 +250,12 @@ type Suite struct {
 	// again once the connection is deleted, so a deploy after a delete outside Radius gets 400 the same way.
 	CreateFails bool
 
+	// Replace, for a handler that can tell whether what AWS has is what a create made (native.CreateChecker) and whose
+	// every property is create-only, so no Update can stand for another writer, changes the resource with the
+	// identifier in store as another writer would, such as by removing it and adding it again with other create-only
+	// values. The cases with another writer use it instead of Update with Changed.
+	Replace func(store *awsfake.CloudControl, identifier string)
+
 	// API records each AWS call the handler makes, by the name of its AWS SDK client method, such as
 	// CreateDBCluster: the call's page in AWS's API reference and the rules AWS documents for it, which the fake must
 	// enforce. It is nil for a handler that makes no AWS SDK calls, such as nativefake's.
@@ -359,6 +365,8 @@ func Run(t *testing.T, s Suite) {
 	t.Run("deploy a changed write-only value after a lost create", func(t *testing.T) { s.lostCreateChangedWriteOnly(t) })
 	t.Run("a rejected template after a lost create", s.rejectedResend)
 	t.Run("delete fails after it finds a lost create", func(t *testing.T) { s.lostCreateFailedDelete(t) })
+	t.Run("deploy after another writer replaced what a lost create made", func(t *testing.T) { s.lostCreateReplaced(t, http.MethodPut) })
+	t.Run("delete after another writer replaced what a lost create made", func(t *testing.T) { s.lostCreateReplaced(t, http.MethodDelete) })
 	t.Run("delete after the create sent again is lost", func(t *testing.T) { s.lostResend(t) })
 	t.Run("create-only change after a lost create", func(t *testing.T) { s.lostResendCreateOnly(t) })
 	t.Run("lost create that matches more than one resource", func(t *testing.T) { s.lostCreateDuplicates(t) })
@@ -1225,6 +1233,51 @@ func (s Suite) lostCreateDelete(t *testing.T, reached bool) {
 	called := h.handler.reset()
 	require.NotContains(t, called, "Delete")
 	require.NotContains(t, called, "Reset")
+}
+
+// lostCreateReplaced loses a create that reached AWS, then has another writer change what AWS has under its identifier
+// to Changed, or as Replace does, for a handler that can tell whether what AWS has is what a create made
+// (native.CreateChecker). The create didn't make what AWS has now, so a PUT gets 409 and a DELETE removes only the
+// record, and neither changes AWS.
+func (s Suite) lostCreateReplaced(t *testing.T, method string) {
+	if _, ok := s.NewHandler(awsfake.NewCloudControl()).(native.CreateChecker); !ok {
+		t.Skip("the handler can't tell whether a create made what AWS has under its identifier")
+	}
+	h := s.newHarness(t)
+	h.handler.lose("Create", true)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	identifier := h.record().Properties.AWSIdentifier
+	require.NotEmpty(t, identifier, "UCP saves the identifier before the create")
+	if s.Replace != nil {
+		s.Replace(h.cc, identifier)
+	} else {
+		current := h.stored()
+		patch, err := patchOf(current, s.Changed)
+		require.NoError(t, err)
+		require.NoError(t, h.handler.Handler.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: s.Changed, Patch: patch}),
+			"another writer changes the resource")
+	}
+	replaced := h.stored()
+	before := h.record()
+	h.handler.reset()
+
+	if method == http.MethodPut {
+		resp = h.put(s.Properties)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.raw, "not as the interrupted create")
+		require.Equal(t, before, h.record(), "the record still holds the lost create")
+	} else {
+		resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+		require.Nil(t, h.record())
+	}
+	h.finish()
+	called := h.handler.reset()
+	for _, m := range []string{"Create", "Update", "Delete", "Reset"} {
+		require.NotContains(t, called, m, "UCP changes nothing in AWS")
+	}
+	require.Equal(t, replaced, h.stored(), "what another writer made stays")
 }
 
 // lostCreateDuplicates loses a create that reached AWS, and adds a second resource with the same values. Find then
@@ -3538,6 +3591,15 @@ func (r *recorder) UpdateProgress(ctx context.Context, region string, identifier
 		}
 		return r.Handler.Progress(ctx, region, identifier, native.OperationUpdate)
 	})
+}
+
+// MadeByCreate calls the handler's MadeByCreate (native.CreateChecker), when it has one. A handler without one can't
+// tell, which is what a MadeByCreate that always returns true does, so the recorder always has it.
+func (r *recorder) MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error) {
+	if checker, ok := r.Handler.(native.CreateChecker); ok {
+		return checker.MadeByCreate(ctx, region, identifier, properties)
+	}
+	return true, nil
 }
 
 func (r *recorder) Cleanup(ctx context.Context, region string, identifier string, createToken string) error {

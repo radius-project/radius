@@ -565,6 +565,10 @@ func Test_Unapplied(t *testing.T) {
 		{"a throttle modeled as a client fault", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}), false, true},
 		{"a throttle the SDK doesn't model", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"}), false, true},
 		{"a server error", response(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalFailure", Message: "failed", Fault: smithy.FaultServer}), false, false},
+		// EC2's decoder leaves the fault of a code the SDK doesn't model unknown, so the 4xx decides.
+		{"a 4xx the SDK doesn't model", response(http.StatusForbidden, &smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "denied"}), true, false},
+		{"a 5xx the SDK doesn't model", response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "Unavailable", Message: "down"}), false, false},
+		{"no answer", errors.New("connection reset"), false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var failure *native.Failure

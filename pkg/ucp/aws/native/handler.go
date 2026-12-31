@@ -69,7 +69,11 @@ func (e *OtherProductError) Error() string {
 // NotReady is returned, or wrapped, by a start call (Create, Update, Delete, DeleteWithToken, or Reset) when AWS can't
 // take the call yet because something the resource depends on is busy, such as the DB instance of a tenant database
 // while RDS backs it up. AWS changed nothing, so the same call, with the same tokens, can be sent again later. A
-// handler whose operation makes several calls returns it only before the first change, and a Failure after one.
+// handler whose operation makes several calls returns it only before the first change, and a Failure after one, with
+// one exception: a step AWS must finish before the next call, such as disabling a Global Accelerator accelerator
+// before deleting it, returns NotReady with Changed set. Sending the call again then continues from what AWS has, and
+// the next operation of any kind finds, finishes, or undoes the step on its own, so UCP settles such an operation as
+// it does any NotReady, and only its messages say that AWS changed part of it.
 //
 // When the handler sets Options.ReadyTimeout, UCP accepts the request and its worker sends the call again until AWS
 // takes it or ReadyTimeout passes. UCP does that only for a call that carries no write-only or secret value, because
@@ -83,6 +87,11 @@ type NotReady struct {
 	// that says how AWS applies another change. UCP never stores write-only values, so its worker would send the call
 	// without it, and UCP answers 409 instead of waiting (see MarkWriteOnly).
 	WriteOnly bool
+
+	// Changed is true when an earlier call of the operation changed AWS, and the call waits for AWS to finish that
+	// change, such as a delete that disabled an accelerator and waits for AWS to deploy that. Reason says what AWS
+	// changed. UCP's messages then don't say that nothing reached AWS.
+	Changed bool
 }
 
 // Error returns the reason.
@@ -269,6 +278,18 @@ type IdentifierResolver interface {
 	ResolveIdentifier(ctx context.Context, region string, identifier string) (string, error)
 }
 
+// CreateChecker is implemented by a handler whose Options().Recovery is RecoverByIdentifier and whose identifier names
+// something another writer can make or replace with the same identifier, such as the resource policy of a resource.
+// Finding a resource by the identifier then doesn't show that a create made it. Before UCP takes a resource it finds
+// by the identifier of a create that may have reached AWS, one UCP lost or whose outcome is unknown, as that create's,
+// it calls MadeByCreate with the create's properties, without write-only values. When it returns false, a PUT gets 409
+// and changes nothing, and a DELETE removes only the record and leaves the resource in AWS.
+type CreateChecker interface {
+	// MadeByCreate reports whether the resource AWS has with the identifier is what a create of properties made, such
+	// as a policy that means the same as the create's. It returns ErrNotFound when AWS has no such resource.
+	MadeByCreate(ctx context.Context, region string, identifier string, properties map[string]any) (bool, error)
+}
+
 // Finder is implemented by a handler whose Options().Recovery is RecoverBySearch.
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when AWS has none. It finds
@@ -444,6 +465,11 @@ type Failure struct {
 	// after the failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't
 	// say: UCP keeps what the last Checkpoint saved, or what the alias owned before when Outcome is OutcomeRejected.
 	Owned []map[string]any
+
+	// NotMadeByCreate, for a Find, is true when AWS has a resource the search matches that the lost create didn't make,
+	// such as another writer's with the same name, which a create sent again with the record's client token showed. A
+	// PUT gets the failure, and a DELETE removes only the record and leaves the resource in AWS.
+	NotMadeByCreate bool
 }
 
 // Error returns the message.

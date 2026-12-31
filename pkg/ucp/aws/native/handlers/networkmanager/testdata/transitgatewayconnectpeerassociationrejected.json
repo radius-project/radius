@@ -1,0 +1,91 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DEVICE_ID": "device-0aa5cd959f11c66b5",
+    "RADIUS_REC_GLOBAL_NETWORK_ID": "global-network-0d433b357ec5f7708",
+    "RADIUS_REC_UNREGISTERED_PEER_ARN": "arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-08368e1a266494e1d"
+  },
+  "interactions": [
+    {
+      "service": "NetworkManager",
+      "operation": "AssociateTransitGatewayConnectPeer",
+      "request": "{\"DeviceId\":\"device-0aa5cd959f11c66b5\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-00000000000000000\"}",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"Message\":\"Resource not found.\",\"ResourceId\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-00000000000000000\",\"ResourceType\":\"transit-gateway-connect-peer\"}"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayConnectPeers",
+      "request": "Action=DescribeTransitGatewayConnectPeers\u0026TransitGatewayConnectPeerIds.1=tgw-connect-peer-00000000000000000\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidTransitGatewayConnectPeerID.NotFound\u003c/Code\u003e\u003cMessage\u003eTransit Gateway Connect Peer tgw-connect-peer-00000000000000000 was not found.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003eae4af9ce-dfc3-458a-93ff-e4ff1dfa6ec1\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "AssociateTransitGatewayConnectPeer",
+      "request": "{\"DeviceId\":\"device-0aa5cd959f11c66b5\",\"TransitGatewayConnectPeerArn\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-08368e1a266494e1d\"}",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"Message\":\"Resource not found.\",\"ResourceId\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-08368e1a266494e1d\",\"ResourceType\":\"transit-gateway-connect-peer\"}"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayConnectPeers",
+      "request": "Action=DescribeTransitGatewayConnectPeers\u0026TransitGatewayConnectPeerIds.1=tgw-connect-peer-08368e1a266494e1d\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayConnectPeersResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e75723f07-582d-4005-8d0e-ce084e0f8d63\u003c/requestId\u003e\u003ctransitGatewayConnectPeerSet\u003e\u003citem\u003e\u003cconnectPeerConfiguration\u003e\u003cbgpConfigurations\u003e\u003citem\u003e\u003cbgpStatus\u003edown\u003c/bgpStatus\u003e\u003cpeerAddress\u003e169.254.100.1\u003c/peerAddress\u003e\u003cpeerAsn\u003e65001\u003c/peerAsn\u003e\u003ctransitGatewayAddress\u003e169.254.100.2\u003c/transitGatewayAddress\u003e\u003ctransitGatewayAsn\u003e64512\u003c/transitGatewayAsn\u003e\u003c/item\u003e\u003citem\u003e\u003cbgpStatus\u003edown\u003c/bgpStatus\u003e\u003cpeerAddress\u003e169.254.100.1\u003c/peerAddress\u003e\u003cpeerAsn\u003e65001\u003c/peerAsn\u003e\u003ctransitGatewayAddress\u003e169.254.100.3\u003c/transitGatewayAddress\u003e\u003ctransitGatewayAsn\u003e64512\u003c/transitGatewayAsn\u003e\u003c/item\u003e\u003c/bgpConfigurations\u003e\u003cinsideCidrBlocks\u003e\u003citem\u003e169.254.100.0/29\u003c/item\u003e\u003c/insideCidrBlocks\u003e\u003cpeerAddress\u003e10.230.0.10\u003c/peerAddress\u003e\u003cprotocol\u003egre\u003c/protocol\u003e\u003ctransitGatewayAddress\u003e10.231.0.52\u003c/transitGatewayAddress\u003e\u003c/connectPeerConfiguration\u003e\u003ccreationTime\u003e2026-12-18T02:25:57.000Z\u003c/creationTime\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eAWS::NetworkManager::TransitGatewayConnectPeerAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eName\u003c/key\u003e\u003cvalue\u003eradius-rec-13670c-nmpeer2\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-085f37efe3b8557e1\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayConnectPeerId\u003etgw-connect-peer-08368e1a266494e1d\u003c/transitGatewayConnectPeerId\u003e\u003c/item\u003e\u003c/transitGatewayConnectPeerSet\u003e\u003c/DescribeTransitGatewayConnectPeersResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayAttachments",
+      "request": "Action=DescribeTransitGatewayAttachments\u0026TransitGatewayAttachmentIds.1=tgw-attach-085f37efe3b8557e1\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayAttachmentsResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e2d48d723-3243-4853-a480-bdf628e65a78\u003c/requestId\u003e\u003ctransitGatewayAttachments\u003e\u003citem\u003e\u003cassociation\u003e\u003cstate\u003eassociated\u003c/state\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-045022d141bc3cbb7\u003c/transitGatewayRouteTableId\u003e\u003c/association\u003e\u003ccreationTime\u003e2026-12-18T02:25:46.000Z\u003c/creationTime\u003e\u003cnatGatewaySupport\u003edisabled\u003c/natGatewaySupport\u003e\u003cresourceId\u003etgw-attach-09b14aa0c1c39cd1a\u003c/resourceId\u003e\u003cresourceOwnerId\u003e123456789012\u003c/resourceOwnerId\u003e\u003cresourceType\u003econnect\u003c/resourceType\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eAWS::NetworkManager::TransitGatewayConnectPeerAssociation\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eName\u003c/key\u003e\u003cvalue\u003eradius-rec-13670c-nmcatt2\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayAttachmentId\u003etgw-attach-085f37efe3b8557e1\u003c/transitGatewayAttachmentId\u003e\u003ctransitGatewayId\u003etgw-03bfbfd542c32e264\u003c/transitGatewayId\u003e\u003ctransitGatewayOwnerId\u003e123456789012\u003c/transitGatewayOwnerId\u003e\u003c/item\u003e\u003c/transitGatewayAttachments\u003e\u003c/DescribeTransitGatewayAttachmentsResponse\u003e"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayRegistrations",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"TransitGatewayRegistrations\":[]}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "GetTransitGatewayConnectPeerAssociations",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ValidationException"
+      },
+      "body": "{\"Fields\":[{\"Message\":\"Global network not found.\",\"Name\":\"globalNetworkId\"}],\"Message\":\"Global network not found.\",\"Reason\":\"FieldValidationFailed\"}"
+    },
+    {
+      "service": "NetworkManager",
+      "operation": "DisassociateTransitGatewayConnectPeer",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"Message\":\"Resource not found.\",\"ResourceId\":\"arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/tgw-connect-peer-00000000000000000\",\"ResourceType\":\"transit-gateway-connect-peer-association\"}"
+    }
+  ]
+}

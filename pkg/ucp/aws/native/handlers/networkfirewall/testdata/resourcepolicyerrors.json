@@ -1,0 +1,98 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_NFW_FIREWALL_POLICY": "arn:aws:network-firewall:us-west-2:123456789012:firewall-policy/radius-rec-nfwpolicy",
+    "RADIUS_REC_NFW_RULE_GROUP": "arn:aws:network-firewall:us-west-2:123456789012:stateless-rulegroup/radius-rec-nfwpolicy",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "Network Firewall",
+      "operation": "DescribeResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4TWNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4QU5vIG9iamVjdCB3aXRoIHRoZSBwcm92aWRlZCBuYW1lIG9yIHJlc291cmNlIGlkZW50aWZpZXIgd2FzIGZvdW5k/w==",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "DescribeResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4TWNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4QU5vIG9iamVjdCB3aXRoIHRoZSBwcm92aWRlZCBuYW1lIG9yIHJlc291cmNlIGlkZW50aWZpZXIgd2FzIGZvdW5k/w==",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "DeleteResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4TWNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4QU5vIG9iamVjdCB3aXRoIHRoZSBwcm92aWRlZCBuYW1lIG9yIHJlc291cmNlIGlkZW50aWZpZXIgd2FzIGZvdW5k/w==",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "DeleteResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4TWNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4QU5vIG9iamVjdCB3aXRoIHRoZSBwcm92aWRlZCBuYW1lIG9yIHJlc291cmNlIGlkZW50aWZpZXIgd2FzIGZvdW5k/w==",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "PutResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4TWNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNSZXNvdXJjZU5vdEZvdW5kRXhjZXB0aW9uZ01lc3NhZ2V4QU5vIG9iamVjdCB3aXRoIHRoZSBwcm92aWRlZCBuYW1lIG9yIHJlc291cmNlIGlkZW50aWZpZXIgd2FzIGZvdW5k/w==",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "PutResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4S2NvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNJbnZhbGlkUmVxdWVzdEV4Y2VwdGlvbmdNZXNzYWdleBhJbnZhbGlkIHBvbGljeSBkb2N1bWVudC7/",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "PutResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4UmNvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNJbnZhbGlkUmVzb3VyY2VQb2xpY3lFeGNlcHRpb25nTWVzc2FnZXg7VGhlIHN1cHBsaWVkIHBvbGljeSBkb2VzIG5vdCBtYXRjaCBSQU0gbWFuYWdlZCBwZXJtaXNzaW9ucy7/",
+      "binary": true
+    },
+    {
+      "service": "Network Firewall",
+      "operation": "PutResourcePolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4S2NvbS5hbWF6b25hd3MubmV0d29ya2ZpcmV3YWxsLmN1c3RvbWVyYXBpLnYyMDIwMTExMiNJbnZhbGlkUmVxdWVzdEV4Y2VwdGlvbmdNZXNzYWdlckludmFsaWQgcHJpbmNpcGFsLv8=",
+      "binary": true
+    }
+  ]
+}

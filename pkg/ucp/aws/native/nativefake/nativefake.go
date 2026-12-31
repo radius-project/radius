@@ -131,8 +131,10 @@ type Handler struct {
 	deletes int
 	copies  map[string]bool
 
-	// busy is how many more start calls report that the parent is busy (see SetBusy).
-	busy int
+	// busy is how many more start calls report that the parent is busy (see SetBusy), and busyChanged whether they
+	// report that an earlier call changed AWS (see SetBusyChanged).
+	busy        int
+	busyChanged bool
 }
 
 // BusyReason is the reason a busy start call gives (see SetBusy).
@@ -148,6 +150,14 @@ func (h *Handler) SetBusy(n int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.busy = n
+}
+
+// SetBusyChanged makes the busy start calls of SetBusy report that an earlier call of the operation changed AWS
+// (native.NotReady.Changed), like a delete that waits for AWS to finish disabling a resource.
+func (h *Handler) SetBusyChanged(changed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.busyChanged = changed
 }
 
 // onStart runs OnStart.
@@ -223,7 +233,7 @@ func (h *Handler) record(call Call) error {
 		if h.busy > 0 {
 			h.busy--
 		}
-		return &native.NotReady{Reason: BusyReason}
+		return &native.NotReady{Reason: BusyReason, Changed: h.busyChanged}
 	}
 	return h.Errors[call.Method]
 }

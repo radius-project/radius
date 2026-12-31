@@ -116,13 +116,15 @@ func rejected(err error, retried bool) error {
 }
 
 // Unapplied returns err, from a call AWS applied none of, such as one the SDK sent once, as a failure with message whose
-// outcome is rejected. It is a client error when AWS rejected the call as a client fault, and throttled, and not a
-// client error, when AWS throttled it, so UCP answers 429 as for any AWS throttle.
+// outcome is rejected. It is a client error when AWS rejected the call as a client fault or answered it with a 4xx, as
+// Rejected decides, because the SDK leaves the fault of an error it doesn't model unknown, such as EC2's
+// UnauthorizedOperation. It is throttled, and not a client error, when AWS throttled it, so UCP answers 429 as for any
+// AWS throttle.
 func Unapplied(message string, err error) error {
 	if throttled(err) {
 		return &native.Failure{Message: "AWS limited the rate of calls, so it changed nothing. Deploy again later: " + message, Throttled: true, Outcome: native.OutcomeRejected}
 	}
-	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err) || isClientStatus(err), Outcome: native.OutcomeRejected}
 }
 
 // StartError returns err, from a native handler's start call (a create, update, or delete) or a resend of a create, as
@@ -283,6 +285,17 @@ func Empty(path string, want string) error {
 func Invalid(typeName string, name string, want string) error {
 	return &native.Failure{
 		Message:     fmt.Sprintf("%s of an %s must be %s", name, typeName, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
+}
+
+// InvalidID returns the rejected client failure for a template whose property name of typeName holds an ARN or an ID,
+// value, that AWS wouldn't take. Unlike Invalid, it names the value, so the user sees which ARN or ID is wrong. Use it
+// only for a property that holds an ARN or an ID, never for one that could hold a secret.
+func InvalidID(typeName string, name string, value string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s %q of an %s must be %s", name, value, typeName, want),
 		ClientError: true,
 		Outcome:     native.OutcomeRejected,
 	}

@@ -1,0 +1,29 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_REPOSITORY": "radius-rec-13670c-assoc",
+    "RADIUS_REC_TEMPLATE": "radius-rec-13670c-tpl"
+  },
+  "interactions": [
+    {
+      "service": "CodeCommit",
+      "operation": "AssociateApprovalRuleTemplateWithRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-tpl\",\"repositoryName\":\"radius-rec-13670c-assoc-missing\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"RepositoryDoesNotExistException\",\"message\":\"radius-rec-13670c-assoc-missing for 123456789012\"}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DisassociateApprovalRuleTemplateFromRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-tpl-missing\",\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ApprovalRuleTemplateDoesNotExistException\",\"message\":\"No approval rule template exists in this AWS Region with the following name: radius-rec-13670c-tpl-missing. Make sure that you are signed in to the AWS Region where you created the rule, and then try again.\"}"
+    }
+  ]
+}

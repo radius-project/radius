@@ -1,0 +1,29 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-akfyo2zn0wmets"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossaryTerm",
+      "request": "{\"clientToken\":\"radius-rec-13670c-rejected\",\"glossaryIdentifier\":\"gmissing0000\",\"name\":\"radius-rec-13670c-revenue\"}",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given Glossary doesn't exist. Try creating Glossary before accessing it.\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given GlossaryTerm doesn't exist. Try creating GlossaryTerm before accessing it.\"}"
+    }
+  ]
+}

@@ -75,7 +75,7 @@ func payerOf(properties map[string]any) (string, bool) {
 // Identifier returns Bucket. A Payer S3 doesn't take is rejected before any call.
 func (h *BucketRequestPayment) Identifier(properties map[string]any) (string, error) {
 	if payer, ok := payerOf(properties); ok && !slices.Contains(types.Payer("").Values(), types.Payer(payer)) {
-		return "", rejected("RequestPaymentConfiguration.Payer must be Requester or BucketOwner")
+		return "", awsapi.Invalid(bucketRequestPaymentType, "RequestPaymentConfiguration.Payer", "Requester or BucketOwner")
 	}
 	return awsapi.String(properties, "Bucket"), nil
 }
@@ -105,7 +105,7 @@ func (h *BucketRequestPayment) put(ctx context.Context, region string, bucket st
 func desiredPayer(properties map[string]any) (types.Payer, error) {
 	payer, _ := payerOf(properties)
 	if payer == "" {
-		return "", rejected("set RequestPaymentConfiguration.Payer to Requester or BucketOwner")
+		return "", awsapi.Invalid(bucketRequestPaymentType, "RequestPaymentConfiguration.Payer", "Requester or BucketOwner")
 	}
 	return types.Payer(payer), nil
 }

@@ -162,7 +162,7 @@ func (h *DataShareConsumerAssociation) parse(properties map[string]any) (string,
 	} {
 		if value, ok := properties[check.name]; ok && value != nil {
 			if s, ok := value.(string); !ok || !check.pattern.MatchString(s) {
-				return "", dataShareConsumer{}, dataShareInvalid(dataShareConsumerType, check.name, check.want)
+				return "", dataShareConsumer{}, awsapi.Invalid(dataShareConsumerType, check.name, check.want)
 			}
 		}
 	}
@@ -288,7 +288,7 @@ func (h *DataShareConsumerAssociation) Create(ctx context.Context, request nativ
 		return "", err
 	}
 	if arn == "" {
-		return "", dataShareInvalid(dataShareConsumerType, "DataShareArn", "set")
+		return "", awsapi.Invalid(dataShareConsumerType, "DataShareArn", "set")
 	}
 	identifier := arn + "|" + c.String()
 	share, err := h.find(ctx, request.Region, arn, identifier)

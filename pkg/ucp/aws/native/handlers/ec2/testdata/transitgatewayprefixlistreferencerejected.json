@@ -1,0 +1,121 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_PREFIX_LIST": "pl-0d440d08b3c712e8a",
+    "RADIUS_REC_PREFIX_LIST_MISSING": "pl-0d440d08b3c712e8b",
+    "RADIUS_REC_TGW": "tgw-081543bf576c898be",
+    "RADIUS_REC_TGW_ROUTE_TABLE": "tgw-rtb-029fab6032b0d1922"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "CreateTransitGatewayPrefixListReference",
+      "request": "Action=CreateTransitGatewayPrefixListReference\u0026Blackhole=true\u0026PrefixListId=pl-0d440d08b3c712e8b\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidPrefixListID.NotFound\u003c/Code\u003e\u003cMessage\u003eThe prefix list (pl-0d440d08b3c712e8b) does not exist.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e08d749a1-3515-4b86-b861-42eb54a55f21\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "CreateTransitGatewayRouteTable",
+      "request": "Action=CreateTransitGatewayRouteTable\u0026TagSpecifications.1.ResourceType=transit-gateway-route-table\u0026TagSpecifications.1.Tag.1.Key=radius-rec\u0026TagSpecifications.1.Tag.1.Value=13670c\u0026TagSpecifications.1.Tag.2.Key=radius-rec-type\u0026TagSpecifications.1.Tag.2.Value=TransitGatewayPrefixListReference\u0026TransitGatewayId=tgw-081543bf576c898be\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cCreateTransitGatewayRouteTableResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e7527b24f-7a5d-4dd2-aa12-29114e844a6a\u003c/requestId\u003e\u003ctransitGatewayRouteTable\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/transitGatewayRouteTable\u003e\u003c/CreateTransitGatewayRouteTableResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "CreateTransitGatewayPrefixListReference",
+      "request": "Action=CreateTransitGatewayPrefixListReference\u0026Blackhole=true\u0026PrefixListId=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eIncorrectState\u003c/Code\u003e\u003cMessage\u003etgw-rtb-0d80294e35f56bc63 is in invalid state\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e34c77e2f-f69d-4a00-bd21-4d92edcc010f\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTransitGatewayPrefixListReference",
+      "request": "Action=DeleteTransitGatewayPrefixListReference\u0026PrefixListId=pl-0d440d08b3c712e8a\u0026TransitGatewayRouteTableId=tgw-rtb-029fab6032b0d1922\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidPrefixListID.NotFound\u003c/Code\u003e\u003cMessage\u003ePrefixListId pl-0d440d08b3c712e8a is not referenced in Transit Gateway Route Table tgw-rtb-029fab6032b0d1922.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e0954ec94-aeb5-4dc2-9c08-861803154cd3\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e5af81fec-f12b-49bf-a985-56d31c5dc7ed\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ed311339a-5c8b-4ede-9aea-7af1a00ae294\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003edaac7024-2d70-425a-84b3-2a67a57011e4\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e8045c992-4970-48c2-8260-b061edf76463\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e6aa804ba-358f-4b79-a637-58fffa9ea514\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003epending\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeTransitGatewayRouteTables",
+      "request": "Action=DescribeTransitGatewayRouteTables\u0026TransitGatewayRouteTableIds.1=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDescribeTransitGatewayRouteTablesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003e1420e104-59c6-49ed-ab9e-567d1e0543b9\u003c/requestId\u003e\u003ctransitGatewayRouteTables\u003e\u003citem\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003eavailable\u003c/state\u003e\u003ctagSet\u003e\u003citem\u003e\u003ckey\u003eradius-rec\u003c/key\u003e\u003cvalue\u003e13670c\u003c/value\u003e\u003c/item\u003e\u003citem\u003e\u003ckey\u003eradius-rec-type\u003c/key\u003e\u003cvalue\u003eTransitGatewayPrefixListReference\u003c/value\u003e\u003c/item\u003e\u003c/tagSet\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/item\u003e\u003c/transitGatewayRouteTables\u003e\u003c/DescribeTransitGatewayRouteTablesResponse\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DeleteTransitGatewayRouteTable",
+      "request": "Action=DeleteTransitGatewayRouteTable\u0026TransitGatewayRouteTableId=tgw-rtb-0d80294e35f56bc63\u0026Version=2016-11-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cDeleteTransitGatewayRouteTableResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"\u003e\u003crequestId\u003ef914bec3-e10d-4d19-8eec-048985533611\u003c/requestId\u003e\u003ctransitGatewayRouteTable\u003e\u003ccreationTime\u003e2026-12-18T01:45:20.000Z\u003c/creationTime\u003e\u003cdefaultAssociationRouteTable\u003efalse\u003c/defaultAssociationRouteTable\u003e\u003cdefaultPropagationRouteTable\u003efalse\u003c/defaultPropagationRouteTable\u003e\u003cstate\u003edeleting\u003c/state\u003e\u003ctransitGatewayId\u003etgw-081543bf576c898be\u003c/transitGatewayId\u003e\u003ctransitGatewayRouteTableId\u003etgw-rtb-0d80294e35f56bc63\u003c/transitGatewayRouteTableId\u003e\u003c/transitGatewayRouteTable\u003e\u003c/DeleteTransitGatewayRouteTableResponse\u003e"
+    }
+  ]
+}

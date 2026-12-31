@@ -1,0 +1,59 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_REPOSITORY": "radius-rec-13670c-assoc",
+    "RADIUS_REC_TEMPLATE": "radius-rec-13670c-tpl"
+  },
+  "interactions": [
+    {
+      "service": "CodeCommit",
+      "operation": "AssociateApprovalRuleTemplateWithRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-tpl\",\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "ListAssociatedApprovalRuleTemplatesForRepository",
+      "request": "{\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplateNames\":[\"radius-rec-13670c-tpl\"]}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "ListAssociatedApprovalRuleTemplatesForRepository",
+      "request": "{\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplateNames\":[\"radius-rec-13670c-tpl\"]}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DisassociateApprovalRuleTemplateFromRepository",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-tpl\",\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "ListAssociatedApprovalRuleTemplatesForRepository",
+      "request": "{\"repositoryName\":\"radius-rec-13670c-assoc\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"approvalRuleTemplateNames\":[]}"
+    }
+  ]
+}

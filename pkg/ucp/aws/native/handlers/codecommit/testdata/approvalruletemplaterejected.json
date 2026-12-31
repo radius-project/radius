@@ -1,0 +1,28 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_RUN": "a1"
+  },
+  "interactions": [
+    {
+      "service": "CodeCommit",
+      "operation": "CreateApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateContent\":\"{\\\"Version\\\": \\\"2018-11-08\\\", \\\"Statements\\\": [{\\\"Type\\\": \\\"Approvers\\\", \\\"NumberOfApprovalsNeeded\\\": 1}], \\\"Extra\\\": \\\"x\\\"}\",\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidApprovalRuleTemplateContentException\",\"message\":\"Extra is not a valid field.\"}"
+    },
+    {
+      "service": "CodeCommit",
+      "operation": "DeleteApprovalRuleTemplate",
+      "request": "{\"approvalRuleTemplateName\":\"radius-rec-13670c-a1\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{}"
+    }
+  ]
+}

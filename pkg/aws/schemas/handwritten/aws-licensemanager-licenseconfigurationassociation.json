@@ -1,0 +1,71 @@
+{
+  "typeName": "AWS::LicenseManager::LicenseConfigurationAssociation",
+  "description": "An AWS License Manager license configuration associated with an AMI, an EC2 instance, or a Dedicated Host, with License Manager's UpdateLicenseSpecificationsForResource. A resource has at most 10 license configurations. AWS has no call that changes an association, so every property is create-only. Deleting it removes the license configuration from the resource.",
+  "properties": {
+    "ResourceArn": {
+      "type": "string",
+      "description": "The ARN of the AMI, instance, or Dedicated Host, in the form AWS lists it: arn:aws:ec2:us-west-2::image/ami-0123456789abcdef0 for an AMI, without the account, and arn:aws:ec2:us-west-2:123456789012:instance/i-0123456789abcdef0 or arn:aws:ec2:us-west-2:123456789012:dedicated-host/h-0123456789abcdef0 with the owner's account.",
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z-]*:ec2:[a-z0-9-]+:(?:(:image/ami)|[0-9]{12}:instance/i|[0-9]{12}:dedicated-host/h)-[0-9a-f]{8}(?:[0-9a-f]{9})?$"
+    },
+    "LicenseConfigurationArn": {
+      "type": "string",
+      "description": "The ARN of the license configuration, such as arn:aws:license-manager:us-west-2:123456789012:license-configuration:lic-0123456789abcdef0123456789abcdef. AWS takes it only while the license configuration is available.",
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z-]*:license-manager:[a-z0-9-]+:[0-9]{12}:license-configuration:lic-[0-9a-f]{32}$"
+    },
+    "AmiAssociationScope": {
+      "type": "string",
+      "description": "The scope of an AMI's association. The only value AWS takes is cross-account, and only for an AMI.",
+      "enum": ["cross-account"]
+    }
+  },
+  "required": ["ResourceArn", "LicenseConfigurationArn"],
+  "additionalProperties": false,
+  "primaryIdentifier": [
+    "/properties/ResourceArn",
+    "/properties/LicenseConfigurationArn"
+  ],
+  "createOnlyProperties": [
+    "/properties/ResourceArn",
+    "/properties/LicenseConfigurationArn",
+    "/properties/AmiAssociationScope"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "license-manager:UpdateLicenseSpecificationsForResource",
+        "license-manager:ListLicenseSpecificationsForResource",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstances",
+        "ec2:DescribeHosts"
+      ]
+    },
+    "read": {
+      "permissions": ["license-manager:ListLicenseSpecificationsForResource"]
+    },
+    "update": {
+      "permissions": ["license-manager:ListLicenseSpecificationsForResource"]
+    },
+    "delete": {
+      "permissions": [
+        "license-manager:UpdateLicenseSpecificationsForResource",
+        "license-manager:ListLicenseSpecificationsForResource",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstances",
+        "ec2:DescribeHosts"
+      ]
+    },
+    "list": {
+      "handlerSchema": {
+        "properties": {
+          "ResourceArn": {
+            "$ref": "resource-schema.json#/properties/ResourceArn"
+          }
+        },
+        "required": ["ResourceArn"]
+      },
+      "permissions": ["license-manager:ListLicenseSpecificationsForResource"]
+    }
+  }
+}

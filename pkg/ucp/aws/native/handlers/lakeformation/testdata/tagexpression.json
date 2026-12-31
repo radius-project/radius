@@ -1,0 +1,121 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_LF_TAG_KEY": "radius-rec-13670c-key",
+    "RADIUS_REC_LF_TAG_KEY2": "radius-rec-13670c-key2",
+    "RADIUS_REC_RUN": "13670c-te"
+  },
+  "interactions": [
+    {
+      "service": "LakeFormation",
+      "operation": "CreateLFTagExpression",
+      "request": "{\"Description\":\"LF-tag expression of a Radius recording\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key2\",\"TagValues\":[\"one\",\"two\"]},{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"a\",\"c\"]}],\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "GetLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"CatalogId\":\"123456789012\",\"Description\":\"LF-tag expression of a Radius recording\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key2\",\"TagValues\":[\"one\",\"two\"]},{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"a\",\"c\"]}],\"Name\":\"radius-rec-13670c-te\"}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "GetLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"CatalogId\":\"123456789012\",\"Description\":\"LF-tag expression of a Radius recording\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key2\",\"TagValues\":[\"one\",\"two\"]},{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"a\",\"c\"]}],\"Name\":\"radius-rec-13670c-te\"}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:iam::123456789012:user/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003eff39ffb3-e0b4-408b-9c6c-71e9377d2da9\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "ListLFTagExpressions",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"LFTagExpressions\":[{\"CatalogId\":\"123456789012\",\"Description\":\"LF-tag expression of a Radius recording\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key2\",\"TagValues\":[\"one\",\"two\"]},{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"a\",\"c\"]}],\"Name\":\"radius-rec-13670c-te\"}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:assumed-role/radius-recording/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003e2fe4c5ca-fd21-415e-8fe8-0c763fb75413\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "UpdateLFTagExpression",
+      "request": "{\"Description\":\"\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"*\"]}],\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "GetLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"CatalogId\":\"123456789012\",\"Description\":\"\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"*\"]}],\"Name\":\"radius-rec-13670c-te\"}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "GetLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"CatalogId\":\"123456789012\",\"Description\":\"\",\"Expression\":[{\"TagKey\":\"radius-rec-13670c-key\",\"TagValues\":[\"*\"]}],\"Name\":\"radius-rec-13670c-te\"}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "DeleteLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{}"
+    },
+    {
+      "service": "LakeFormation",
+      "operation": "GetLFTagExpression",
+      "request": "{\"Name\":\"radius-rec-13670c-te\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "EntityNotFoundException:http://internal.amazon.com/coral/com.amazonaws.michigan.common.exceptions/"
+      },
+      "body": "{\"Message\":\"Tag expression not found.\"}"
+    }
+  ]
+}

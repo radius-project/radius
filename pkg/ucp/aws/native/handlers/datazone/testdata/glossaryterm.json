@@ -1,0 +1,180 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-3lx843114bsu8g",
+    "RADIUS_REC_GLOSSARY": "5xskpj5o06rf9s",
+    "RADIUS_REC_OTHER_GLOSSARY": "ayhpm1l2iqmhao",
+    "RADIUS_REC_TERM": "dalqf7i6jzapao"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossaryTerm",
+      "request": "{\"clientToken\":\"261f2f70-b16e-4ddd-8bac-86aa27cab985\",\"glossaryIdentifier\":\"5xskpj5o06rf9s\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]}}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]}}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "Search",
+      "request": "{\"filters\":{\"filter\":{\"attribute\":\"glossaryId\",\"value\":\"5xskpj5o06rf9s\"}},\"maxResults\":50,\"searchScope\":\"GLOSSARY_TERM\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"aggregations\":[],\"items\":[{\"glossaryTermItem\":{\"createdAt\":1.798664337411E9,\"createdBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"dalqf7i6jzapao\",\"name\":\"radius-rec-13670c-metric\",\"shortDescription\":\"A metric\",\"status\":\"ENABLED\",\"updatedAt\":1.798664337411E9,\"updatedBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\"}}],\"totalMatchCount\":1}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "Search",
+      "request": "{\"filters\":{\"filter\":{\"attribute\":\"glossaryId\",\"value\":\"5xskpj5o06rf9s\"}},\"maxResults\":50,\"searchScope\":\"GLOSSARY_TERM\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"aggregations\":[],\"items\":[{\"glossaryTermItem\":{\"createdAt\":1.798664337411E9,\"createdBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"dalqf7i6jzapao\",\"name\":\"radius-rec-13670c-metric\",\"shortDescription\":\"A metric\",\"status\":\"ENABLED\",\"updatedAt\":1.798664337411E9,\"updatedBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\"}},{\"glossaryTermItem\":{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}}],\"totalMatchCount\":2}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossaryTerm",
+      "request": "{\"clientToken\":\"261f2f70-b16e-4ddd-8bac-86aa27cab985\",\"glossaryIdentifier\":\"5xskpj5o06rf9s\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]}}",
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]}}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "Search",
+      "request": "{\"filters\":{\"filter\":{\"attribute\":\"glossaryId\",\"value\":\"5xskpj5o06rf9s\"}},\"maxResults\":50,\"searchScope\":\"GLOSSARY_TERM\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"aggregations\":[],\"items\":[{\"glossaryTermItem\":{\"createdAt\":1.798664337411E9,\"createdBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"dalqf7i6jzapao\",\"name\":\"radius-rec-13670c-metric\",\"shortDescription\":\"A metric\",\"status\":\"ENABLED\",\"updatedAt\":1.798664337411E9,\"updatedBy\":\"0b6181ec-b388-4059-9358-62a4776d38eb\"}},{\"glossaryTermItem\":{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}}],\"totalMatchCount\":2}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"5xskpj5o06rf9s\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]},\"updatedAt\":1.798664366756E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "CreateGlossaryTerm",
+      "request": "{\"clientToken\":\"radius-rec-13670c-outside\",\"glossaryIdentifier\":\"5xskpj5o06rf9s\",\"longDescription\":\"Money the business earns from sales\",\"name\":\"radius-rec-13670c-revenue\",\"shortDescription\":\"Money earned\",\"status\":\"DISABLED\",\"termRelations\":{\"isA\":[\"dalqf7i6jzapao\"]}}",
+      "status": 409,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ConflictException"
+      },
+      "body": "{\"message\":\"Conflict with glossaryTerm 69kd4h1n8tvrps\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "UpdateGlossaryTerm",
+      "request": "{\"glossaryIdentifier\":\"ayhpm1l2iqmhao\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{}}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{}}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{},\"updatedAt\":1.798664375866E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{},\"updatedAt\":1.798664375866E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{},\"updatedAt\":1.798664375866E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"createdAt\":1.798664366756E9,\"createdBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\",\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"ENABLED\",\"termRelations\":{},\"updatedAt\":1.798664375866E9,\"updatedBy\":\"afa44598-70ac-4e7f-9a8a-a960f0fe587e\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "UpdateGlossaryTerm",
+      "request": "{\"status\":\"DISABLED\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"domainId\":\"dzd-3lx843114bsu8g\",\"glossaryId\":\"ayhpm1l2iqmhao\",\"id\":\"69kd4h1n8tvrps\",\"longDescription\":\"Money the business takes in\",\"name\":\"radius-rec-13670c-income\",\"shortDescription\":\"Money in\",\"status\":\"DISABLED\",\"termRelations\":{}}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "DeleteGlossaryTerm",
+      "status": 204,
+      "body": ""
+    },
+    {
+      "service": "DataZone",
+      "operation": "GetGlossaryTerm",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"The given GlossaryTerm doesn't exist. Try creating GlossaryTerm before accessing it.\"}"
+    }
+  ]
+}

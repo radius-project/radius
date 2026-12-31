@@ -1,0 +1,218 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACCELERATOR_ARN": "arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22"
+  },
+  "interactions": [
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingListener",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"IdempotencyToken\":\"da989394-6ecd-41f4-bc09-b92d4cf7a8ae\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"CreatedTime\":1.798664162E9,\"DnsName\":\"a88c08089b1f93e7c.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"75.2.73.17\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"99.83.182.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"75.2.73.17\",\"99.83.182.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798664221E9,\"Name\":\"radius-rec-13670c-ga\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"CreatedTime\":1.798664162E9,\"DnsName\":\"a88c08089b1f93e7c.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"75.2.73.17\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"99.83.182.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"75.2.73.17\",\"99.83.182.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798664221E9,\"Name\":\"radius-rec-13670c-ga\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingListeners",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listeners\":[{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]},{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/5dd9d556\",\"PortRanges\":[{\"FromPort\":8000,\"ToPort\":8031}]}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingListener",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"IdempotencyToken\":\"da989394-6ecd-41f4-bc09-b92d4cf7a8ae\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingListeners",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listeners\":[{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]},{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/5dd9d556\",\"PortRanges\":[{\"FromPort\":8000,\"ToPort\":8031}]}]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "CreateCustomRoutingListener",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"IdempotencyToken\":\"02bb7810-eb45-4d36-9588-b22ae87aa86c\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"InvalidPortRangeException\",\"Message\":\"Invalid port range PortRange(fromPort=7000, toPort=7099), which overlaps with port range PortRange(fromPort=7000, toPort=7099) taken by listener arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233.\"}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "UpdateCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099},{\"FromPort\":7200,\"ToPort\":7299}]}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099},{\"FromPort\":7200,\"ToPort\":7299}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099},{\"FromPort\":7200,\"ToPort\":7299}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"CreatedTime\":1.798664162E9,\"DnsName\":\"a88c08089b1f93e7c.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"75.2.73.17\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"99.83.182.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"75.2.73.17\",\"99.83.182.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798664242E9,\"Name\":\"radius-rec-13670c-ga\",\"Status\":\"IN_PROGRESS\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099},{\"FromPort\":7200,\"ToPort\":7299}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingAccelerator",
+      "request": "{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Accelerator\":{\"AcceleratorArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22\",\"CreatedTime\":1.798664162E9,\"DnsName\":\"a88c08089b1f93e7c.awsglobalaccelerator.com\",\"Enabled\":true,\"IpAddressType\":\"IPV4\",\"IpSets\":[{\"IpAddressDetails\":[{\"IpAddress\":\"75.2.73.17\",\"NetworkZone\":\"nz1\"},{\"IpAddress\":\"99.83.182.207\",\"NetworkZone\":\"nz2\"}],\"IpAddressFamily\":\"IPv4\",\"IpAddresses\":[\"75.2.73.17\",\"99.83.182.207\"],\"IpFamily\":\"IPv4\"}],\"LastModifiedTime\":1.798664242E9,\"Name\":\"radius-rec-13670c-ga\",\"Status\":\"DEPLOYED\"}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"Listener\":{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"PortRanges\":[{\"FromPort\":7000,\"ToPort\":7099},{\"FromPort\":7200,\"ToPort\":7299}]}}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "ListCustomRoutingEndpointGroups",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\",\"MaxResults\":1}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"EndpointGroups\":[]}"
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DeleteCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": ""
+    },
+    {
+      "service": "Global Accelerator",
+      "operation": "DescribeCustomRoutingListener",
+      "request": "{\"ListenerArn\":\"arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ListenerNotFoundException\",\"Message\":\"Listener arn:aws:globalaccelerator::123456789012:accelerator/c5625d1b-da1c-468e-84f2-990b70eeea22/listener/31d79233 not found.\"}"
+    }
+  ]
+}

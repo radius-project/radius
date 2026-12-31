@@ -1,0 +1,30 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_DOMAIN": "dzd-akfyo2zn0wmets",
+    "RADIUS_REC_PROJECT": "5u3fvkj2ei3xn4"
+  },
+  "interactions": [
+    {
+      "service": "DataZone",
+      "operation": "CreateAssetType",
+      "request": "{\"formsInput\":{\"Suggestions\":{\"typeIdentifier\":\"amazon.datazone.SuggestionFormType\",\"typeRevision\":\"999\"}},\"name\":\"RadiusRec13670cRejected\",\"owningProjectIdentifier\":\"5u3fvkj2ei3xn4\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ValidationException"
+      },
+      "body": "{\"message\":\"{\\\"message\\\":\\\"Object type Form#amazon.datazone#SuggestionFormType with version 999 not found\\\"}\"}"
+    },
+    {
+      "service": "DataZone",
+      "operation": "DeleteAssetType",
+      "status": 404,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"message\":\"Requested AssetType cannot be found in domain\"}"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "typeName": "AWS::CodeCommit::ApprovalRuleTemplate",
+  "description": "A template of the approval rule AWS CodeCommit adds to each new pull request of the repositories it is associated with, made with CodeCommit's CreateApprovalRuleTemplate. AWS doesn't delete a template while it is associated with a repository.",
+  "properties": {
+    "ApprovalRuleTemplateName": {
+      "type": "string",
+      "description": "The name of the template, unique in the region. It is case sensitive, and has letters, digits, periods, underscores, hyphens, and spaces, without a space at either end. Radius generates one when the template leaves it out. Associations name the template by it.",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9._-]([A-Za-z0-9._ -]*[A-Za-z0-9._-])?$"
+    },
+    "ApprovalRuleTemplateContent": {
+      "type": "string",
+      "description": "The approval rule, as a JSON object, such as {\"Version\": \"2018-11-08\", \"Statements\": [{\"Type\": \"Approvers\", \"NumberOfApprovalsNeeded\": 1}]}. AWS keeps it without whitespace, in at most 3000 characters.",
+      "minLength": 1
+    },
+    "ApprovalRuleTemplateDescription": {
+      "type": "string",
+      "description": "The description of the template.",
+      "maxLength": 1000
+    },
+    "ApprovalRuleTemplateId": {
+      "type": "string",
+      "description": "The ID AWS gives the template."
+    },
+    "RuleContentSha256": {
+      "type": "string",
+      "description": "The SHA-256 hash of the content, as AWS keeps it."
+    },
+    "CreationDate": {
+      "type": "string",
+      "description": "When the template was created."
+    },
+    "LastModifiedDate": {
+      "type": "string",
+      "description": "When the template was last changed."
+    },
+    "LastModifiedUser": {
+      "type": "string",
+      "description": "The ARN of the user who last changed the template."
+    }
+  },
+  "required": ["ApprovalRuleTemplateContent"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/ApprovalRuleTemplateName"],
+  "createOnlyProperties": ["/properties/ApprovalRuleTemplateName"],
+  "readOnlyProperties": [
+    "/properties/ApprovalRuleTemplateId",
+    "/properties/RuleContentSha256",
+    "/properties/CreationDate",
+    "/properties/LastModifiedDate",
+    "/properties/LastModifiedUser"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "codecommit:CreateApprovalRuleTemplate",
+        "codecommit:GetApprovalRuleTemplate"
+      ]
+    },
+    "read": {
+      "permissions": ["codecommit:GetApprovalRuleTemplate"]
+    },
+    "update": {
+      "permissions": [
+        "codecommit:UpdateApprovalRuleTemplateContent",
+        "codecommit:UpdateApprovalRuleTemplateDescription",
+        "codecommit:GetApprovalRuleTemplate"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "codecommit:DeleteApprovalRuleTemplate",
+        "codecommit:GetApprovalRuleTemplate"
+      ]
+    },
+    "list": {
+      "permissions": [
+        "codecommit:ListApprovalRuleTemplates",
+        "codecommit:GetApprovalRuleTemplate"
+      ]
+    }
+  }
+}

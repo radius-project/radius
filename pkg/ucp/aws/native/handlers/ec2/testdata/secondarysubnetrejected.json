@@ -1,0 +1,28 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_SECONDARY_NETWORK": "sn-0bb1a4a8a3dcfd348"
+  },
+  "interactions": [
+    {
+      "service": "EC2",
+      "operation": "CreateSecondarySubnet",
+      "request": "Action=CreateSecondarySubnet\u0026AvailabilityZone=us-west-2a\u0026ClientToken=d4b47089-6034-41f1-a213-80f3166aa61e\u0026Ipv4CidrBlock=10.0.0.0%2F24\u0026SecondaryNetworkId=sn-0bb1a4a8a3dcfd348\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidSecondarySubnet.Range\u003c/Code\u003e\u003cMessage\u003eThe CIDR block '10.0.0.0/24' is not contained within an IPv4 CIDR block in the specified secondary network.\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e5015fcfe-1b36-4c69-911c-5eb7b4a9df4d\u003c/RequestID\u003e\u003c/Response\u003e"
+    },
+    {
+      "service": "EC2",
+      "operation": "DescribeSecondarySubnets",
+      "request": "Action=DescribeSecondarySubnets\u0026SecondarySubnetId.1=ss-0123456789abcdef0\u0026Version=2016-11-15",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml;charset=UTF-8"
+      },
+      "body": "\u003c?xml version=\"1.0\" encoding=\"UTF-8\"?\u003e\n\u003cResponse\u003e\u003cErrors\u003e\u003cError\u003e\u003cCode\u003eInvalidSecondarySubnetId.NotFound\u003c/Code\u003e\u003cMessage\u003eThe secondary-subnet ID 'ss-0123456789abcdef0' does not exist\u003c/Message\u003e\u003c/Error\u003e\u003c/Errors\u003e\u003cRequestID\u003e26c74456-b466-477a-9e5f-55cea03b3be5\u003c/RequestID\u003e\u003c/Response\u003e"
+    }
+  ]
+}

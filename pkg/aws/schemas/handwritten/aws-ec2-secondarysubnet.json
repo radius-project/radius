@@ -1,0 +1,115 @@
+{
+  "typeName": "AWS::EC2::SecondarySubnet",
+  "description": "A subnet of an Amazon EC2 secondary network in one Availability Zone, made with EC2's CreateSecondarySubnet. Instances reach it through secondary interfaces. AWS has no call that changes a secondary subnet, so every property but Tags is create-only.",
+  "definitions": {
+    "Tag": {
+      "type": "object",
+      "properties": {
+        "Key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "Value": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": ["Key", "Value"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "SecondaryNetworkId": {
+      "type": "string",
+      "description": "The ID of the secondary network to create the subnet in, such as sn-0123456789abcdef0.",
+      "pattern": "^sn-([0-9a-f]{8}|[0-9a-f]{17})$"
+    },
+    "Ipv4CidrBlock": {
+      "type": "string",
+      "description": "The IPv4 CIDR block of the subnet, from /12 to /28, such as 10.0.0.0/24. It must be inside a CIDR block of the secondary network, must not overlap another subnet of it, and must have no bits set after the prefix. AWS reserves the first four addresses and the last one.",
+      "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(1[2-9]|2[0-8])$"
+    },
+    "AvailabilityZone": {
+      "type": "string",
+      "description": "The name of the Availability Zone of the subnet, such as us-west-2a. Set this or AvailabilityZoneId, not both.",
+      "minLength": 1
+    },
+    "AvailabilityZoneId": {
+      "type": "string",
+      "description": "The ID of the Availability Zone of the subnet, such as usw2-az1, which is the same in every AWS account. Set this or AvailabilityZone, not both.",
+      "minLength": 1
+    },
+    "Tags": {
+      "type": "array",
+      "description": "The tags of the subnet. AWS allows at most 50.",
+      "insertionOrder": false,
+      "uniqueItems": true,
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/definitions/Tag"
+      }
+    },
+    "SecondarySubnetId": {
+      "type": "string",
+      "description": "The ID AWS gives the subnet, such as ss-0123456789abcdef0."
+    },
+    "SecondarySubnetArn": {
+      "type": "string",
+      "description": "The ARN of the subnet."
+    },
+    "SecondaryNetworkType": {
+      "type": "string",
+      "description": "The type of the secondary network, such as rdma."
+    },
+    "OwnerId": {
+      "type": "string",
+      "description": "The ID of the AWS account that owns the subnet."
+    }
+  },
+  "required": ["SecondaryNetworkId", "Ipv4CidrBlock"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/SecondarySubnetId"],
+  "createOnlyProperties": [
+    "/properties/SecondaryNetworkId",
+    "/properties/Ipv4CidrBlock",
+    "/properties/AvailabilityZone",
+    "/properties/AvailabilityZoneId"
+  ],
+  "readOnlyProperties": [
+    "/properties/SecondarySubnetId",
+    "/properties/SecondarySubnetArn",
+    "/properties/SecondaryNetworkType",
+    "/properties/OwnerId"
+  ],
+  "handlers": {
+    "create": {
+      "permissions": [
+        "ec2:CreateSecondarySubnet",
+        "ec2:CreateTags",
+        "ec2:DescribeSecondarySubnets"
+      ]
+    },
+    "read": {
+      "permissions": ["ec2:DescribeSecondarySubnets"]
+    },
+    "update": {
+      "permissions": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:DescribeSecondarySubnets"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "ec2:DeleteSecondarySubnet",
+        "ec2:DescribeSecondarySubnets",
+        "ec2:CreateSecondarySubnet",
+        "ec2:CreateTags"
+      ]
+    },
+    "list": {
+      "permissions": ["ec2:DescribeSecondarySubnets"]
+    }
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ACMPCA_CA": "arn:aws:acm-pca:us-west-2:123456789012:certificate-authority/277c884b-44a9-4a17-8ce8-8bf95ce843fc",
+    "RADIUS_REC_OTHER_ACCOUNT": "210987654321"
+  },
+  "interactions": [
+    {
+      "service": "ACM PCA",
+      "operation": "PutPolicy",
+      "status": 200,
+      "headers": {
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": ""
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZQb2xpY3l5ASh7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImFjbS1wY2E6RGVzY3JpYmVDZXJ0aWZpY2F0ZUF1dGhvcml0eSIsImFjbS1wY2E6R2V0Q2VydGlmaWNhdGUiXSwiUmVzb3VyY2UiOiJhcm46YXdzOmFjbS1wY2E6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpjZXJ0aWZpY2F0ZS1hdXRob3JpdHkvMjc3Yzg4NGItNDRhOS00YTE3LThjZTgtOGJmOTVjZTg0M2ZjIn1dff8=",
+      "binary": true
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZQb2xpY3l5ASh7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImFjbS1wY2E6RGVzY3JpYmVDZXJ0aWZpY2F0ZUF1dGhvcml0eSIsImFjbS1wY2E6R2V0Q2VydGlmaWNhdGUiXSwiUmVzb3VyY2UiOiJhcm46YXdzOmFjbS1wY2E6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpjZXJ0aWZpY2F0ZS1hdXRob3JpdHkvMjc3Yzg4NGItNDRhOS00YTE3LThjZTgtOGJmOTVjZTg0M2ZjIn1dff8=",
+      "binary": true
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZQb2xpY3l5ASh7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjpbImFjbS1wY2E6RGVzY3JpYmVDZXJ0aWZpY2F0ZUF1dGhvcml0eSIsImFjbS1wY2E6R2V0Q2VydGlmaWNhdGUiXSwiUmVzb3VyY2UiOiJhcm46YXdzOmFjbS1wY2E6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpjZXJ0aWZpY2F0ZS1hdXRob3JpdHkvMjc3Yzg4NGItNDRhOS00YTE3LThjZTgtOGJmOTVjZTg0M2ZjIn1dff8=",
+      "binary": true
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "PutPolicy",
+      "status": 200,
+      "headers": {
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": ""
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZQb2xpY3l5AWt7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjoiYWNtLXBjYTpJc3N1ZUNlcnRpZmljYXRlIiwiUmVzb3VyY2UiOiJhcm46YXdzOmFjbS1wY2E6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpjZXJ0aWZpY2F0ZS1hdXRob3JpdHkvMjc3Yzg4NGItNDRhOS00YTE3LThjZTgtOGJmOTVjZTg0M2ZjIiwiQ29uZGl0aW9uIjp7IlN0cmluZ0VxdWFscyI6eyJhY20tcGNhOlRlbXBsYXRlQXJuIjoiYXJuOmF3czphY20tcGNhOjo6dGVtcGxhdGUvRW5kRW50aXR5Q2VydGlmaWNhdGUvVjEifX19XX3/",
+      "binary": true
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZQb2xpY3l5AWt7IlZlcnNpb24iOiIyMDEyLTEwLTE3IiwiU3RhdGVtZW50IjpbeyJFZmZlY3QiOiJBbGxvdyIsIlByaW5jaXBhbCI6eyJBV1MiOiJhcm46YXdzOmlhbTo6MjEwOTg3NjU0MzIxOnJvb3QifSwiQWN0aW9uIjoiYWNtLXBjYTpJc3N1ZUNlcnRpZmljYXRlIiwiUmVzb3VyY2UiOiJhcm46YXdzOmFjbS1wY2E6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjpjZXJ0aWZpY2F0ZS1hdXRob3JpdHkvMjc3Yzg4NGItNDRhOS00YTE3LThjZTgtOGJmOTVjZTg0M2ZjIiwiQ29uZGl0aW9uIjp7IlN0cmluZ0VxdWFscyI6eyJhY20tcGNhOlRlbXBsYXRlQXJuIjoiYXJuOmF3czphY20tcGNhOjo6dGVtcGxhdGUvRW5kRW50aXR5Q2VydGlmaWNhdGUvVjEifX19XX3/",
+      "binary": true
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "DeletePolicy",
+      "status": 200,
+      "headers": {
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": ""
+    },
+    {
+      "service": "ACM PCA",
+      "operation": "GetPolicy",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2ZfX3R5cGV4LmNvbS5hbWF6b25hd3MuYWNtcGNhI1Jlc291cmNlTm90Rm91bmRFeGNlcHRpb25nbWVzc2FnZXgtQ291bGQgbm90IGZpbmQgcG9saWN5IGZvciBzcGVjaWZpZWQgcmVzb3VyY2Uu/w==",
+      "binary": true
+    }
+  ]
+}
