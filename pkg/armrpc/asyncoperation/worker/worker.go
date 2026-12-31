@@ -60,6 +60,9 @@ const (
 
 	// defaultDequeueInterval is the default duration for the dequeue interval.
 	defaultDequeueInterval = time.Duration(200) * time.Millisecond
+
+	// maxStateUpdateAttempts bounds the retries of updateResourceState.
+	maxStateUpdateAttempts = 16
 )
 
 // Options configures AsyncRequestProcessorWorker
@@ -554,7 +557,21 @@ func (w *AsyncRequestProcessWorker) getMessageExtendDuration(visibleAt time.Time
 // ctrl.OwnershipChecker and the operation req no longer owns the resource, it leaves the resource alone. The ownership
 // check reads the same version of the resource that is saved, with its ETag, so a newer operation that takes the
 // resource in between makes the save fail, and the retry sees the new owner.
+//
+// It retries right away, because UCP startup also saves these resources. Without that, the operation would stay
+// unfinished until the queue delivers its message again, which can take minutes.
 func updateResourceState(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, id string, state v1.ProvisioningState) error {
+	var err error
+	for range maxStateUpdateAttempts {
+		err = tryUpdateResourceState(ctx, asyncCtrl, req, id, state)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return err
+		}
+	}
+	return err
+}
+
+func tryUpdateResourceState(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, id string, state v1.ProvisioningState) error {
 	obj, err := asyncCtrl.DatabaseClient().Get(ctx, id)
 	if err != nil {
 		return err
