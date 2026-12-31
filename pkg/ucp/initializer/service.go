@@ -238,24 +238,11 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 	rpID := scope + "/resourceProviders/" + rp.Namespace
 	summaryID := scope + "/resourceProviderSummaries/" + rp.Namespace
 
-	// 1. Save ResourceProvider
-	err := updateRecord(ctx, dbClient, rpID, func(resourceProvider *datamodel.ResourceProvider) error {
-		resourceProvider.ID = rpID
-		resourceProvider.Name = rp.Namespace
-		resourceProvider.Type = datamodel.ResourceProviderResourceType
-		resourceProvider.Location = locationName
-		resourceProvider.AsyncProvisioningState = v1.ProvisioningStateSucceeded
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("failed to save resource provider %s: %w", rp.Namespace, err)
-	}
-
 	// Build the location and summary entries while iterating
 	locationResourceTypes := map[string]datamodel.LocationResourceTypeConfiguration{}
 	summaryResourceTypes := map[string]datamodel.ResourceProviderSummaryPropertiesResourceType{}
 
-	// 2. Save ResourceTypes and APIVersions
+	// 1. Save ResourceTypes and APIVersions
 	for typeName, resourceType := range rp.Types {
 		typeID := rpID + "/resourceTypes/" + typeName
 
@@ -315,7 +302,7 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 		summaryResourceTypes[typeName] = newSummaryEntry(typeModel, apiVersions)
 	}
 
-	// 3. Save Location, before the summary: a type that the summary does not list is what marks it as lost.
+	// 2. Save Location, before the summary: a type that the summary does not list is what marks it as lost.
 	locationID := rpID + "/locations/" + locationName
 	leftOut, err := updateResourceTypes(ctx, dbClient, rpID, summaryID, locationID, nil, locationResourceTypes, newLocationEntry,
 		func(location *datamodel.Location) *map[string]datamodel.LocationResourceTypeConfiguration {
@@ -330,7 +317,7 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 		return fmt.Errorf("failed to save location %s/%s: %w", rp.Namespace, locationName, err)
 	}
 
-	// 4. Save ResourceProviderSummary, without the types that the location left out: a later start restores a type only
+	// 3. Save ResourceProviderSummary, without the types that the location left out: a later start restores a type only
 	// if neither record lists it.
 	_, err = updateResourceTypes(ctx, dbClient, rpID, summaryID, summaryID, leftOut, summaryResourceTypes, newSummaryEntry,
 		func(summary *datamodel.ResourceProviderSummary) *map[string]datamodel.ResourceProviderSummaryPropertiesResourceType {
@@ -345,6 +332,19 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 		})
 	if err != nil {
 		return fmt.Errorf("failed to save resource provider summary %s: %w", rp.Namespace, err)
+	}
+
+	// 4. Save ResourceProvider last. Once it exists, `rad resource-type create` expects the other records to exist too.
+	err = updateRecord(ctx, dbClient, rpID, func(resourceProvider *datamodel.ResourceProvider) error {
+		resourceProvider.ID = rpID
+		resourceProvider.Name = rp.Namespace
+		resourceProvider.Type = datamodel.ResourceProviderResourceType
+		resourceProvider.Location = locationName
+		resourceProvider.AsyncProvisioningState = v1.ProvisioningStateSucceeded
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to save resource provider %s: %w", rp.Namespace, err)
 	}
 
 	return nil

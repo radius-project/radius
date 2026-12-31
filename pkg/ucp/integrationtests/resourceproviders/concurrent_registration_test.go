@@ -17,6 +17,7 @@ limitations under the License.
 package resourceproviders
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,8 @@ import (
 	resourcetype_create "github.com/radius-project/radius/pkg/cli/cmd/resourcetype/create"
 	"github.com/radius-project/radius/pkg/cli/manifest"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
@@ -74,6 +77,39 @@ func Test_ResourceType_Create_DuringStartup(t *testing.T) {
 			require.ElementsMatch(t, []string{"kafka", "queues", "rabbitMQ"}, slices.Collect(maps.Keys(host.resourceTypes(concurrentSummaryURL))))
 		})
 	}
+}
+
+// Test_ResourceType_Create_WhenProviderAppears runs `rad resource-type create` as soon as the first UCP startup has saved
+// the provider, which the command takes to mean that it can register a type.
+func Test_ResourceType_Create_WhenProviderAppears(t *testing.T) {
+	host := startRegistrationHost(t)
+	db, err := host.server.Options().DatabaseProvider.GetClient(t.Context())
+	require.NoError(t, err)
+
+	created := false
+	host.server.Options().DatabaseProvider = databaseprovider.FromClient(&providerSaveHook{Client: db, after: func() {
+		created = true
+		require.NoError(t, host.createResourceType(host.server.UCP(), "queues"))
+	}})
+	host.startUCP("rabbitMQ")
+	require.True(t, created)
+
+	host.requireRouted("queues", "rabbitMQ")
+	require.Len(t, host.resourceTypes(concurrentSummaryURL), 2)
+}
+
+type providerSaveHook struct {
+	database.Client
+	after func()
+}
+
+// Save implements database.Client.
+func (h *providerSaveHook) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	err := h.Client.Save(ctx, obj, options...)
+	if strings.HasSuffix(obj.ID, "/resourceProviders/Radius.Messaging") {
+		h.after()
+	}
+	return err
 }
 
 // Test_ResourceType_Create_TwoUsers registers a second type after the first command read the location and before it
