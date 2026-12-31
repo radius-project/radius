@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -299,6 +300,9 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 		err    error
 		dryRun bool
 		reason string
+		// message, when set, is the exact condition message and a Warning
+		// event; otherwise no event is recorded.
+		message string
 	}{
 		"not configured": {reason: v1.CodeAuthorizationUnavailable},
 		"transport":      {err: errors.New("connection reset"), reason: v1.CodeAuthorizationUnavailable},
@@ -311,6 +315,11 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 		"pending inventory": {err: &SourceIssueError{Status: http.StatusServiceUnavailable, Code: v1.CodeAuthorizationUnavailable, Message: "pending"},
 			reason: v1.CodeAuthorizationUnavailable},
 		"preview in enforce": {dryRun: true, reason: v1.CodeAuthorizationUnavailable},
+		// The user must delete the output with force, so UCP's message,
+		// with its hint, is the condition and a Warning event.
+		"unrecoverable recipe cleanup": {err: &SourceIssueError{Status: http.StatusConflict, Code: recipes.RecipeCleanupInventoryUnavailable,
+			Message: "Output " + c8Output + " cannot be deleted. " + recipes.ForceDeleteHint},
+			reason: recipes.RecipeCleanupInventoryUnavailable, message: "Output " + c8Output + " cannot be deleted. " + recipes.ForceDeleteHint},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var deleter SourceDeleter
@@ -320,12 +329,18 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 					return kubeauthz.SourceDeleteResponse{Released: true, DryRun: tc.dryRun}, tc.err
 				}}
 			}
-			r, template, _ := c8Fixture(t, authz.ModeEnforce, deleter)
+			r, template, events := c8Fixture(t, authz.ModeEnforce, deleter)
 			for range 2 {
 				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(template)})
 				var denied *authz.DeniedError
-				require.ErrorAs(t, err, &denied)
-				require.Equal(t, tc.reason, denied.Code)
+				if tc.message != "" {
+					// A blocked recipe cleanup waits for the user; it is not an authorization denial.
+					require.ErrorIs(t, err, tc.err)
+					require.False(t, errors.As(err, &denied))
+				} else {
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, tc.reason, denied.Code)
+				}
 				current := c6Current(t, r, template)
 				require.Equal(t, []string{DeploymentTemplateFinalizer}, current.Finalizers)
 				require.Equal(t, []string{c8Output}, current.Status.OutputResources)
@@ -335,7 +350,12 @@ func TestC8EnforceRetainsFinalizerWithoutRelease(t *testing.T) {
 					require.NotNil(t, condition)
 					require.Equal(t, metav1.ConditionFalse, condition.Status)
 					require.Equal(t, tc.reason, condition.Reason)
+					if tc.message != "" {
+						require.Equal(t, tc.message, condition.Message)
+						require.Equal(t, "Warning "+tc.reason+" "+tc.message, <-events.Events)
+					}
 				}
+				require.Empty(t, events.Events)
 			}
 		})
 	}

@@ -19,17 +19,20 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	armpolicy "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/policy"
 	azfake "github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	ucpfake "github.com/radius-project/radius/pkg/ucp/api/v20231001preview/fake"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -366,6 +369,22 @@ func TestRetryOperation(t *testing.T) {
 	}
 }
 
+func TestRetryOperation_GivesUpAfterLastAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		err := retryOperation(t.Context(), func() error {
+			attempts++
+			return &azcore.ResponseError{StatusCode: http.StatusConflict}
+		}, nil)
+
+		require.ErrorContains(t, err, "exceeded 10 retries")
+		require.Equal(t, maxRetries, attempts)
+		// 2s + 4s + ... + 512s: a wait between attempts, and none after the last one.
+		require.Equal(t, 1022*time.Second, time.Since(start))
+	})
+}
+
 func TestRetryOperationWithContext(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -429,7 +448,7 @@ func TestRetryOperationWithContext(t *testing.T) {
 	}
 }
 
-func TestIs409ConflictError(t *testing.T) {
+func TestIsConflictError(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -458,6 +477,13 @@ func TestIs409ConflictError(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "412 precondition failed",
+			err: &azcore.ResponseError{
+				StatusCode: 412,
+			},
+			want: true,
+		},
+		{
 			name: "different status code (404)",
 			err: &azcore.ResponseError{
 				StatusCode: 404,
@@ -478,7 +504,7 @@ func TestIs409ConflictError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := is409ConflictError(tt.err)
+			got := isConflictError(tt.err)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -1098,144 +1124,162 @@ func TestCreateResourceProviderResource(t *testing.T) {
 	}
 }
 
-func TestCreateLocationResource(t *testing.T) {
+func TestAddToLocation(t *testing.T) {
 	t.Parallel()
 
+	const etag = "location-etag"
+	resourceTypes := func(apiVersions map[string]string) map[string]*v20231001preview.LocationResourceType {
+		result := map[string]*v20231001preview.LocationResourceType{}
+		for name, apiVersion := range apiVersions {
+			result[name] = &v20231001preview.LocationResourceType{
+				APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{apiVersion: {}},
+			}
+		}
+		return result
+	}
+	existing := func() *v20231001preview.LocationProperties {
+		return &v20231001preview.LocationProperties{
+			Address:       new("http://localhost:8080"),
+			ResourceTypes: resourceTypes(map[string]string{"queues": "2025-01-01", "topics": "2025-01-01"}),
+		}
+	}
+
 	tests := []struct {
-		name                 string
-		planeName            string
-		namespace            string
-		locationName         string
-		address              string
-		resourceTypes        map[string]*v20231001preview.LocationResourceType
-		expectError          bool
-		expectedErrorMessage string
-		clientFactorySetup   func() (*v20231001preview.ClientFactory, error)
+		name string
+		// current is the location on the server, or nil if it doesn't exist.
+		current *v20231001preview.LocationProperties
+		etag    string
+		getErr  *azcore.ResponseError
+		putErr  error
+
+		address       string
+		resourceTypes map[string]*v20231001preview.LocationResourceType
+
+		expected             *v20231001preview.LocationProperties
+		expectedPrecondition http.Header
+		expectedErr          string
 	}{
 		{
-			name:          "Success_EmptyResourceTypes",
-			planeName:     "local",
-			namespace:     "TestCompany.LocationTest",
-			locationName:  "global",
-			address:       "",
-			resourceTypes: map[string]*v20231001preview.LocationResourceType{},
-			expectError:   false,
-			clientFactorySetup: func() (*v20231001preview.ClientFactory, error) {
-				return NewTestClientFactory(WithResourceProviderServerNoError)
-			},
+			name:                 "creates a missing location without types",
+			expected:             &v20231001preview.LocationProperties{ResourceTypes: resourceTypes(nil)},
+			expectedPrecondition: http.Header{"If-None-Match": {"*"}},
 		},
 		{
-			name:          "Success_WithAddress",
-			planeName:     "local",
-			namespace:     "TestCompany.AddressTest",
-			locationName:  "eastus",
-			address:       "http://localhost:8080",
-			resourceTypes: map[string]*v20231001preview.LocationResourceType{},
-			expectError:   false,
-			clientFactorySetup: func() (*v20231001preview.ClientFactory, error) {
-				return createLocationClientFactoryWithAddress()
+			name:          "creates a missing location with an address and types",
+			address:       "http://localhost:9090",
+			resourceTypes: resourceTypes(map[string]string{"streams": "2026-01-01"}),
+			expected: &v20231001preview.LocationProperties{
+				Address:       new("http://localhost:9090"),
+				ResourceTypes: resourceTypes(map[string]string{"streams": "2026-01-01"}),
 			},
+			expectedPrecondition: http.Header{"If-None-Match": {"*"}},
 		},
 		{
-			name:         "Success_WithResourceTypes",
-			planeName:    "local",
-			namespace:    "TestCompany.ResourceTypesTest",
-			locationName: "global",
-			address:      "",
-			resourceTypes: map[string]*v20231001preview.LocationResourceType{
-				"testResource": {
-					APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{
-						"2023-01-01": {},
-					},
-				},
-				"anotherResource": {
-					APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{
-						"2023-01-01": {},
-						"2023-06-01": {},
-					},
-				},
-			},
-			expectError: false,
-			clientFactorySetup: func() (*v20231001preview.ClientFactory, error) {
-				return createLocationClientFactoryWithResourceTypes()
-			},
+			name:                 "keeps an existing location when there is nothing to add",
+			current:              existing(),
+			etag:                 etag,
+			expected:             existing(),
+			expectedPrecondition: http.Header{"If-Match": {etag}},
 		},
 		{
-			name:          "Success_WithNilLogger",
-			planeName:     "local",
-			namespace:     "TestCompany.NilLoggerLocationTest",
-			locationName:  "global",
-			address:       "",
-			resourceTypes: map[string]*v20231001preview.LocationResourceType{},
-			expectError:   false,
-			clientFactorySetup: func() (*v20231001preview.ClientFactory, error) {
-				return NewTestClientFactory(WithResourceProviderServerNoError)
+			name:          "keeps other types and replaces the same type in another casing",
+			current:       existing(),
+			etag:          etag,
+			address:       "http://localhost:9090",
+			resourceTypes: resourceTypes(map[string]string{"Queues": "2026-01-01", "streams": "2026-01-01"}),
+			expected: &v20231001preview.LocationProperties{
+				Address:       new("http://localhost:9090"),
+				ResourceTypes: resourceTypes(map[string]string{"Queues": "2026-01-01", "streams": "2026-01-01", "topics": "2025-01-01"}),
 			},
+			expectedPrecondition: http.Header{"If-Match": {etag}},
 		},
 		{
-			name:                 "Error_CreateOrUpdateFailure",
-			planeName:            "local",
-			namespace:            "TestCompany.ErrorLocationTest",
-			locationName:         "global",
-			address:              "",
-			resourceTypes:        map[string]*v20231001preview.LocationResourceType{},
-			expectError:          true,
-			expectedErrorMessage: "location test error",
-			clientFactorySetup: func() (*v20231001preview.ClientFactory, error) {
-				return createErrorLocationClientFactory()
-			},
+			name:        "does not save a location that was read without an ETag",
+			current:     existing(),
+			expectedErr: "cannot update location Radius.Messaging/global safely: the server did not return an ETag for it",
+		},
+		{
+			name:        "returns an error from reading the location",
+			getErr:      &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"},
+			expectedErr: "Forbidden",
+		},
+		{
+			name:                 "returns an error from saving the location",
+			current:              existing(),
+			etag:                 etag,
+			putErr:               errors.New("location test error"),
+			expected:             existing(),
+			expectedPrecondition: http.Header{"If-Match": {etag}},
+			expectedErr:          "location test error",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clientFactory, err := tt.clientFactorySetup()
-			require.NoError(t, err)
+			var saved *v20231001preview.LocationProperties
+			var precondition http.Header
 
-			var logger func(format string, args ...any)
-			var logBuffer bytes.Buffer
-
-			// For most tests, use a logger, but for one test use nil to ensure it handles nil loggers
-			if tt.name != "Success_WithNilLogger" {
-				logger = func(format string, args ...any) {
-					fmt.Fprintf(&logBuffer, format+"\n", args...)
-				}
-			}
-
-			err = createLocationResource(t.Context(), clientFactory, tt.planeName, tt.namespace, tt.locationName, tt.address, tt.resourceTypes, logger)
-
-			if tt.expectError {
-				require.Error(t, err)
-				if tt.expectedErrorMessage != "" {
-					require.Contains(t, err.Error(), tt.expectedErrorMessage)
-				}
-			} else {
-				require.NoError(t, err)
-
-				// For successful operations, verify the location was created by attempting to get it
-				if tt.name != "Success_WithNilLogger" {
-					location, getErr := clientFactory.NewLocationsClient().Get(t.Context(), tt.planeName, tt.namespace, tt.locationName, nil)
-					require.NoError(t, getErr)
-					require.Equal(t, new(tt.locationName), location.Name)
-
-					// For specific tests, verify special behavior
-					if tt.name == "Success_WithAddress" {
-						require.NotNil(t, location.Properties.Address)
-						require.Equal(t, tt.address, *location.Properties.Address)
+			fake := ucpfake.LocationsServer{
+				Get: func(_ context.Context, _ string, _ string, locationName string, _ *v20231001preview.LocationsClientGetOptions) (resp azfake.Responder[v20231001preview.LocationsClientGetResponse], errResp azfake.ErrorResponder) {
+					if tt.getErr != nil {
+						errResp.SetResponseError(tt.getErr.StatusCode, tt.getErr.ErrorCode)
+						return
+					} else if tt.current == nil {
+						errResp.SetResponseError(http.StatusNotFound, v1.CodeNotFound)
+						return
 					}
-
-					if tt.name == "Success_WithResourceTypes" {
-						require.NotNil(t, location.Properties.ResourceTypes)
-						require.Equal(t, len(tt.resourceTypes), len(location.Properties.ResourceTypes))
-						for resourceTypeName := range tt.resourceTypes {
-							_, exists := location.Properties.ResourceTypes[resourceTypeName]
-							require.True(t, exists, "Expected resource type %s to exist in location", resourceTypeName)
+					header := http.Header{}
+					if tt.etag != "" {
+						header.Set("ETag", tt.etag)
+					}
+					resp.SetResponse(http.StatusOK, v20231001preview.LocationsClientGetResponse{
+						LocationResource: v20231001preview.LocationResource{Name: new(locationName), Properties: tt.current},
+					}, &azfake.SetResponseOptions{Header: header})
+					return
+				},
+				BeginCreateOrUpdate: func(_ context.Context, _ string, _ string, _ string, resource v20231001preview.LocationResource, _ *v20231001preview.LocationsClientBeginCreateOrUpdateOptions) (resp azfake.PollerResponder[v20231001preview.LocationsClientCreateOrUpdateResponse], errResp azfake.ErrorResponder) {
+					saved = resource.Properties
+					if tt.putErr != nil {
+						errResp.SetError(tt.putErr)
+						return
+					}
+					resp.SetTerminalResponse(http.StatusOK, v20231001preview.LocationsClientCreateOrUpdateResponse{LocationResource: resource}, nil)
+					return
+				},
+			}
+			server := ucpfake.NewLocationsServerTransport(&fake)
+			clientFactory, err := v20231001preview.NewClientFactory(&azfake.TokenCredential{}, &armpolicy.ClientOptions{
+				Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPut {
+						precondition = http.Header{}
+						for _, name := range []string{"If-Match", "If-None-Match"} {
+							if values := req.Header.Values(name); len(values) > 0 {
+								precondition[name] = values
+							}
 						}
 					}
-				}
+					return server.Do(req)
+				}),
+			})
+			require.NoError(t, err)
+
+			err = addToLocation(t.Context(), clientFactory, "local", "Radius.Messaging", "global", tt.address, tt.resourceTypes, nil)
+			if tt.expectedErr != "" {
+				require.ErrorContains(t, err, tt.expectedErr)
+			} else {
+				require.NoError(t, err)
 			}
+			require.Equal(t, tt.expected, saved)
+			require.Equal(t, tt.expectedPrecondition, precondition)
 		})
 	}
+}
+
+type transportFunc func(req *http.Request) (*http.Response, error)
+
+// Do implements policy.Transporter.
+func (f transportFunc) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 // Helper functions to create custom client factories for testing error scenarios
@@ -1260,127 +1304,6 @@ func createErrorResourceProviderClientFactory() (*v20231001preview.ClientFactory
 		ResourceTypesServer:     WithResourceTypeServerNoError(),
 		APIVersionsServer:       WithAPIVersionServerNoError(),
 		LocationsServer:         WithLocationServerNoError(),
-	}
-
-	serverFactoryTransport := ucpfake.NewServerFactoryTransport(&serverFactory)
-
-	clientOptions := &armpolicy.ClientOptions{
-		Transport: serverFactoryTransport,
-	}
-
-	return v20231001preview.NewClientFactory(&azfake.TokenCredential{}, clientOptions)
-}
-
-func createErrorLocationClientFactory() (*v20231001preview.ClientFactory, error) {
-	errorServer := ucpfake.LocationsServer{
-		BeginCreateOrUpdate: func(
-			ctx context.Context,
-			planeName string,
-			resourceProviderName string,
-			locationName string,
-			resource v20231001preview.LocationResource,
-			options *v20231001preview.LocationsClientBeginCreateOrUpdateOptions,
-		) (resp azfake.PollerResponder[v20231001preview.LocationsClientCreateOrUpdateResponse], errResp azfake.ErrorResponder) {
-			errResp.SetError(fmt.Errorf("location test error"))
-			return
-		},
-		Get: WithLocationServerNoError().Get,
-	}
-
-	serverFactory := ucpfake.ServerFactory{
-		ResourceProvidersServer: WithResourceProviderServerNoError(),
-		ResourceTypesServer:     WithResourceTypeServerNoError(),
-		APIVersionsServer:       WithAPIVersionServerNoError(),
-		LocationsServer:         errorServer,
-	}
-
-	serverFactoryTransport := ucpfake.NewServerFactoryTransport(&serverFactory)
-
-	clientOptions := &armpolicy.ClientOptions{
-		Transport: serverFactoryTransport,
-	}
-
-	return v20231001preview.NewClientFactory(&azfake.TokenCredential{}, clientOptions)
-}
-
-func createLocationClientFactoryWithAddress() (*v20231001preview.ClientFactory, error) {
-	locationServer := ucpfake.LocationsServer{
-		BeginCreateOrUpdate: WithLocationServerNoError().BeginCreateOrUpdate,
-		Get: func(
-			ctx context.Context,
-			planeName string,
-			resourceProviderName string,
-			locationName string,
-			options *v20231001preview.LocationsClientGetOptions,
-		) (resp azfake.Responder[v20231001preview.LocationsClientGetResponse], errResp azfake.ErrorResponder) {
-			response := v20231001preview.LocationsClientGetResponse{
-				Name: new(locationName),
-				ID:   new("id"),
-				Properties: &v20231001preview.LocationProperties{
-					Address:       new("http://localhost:8080"),
-					ResourceTypes: map[string]*v20231001preview.LocationResourceType{},
-				},
-			}
-			resp.SetResponse(http.StatusOK, response, nil)
-			return
-		},
-	}
-
-	serverFactory := ucpfake.ServerFactory{
-		ResourceProvidersServer: WithResourceProviderServerNoError(),
-		ResourceTypesServer:     WithResourceTypeServerNoError(),
-		APIVersionsServer:       WithAPIVersionServerNoError(),
-		LocationsServer:         locationServer,
-	}
-
-	serverFactoryTransport := ucpfake.NewServerFactoryTransport(&serverFactory)
-
-	clientOptions := &armpolicy.ClientOptions{
-		Transport: serverFactoryTransport,
-	}
-
-	return v20231001preview.NewClientFactory(&azfake.TokenCredential{}, clientOptions)
-}
-
-func createLocationClientFactoryWithResourceTypes() (*v20231001preview.ClientFactory, error) {
-	locationServer := ucpfake.LocationsServer{
-		BeginCreateOrUpdate: WithLocationServerNoError().BeginCreateOrUpdate,
-		Get: func(
-			ctx context.Context,
-			planeName string,
-			resourceProviderName string,
-			locationName string,
-			options *v20231001preview.LocationsClientGetOptions,
-		) (resp azfake.Responder[v20231001preview.LocationsClientGetResponse], errResp azfake.ErrorResponder) {
-			response := v20231001preview.LocationsClientGetResponse{
-				Name: new(locationName),
-				ID:   new("id"),
-				Properties: &v20231001preview.LocationProperties{
-					ResourceTypes: map[string]*v20231001preview.LocationResourceType{
-						"testResource": {
-							APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{
-								"2023-01-01": {},
-							},
-						},
-						"anotherResource": {
-							APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{
-								"2023-01-01": {},
-								"2023-06-01": {},
-							},
-						},
-					},
-				},
-			}
-			resp.SetResponse(http.StatusOK, response, nil)
-			return
-		},
-	}
-
-	serverFactory := ucpfake.ServerFactory{
-		ResourceProvidersServer: WithResourceProviderServerNoError(),
-		ResourceTypesServer:     WithResourceTypeServerNoError(),
-		APIVersionsServer:       WithAPIVersionServerNoError(),
-		LocationsServer:         locationServer,
 	}
 
 	serverFactoryTransport := ucpfake.NewServerFactoryTransport(&serverFactory)
@@ -1470,12 +1393,12 @@ func verifyRetryBehavior(t *testing.T, operation func() error, expectedAttempts 
 
 	if shouldHaveRetryLogs && expectedAttempts > 1 {
 		logContent := logBuffer.String()
-		require.Contains(t, logContent, "Got 409 conflict on attempt")
+		require.Contains(t, logContent, "Got a conflict on attempt")
 
 		lines := strings.Split(strings.TrimSpace(logContent), "\n")
 		var retryLines []string
 		for _, line := range lines {
-			if strings.Contains(line, "Got 409 conflict on attempt") {
+			if strings.Contains(line, "Got a conflict on attempt") {
 				retryLines = append(retryLines, line)
 			}
 		}

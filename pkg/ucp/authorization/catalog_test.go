@@ -4,8 +4,11 @@
 package authorization
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/ucp/authorization/internal/cataloggen"
@@ -117,4 +120,76 @@ func TestPermissionSetChecks(t *testing.T) {
 	}
 	_, err := PermissionSetChecks(target, nil, []string{"unknown"}, true)
 	require.Error(t, err)
+}
+
+type runtimeRegistrations map[string]string
+
+func (r runtimeRegistrations) RegisteredType(_ context.Context, resourceType string) (string, error) {
+	if canonical, ok := r[strings.ToLower(resourceType)]; ok {
+		return canonical, nil
+	}
+	if strings.EqualFold(resourceType, "Broken.Lookup/widgets") {
+		return "", errors.New("database unavailable")
+	}
+	return "", nil
+}
+
+func TestCatalogWithRegisteredTypes(t *testing.T) {
+	base, err := NewCatalog([]Registration{{Type: "Team.Data/widgets"}})
+	require.NoError(t, err)
+	catalog := base.WithRegisteredTypes(runtimeRegistrations{
+		"contoso.example/widgets":  "Contoso.Example/widgets",
+		"team.data/widgets":        "Team.Data/Widgets",
+		"applications.core/things": "Applications.Core/things",
+		"system.resources/things":  "System.Resources/things",
+	})
+
+	t.Run("a runtime type has the default permissions with its registered casing", func(t *testing.T) {
+		for _, operation := range []string{"read", "write", "delete", "connect/action"} {
+			require.NoError(t, catalog.ValidatePermissions([]string{"contoso.example/WIDGETS/" + operation}))
+			require.NoError(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/" + strings.ToUpper(operation)}))
+		}
+		mapping, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/contoso.example/widgets/w")
+		require.NoError(t, err)
+		require.Equal(t, []Check{{"Contoso.Example/widgets/write", "/planes/radius/local/resourcegroups/team/providers/contoso.example/widgets/w"}}, mapping.Checks)
+		registered, err := catalog.isRegistered("contoso.example/widgets")
+		require.NoError(t, err)
+		require.True(t, registered)
+	})
+
+	t.Run("a runtime type gets no other permissions", func(t *testing.T) {
+		for _, permission := range []string{"Contoso.Example/widgets/restart/action", "Contoso.Example/widgets/*", "Contoso.Example/*/read", "Contoso.Example/widgets/parts/read"} {
+			require.Error(t, catalog.ValidatePermissions([]string{permission}), permission)
+		}
+	})
+
+	t.Run("unregistered and reserved types stay unknown", func(t *testing.T) {
+		for _, permission := range []string{"Contoso.Example/gadgets/read", "Applications.Core/things/read", "System.Resources/things/read"} {
+			err := catalog.ValidatePermissions([]string{permission})
+			require.Error(t, err, permission)
+			require.NotErrorIs(t, err, ErrAuthorizationUnavailable, permission)
+		}
+		_, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/Contoso.Example/gadgets/w")
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrAuthorizationUnavailable)
+	})
+
+	t.Run("a failed lookup is unavailable, not unknown", func(t *testing.T) {
+		require.ErrorIs(t, catalog.ValidatePermissions([]string{"Broken.Lookup/widgets/read"}), ErrAuthorizationUnavailable)
+		_, err := catalog.MapRequest("PUT", "/planes/radius/local/resourceGroups/team/providers/Broken.Lookup/widgets/w")
+		require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+		_, err = catalog.ReferenceChecks("PUT", "/planes/radius/local/resourceGroups/team/providers/Broken.Lookup/widgets/w", map[string]any{"properties": map[string]any{}}, ReferenceOptions{})
+		require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+	})
+
+	t.Run("a runtime registration does not shadow a known type", func(t *testing.T) {
+		mapping, err := catalog.MapRequest("GET", "/planes/radius/local/resourceGroups/team/providers/Team.Data/widgets/w")
+		require.NoError(t, err)
+		require.Equal(t, []Check{{"Team.Data/widgets/read", "/planes/radius/local/resourcegroups/team/providers/team.data/widgets/w"}}, mapping.Checks)
+	})
+
+	t.Run("the release catalog is unchanged", func(t *testing.T) {
+		require.Error(t, base.ValidatePermissions([]string{"Contoso.Example/widgets/read"}))
+		require.NotContains(t, catalog.Permissions(), "Contoso.Example/widgets/read")
+	})
 }

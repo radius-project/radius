@@ -18,6 +18,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
+	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -129,8 +131,24 @@ func (r *DeploymentTemplateReconciler) retireOwnedTracker(ctx context.Context, c
 // backoff. A denial is reported, never turned into a deletion.
 func (r *DeploymentTemplateReconciler) refuseDeletion(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
 	reason := issueReason(err)
-	if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason,
-		"Enforce retains the finalizer and outputs: "+sanitizeFailureMessage(err)); updateErr != nil {
+	message := "Enforce retains the finalizer and outputs: " + sanitizeFailureMessage(err)
+	if reason == recipes.RecipeCleanupInventoryUnavailable {
+		// The user must act, as when Off mode's delete of the output fails:
+		// report UCP's message, which names the output and how to delete it.
+		// It is not an authorization denial, so it is not logged as one; the
+		// error still retries with backoff.
+		refusal, _ := errors.AsType[*SourceIssueError](err)
+		message = sanitizeFailureMessage(errors.New(refusal.Message))
+		if r.EventRecorder != nil {
+			r.EventRecorder.Event(owner, corev1.EventTypeWarning, reason, message)
+		}
+		if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason, message); updateErr != nil {
+			return ctrl.Result{}, updateErr
+		}
+		ucplog.FromContextOrDiscard(ctx).Info("Source deletion is waiting for an output to be deleted.", authz.LogFieldCode, reason)
+		return ctrl.Result{}, err
+	}
+	if updateErr := r.reportDeleting(ctx, owner, metav1.ConditionFalse, reason, message); updateErr != nil {
 		return ctrl.Result{}, updateErr
 	}
 	ucplog.FromContextOrDiscard(ctx).Info("Source deletion refused.", authz.LogFieldMode, authz.ModeEnforce, authz.LogFieldCode, reason)

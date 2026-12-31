@@ -261,7 +261,11 @@ func (a *ProviderAuthority) recheckUser(ctx context.Context, approval model.Appr
 // childRequest presents child input to the trusted WorkResolver in the same
 // shape as an engine callback.
 func childRequest(ctx context.Context, input model.Input) (*http.Request, error) {
-	u := &url.URL{Path: input.Path, RawQuery: url.Values{"api-version": {input.APIVersion}}.Encode()}
+	query := url.Values{"api-version": {input.APIVersion}}
+	if input.Force {
+		query.Set("force", "true")
+	}
+	u := &url.URL{Path: input.Path, RawQuery: query.Encode()}
 	req, err := http.NewRequestWithContext(ctx, input.Method, u.String(), bytes.NewReader(input.Body))
 	if err != nil {
 		return nil, err

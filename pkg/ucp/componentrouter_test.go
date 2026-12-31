@@ -19,7 +19,11 @@ package ucp
 import (
 	"testing"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/stretchr/testify/require"
 )
@@ -234,8 +238,9 @@ func Test_ExecutionCatalog(t *testing.T) {
 `))
 	require.NoError(t, err)
 	// The runtime and controller host approve a listed custom type, as the data-access service does.
-	catalog, err := executionCatalog(config)
+	catalog, router, err := executionRouting(config, nil)
 	require.NoError(t, err)
+	require.NotNil(t, router)
 	require.NoError(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write", "Contoso.Example/widgets/delete"}))
 
 	// An invalid ownership table does not stop UCP: the release catalog still applies and the
@@ -244,9 +249,65 @@ func Test_ExecutionCatalog(t *testing.T) {
 		Component: "my-rp.radius-system.svc", ResourceTypes: []string{"Contoso.Rogue/widgets"},
 	})
 	for _, invalid := range []*Config{config, nil} {
-		catalog, err = executionCatalog(invalid)
+		catalog, router, err = executionRouting(invalid, nil)
 		require.NoError(t, err)
+		require.Nil(t, router)
 		require.NoError(t, catalog.ValidatePermissions([]string{"Radius.Compute/containers/write"}))
 		require.Error(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write"}))
 	}
+}
+
+func Test_NewComponentRouting_RegisteredTypeOwner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a type registered after startup is owned and has permissions", func(t *testing.T) {
+		t.Parallel()
+		config, err := LoadConfig([]byte(chartComponentOwners + "  registeredTypeOwner: \"dynamic-rp.radius-system.svc\"\n"))
+		require.NoError(t, err)
+		db := inmemory.NewClient()
+		router, catalog, err := NewComponentRouting(config, db)
+		require.NoError(t, err)
+
+		owner, err := router.ComponentFor(t.Context(), "Contoso.Example/widgets")
+		require.NoError(t, err)
+		require.Empty(t, owner)
+		require.Error(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write"}))
+		require.Error(t, catalog.ValidatePermissions([]string{"Radius.Compute/widgets/write"}))
+
+		require.NoError(t, db.Save(t.Context(), &database.Object{
+			Metadata: database.Metadata{ID: "/planes/radius/local"},
+			Data:     &datamodel.RadiusPlane{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: "/planes/radius/local"}}},
+		}))
+		// Radius.Compute is a namespace the chart gives the registered type owner.
+		for _, namespace := range []string{"Contoso.Example", "Radius.Compute"} {
+			provider := "/planes/radius/local/providers/System.Resources/resourceProviders/" + namespace
+			for id, data := range map[string]any{
+				provider + "/resourceTypes/widgets": &datamodel.ResourceType{BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: provider + "/resourceTypes/widgets"}}},
+				provider + "/locations/global": &datamodel.Location{Properties: datamodel.LocationProperties{
+					ResourceTypes: map[string]datamodel.LocationResourceTypeConfiguration{"widgets": {}},
+				}},
+			} {
+				require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: id}, Data: data}))
+			}
+		}
+
+		for _, typ := range []string{"Contoso.Example/widgets", "Radius.Compute/widgets"} {
+			owner, err = router.ComponentFor(t.Context(), typ)
+			require.NoError(t, err)
+			require.Equal(t, "dynamic-rp.radius-system.svc", owner, typ)
+			require.NoError(t, catalog.ValidatePermissions([]string{typ + "/write"}), typ)
+		}
+	})
+
+	t.Run("the owner must be a verified component other than UCP", func(t *testing.T) {
+		t.Parallel()
+		for _, owner := range []string{"ucp.radius-system.svc", "dynamic-rp.other.svc", "my-rp.radius-system.svc", "dynamic-rp"} {
+			config, err := LoadConfig([]byte(chartComponentOwners + "  registeredTypeOwner: \"" + owner + "\"\n"))
+			if err != nil {
+				continue
+			}
+			_, _, err = NewComponentRouting(config, inmemory.NewClient())
+			require.Error(t, err, owner)
+		}
+	})
 }

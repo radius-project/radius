@@ -8,6 +8,7 @@
 package dataaccess
 
 import (
+	"errors"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -57,7 +58,9 @@ func CheckMutation(catalog *authorization.Catalog, approval execution.OperationA
 	if strings.HasPrefix(strings.ToLower(id.Type()), "ucp.internal/") {
 		return deny(v1.CodeGrantScopeExceeded)
 	}
-	if err := catalog.ValidatePermissions([]string{approval.Action}); err != nil {
+	if err := catalog.ValidatePermissions([]string{approval.Action}); errors.Is(err, authorization.ErrAuthorizationUnavailable) {
+		return deny(v1.CodeAuthorizationUnavailable)
+	} else if err != nil {
 		return deny(v1.CodeGrantScopeExceeded)
 	}
 	canWrite := execution.SameID(approval.Action, id.Type()+"/write")

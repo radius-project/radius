@@ -30,8 +30,8 @@ import (
 )
 
 // maxSummaryAttempts bounds the optimistic retries of a summary write. Each
-// retry follows a write by another delete, so the bound is only reached under
-// sustained contention.
+// retry follows a write by another operation or UCP startup, so the bound is
+// only reached under sustained contention.
 const maxSummaryAttempts = 16
 
 // summaryEntry describes the summary entry a child delete removes.

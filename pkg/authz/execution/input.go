@@ -241,9 +241,24 @@ func (in Input) canonicalFields() ([]inputField, error) {
 	// it did before force was bound, and the extra length-prefixed values keep
 	// the two encodings distinct.
 	if in.Force {
-		fields = append(fields, inputField{"force", []string{"force", "true"}, false})
+		fields = append(fields, forceInputField)
 	}
 	return fields, nil
+}
+
+// forceInputField is the canonical field of a forced delete.
+var forceInputField = inputField{"force", []string{"force", "true"}, false}
+
+// BoundForce reports whether UCP bound op to a forced delete. UCP stores op's
+// field digests from the same canonical fields as its input hash, and the
+// force field only when force is set. An operation stored before field
+// digests were recorded reports false.
+func BoundForce(op *Operation) bool {
+	if op == nil {
+		return false
+	}
+	digest, ok := op.InputFields["force"]
+	return ok && digest == forceInputField.digest()
 }
 
 // FieldDigests returns the truncated digest of each canonical input field. It

@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
@@ -42,14 +44,49 @@ func NewComponentRouter(config *Config) (*execution.ConfiguredRouter, error) {
 				i, owner.Component, namespace)
 		}
 	}
+	if owner := config.Routing.RegisteredTypeOwner; owner != "" && (owner == ucpIdentity || !slices.Contains(verifiable, owner)) {
+		return nil, fmt.Errorf("routing.registeredTypeOwner: %q is not a verified Radius component identity, other than UCP, in namespace %q",
+			owner, namespace)
+	}
 	return execution.NewConfiguredRouter(ucpIdentity, config.Routing.ComponentOwners)
 }
 
+// NewComponentRouting builds the component router and catalog for UCP's database db. When
+// routing.registeredTypeOwner is set and db is not nil, both also cover the resource types
+// registered in db for default routing (see execution.RegisteredTypes), resolved on each request,
+// so a type registered after UCP starts is owned and has permissions without a restart. The
+// router decides ownership for both, so the catalog never knows a registered type the router
+// does not assign to the registered type owner.
+func NewComponentRouting(config *Config, db database.Client) (*execution.ConfiguredRouter, *authorization.Catalog, error) {
+	router, err := NewComponentRouter(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	catalog, err := NewComponentCatalog(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	owner := config.Routing.RegisteredTypeOwner
+	if owner == "" || db == nil {
+		return router, catalog, nil
+	}
+	registered, err := execution.NewRegisteredTypes(db, time.Now)
+	if err != nil {
+		return nil, nil, err
+	}
+	ucpIdentity, _ := verifiableComponents(config.Authorization.Namespace)
+	router, err = router.WithRegisteredTypes(ucpIdentity, owner, registered)
+	if err != nil {
+		return nil, nil, err
+	}
+	return router, catalog.WithRegisteredTypes(router), nil
+}
+
 // NewComponentCatalog builds the trusted data-access catalog: the release catalog plus every exact
-// resource type in routing.componentOwners that the release catalog does not define. Startup
-// configuration is the only source, so a resource type registration in the database never widens
-// what a component may write, and a namespace entry adds ownership but no type vocabulary. The
-// ownership table must pass NewComponentRouter validation.
+// resource type in routing.componentOwners that the release catalog does not define. A namespace
+// entry adds ownership but no type vocabulary. Types registered at runtime are added only by
+// NewComponentRouting, through the router. The ownership table must pass NewComponentRouter
+// validation.
 func NewComponentCatalog(config *Config) (*authorization.Catalog, error) {
 	if _, err := NewComponentRouter(config); err != nil {
 		return nil, err
@@ -73,16 +110,17 @@ func NewComponentCatalog(config *Config) (*authorization.Catalog, error) {
 	return authorization.NewCatalog(registrations)
 }
 
-// executionCatalog is the catalog the execution runtime and controller host validate permissions
-// against: NewComponentCatalog, so a type listed in routing.componentOwners can be approved and
-// issued like the data-access service accepts it. An invalid ownership table already leaves the
-// router missing, so routed work fails closed; here it falls back to the release catalog rather
-// than stopping UCP.
-func executionCatalog(config *Config) (*authorization.Catalog, error) {
-	if catalog, err := NewComponentCatalog(config); err == nil {
-		return catalog, nil
+// executionRouting returns the catalog the execution runtime and controller host validate
+// permissions against, and the router they assign routed work with: NewComponentRouting over db,
+// so a type listed in routing.componentOwners or registered for default routing can be approved
+// and issued like the data-access service accepts it. An invalid ownership table leaves the router
+// nil, so routed work fails closed, and falls back to the release catalog rather than stopping UCP.
+func executionRouting(config *Config, db database.Client) (*authorization.Catalog, *execution.ConfiguredRouter, error) {
+	if router, catalog, err := NewComponentRouting(config, db); err == nil {
+		return catalog, router, nil
 	}
-	return authorization.NewCatalog(nil)
+	catalog, err := authorization.NewCatalog(nil)
+	return catalog, nil, err
 }
 
 // verifiableComponents returns UCP's canonical identity and the canonical identities of the fixed

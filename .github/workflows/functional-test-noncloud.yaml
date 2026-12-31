@@ -502,8 +502,9 @@ jobs:
         # authentication: dryRun accepts unanchored callbacks because it creates no execution
         # records; enforce requires UCP-approved executions. The install step selects the engine
         # image explicitly.
-        # Every enabled leg lists the user-defined resource types the ucp, dynamicrp and authz
-        # suites register, which Dynamic RP must own in enforce. The authz legs map the namespace
+        # The user-defined resource types the ucp, dynamicrp and authz suites register are not
+        # listed in dynamicrp.ownedResourceTypes: Dynamic RP owns them in enforce because they are
+        # registered in UCP, which these suites check. The authz legs map the namespace
         # Test_Boundary_ControllerNamespaceMapping uses. The kubernetes legs map the
         # DeploymentTemplate and Flux fixture namespaces to their resource groups and register the
         # Flux fixture GitRepositories, as an administrator would before moving to enforce.
@@ -520,13 +521,6 @@ jobs:
           if [[ "${TLS_PROVIDER}" == "external" ]]; then
             args+=" --set global.rbac.tls.provider=external"
           fi
-          types="MyCompany.Resources/testResources"
-          for type in externalResource postgres renamableConfigMaps sensitiveResource sharedAPITestTypeA \
-            sharedAPITestTypeB testResourceSchema testValidPlatformOptionsSchema userTypeAlpha; do
-            types+=",Test.Resources/${type}"
-          done
-          # Bracketed keys are quoted because the install step runs the command through eval.
-          args+=" --set 'dynamicrp.ownedResourceTypes={${types}}'"
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
@@ -534,13 +528,17 @@ jobs:
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" ]]; then
             # Each template namespace maps its resource group and the environment its template
             # creates, <group>-env. A resource-group grant never covers an environment reference.
-            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
+            for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe dt-recipe-fail-ns:dt-recipe-fail flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
               group="${mapping#*:}"
               args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.resourceGroups[0]=/planes/radius/local/resourceGroups/${group}'"
               args+=" --set 'global.rbac.namespaceMappings.${namespace}.environments[0]=/planes/radius/local/resourceGroups/${group}/providers/Applications.Core/environments/${group}-env'"
             done
+            # This template deploys to a Radius.Core environment the test creates with rad.
+            args+=" --set global.rbac.namespaceMappings.dt-pack-ns.revision=1"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.resourceGroups[0]=/planes/radius/local/resourceGroups/dt-pack'"
+            args+=" --set 'global.rbac.namespaceMappings.dt-pack-ns.environments[0]=/planes/radius/local/resourceGroups/dt-pack/providers/Radius.Core/environments/dt-pack-env'"
             index=0
             for source in flux-basic flux-complex; do
               prefix="global.rbac.gitopsSources[${index}]"

@@ -20,12 +20,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/to"
@@ -35,7 +38,7 @@ import (
 
 const (
 	initialBackoff = 2 * time.Second
-	// maxRetries is the maximum number of retry attempts for 409 Conflict errors.
+	// maxRetries is the maximum number of retry attempts for conflict errors.
 	// With exponential backoff starting at 2s, this allows approximately 1022 seconds
 	// (~17 minutes) of retry time (2s + 4s + 8s + 16s + 32s + 64s + 128s + 256s + 512s).
 	// This is necessary to handle async operations that may take several minutes
@@ -58,7 +61,8 @@ func RegisterFile(ctx context.Context, clientFactory *v20231001preview.ClientFac
 	return RegisterResourceProvider(ctx, clientFactory, planeName, *resourceProvider, logger)
 }
 
-// RegisterResourceProvider registers a resource provider
+// RegisterResourceProvider registers a resource provider and the types in its manifest. Types that are already registered
+// in the namespace and aren't in the manifest stay registered.
 func RegisterResourceProvider(ctx context.Context, clientFactory *v20231001preview.ClientFactory, planeName string, resourceProvider ResourceProvider, logger func(format string, args ...any)) error {
 	locationName, address := extractLocationInfo(resourceProvider)
 
@@ -126,9 +130,8 @@ func RegisterResourceProvider(ctx context.Context, clientFactory *v20231001previ
 		resourceTypes[resourceTypeName] = locationResourceType
 	}
 
-	// Create location with all resource types
 	logIfEnabled(logger, "Creating location %s/%s/%s", resourceProvider.Namespace, locationName, address)
-	err = createLocationResource(ctx, clientFactory, planeName, resourceProvider.Namespace, locationName, address, resourceTypes, logger)
+	err = addToLocation(ctx, clientFactory, planeName, resourceProvider.Namespace, locationName, address, resourceTypes, logger)
 	if err != nil {
 		return err
 	}
@@ -188,7 +191,8 @@ func EnsureResourceProviderExists(ctx context.Context, clientFactory *v20231001p
 	return nil
 }
 
-// CreateEmptyResourceProvider creates a resource provider with empty location (no types)
+// CreateEmptyResourceProvider creates a resource provider with an empty location (no types). A location that something
+// else created in the meantime keeps its types.
 func CreateEmptyResourceProvider(ctx context.Context, clientFactory *v20231001preview.ClientFactory, planeName string, resourceProvider ResourceProvider, logger func(format string, args ...any)) error {
 	locationName, address := extractLocationInfo(resourceProvider)
 
@@ -198,9 +202,7 @@ func CreateEmptyResourceProvider(ctx context.Context, clientFactory *v20231001pr
 		return fmt.Errorf("failed to create resource provider: %w", err)
 	}
 
-	// Create empty location
-	err = createLocationResource(ctx, clientFactory, planeName, resourceProvider.Namespace, locationName, address,
-		map[string]*v20231001preview.LocationResourceType{}, logger)
+	err = addToLocation(ctx, clientFactory, planeName, resourceProvider.Namespace, locationName, address, nil, logger)
 	if err != nil {
 		return fmt.Errorf("failed to create location: %w", err)
 	}
@@ -290,30 +292,15 @@ func RegisterType(ctx context.Context, clientFactory *v20231001preview.ClientFac
 		}
 	}
 
-	// get the existing location resource and update it with new resource type. We have to revisit this code once schema is finalized and validated.
-	locationResourceGetResponse, err := clientFactory.NewLocationsClient().Get(ctx, planeName, resourceProvider.Namespace, locationName, nil)
-	if err != nil {
-		return err
-	}
-
-	locationResource := locationResourceGetResponse.LocationResource
-	if address != "" {
-		locationResource.Properties.Address = new(address)
-	}
-
-	locationResource.Properties.ResourceTypes[typeName] = &v20231001preview.LocationResourceType{
+	locationResourceType := &v20231001preview.LocationResourceType{
 		APIVersions: map[string]*v20231001preview.LocationResourceTypeAPIVersion{},
 	}
 	for apiVersionName := range resourceType.APIVersions {
-		locationResource.Properties.ResourceTypes[typeName].APIVersions[apiVersionName] = &v20231001preview.LocationResourceTypeAPIVersion{}
+		locationResourceType.APIVersions[apiVersionName] = &v20231001preview.LocationResourceTypeAPIVersion{}
 	}
 
-	locationPoller, err := clientFactory.NewLocationsClient().BeginCreateOrUpdate(ctx, planeName, resourceProvider.Namespace, locationName, locationResource, nil)
-	if err != nil {
-		return err
-	}
-
-	_, err = locationPoller.PollUntilDone(ctx, nil)
+	err = addToLocation(ctx, clientFactory, planeName, resourceProvider.Namespace, locationName, address,
+		map[string]*v20231001preview.LocationResourceType{typeName: locationResourceType}, logger)
 	if err != nil {
 		return err
 	}
@@ -329,7 +316,7 @@ func logIfEnabled(logger func(format string, args ...any), format string, args .
 	}
 }
 
-// retryOperation retries an operation with exponential backoff upon a 409 conflict.
+// retryOperation retries an operation with exponential backoff upon a conflict.
 // It also handles context cancellation or timeouts, returning immediately if ctx is done.
 func retryOperation(ctx context.Context, operation func() error, logger func(format string, args ...any)) error {
 	backoff := initialBackoff
@@ -338,9 +325,12 @@ func retryOperation(ctx context.Context, operation func() error, logger func(for
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		err = operation()
 		if err != nil {
-			if is409ConflictError(err) {
+			if isConflictError(err) {
+				if attempt == maxRetries {
+					break
+				}
 				if logger != nil {
-					logger("Got 409 conflict on attempt %d/%d with error: %v. Retrying in %s...", attempt, maxRetries, err, backoff)
+					logger("Got a conflict on attempt %d/%d with error: %v. Retrying in %s...", attempt, maxRetries, err, backoff)
 				}
 				// Wait for either the context to be cancelled or the backoff duration to pass
 				select {
@@ -360,14 +350,16 @@ func retryOperation(ctx context.Context, operation func() error, logger func(for
 	return fmt.Errorf("exceeded %d retries, err: %w", maxRetries, err)
 }
 
-// is409ConflictError returns true if the error is a 409 Conflict error
-func is409ConflictError(err error) bool {
+// isConflictError returns true if the error is a 409 Conflict error, or a 412 Precondition Failed error, which means
+// that the resource changed after it was read.
+func isConflictError(err error) bool {
 	if err == nil {
 		return false
 	}
 
 	var respErr *azcore.ResponseError
-	return errors.As(err, &respErr) && respErr.StatusCode == 409
+	return errors.As(err, &respErr) &&
+		(respErr.StatusCode == http.StatusConflict || respErr.StatusCode == http.StatusPreconditionFailed)
 }
 
 // ValidateManifest validates manifest file and returns a resourceprovider if no errors
@@ -425,25 +417,60 @@ func createResourceProviderResource(ctx context.Context, clientFactory *v2023100
 	}, logger)
 }
 
-// createLocationResource creates a location resource with the given resource types
-func createLocationResource(ctx context.Context, clientFactory *v20231001preview.ClientFactory, planeName string, namespace string, locationName string, address string, resourceTypes map[string]*v20231001preview.LocationResourceType, logger func(format string, args ...any)) error {
-	locationResource := v20231001preview.LocationResource{
-		Properties: &v20231001preview.LocationProperties{
-			ResourceTypes: resourceTypes,
-		},
-	}
-
-	if address != "" {
-		locationResource.Properties.Address = new(address)
-	}
+// addToLocation adds resourceTypes to a location, and sets its address if address isn't empty. It creates the location if
+// it doesn't exist. It keeps the other resource types of the location, because UCP startup and other users register
+// types in the same namespace.
+//
+// The server saves the location only if it is still the version that was read here. Otherwise the save fails as a
+// conflict, and the retry reads the location again.
+func addToLocation(ctx context.Context, clientFactory *v20231001preview.ClientFactory, planeName string, namespace string, locationName string, address string, resourceTypes map[string]*v20231001preview.LocationResourceType, logger func(format string, args ...any)) error {
+	client := clientFactory.NewLocationsClient()
 
 	return retryOperation(ctx, func() error {
-		locationPoller, err := clientFactory.NewLocationsClient().BeginCreateOrUpdate(
-			ctx, planeName, namespace, locationName, locationResource, nil)
+		location, precondition, err := getLocationForUpdate(ctx, client, planeName, namespace, locationName)
 		if err != nil {
 			return err
 		}
-		_, err = locationPoller.PollUntilDone(ctx, nil)
+
+		if address != "" {
+			location.Properties.Address = new(address)
+		}
+		for typeName, resourceType := range resourceTypes {
+			// Resource type names are case-insensitive, so an entry with another casing is the same type.
+			maps.DeleteFunc(location.Properties.ResourceTypes, func(existing string, _ *v20231001preview.LocationResourceType) bool {
+				return strings.EqualFold(existing, typeName)
+			})
+			location.Properties.ResourceTypes[typeName] = resourceType
+		}
+
+		poller, err := client.BeginCreateOrUpdate(policy.WithHTTPHeader(ctx, precondition), planeName, namespace, locationName, location, nil)
+		if err != nil {
+			return err
+		}
+		_, err = poller.PollUntilDone(ctx, nil)
 		return err
 	}, logger)
+}
+
+// getLocationForUpdate returns a location, or an empty one if it doesn't exist, and the header that makes a save of it
+// fail if the location was created or changed since.
+func getLocationForUpdate(ctx context.Context, client *v20231001preview.LocationsClient, planeName string, namespace string, locationName string) (v20231001preview.LocationResource, http.Header, error) {
+	var response *http.Response
+	current, err := client.Get(policy.WithCaptureResponse(ctx, &response), planeName, namespace, locationName, nil)
+	if clients.Is404Error(err) {
+		return v20231001preview.LocationResource{
+			Properties: &v20231001preview.LocationProperties{
+				ResourceTypes: map[string]*v20231001preview.LocationResourceType{},
+			},
+		}, http.Header{v1.IfNoneMatch: {"*"}}, nil
+	} else if err != nil {
+		return v20231001preview.LocationResource{}, nil, err
+	}
+
+	etag := response.Header.Get("ETag")
+	if etag == "" {
+		return v20231001preview.LocationResource{}, nil, fmt.Errorf("cannot update location %s/%s safely: the server did not return an ETag for it", namespace, locationName)
+	}
+
+	return current.LocationResource, http.Header{v1.IfMatch: {etag}}, nil
 }

@@ -124,6 +124,15 @@ this order:
    that points UCP at a specific RP. If no address is set, UCP routes to its
    default downstream (dynamic-rp).
 
+All types in a namespace share one location record, and UCP startup or another
+user can save it at the same time. So the CLI reads the location, adds its
+types, and saves it with an `If-Match` header, or with `If-None-Match: *` if the
+location does not exist yet. If something else saved the location in between,
+UCP rejects the save, and the CLI reads the location again and retries. The CLI
+never removes other types from the location, and it keeps the location's
+`address` when the manifest does not set one. The hidden
+`rad resource-provider create` command updates the location in the same way.
+
 ### Path B: UCP initializer
 
 Used during control-plane startup to seed built-in and bundled types.
@@ -137,6 +146,24 @@ The initializer scans a manifest directory, merges files by namespace (so
 `APIVersion`, `Location`, and `ResourceProviderSummary` records **directly to
 the database**, bypassing the HTTP API and async queue. This path exists so
 the cluster boots into a known good state without going through itself.
+
+The initializer runs on every start, not only on the first install, and users
+can add their own types to a built-in namespace. Each start applies these rules:
+
+- The release owns the types in its manifests and the location `address`.
+  Startup overwrites them, so a change to a built-in type made through Path A
+  lasts until the next restart.
+- A type that a user added stays registered. API writes set `updatedApiVersion`
+  on the type's record and the initializer leaves it empty, which is how startup
+  tells a user's type from a built-in one.
+- When a release drops a type but still ships others in its namespace, startup
+  removes the type from the `Location` and `ResourceProviderSummary` records. It
+  stays if a user registered it through Path A since the last start.
+
+The provider, location, and summary records are saved with an ETag check, so
+startup does not discard a write by an API request or another UCP replica. If a
+record becomes too large to store, startup leaves out the largest user types and
+logs an error that names them.
 
 ### Storage Layout
 
@@ -172,7 +199,8 @@ sequenceDiagram
   end
   CLI->>UCP: ResourceTypes.CreateOrUpdate
   CLI->>UCP: APIVersions.CreateOrUpdate (per version)
-  CLI->>UCP: Locations.CreateOrUpdate (attach type)
+  CLI->>UCP: Locations.Get
+  CLI->>UCP: Locations.CreateOrUpdate with If-Match (attach type)
   UCP->>DB: persist records
 
   Note over Dev,Init: Path B — startup seed

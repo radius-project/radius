@@ -372,7 +372,7 @@ func Test_NewConnectionFromUCPConfig_Transport(t *testing.T) {
 			options := authz.Options{Mode: tt.mode, CertificateDirectory: certDir, TokenDirectory: tokenDir, Namespace: "radius-system"}
 			conn, err := NewConnectionFromUCPConfig(&UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: srv.URL}}, nil, options)
 			require.NoError(t, err)
-			require.IsType(t, &otelhttp.Transport{}, conn.Client().Transport)
+			require.IsType(t, otelhttp.NewTransport(http.DefaultTransport), conn.Client().Transport)
 
 			resp, err := conn.Client().Get(srv.URL)
 			if err == nil {

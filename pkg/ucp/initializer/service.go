@@ -17,13 +17,17 @@ limitations under the License.
 package initializer
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -35,6 +39,7 @@ import (
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -211,40 +216,33 @@ func loadTypeIcon(manifestDir, typeName string) (*string, error) {
 	return to.Ptr(string(bytes)), nil
 }
 
-// registerResourceProviderDirect writes resource provider metadata directly to the database,
-// bypassing the HTTP API and async operation queue. This is used during server initialization
-// where the resources are known to not exist yet.
+// registerResourceProviderDirect writes the metadata of a built-in resource provider directly to the database,
+// bypassing the HTTP API and async operation queue.
+//
+// It runs on every start, so the records usually exist already. The release owns the resource types in its manifests
+// and the location address, so those are overwritten. The provider, location and summary records also hold what users
+// added to the namespace, so those records are updated in place. See userTypeEntries.
 func registerResourceProviderDirect(ctx context.Context, dbClient database.Client, planeName string, rp manifest.ResourceProvider) error {
-	rootScope := "/planes/radius/" + planeName
-
 	// Determine location name and address
 	locationName := v1.LocationGlobal
-	var address string
+	var address *string
 	for name, addr := range rp.Location {
 		locationName = name
-		address = addr
+		if addr != "" {
+			address = &addr
+		}
 		break
 	}
 
-	rpID := rootScope + "/providers/System.Resources/resourceProviders/" + rp.Namespace
+	scope := "/planes/radius/" + planeName + "/providers/System.Resources"
+	rpID := scope + "/resourceProviders/" + rp.Namespace
+	summaryID := scope + "/resourceProviderSummaries/" + rp.Namespace
 
-	// 1. Save ResourceProvider
-	rpModel := &datamodel.ResourceProvider{
-		ID:                     rpID,
-		Name:                   rp.Namespace,
-		Type:                   datamodel.ResourceProviderResourceType,
-		Location:               locationName,
-		AsyncProvisioningState: v1.ProvisioningStateSucceeded,
-	}
-
-	if err := saveResource(ctx, dbClient, rpID, rpModel); err != nil {
-		return fmt.Errorf("failed to save resource provider %s: %w", rp.Namespace, err)
-	}
-
-	// Build summary while iterating
+	// Build the location and summary entries while iterating
+	locationResourceTypes := map[string]datamodel.LocationResourceTypeConfiguration{}
 	summaryResourceTypes := map[string]datamodel.ResourceProviderSummaryPropertiesResourceType{}
 
-	// 2. Save ResourceTypes and APIVersions
+	// 1. Save ResourceTypes and APIVersions
 	for typeName, resourceType := range rp.Types {
 		typeID := rpID + "/resourceTypes/" + typeName
 
@@ -260,7 +258,7 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 			iconHash = defaults.DefaultIconHash()
 		}
 
-		typeModel := &datamodel.ResourceType{
+		typeModel := datamodel.ResourceType{
 			ID:                     typeID,
 			Name:                   typeName,
 			Type:                   datamodel.ResourceTypeResourceType,
@@ -278,13 +276,12 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 			return fmt.Errorf("failed to save resource type %s/%s: %w", rp.Namespace, typeName, err)
 		}
 
-		summaryAPIVersions := map[string]datamodel.ResourceProviderSummaryPropertiesAPIVersion{}
-
+		apiVersions := []datamodel.APIVersion{}
 		for apiVersionName, apiVersion := range resourceType.APIVersions {
 			avID := typeID + "/apiVersions/" + apiVersionName
 
 			schema, _ := apiVersion.Schema.(map[string]any)
-			avModel := &datamodel.APIVersion{
+			avModel := datamodel.APIVersion{
 				ID:                     avID,
 				Name:                   apiVersionName,
 				Type:                   datamodel.APIVersionResourceType,
@@ -298,75 +295,294 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 				return fmt.Errorf("failed to save API version %s/%s@%s: %w", rp.Namespace, typeName, apiVersionName, err)
 			}
 
-			summaryAPIVersions[apiVersionName] = datamodel.ResourceProviderSummaryPropertiesAPIVersion{
-				Schema: schema,
-			}
+			apiVersions = append(apiVersions, avModel)
 		}
 
-		summaryResourceTypes[typeName] = datamodel.ResourceProviderSummaryPropertiesResourceType{
-			DefaultAPIVersion: resourceType.DefaultAPIVersion,
-			Capabilities:      resourceType.Capabilities,
-			Description:       resourceType.Description,
-			APIVersions:       summaryAPIVersions,
-			Icon:              resourceType.Icon,
-			IconHash:          iconHash,
-		}
+		locationResourceTypes[typeName] = newLocationEntry(typeModel, apiVersions)
+		summaryResourceTypes[typeName] = newSummaryEntry(typeModel, apiVersions)
 	}
 
-	// 3. Save Location
+	// 2. Save Location, before the summary: a type that the summary does not list is what marks it as lost.
 	locationID := rpID + "/locations/" + locationName
-	locationResourceTypes := map[string]datamodel.LocationResourceTypeConfiguration{}
-	for typeName, resourceType := range rp.Types {
-		apiVersions := map[string]datamodel.LocationAPIVersionConfiguration{}
-		for apiVersionName := range resourceType.APIVersions {
-			apiVersions[apiVersionName] = datamodel.LocationAPIVersionConfiguration{}
-		}
-		locationResourceTypes[typeName] = datamodel.LocationResourceTypeConfiguration{
-			APIVersions: apiVersions,
-		}
-	}
-
-	locationModel := &datamodel.Location{
-		ID:                     locationID,
-		Name:                   locationName,
-		Type:                   datamodel.LocationResourceType,
-		AsyncProvisioningState: v1.ProvisioningStateSucceeded,
-		Properties: datamodel.LocationProperties{
-			ResourceTypes: locationResourceTypes,
-		},
-	}
-	if address != "" {
-		locationModel.Properties.Address = &address
-	}
-
-	if err := saveResource(ctx, dbClient, locationID, locationModel); err != nil {
+	leftOut, err := updateResourceTypes(ctx, dbClient, rpID, summaryID, locationID, nil, locationResourceTypes, newLocationEntry,
+		func(location *datamodel.Location) *map[string]datamodel.LocationResourceTypeConfiguration {
+			location.ID = locationID
+			location.Name = locationName
+			location.Type = datamodel.LocationResourceType
+			location.AsyncProvisioningState = v1.ProvisioningStateSucceeded
+			location.Properties.Address = address
+			return &location.Properties.ResourceTypes
+		})
+	if err != nil {
 		return fmt.Errorf("failed to save location %s/%s: %w", rp.Namespace, locationName, err)
 	}
 
-	// 4. Save ResourceProviderSummary
-	summaryID := rootScope + "/providers/System.Resources/resourceProviderSummaries/" + rp.Namespace
-	summaryModel := &datamodel.ResourceProviderSummary{
-		ID:   summaryID,
-		Name: rp.Namespace,
-		Type: datamodel.ResourceProviderSummaryResourceType,
-		Properties: datamodel.ResourceProviderSummaryProperties{
-			Locations: map[string]datamodel.ResourceProviderSummaryPropertiesLocation{
-				locationName: {},
-			},
-			ResourceTypes: summaryResourceTypes,
-		},
+	// 3. Save ResourceProviderSummary, without the types that the location left out: a later start restores a type only
+	// if neither record lists it.
+	_, err = updateResourceTypes(ctx, dbClient, rpID, summaryID, summaryID, leftOut, summaryResourceTypes, newSummaryEntry,
+		func(summary *datamodel.ResourceProviderSummary) *map[string]datamodel.ResourceProviderSummaryPropertiesResourceType {
+			summary.ID = summaryID
+			summary.Name = rp.Namespace
+			summary.Type = datamodel.ResourceProviderSummaryResourceType
+			if summary.Properties.Locations == nil {
+				summary.Properties.Locations = map[string]datamodel.ResourceProviderSummaryPropertiesLocation{}
+			}
+			summary.Properties.Locations[locationName] = datamodel.ResourceProviderSummaryPropertiesLocation{}
+			return &summary.Properties.ResourceTypes
+		})
+	if err != nil {
+		return fmt.Errorf("failed to save resource provider summary %s: %w", rp.Namespace, err)
 	}
 
-	if err := saveResource(ctx, dbClient, summaryID, summaryModel); err != nil {
-		return fmt.Errorf("failed to save resource provider summary %s: %w", rp.Namespace, err)
+	// 4. Save ResourceProvider last. Once it exists, `rad resource-type create` expects the other records to exist too.
+	err = updateRecord(ctx, dbClient, rpID, func(resourceProvider *datamodel.ResourceProvider) error {
+		resourceProvider.ID = rpID
+		resourceProvider.Name = rp.Namespace
+		resourceProvider.Type = datamodel.ResourceProviderResourceType
+		resourceProvider.Location = locationName
+		resourceProvider.AsyncProvisioningState = v1.ProvisioningStateSucceeded
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to save resource provider %s: %w", rp.Namespace, err)
 	}
 
 	return nil
 }
 
+// newLocationEntry returns the entry that a location lists for resourceType.
+func newLocationEntry(_ datamodel.ResourceType, apiVersions []datamodel.APIVersion) datamodel.LocationResourceTypeConfiguration {
+	entry := datamodel.LocationResourceTypeConfiguration{APIVersions: map[string]datamodel.LocationAPIVersionConfiguration{}}
+	for _, apiVersion := range apiVersions {
+		entry.APIVersions[apiVersion.Name] = datamodel.LocationAPIVersionConfiguration{}
+	}
+	return entry
+}
+
+// newSummaryEntry returns the entry that a resource provider summary lists for resourceType.
+func newSummaryEntry(resourceType datamodel.ResourceType, apiVersions []datamodel.APIVersion) datamodel.ResourceProviderSummaryPropertiesResourceType {
+	entry := datamodel.ResourceProviderSummaryPropertiesResourceType{
+		DefaultAPIVersion: resourceType.Properties.DefaultAPIVersion,
+		Capabilities:      resourceType.Properties.Capabilities,
+		Description:       resourceType.Properties.Description,
+		APIVersions:       map[string]datamodel.ResourceProviderSummaryPropertiesAPIVersion{},
+		Icon:              resourceType.Properties.Icon,
+		IconHash:          resourceType.Properties.IconHash,
+	}
+	for _, apiVersion := range apiVersions {
+		entry.APIVersions[apiVersion.Name] = datamodel.ResourceProviderSummaryPropertiesAPIVersion{Schema: apiVersion.Properties.Schema}
+	}
+	return entry
+}
+
+// updateResourceTypes updates the location or summary record with the given id so that it lists the built-in resource
+// types and the ones that users added, except for leftOut. update sets the other fields and returns the record's
+// resource types.
+//
+// If the record is too large to store, the largest user types are left out until it fits, because failing would stop
+// UCP on every start. Their own records stay, so a later start lists them again once they fit. Every other error is
+// returned, so that a database problem never removes a user's type. The result names the types that were left out.
+func updateResourceTypes[T any, E any](ctx context.Context, dbClient database.Client, rpID string, summaryID string, id string, leftOut []string, builtIn map[string]E, newEntry func(datamodel.ResourceType, []datamodel.APIVersion) E, update func(record *T) *map[string]E) ([]string, error) {
+	var tooLarge error
+	var checked bool
+	for {
+		var userTypes map[string]E
+		var restored bool
+		err := updateRecord(ctx, dbClient, id, func(record *T) error {
+			resourceTypes := update(record)
+
+			var err error
+			userTypes, err = userTypeEntries(ctx, dbClient, rpID, summaryID, builtIn, *resourceTypes, newEntry)
+			if err != nil {
+				return err
+			}
+			for _, name := range leftOut {
+				if key, _, ok := findResourceType(userTypes, name); ok {
+					delete(userTypes, key)
+				}
+			}
+
+			restored = false
+			for name := range userTypes {
+				if _, ok := (*resourceTypes)[name]; !ok {
+					restored = true
+				}
+			}
+			*resourceTypes = maps.Clone(builtIn)
+			maps.Copy(*resourceTypes, userTypes)
+			return nil
+		})
+		if errors.Is(err, &database.ErrTooLarge{}) && len(userTypes) > 0 {
+			tooLarge = err
+			leftOut = append(leftOut, largestEntry(userTypes))
+			continue
+		}
+		if err == nil && restored && !checked {
+			// A type deleted since it was read did not change this record, which did not list it yet. Now that it does,
+			// update the record once more to remove the type.
+			checked = true
+			continue
+		}
+
+		if err == nil && tooLarge != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(tooLarge, "Left out resource types that users added, because the record that lists them is too large. Delete some of them or shorten their descriptions and schemas, then restart UCP",
+				"resourceProvider", rpID, "record", id, "resourceTypes", leftOut)
+		}
+		return leftOut, err
+	}
+}
+
+// largestEntry returns the name of the entry that takes the most space, counting its name.
+func largestEntry[E any](entries map[string]E) string {
+	size := func(name string) int {
+		data, _ := json.Marshal(map[string]E{name: entries[name]}) // The entries come from stored JSON, so this cannot fail.
+		return len(data)
+	}
+	return slices.MaxFunc(slices.Sorted(maps.Keys(entries)), func(a, b string) int {
+		return cmp.Compare(size(a), size(b))
+	})
+}
+
+// userTypeEntries returns an entry for each resource type that users added to the provider and that is not built in.
+//
+// A user's type keeps its entry in stored. A type without one was lost if the summary does not list it either, which
+// is how releases that removed user types at startup left it, so newEntry builds its entry from its own records. That
+// needs a Succeeded type: a create or delete that is in progress or failed has not listed the type or has removed it.
+func userTypeEntries[E any](ctx context.Context, dbClient database.Client, rpID string, summaryID string, builtIn map[string]E, stored map[string]E, newEntry func(datamodel.ResourceType, []datamodel.APIVersion) E) (map[string]E, error) {
+	userTypes, err := listUserResources[datamodel.ResourceType](ctx, dbClient, rpID, datamodel.ResourceTypeResourceType)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := map[string]E{}
+	for _, userType := range userTypes {
+		if _, _, ok := findResourceType(builtIn, userType.Name); ok {
+			continue
+		}
+		if name, entry, ok := findResourceType(stored, userType.Name); ok {
+			entries[name] = entry
+			continue
+		}
+		if userType.AsyncProvisioningState != v1.ProvisioningStateSucceeded {
+			continue
+		}
+
+		summary, _, err := readRecord[datamodel.ResourceProviderSummary](ctx, dbClient, summaryID)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, ok := findResourceType(summary.Properties.ResourceTypes, userType.Name); ok {
+			continue
+		}
+		apiVersions, err := listUserResources[datamodel.APIVersion](ctx, dbClient, rpID+"/resourceTypes/"+userType.Name, datamodel.APIVersionResourceType)
+		if err != nil {
+			return nil, err
+		}
+		entries[userType.Name] = newEntry(userType, apiVersions)
+	}
+	return entries, nil
+}
+
+// findResourceType returns the key and entry of a resource type. Resource type names are case-insensitive.
+func findResourceType[E any](entries map[string]E, name string) (string, E, bool) {
+	entry, ok := entries[name]
+	if ok {
+		return name, entry, true
+	}
+	for key, entry := range entries {
+		if strings.EqualFold(key, name) {
+			return key, entry, true
+		}
+	}
+	return "", entry, false
+}
+
+// listUserResources returns the resources of the given type under parentID that were last written through the API,
+// which is how users add them.
+//
+// Every API write sets UpdatedAPIVersion, and the records that the initializer saves must leave it empty: that is what
+// tells a user's type from a built-in type that the release no longer ships. Releases before v0.57 registered built-in
+// types through the API as well, but v0.57 rewrote those records and upgrades go one minor version at a time.
+func listUserResources[T any, P interface {
+	*T
+	v1.ResourceDataModel
+}](ctx context.Context, dbClient database.Client, parentID string, resourceType string) ([]T, error) {
+	parent, err := resources.ParseResource(parentID)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := dbClient.Query(ctx, database.Query{
+		RootScope:          parent.RootScope(),
+		ResourceType:       resourceType,
+		RoutingScopePrefix: parent.RoutingScope(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %s of %s: %w", resourceType, parentID, err)
+	}
+
+	userResources := []T{}
+	for _, item := range result.Items {
+		var resource T
+		if err := item.As(&resource); err != nil {
+			// The API cannot use this record either, so do not let it stop UCP from starting.
+			ucplog.FromContextOrDiscard(ctx).Error(err, "Skipped a resource type record that cannot be read", "record", item.ID)
+			continue
+		}
+		if P(&resource).GetBaseResource().UpdatedAPIVersion != "" {
+			userResources = append(userResources, resource)
+		}
+	}
+	return userResources, nil
+}
+
+// saveResource overwrites a record that only the release writes.
 func saveResource(ctx context.Context, dbClient database.Client, id string, data any) error {
 	return dbClient.Save(ctx, &database.Object{
 		ID:   id,
 		Data: data,
 	})
+}
+
+// maxUpdateAttempts bounds the optimistic retries of updateRecord. Each retry follows a write by an API request or by
+// another UCP replica that is starting, so the bound is only reached under sustained contention.
+const maxUpdateAttempts = 16
+
+// updateRecord applies update to the stored record, or to an empty one if there is none, and saves the result. If the
+// record changes before it is saved, updateRecord reads it again and starts over, so it never discards a write by an
+// API request or another replica.
+func updateRecord[T any](ctx context.Context, dbClient database.Client, id string, update func(record *T) error) error {
+	for range maxUpdateAttempts {
+		record, unchanged, err := readRecord[T](ctx, dbClient, id)
+		if err != nil {
+			return err
+		}
+		if err := update(record); err != nil {
+			return err
+		}
+
+		err = dbClient.Save(ctx, &database.Object{ID: id, Data: record}, unchanged)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return err
+		}
+	}
+	return fmt.Errorf("%s kept changing while it was being updated", id)
+}
+
+// readRecord returns the stored record, or an empty one if there is none, and the option that makes a save fail if the
+// record has changed since. A record that cannot be decoded is returned as empty, so that startup replaces it.
+func readRecord[T any](ctx context.Context, dbClient database.Client, id string) (*T, database.SaveOptions, error) {
+	obj, err := dbClient.Get(ctx, id)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return new(T), database.WithCreateOnly(), nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+
+	record := new(T)
+	if err := obj.As(record); err != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(err, "Replacing a record that cannot be read", "record", id)
+		record = new(T)
+	}
+	return record, database.WithETag(obj.ETag), nil
 }

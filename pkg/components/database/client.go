@@ -81,6 +81,7 @@ type Client interface {
 	// modified OR deleted since the ETag was retrieved.
 	// WithCreateOnly atomically inserts instead of upserting and returns
 	// ErrConcurrency if the resource exists. It cannot be combined with an ETag.
+	// Save will return ErrTooLarge if the Kubernetes API server store rejects the resource because of its size.
 	Save(ctx context.Context, obj *Object, options ...SaveOptions) error
 }
 

@@ -341,7 +341,7 @@ func (s *Store) completeOperation(ctx context.Context, envelope model.Envelope, 
 	now := s.now().UTC()
 	op := read.Operation
 	if err := s.checkHolderAuthority(ctx, read.Record, op, component); err != nil {
-		return nil, err
+		return nil, s.relinquishRefused(ctx, read, component, attempt, now, err)
 	}
 	if err := checkHolder(op, component, attempt); err != nil {
 		return nil, err
@@ -362,6 +362,32 @@ func (s *Store) completeOperation(ctx context.Context, envelope model.Envelope, 
 		}
 	}
 	return op, nil
+}
+
+// relinquishRefused ends the lease of a holder whose completion is refused
+// because its record (or an ancestor) already ended, as when source deletion
+// revokes it while the holder finishes. Only the proven current
+// holder can do this, and asking to complete shows it has stopped acting, so
+// source deletion need not wait for the lease to expire; it still waits
+// LeaseReclaimMargin for writes already in flight. The operation's status is
+// unchanged. The refusal is returned unless the write loses to a concurrent
+// one, which retryChanged retries from a fresh read.
+func (s *Store) relinquishRefused(ctx context.Context, read *model.OperationRead, component string, attempt model.Attempt, now time.Time, refusal error) error {
+	op := read.Operation
+	if !errors.Is(refusal, ErrNotActive) {
+		return refusal
+	}
+	if op.Approval.AssignedComponent != component || op.Lease == nil || !op.Lease.HeldBy(component, attempt, now) {
+		return refusal
+	}
+	if op.Status != model.OperationRunning && op.Status != model.OperationCancelled {
+		return refusal
+	}
+	op.Lease.ExpiresAt = now
+	if _, err := s.saveHeld(ctx, read); err != nil {
+		return err
+	}
+	return refusal
 }
 
 // CancelOpenOperations cancels every queued or running operation of a record

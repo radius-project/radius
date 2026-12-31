@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -11,11 +12,18 @@ import {
   rm,
   writeFile
 } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { capture, prepare, tool } from "./bicep-types.mjs";
+import {
+  capture,
+  fetchNotFound,
+  orasNotFound,
+  prepare,
+  tool
+} from "./bicep-types.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const generated = join(root, "hack/bicep-types-radius/generated");
@@ -268,5 +276,117 @@ test(
         `actual capture/prepare retained index + ${typeFiles.length} type documents, config/layer bytes, ` +
         `and generation attempt 1 across publication attempts 1/2; native ${metadata.manifestDigest}, stamped ${finalDigest}`
     );
+  }
+);
+
+test(
+  "pinned ORAS reports GHCR read-after-write 404s exactly as the publisher matches them",
+  { timeout: 60_000 },
+  async (t) => {
+    const orasVersion = JSON.parse(
+      await tool(["yq", "-o=json", ".", join(root, "build/tools.yaml")])
+    )
+      .tools.find((item) => item.name === "oras")
+      .version.slice(1);
+    assert.equal(
+      (await tool(["oras", "version"])).match(/^Version:\s+(\S+)/m)?.[1],
+      orasVersion,
+      "Use the ORAS version pinned in build/tools.yaml"
+    );
+    const directory = await mkdtemp(join(tmpdir(), "bicep-ghcr-lag-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const registryConfig = join(directory, "registry.json");
+    await writeFile(registryConfig, JSON.stringify({ auths: {} }));
+    await writeFile(join(directory, "types.json"), "{}");
+    await tool(
+      ["oras", "push", "--oci-layout", "layout:bundle", "types.json"],
+      { cwd: directory }
+    );
+    const digest = JSON.parse(
+      await tool([
+        "oras",
+        "manifest",
+        "fetch",
+        "--oci-layout",
+        "--descriptor",
+        `${join(directory, "layout")}:bundle`
+      ])
+    ).digest;
+
+    // Accepts every write, like GHCR, but answers every manifest read 404.
+    let rejectManifest = false;
+    const requests = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        const path = new URL(request.url, "http://registry").pathname;
+        const headers = {};
+        let status = 404;
+        if (path === "/v2/") status = 200;
+        else if (
+          path.endsWith("/blobs/uploads/") &&
+          request.method === "POST"
+        ) {
+          status = 202;
+          headers.Location = "/v2/radius/blobs/uploads/upload";
+        } else if (path.includes("/blobs/uploads/") && request.method === "PUT")
+          status = 201;
+        else if (path.includes("/manifests/") && request.method === "PUT") {
+          status = rejectManifest ? 400 : 201;
+          headers["Docker-Content-Digest"] = digest;
+        }
+        requests.push(`${request.method} ${path} ${status}`);
+        response.writeHead(status, { "Content-Length": 0, ...headers });
+        response.end();
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const reference = `127.0.0.1:${server.address().port}/radius:edge`;
+    const copy = (source = digest) =>
+      tool([
+        "oras",
+        "cp",
+        "--to-registry-config",
+        registryConfig,
+        "--from-oci-layout",
+        "--to-plain-http",
+        `${join(directory, "layout")}@${source}`,
+        reference
+      ]);
+
+    const lagged = await copy().catch((error) => error);
+    assert.ok(orasNotFound(lagged, digest), lagged.stderr);
+    assert.deepEqual(requests.slice(-2), [
+      "PUT /v2/radius/manifests/edge 201",
+      `GET /v2/radius/manifests/${digest} 404`
+    ]);
+    for (const read of [reference, reference.replace(":edge", `@${digest}`)]) {
+      const error = await tool([
+        "oras",
+        "manifest",
+        "fetch",
+        "--registry-config",
+        registryConfig,
+        "--plain-http",
+        read
+      ]).catch((caught) => caught);
+      assert.ok(fetchNotFound(error, read), error.stderr);
+    }
+
+    rejectManifest = true;
+    requests.length = 0;
+    const rejected = await copy().catch((error) => error);
+    assert.equal(rejected.code, 1);
+    assert.ok(!orasNotFound(rejected, digest), rejected.stderr);
+    assert.equal(requests.at(-1), "PUT /v2/radius/manifests/edge 400");
+
+    const absent = `sha256:${"0".repeat(64)}`;
+    const missingSource = await copy(absent).catch((error) => error);
+    assert.equal(missingSource.code, 1);
+    assert.match(missingSource.stderr, /^Error from source oci-layout for /);
+    assert.ok(!orasNotFound(missingSource, absent), missingSource.stderr);
+    t.diagnostic(`ORAS ${orasVersion}: ${lagged.stderr.trim()}`);
   }
 );

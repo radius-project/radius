@@ -140,6 +140,26 @@ func Test_APIServer_Client(t *testing.T) {
 	// The APIServer implementation is complex enough that we have some of our tests in addition
 	// to the standard suite.
 
+	// The API server rejects each of these sizes with a different error: etcd's limit, the limit of the API server's
+	// etcd client, and the API server's own limit.
+	for _, size := range []int{1600, 2500, 3200} {
+		t.Run(fmt.Sprintf("save_%d_kib_is_too_large", size), func(t *testing.T) {
+			clear(t)
+
+			obj := database.Object{ID: shared.Resource1ID.String(), Data: shared.Data1}
+			require.NoError(t, client.Save(ctx, &obj))
+
+			for _, id := range []string{shared.Resource1ID.String(), shared.Resource2ID.String()} {
+				err := client.Save(ctx, &database.Object{ID: id, Data: map[string]any{"value": strings.Repeat("a", size*1024)}})
+				require.ErrorIs(t, err, &database.ErrTooLarge{})
+			}
+
+			stored, err := client.Get(ctx, shared.Resource1ID.String())
+			require.NoError(t, err)
+			require.Equal(t, shared.Data1, stored.Data)
+		})
+	}
+
 	t.Run("save_resource_and_validate_kubernetes_object", func(t *testing.T) {
 		clear(t)
 

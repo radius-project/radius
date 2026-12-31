@@ -37,6 +37,9 @@ const controllerGroupAPIVersion = "2023-10-01-preview"
 // only when the group is missing, before it is written.
 type groupEnsurer interface {
 	Ensure(ctx context.Context, scope string, authorize func(context.Context, string) error) error
+	// Preview runs Ensure's checks, including authorize for a missing group,
+	// without writing.
+	Preview(ctx context.Context, scope string, authorize func(context.Context, string) error) error
 }
 
 // controllerGroups creates a missing Radius resource group the way UCP's
@@ -47,18 +50,8 @@ type controllerGroups struct {
 }
 
 func (g controllerGroups) Ensure(ctx context.Context, scope string, authorize func(context.Context, string) error) error {
-	id, err := resources.ParseScope(scope)
-	segments := id.ScopeSegments()
-	if err != nil || len(segments) != 2 || !strings.EqualFold(segments[0].Type, "radius") ||
-		!strings.EqualFold(segments[1].Type, "resourceGroups") || segments[0].Name == "" || segments[1].Name == "" {
-		return fmt.Errorf("controller source scope %q is not a Radius resource group", scope)
-	}
-	if _, err := g.db.Get(ctx, id.String()); err == nil {
-		return nil
-	} else if !errors.Is(err, &database.ErrNotFound{}) {
-		return err
-	}
-	if err := authorize(ctx, id.String()); err != nil {
+	id, missing, err := g.check(ctx, scope, authorize)
+	if err != nil || !missing {
 		return err
 	}
 	group := &datamodel.ResourceGroup{BaseResource: v1.BaseResource{
@@ -79,4 +72,25 @@ func (g controllerGroups) Ensure(ctx context.Context, scope string, authorize fu
 	// but require that it exists.
 	_, err = g.db.Get(ctx, id.String())
 	return err
+}
+
+func (g controllerGroups) Preview(ctx context.Context, scope string, authorize func(context.Context, string) error) error {
+	_, _, err := g.check(ctx, scope, authorize)
+	return err
+}
+
+// check validates scope and, when its group is missing, runs authorize.
+func (g controllerGroups) check(ctx context.Context, scope string, authorize func(context.Context, string) error) (resources.ID, bool, error) {
+	id, err := resources.ParseScope(scope)
+	segments := id.ScopeSegments()
+	if err != nil || len(segments) != 2 || !strings.EqualFold(segments[0].Type, "radius") ||
+		!strings.EqualFold(segments[1].Type, "resourceGroups") || segments[0].Name == "" || segments[1].Name == "" {
+		return resources.ID{}, false, fmt.Errorf("controller source scope %q is not a Radius resource group", scope)
+	}
+	if _, err := g.db.Get(ctx, id.String()); err == nil {
+		return id, false, nil
+	} else if !errors.Is(err, &database.ErrNotFound{}) {
+		return resources.ID{}, false, err
+	}
+	return id, true, authorize(ctx, id.String())
 }

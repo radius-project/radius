@@ -115,15 +115,19 @@ func (c *Operation[P, T]) GetResource(ctx context.Context, id resources.ID) (out
 
 // SaveResource is the helper to save the resource via database client.
 func (c *Operation[P, T]) SaveResource(ctx context.Context, id string, in *T, etag string) (string, error) {
-	nr := &database.Object{
-		ID:   id,
-		Data: in,
-	}
 	var option database.SaveOptions = database.WithETag(etag)
 	// Callers pass the etag GetResource returned, so an empty etag means the target
 	// was read as absent. Record-bound stores reject unconditional upserts.
 	if _, bound := dataaccess.OperationFromContext(ctx); bound && etag == "" {
 		option = database.WithCreateOnly()
+	}
+	return c.saveResource(ctx, id, in, option)
+}
+
+func (c *Operation[P, T]) saveResource(ctx context.Context, id string, in *T, option database.SaveOptions) (string, error) {
+	nr := &database.Object{
+		ID:   id,
+		Data: in,
 	}
 	err := c.DatabaseClient().Save(ctx, nr, option)
 	if err != nil {
@@ -190,9 +194,10 @@ func (c *Operation[P, T]) prepareAsyncOperation(ctx context.Context, newResource
 		if c.options.DataAccess == nil {
 			return nil, &authz.DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: held.Work.Action, Target: held.Work.ResourceID}
 		}
-		// Routed input admits only the api-version query, and UCP builds the
-		// queue request, so a forced delete cannot be carried on this path.
-		if force {
+		// UCP binds force into the held work's input hash and copies it into
+		// the queue request, so the controller's view must match what UCP
+		// authorized; it can neither add nor drop force.
+		if force != held.Work.Input.Force {
 			return nil, &authz.DeniedError{Code: v1.CodeOperationInputMismatch, Action: held.Work.Action, Target: held.Work.ResourceID}
 		}
 		lifecycle, ok := c.options.DataAccess.Client.(interface {
@@ -213,9 +218,20 @@ func (c *Operation[P, T]) prepareAsyncOperation(ctx context.Context, newResource
 
 	P(newResource).SetProvisioningState(initialState)
 
+	// PrepareResource checked If-Match and If-None-Match against the resource it read. Another request can create or
+	// change the resource after that, so the save has to enforce them too.
+	createOnly := serviceCtx.IfNoneMatch == "*" && *etag == ""
+	var option database.SaveOptions = database.WithETag(*etag)
+	if createOnly {
+		option = database.WithCreateOnly()
+	}
 	var err error
-	*etag, err = c.SaveResource(ctx, serviceCtx.ResourceID.String(), newResource, *etag)
-	if err != nil {
+	*etag, err = c.saveResource(ctx, serviceCtx.ResourceID.String(), newResource, option)
+	// If-Match: * only requires that the resource exists, so a change to it doesn't break that condition.
+	matchesVersion := serviceCtx.IfMatch != "" && serviceCtx.IfMatch != "*"
+	if errors.Is(err, &database.ErrConcurrency{}) && (createOnly || matchesVersion) {
+		return rest.NewPreconditionFailedResponse(serviceCtx.ResourceID.String(), "the resource was created or changed by another request"), nil
+	} else if err != nil {
 		return nil, err
 	}
 

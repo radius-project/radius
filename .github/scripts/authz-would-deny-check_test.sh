@@ -203,6 +203,7 @@ for pair in \
     'controller/reconcile|dt-env-ns/dt-env' \
     'controller/reconcile|dt-module-ns/dt-module' \
     'controller/reconcile|dt-recipe-ns/dt-recipe' \
+    'controller/reconcile|dt-pack-ns/dt-pack' \
     'controller/reconcile|flux-basic/flux-basic.bicep' \
     'controller/reconcile|flux-complex/flux-complex.bicep' \
     'controller/gitops|flux-system/flux-basic-repo' \
@@ -225,6 +226,7 @@ for pair in \
     'AuthorizationUnavailable|dt-env-ns' \
     'AuthorizationUnavailable|dt-module-ns' \
     'AuthorizationUnavailable|dt-recipe-ns' \
+    'AuthorizationUnavailable|dt-pack-ns' \
     'AuthorizationUnavailable|flux-basic' \
     'AuthorizationUnavailable|flux-complex'; do
     IFS='|' read -r code namespace <<<"${pair}"
@@ -242,7 +244,7 @@ done
 
 echo "Test: tracker deletion exceptions reject nearby regressions"
 for change in namespace nonhex uppercase short long suffix kind missing-kind action code service \
-    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-flux-basic failed-flux-complex; do
+    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-dt-pack-ns failed-flux-basic failed-flux-complex; do
     component=controller
     kind='"controllerKind":"DeploymentResource",'
     code=AuthorizationUnavailable
@@ -299,7 +301,7 @@ for repo in flux-basic-repo flux-complex-repo; do
 done
 
 echo "Test: template source-change exceptions admit only the fixture templates"
-for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe \
+for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe dt-pack-ns/dt-pack \
     flux-basic/flux-basic.bicep flux-complex/flux-complex.bicep; do
     for change in none kind service code action target rule; do
         service=controller
@@ -326,7 +328,9 @@ for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe \
     done
 done
 
-echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"
+echo "Test: controller fixture mutations are not exempt from the dry-run check"
+# Successful dry-run previews cover these mutations, so they are no longer
+# allowlisted and a would-deny for any of them is a regression.
 G=/planes/radius/local/resourcegroups
 D=providers/Microsoft.Resources/deployments/deploymenttemplate-55abf84bee2f4d53a874d3e34a7bd1b0-252492cf
 for case in \
@@ -334,41 +338,23 @@ for case in \
     "PUT|${G}/flux-complex/${D}|componentStandingPermission/controller" \
     "PUT|${G}/dt-env|componentStandingPermission/controller" \
     "DELETE|${G}/dt-recipe/providers/Applications.Datastores/redisCaches/dt-recipe-recipe|controllerSourceRecord" \
+    "DELETE|${G}/dt-pack/providers/Radius.Compute/containers/dt-pack-ctnr|controllerSourceRecord" \
     "DELETE|${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container-2|componentStandingPermission/controller"; do
     IFS='|' read -r action target rule <<<"${case}"
     printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
         "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
     run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
         --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
-    assert_status 0
-    assert_output_contains "allowed (radius-project/radius#14047)"
+    assert_status 1
+    assert_output_contains "Found 1 authorization would-deny log line(s)"
 done
 
-echo "Test: C6 UCP rollout exceptions do not hide nearby regressions"
-for case in \
-    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
-    "PUT|${G}/dt-env|componentStandingPermission/controller" \
-    "DELETE|${G}/dt-env/providers/Applications.Core/environments/dt-env-env|controllerSourceRecord"; do
-    for change in service code action rule group name; do
-        service=ucplogger
-        code=AuthorizationFailed
-        IFS='|' read -r action target rule <<<"${case}"
-        case "${change}" in
-            service) service=controller ;;
-            code) code=AuthorizationUnavailable ;;
-            action) [[ "${action}" == PUT ]] && action=DELETE || action=PUT ;;
-            rule) rule=componentStandingPermission/applications-rp ;;
-            group) target="${target/\/dt-/\/other-}" ;;
-            name) target="${target}x" ;;
-        esac
-        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
-            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
-        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
-            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
-        assert_status 1
-        assert_output_contains "Found 1 authorization would-deny log line(s)"
-    done
-done
+echo "Test: only the Flux fixture's dropped output may be pruned from a live template in dry-run"
+printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"DELETE","authzTarget":"%s","authzRule":"controllerSourceRecord"}\n' \
+    "${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container" >"${TEST_ROOT}/controller-rollout/pod.log"
+run_check --logs-dir "${TEST_ROOT}/controller-rollout" --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+assert_status 0
+assert_output_contains "allowed (radius-project/radius#14047)"
 
 echo "Test: allowlist entries must reference an issue"
 run_check --logs-dir "${FIXTURES}/clean" --allowlist "${FIXTURES}/allowlist-missing-issue.txt"
@@ -740,11 +726,31 @@ assert_status 1
 assert_output_contains "denied: applications-rp-pod: "
 assert_output_contains "Found 1 authorization denied log line(s)"
 
-echo "Test: enforce allowlist entries apply to denied lines"
+echo "Test: allowlist entries without modes do not apply to denied lines"
 printf 'radius-project/radius#1 "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
+run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
+assert_status 1
+assert_output_contains "Found 1 authorization denied log line(s)"
+
+echo "Test: allowlist entries that list enforce apply to denied lines"
+printf 'radius-project/radius#1 modes=dryRun,enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-allowlist.txt"
 run_check --mode enforce --require-startup --allowlist "${TEST_ROOT}/enforce-allowlist.txt"
 assert_status 0
 assert_output_contains "No authorization denied log lines found (1 allowlisted)"
+
+echo "Test: allowlist entries that list only enforce do not apply to would-deny lines"
+printf 'radius-project/radius#1 modes=enforce "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/enforce-only-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/would-deny" --allowlist "${TEST_ROOT}/enforce-only-allowlist.txt"
+assert_status 1
+assert_output_contains "would-deny: applications-rp-5c6d7e8f9-fghij:"
+assert_output_not_contains "allowed (radius-project/radius#1)"
+assert_output_contains "Found 2 authorization would-deny log line(s)"
+
+echo "Test: allowlist modes must name dryRun or enforce"
+printf 'radius-project/radius#1 modes=off "authzCode":"AuthorizationFailed"\n' >"${TEST_ROOT}/bad-modes-allowlist.txt"
+run_check --logs-dir "${FIXTURES}/clean" --allowlist "${TEST_ROOT}/bad-modes-allowlist.txt"
+assert_status 2
+assert_output_contains "bad-modes-allowlist.txt:1: modes must list dryRun, enforce, or both"
 
 echo "Test: the denied Make target requires live enforce evidence"
 STATUS=0

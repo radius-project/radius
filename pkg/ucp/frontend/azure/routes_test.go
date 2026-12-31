@@ -234,7 +234,7 @@ func Test_ComponentAllowListRouterContract(t *testing.T) {
 
 			reached := false
 			rec := httptest.NewRecorder()
-			authorization.ComponentAllowList(authz.ModeEnforce, pathBase)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			authorization.ComponentAllowList(authz.ModeEnforce, pathBase, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				reached = true
 				w.WriteHeader(http.StatusNoContent)
 			})).ServeHTTP(rec, req)

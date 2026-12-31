@@ -562,11 +562,25 @@ func (c *APIServerClient) Save(ctx context.Context, obj *database.Object, option
 
 		return false, nil
 	})
-	if err != nil || written == nil {
+	if isTooLarge(err) {
+		return &database.ErrTooLarge{Err: err}
+	} else if err != nil || written == nil {
 		return err
 	}
 
 	return c.reconcileLegacyWrite(ctx, id, *written, config.ETag != "")
+}
+
+// isTooLarge reports whether the API server rejected a write because of the object's size. Only the API server's own
+// limit has a typed error. A smaller object can exceed the limit of etcd or of the API server's etcd client, which the
+// API server reports as an internal error that only the message identifies.
+func isTooLarge(err error) bool {
+	if err == nil {
+		return false
+	}
+	return apierrors.IsRequestEntityTooLargeError(err) ||
+		strings.Contains(err.Error(), "etcdserver: request is too large") ||
+		strings.Contains(err.Error(), "trying to send message larger than max")
 }
 
 // reconcileLegacyWrite makes a write to the legacy object of an entry visible, or undoes it. A save writes to the
