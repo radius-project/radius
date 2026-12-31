@@ -256,7 +256,7 @@ func printReport(out output.Interface, report *plugintest.Report) {
 		}
 	}
 	if len(report.Untested) > 0 {
-		out.LogInfo("No test (rad cloud install leaves these out): %d types", len(report.Untested))
+		out.LogInfo("No test (rad cloud publish leaves these out): %d types", len(report.Untested))
 		for _, t := range report.Untested {
 			out.LogInfo("  %s", t)
 		}

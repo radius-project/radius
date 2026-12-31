@@ -84,7 +84,7 @@ func Test_Init_WithoutSpecs(t *testing.T) {
 	require.Empty(t, loaded.Cloud.Specs)
 	require.Equal(t, "Widgets", loaded.Cloud.DisplayName)
 	text := logged(out)
-	require.Contains(t, text, "Finish the Widgets plugin, and add <the services you need>.")
+	require.Contains(t, text, "Add <the services you need> to the Widgets plugin.")
 	require.Contains(t, text, "--spec")
 
 	// The skill then runs init again with the specs it found, in the same folder.
@@ -99,7 +99,7 @@ func Test_Init_WithoutSpecs(t *testing.T) {
 	require.Equal(t, []string{"projects"}, loaded.Cloud.Scope)
 	require.Len(t, loaded.Cloud.Types, 1)
 	require.NotEmpty(t, loaded.Cloud.Credentials)
-	require.Contains(t, logged(out), "Finish the Widgets plugin, and add <the services you need>.")
+	require.Contains(t, logged(out), "Finish the Widgets plugin.")
 }
 
 // Any AI agent finds the skill: Copilot and Codex read .agents/skills, other agents AGENTS.md, and Claude Code
@@ -154,7 +154,8 @@ func Test_Init_Summary(t *testing.T) {
 		"API calls:      create, read, update and delete for each type",
 		"Where they go:  a project",
 		"Sign-in:        an access token",
-		"Finish the Widgets plugin, and add <the services you need>.",
+		"Add <the services you need> to the Widgets plugin.",
+		"Finish the Widgets plugin.",
 		"your AI agent",
 	} {
 		require.Contains(t, text, want)

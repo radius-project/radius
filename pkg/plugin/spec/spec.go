@@ -26,6 +26,7 @@ package spec
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,6 +86,10 @@ type Candidate struct {
 
 	// path is the resource's path with its raw parameters.
 	path string
+
+	// created is true when the API has a call that creates the resource, so its collection holds resources and isn't
+	// a scope segment.
+	created bool
 }
 
 var schemaPrefix = regexp.MustCompile(`^Google(Cloud)?[A-Z][A-Za-z]*?V\d+(alpha|beta)?\d*`)
@@ -195,40 +200,119 @@ func Read(data []byte, service string) (*Document, error) {
 	return nil, fmt.Errorf("the spec is neither a Discovery document nor an OpenAPI 3 document")
 }
 
-// InferScope returns the scope most of the candidates that fit otherwise share: the segment list that the most
-// candidates' paths are a prefix of. A longer list wins a tie, since a type whose path uses fewer segments still
-// works under it.
+// InferScope returns the scope most of the specs share: the first segment the most specs' paths start with, then each
+// next segment that at least half of the specs under the scope so far use. A type whose path uses fewer segments
+// still works under it, such as a global resource under a scope with locations. A segment after the first that the specs create resources in, such as secrets in
+// regions/{region}/secrets/{secret}/versions, ends that spec's paths' scope there: it holds resources, so it isn't
+// a scope segment, however many paths go through it. So does a segment after the first that only one of several specs uses.
 func InferScope(docs []*Document) []string {
-	seen := map[string][]string{}
+	// Each spec's own creates say which of its segments hold resources: another spec may create a resource with the
+	// same name, such as a location, under a segment that is scope everywhere else.
+	resources := map[*Document]map[string]bool{}
+	for _, d := range docs {
+		resources[d] = map[string]bool{}
+		for _, c := range d.Candidates {
+			if c.created {
+				resources[d][scopeKey(append(slices.Clone(c.ScopeSegments), collectionSegment(c.path)))] = true
+			}
+		}
+	}
+	// With several specs, a segment after the first must be in the paths of more than one, as locations is.
+	specsUsing := map[string]map[*Document]bool{}
+	for _, d := range docs {
+		for _, c := range d.Candidates {
+			for i := 2; i <= len(c.ScopeSegments); i++ {
+				key := scopeKey(c.ScopeSegments[:i])
+				if specsUsing[key] == nil {
+					specsUsing[key] = map[*Document]bool{}
+				}
+				specsUsing[key][d] = true
+			}
+		}
+	}
+	// scopeOf returns the part of a candidate's segments that can be scope.
+	scopeOf := func(d *Document, segments []string) []string {
+		for i := 1; i < len(segments); i++ {
+			key := scopeKey(segments[:i+1])
+			if resources[d][key] || (len(docs) > 1 && len(specsUsing[key]) < 2) {
+				return segments[:i]
+			}
+		}
+		return segments
+	}
+	type scoped struct {
+		doc   *Document
+		scope []string
+	}
+	scopes := []scoped{}
 	for _, d := range docs {
 		for _, c := range d.Candidates {
 			if c.Reason == "" {
-				seen[strings.Join(c.ScopeSegments, "/")] = c.ScopeSegments
+				scopes = append(scopes, scoped{d, scopeOf(d, c.ScopeSegments)})
 			}
 		}
 	}
-	keys := []string{}
-	for k := range seen {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var best []string
-	bestCount := -1
-	for _, k := range keys {
-		scope := seen[k]
-		count := 0
-		for _, d := range docs {
-			for _, c := range d.Candidates {
-				if c.Reason == "" && isPrefix(c.ScopeSegments, scope) {
-					count++
-				}
+	// using counts the specs, and their candidates, whose scope starts with prefix.
+	using := func(prefix []string) (int, int) {
+		specs, count := map[*Document]bool{}, 0
+		for _, s := range scopes {
+			if isPrefix(prefix, s.scope) {
+				specs[s.doc] = true
+				count++
 			}
 		}
-		if count > bestCount || (count == bestCount && len(scope) > len(best)) {
-			best, bestCount = scope, count
+		return len(specs), count
+	}
+	// Start with the first segment the most specs use, then add the next one while at least half of the specs under
+	// the scope use it, as most of a cloud's APIs use its locations.
+	best := []string{}
+	for {
+		next := map[string]string{}
+		for _, s := range scopes {
+			if len(s.scope) > len(best) && isPrefix(best, s.scope) {
+				next[normalize(s.scope[len(best)])] = s.scope[len(best)]
+			}
+		}
+		keys := slices.Sorted(maps.Keys(next))
+		var pick []string
+		pickSpecs, pickCount := 0, 0
+		for _, k := range keys {
+			candidate := append(slices.Clone(best), next[k])
+			specs, count := using(candidate)
+			if specs > pickSpecs || (specs == pickSpecs && count > pickCount) {
+				pick, pickSpecs, pickCount = candidate, specs, count
+			}
+		}
+		if pick == nil {
+			return best
+		}
+		if len(best) > 0 {
+			if under, _ := using(best); pickSpecs*2 < under {
+				return best
+			}
+		}
+		best = pick
+	}
+}
+
+func scopeKey(segments []string) string {
+	out := []string{}
+	for _, s := range segments {
+		out = append(out, normalize(s))
+	}
+	return strings.Join(out, "/")
+}
+
+// collectionSegment returns the segment before a path's last parameter, such as secrets for
+// regions/{region}/secrets/{secret_id}.
+func collectionSegment(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i := len(parts) - 1; i > 0; i-- {
+		if paramPattern.MatchString(parts[i]) && !paramPattern.MatchString(parts[i-1]) {
+			return parts[i-1]
 		}
 	}
-	return best
+	return ""
 }
 
 func isPrefix(prefix, of []string) bool {

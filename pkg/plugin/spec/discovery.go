@@ -313,6 +313,7 @@ func (d *discoveryDocument) settings(doc *Document, full string, r *discoveryRes
 // pick works out how a candidate is created and how its calls report progress, or the reason it doesn't fit.
 func (d *discoveryDocument) pick(doc *Document, c *Candidate, calls *discoveryCalls) {
 	calls.operation = rest.OperationNone
+	c.created = calls.create != nil
 	switch create := calls.create; {
 	case create == nil && calls.patch.request() != calls.kind && calls.update.request() != calls.kind:
 		c.Reason = "the API has no create and no update"

@@ -60,8 +60,13 @@ Run it again to download the specs again and refresh the list of types. It keeps
 never changes fixes/ or tests/.
 
 What's left for a person: checking how Radius signs in to the cloud (credentials in cloud.yaml), the field rules the
-specs leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud install
+specs leave out (fixes/), and example requests and replies from the cloud's documentation (tests/). rad cloud publish
 leaves out a type that has no test. You can write fixes/ and tests/ by hand.
+
+--spec can also be a page that lists a cloud's APIs, such as https://www.scaleway.com/en/developers/api/, or Google's
+API directory, https://www.googleapis.com/discovery/v1/apis. init then reads the specs it links to: on the same site
+and under the same path, one page deep, or each API's preferred version in Google's directory. A spec that can't be
+downloaded or read doesn't stop the others, and init names it.
 
 Without --spec, init sets up the folder with no types, and prints how to add specs. Give it the links when you have
 them; --spec works the same either way.
@@ -74,16 +79,19 @@ your machine: push the repo to your own account or your company's when you're re
 
 init also writes a skill for AI agents, .agents/skills/finish-plugin, with an AGENTS.md that points to it for any agent
 and a CLAUDE.md for Claude Code. It's optional: you start your AI agent yourself, it runs on your own plan with that
-agent, and you review what it writes. Ask it "Finish the <cloud> plugin, and add <the services you need>." When the
-folder has no spec for a service you name, the agent finds the cloud's official spec, shows you the link and why it
-chose it, and runs init again with --spec. A service with no spec gets Go code. rad makes no AI calls, and no rad
-command starts an agent.`,
+agent, and you review what it writes. Ask it "Add <the services you need> to the <cloud> plugin." to work only on
+those, or "Finish the <cloud> plugin." for every type cloud.yaml lists. When the folder has no spec for a service you
+name, the agent finds the cloud's official spec, shows you the link and why it chose it, and runs init again with
+--spec. A service with no spec gets Go code. rad makes no AI calls, and no rad command starts an agent.`,
 		Example: `
 # Set up the AWS plugin's folder, and add the specs later, or have your AI agent find them
 rad cloud init aws
 
 # Also create the plugin's private repo, contoso/plugin-gcp, on GitHub
 rad cloud init gcp --org contoso --spec 'https://storage.googleapis.com/$discovery/rest?version=v1'
+
+# Read every API a cloud's API reference links to, from one link
+rad cloud init scaleway --spec https://www.scaleway.com/en/developers/api/
 
 # Add GCP Cloud Storage, Pub/Sub, and Cloud Run from Google's Discovery documents
 rad cloud init gcp \
@@ -97,7 +105,7 @@ rad cloud init gcp`,
 		RunE: framework.RunCommand(runner),
 	}
 	cmd.Flags().StringVar(&runner.Dir, "dir", "", "The plugin's repo. Default ./plugin-<name>.")
-	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format. Repeat for more. Without it, init sets up the folder with no types.")
+	cmd.Flags().StringArrayVar(&runner.Specs, "spec", nil, "The URL or file of an API spec, in Discovery or OpenAPI 3 format, or a page that links to specs. Repeat for more. Without it, init sets up the folder with no types.")
 	cmd.Flags().StringVar(&runner.Namespace, "namespace", "", "The namespace of the cloud's types. Default the name in upper case.")
 	cmd.Flags().StringVar(&runner.Org, "org", "", "Also create the plugin's repo on GitHub, as a private repo plugin-<name> in this organization or account, with your gh sign-in.")
 	cmd.Flags().StringSliceVar(&runner.Scope, "scope", nil, "The scope segments after the plane, in order. Default: what most of the specs' resources share.")
@@ -169,28 +177,11 @@ func (r *InitRunner) Run(ctx context.Context) error {
 		return err
 	}
 
-	docs := []*spec.Document{}
-	c.Specs = nil
-	for _, s := range sources {
-		data, err := fetch(ctx, s.URL, r.Dir, s.File)
-		if err != nil {
-			return clierrors.MessageWithCause(err, "Failed to download %s", s.URL)
-		}
-		doc, err := spec.Read(data, s.Service)
-		if err != nil {
-			return clierrors.MessageWithCause(err, "Failed to read %s", s.URL)
-		}
-		doc.PathDefaults, doc.Host, doc.GlobalHost = c.PathDefaults, s.Host, s.GlobalHost
-		if s.File == "" {
-			s.File = "spec/" + specFileName(data, doc)
-		}
-		if err := os.WriteFile(filepath.Join(r.Dir, s.File), data, 0o644); err != nil {
-			return err
-		}
-		r.Output.LogInfo("Read %s (%s, %s): %d resources", s.File, doc.Title, doc.Format, len(doc.Candidates))
-		c.Specs = append(c.Specs, s)
-		docs = append(docs, doc)
+	specs, docs, err := r.readSpecs(ctx, sources, c.PathDefaults)
+	if err != nil {
+		return err
 	}
+	c.Specs = specs
 	if isNew || len(c.Credentials) == 0 {
 		// The specs' security schemes say how to sign in, such as an API key in a header. Without one, a token.
 		c.Credentials = nil
@@ -364,8 +355,8 @@ func (r *InitRunner) writeGuides() error {
 
 // printPrompt prints what to ask an AI agent, which finds any specs still missing and does the rest with the skill.
 func (r *InitRunner) printPrompt(c *folder.Cloud) {
-	r.Output.LogInfo("\nYou can do this by hand. Or, optionally, open the folder with your AI agent and ask, naming the services:\n\n  Finish the %s plugin, and add <the services you need>.\n\nThe agent follows the skill in %s, which AGENTS.md points to. It runs on your own plan with that agent, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
-	r.Output.LogInfo("Then rad cloud publish builds the plugin's image and its Bicep extension, and rad cloud install runs it in Radius.")
+	r.Output.LogInfo("\nYou can do this by hand. Or, optionally, open the folder with your AI agent and ask for the services you need:\n\n  Add <the services you need> to the %[1]s plugin.\n\nor for every type cloud.yaml lists:\n\n  Finish the %[1]s plugin.\n\nThe agent follows the skill in %[2]s, which AGENTS.md points to. It runs on your own plan with that agent, and you review what it writes. rad makes no AI calls.", c.DisplayName, filepath.Join(r.Dir, filepath.Dir(skillPath)))
+	r.Output.LogInfo("Then rad cloud publish builds the plugin's image and its Bicep extension, with the types that have a test, and rad cloud install runs it in Radius.")
 }
 
 // summarizeCalls says which calls the types have, such as "create, read, update and delete for each type".
@@ -679,7 +670,7 @@ A type whose Go code signs each request with the credential's fields needs a rea
     rad cloud test --live --save --scope <scope> --credential-kind <kind> --credential-file <field>=<path> tests/<file>
 
 rad cloud test deploys and deletes through Radius, and a fake answers each call with the next reply. A call the test
-doesn't list fails it. rad cloud install leaves out a type with no test.
+doesn't list fails it. rad cloud publish leaves out a type with no test.
 
 Never write an example from this folder's own files: a test then checks the plugin against itself.
 

@@ -415,3 +415,127 @@ func Test_OpenAPI_PlaceholderFieldIsAMap(t *testing.T) {
 	}
 	require.Equal(t, "string", s.NodeAt([]string{"environment_variables"})["additionalProperties"].(map[string]any)["type"])
 }
+
+// secretsDoc has a secret the API creates under a region, and versions under each secret, and a server under a zone.
+const secretsDoc = `openapi: 3.0.0
+info: {title: Secret Manager API, version: v1}
+servers: [{url: "https://api.example.com"}]
+paths:
+  /secret/v1/regions/{region}/secrets:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Secret"}}}}
+      responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Secret"}}}}}
+  /secret/v1/regions/{region}/secrets/{secret_id}:
+    get: {responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Secret"}}}}}}
+    delete: {responses: {"204": {description: ok}}}
+  /secret/v1/regions/{region}/secrets/{secret_id}/versions:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Version"}}}}
+      responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Version"}}}}}
+  /secret/v1/regions/{region}/secrets/{secret_id}/versions/{revision}:
+    get: {responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Version"}}}}}}
+    delete: {responses: {"204": {description: ok}}}
+  /secret/v1/regions/{region}/secrets/{secret_id}/tags/{tag}:
+    get: {responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Tag"}}}}}}
+    put:
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Tag"}}}}
+      responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Tag"}}}}}
+    delete: {responses: {"204": {description: ok}}}
+  /secret/v1/zones/{zone}/servers:
+    post:
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Server"}}}}
+      responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/GetServerResponse"}}}}}
+  /secret/v1/zones/{zone}/servers/{server_id}:
+    get: {responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/GetServerResponse"}}}}}}
+    delete: {responses: {"204": {description: ok}}}
+components:
+  schemas:
+    Secret: {type: object, properties: {id: {type: string}, name: {type: string}}}
+    Version: {type: object, properties: {revision: {type: string}}}
+    Tag: {type: object, properties: {tag: {type: string}}}
+    Server: {type: object, properties: {id: {type: string}, name: {type: string}}}
+    GetServerResponse: {type: object, properties: {server: {$ref: "#/components/schemas/Server"}}}
+`
+
+// A segment the API creates resources in, such as secrets, isn't a scope segment, even when more of a spec's paths go
+// through it than through anything else.
+func Test_InferScope_SkipsResources(t *testing.T) {
+	t.Parallel()
+	doc, err := Read([]byte(secretsDoc), "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"regions"}, InferScope([]*Document{doc}))
+
+	// A segment nothing creates, such as locations, still is one.
+	gcp, err := Read([]byte(discoveryDocWithLocations), "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"projects", "locations"}, InferScope([]*Document{gcp}))
+}
+
+// A get that returns a wrapper of one field, such as GetServerResponse {server: Server}, is the resource in that field.
+func Test_OpenAPI_UnwrapsAResponse(t *testing.T) {
+	t.Parallel()
+	doc, err := Read([]byte(secretsDoc), "")
+	require.NoError(t, err)
+	c := doc.Find("/secret/v1/zones/{zone}/servers/{server_id}")
+	require.NotNil(t, c)
+	require.Equal(t, "Server", c.Kind)
+	s, err := doc.Build("Example", c, []string{"regions"})
+	require.NoError(t, err)
+	require.Equal(t, "server", s.API.ResponseField)
+	require.Contains(t, s.Properties, "zone", "a zone outside the scope is a property the template sets")
+}
+
+const discoveryDocWithLocations = `{
+  "discoveryVersion": "v1", "title": "Key API", "rootUrl": "https://keys.googleapis.com/", "servicePath": "",
+  "resources": {"projects": {"resources": {
+    "locations": {"methods": {
+      "get": {"httpMethod": "GET", "path": "v1/projects/{project}/locations/{location}", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}}, "response": {"$ref": "Location"}}
+    }, "resources": {
+      "keyRings": {"methods": {
+        "get":    {"httpMethod": "GET",  "path": "v1/projects/{project}/locations/{location}/keyRings/{keyRing}", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}, "keyRing": {"location": "path"}}, "response": {"$ref": "KeyRing"}},
+        "create": {"httpMethod": "POST", "path": "v1/projects/{project}/locations/{location}/keyRings", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}}, "request": {"$ref": "KeyRing"}, "response": {"$ref": "KeyRing"}},
+        "delete": {"httpMethod": "DELETE", "path": "v1/projects/{project}/locations/{location}/keyRings/{keyRing}", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}, "keyRing": {"location": "path"}}, "response": {"$ref": "Empty"}}
+      }, "resources": {
+        "keys": {"methods": {
+          "get":    {"httpMethod": "GET",  "path": "v1/projects/{project}/locations/{location}/keyRings/{keyRing}/keys/{key}", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}, "keyRing": {"location": "path"}, "key": {"location": "path"}}, "response": {"$ref": "Key"}},
+          "create": {"httpMethod": "POST", "path": "v1/projects/{project}/locations/{location}/keyRings/{keyRing}/keys", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}, "keyRing": {"location": "path"}}, "request": {"$ref": "Key"}, "response": {"$ref": "Key"}},
+          "delete": {"httpMethod": "DELETE", "path": "v1/projects/{project}/locations/{location}/keyRings/{keyRing}/keys/{key}", "parameters": {"project": {"location": "path"}, "location": {"location": "path"}, "keyRing": {"location": "path"}, "key": {"location": "path"}}, "response": {"$ref": "Empty"}}
+        }}
+      }}
+    }}
+  }}},
+  "schemas": {
+    "Location": {"id": "Location", "type": "object", "properties": {"name": {"type": "string"}}},
+    "KeyRing": {"id": "KeyRing", "type": "object", "properties": {"name": {"type": "string"}}},
+    "Key": {"id": "Key", "type": "object", "properties": {"name": {"type": "string"}}},
+    "Empty": {"id": "Empty", "type": "object", "properties": {}}
+  }
+}`
+
+// twinDoc keeps documents under a twin, which nothing creates and no other spec uses.
+const twinDoc = `openapi: 3.0.0
+info: {title: Hub API, version: v1}
+servers: [{url: "https://api.example.com"}]
+paths:
+  /hub/v1/regions/{region}/twins/{twin_id}/documents/{document_name}:
+    get: {responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Document"}}}}}}
+    put:
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Document"}}}}
+      responses: {"200": {content: {application/json: {schema: {$ref: "#/components/schemas/Document"}}}}}
+    delete: {responses: {"204": {description: ok}}}
+components:
+  schemas:
+    Document: {type: object, properties: {document_name: {type: string}}}
+`
+
+// With several specs, a scope segment after the first must be one more than one spec uses, such as locations. A
+// segment of one spec, such as twins, is that spec's own, so it isn't the cloud's scope.
+func Test_InferScope_SharedSegments(t *testing.T) {
+	t.Parallel()
+	secrets, err := Read([]byte(secretsDoc), "")
+	require.NoError(t, err)
+	twins, err := Read([]byte(twinDoc), "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"regions"}, InferScope([]*Document{secrets, twins}))
+	require.Equal(t, []string{"regions", "twins"}, InferScope([]*Document{twins}), "one spec has nothing to share with")
+}

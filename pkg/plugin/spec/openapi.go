@@ -72,11 +72,21 @@ func readOpenAPI(data []byte, service string) (*Document, error) {
 		if kind == component || doc.Components.Schemas[kind] == nil {
 			continue
 		}
+		// A reply of one field that holds another schema, such as GetServerResponse {server: Server}, wraps the
+		// resource.
+		if wrapper := doc.Components.Schemas[kind].Value; envelope == "" && wrapper != nil && len(wrapper.Properties) == 1 {
+			for name, field := range wrapper.Properties {
+				if inner := strings.TrimPrefix(field.Ref, componentsPrefix); inner != field.Ref && doc.Components.Schemas[inner] != nil {
+					kind, envelope = inner, name
+				}
+			}
+		}
 		// A schema named like scaleway.registry.v1.Namespace is the kind Namespace.
 		short := kind[strings.LastIndex(kind, ".")+1:]
 		c := &Candidate{Kind: strings.ToUpper(short[:1]) + short[1:], Resource: path, ScopeSegments: scopeSegmentsOf(path), path: path}
 		parent := path[:strings.LastIndex(path, "/")]
 		parentItem := doc.Paths.Find(parent)
+		c.created = item.Put != nil || item.Post != nil || (parentItem != nil && parentItem.Post != nil)
 		switch {
 		case item.Delete == nil:
 			c.Reason = "the API has no delete"
