@@ -184,7 +184,6 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	// Provider config will specify the Azure and AWS scopes (if provided).
 	providerConfig := newProviderConfig(deploymentID.FindScope(resources_radius.ScopeResourceGroups), opts.Configuration.Providers, awsOwner(opts.Recipe))
 
-	logger.Info("deploying bicep template for recipe", "deploymentID", deploymentID)
 	if providerConfig.AWS != nil {
 		logger.Info("using AWS provider", "deploymentID", deploymentID, "scope", providerConfig.AWS.Value.Scope)
 	}
@@ -263,6 +262,9 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
 	}
 
+	deploymentLog := ucplog.FromContextOrDiscard(submitCtx).WithValues(
+		"deploymentId", deploymentID.String(), "recipeResourceId", recipeContext.Resource.ID, "recipeName", opts.Definition.Name)
+	deploymentLog.Info("Submitting Bicep recipe deployment")
 	poller, err := d.DeploymentClient.CreateOrUpdate(
 		submitCtx,
 		clients.Deployment{
@@ -278,15 +280,22 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	)
 
 	if err != nil {
-		if responseErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
-			submissionRejected = responseErr.StatusCode >= 400 && responseErr.StatusCode < 500 &&
-				responseErr.StatusCode != http.StatusRequestTimeout && responseErr.StatusCode != http.StatusTooManyRequests
-		}
+		status := recipeDeploymentHTTPStatus(err)
+		submissionRejected = status >= 400 && status < 500 &&
+			status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+		deploymentLog.Info("Bicep recipe deployment failed", "stage", "submit", "statusCode", status)
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 
 	resp, err := poller.PollUntilDone(ctx, &clients.PollUntilDoneOptions{Frequency: pollFrequency})
 	if err != nil {
+		statusCode := 0
+		var errorCode string
+		if responseErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
+			statusCode = responseErr.StatusCode
+			errorCode = responseErr.ErrorCode
+		}
+		deploymentLog.Info("Bicep recipe deployment failed", "stage", "poll", "statusCode", statusCode, "errorCode", errorCode)
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 	completedDeployment = &resp
@@ -913,6 +922,13 @@ func createDeploymentID(resourceID string, deploymentName string) (resources.ID,
 
 	resourceGroup := parsed.FindScope(resources_radius.ScopeResourceGroups)
 	return resources.ParseResource(fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Microsoft.Resources/deployments/%s", resourceGroup, deploymentName))
+}
+
+func recipeDeploymentHTTPStatus(err error) int {
+	if responseErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
+		return responseErr.StatusCode
+	}
+	return 0
 }
 
 // awsOwner returns the owner of the AWS resources a recipe deploys.

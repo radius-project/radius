@@ -240,12 +240,32 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	if err := checkGeneration(ctx, r.options.Store, nested, method, target); err != nil {
 		return cleanup(err)
 	}
+	var recipeLogFields []any
+	if len(recipe) > 0 {
+		recipeLogFields = []any{
+			"deploymentId", nestedOp.Approval.ResourceID, "recipeResourceId", op.Approval.ResourceID,
+			"parentRecordId", parent.ID, "parentOperationId", op.ID,
+			"recordId", nestedOp.RecordID, "operationId", nestedOp.ID,
+		}
+		ucplog.FromContextOrDiscard(ctx).Info("Bound Bicep recipe deployment to engine operation", recipeLogFields...)
+	}
 	// The executor finishes the nested operation itself; a request it
 	// rejected leaves nothing to run. An unknown outcome may have reached it,
 	// so the nested record is left to expire.
-	finish := func(_ context.Context, resp *http.Response, err error) {
-		if (resp != nil && resp.StatusCode >= http.StatusBadRequest) ||
-			errors.Is(err, ErrEnvelopeBindingMismatch) || errors.Is(err, ErrEnvelopeBindingInvalid) {
+	finish := func(ctx context.Context, resp *http.Response, err error) {
+		notSent := errors.Is(err, ErrEnvelopeBindingMismatch) || errors.Is(err, ErrEnvelopeBindingInvalid)
+		if recipeLogFields != nil {
+			outcome, status := "unknown", 0
+			switch {
+			case notSent:
+				outcome = "notSent"
+			case resp != nil:
+				outcome, status = "response", resp.StatusCode
+			}
+			ucplog.FromContextOrDiscard(ctx).WithValues(recipeLogFields...).Info(
+				"Bicep recipe deployment dispatch finished", "outcome", outcome, "statusCode", status)
+		}
+		if (resp != nil && resp.StatusCode >= http.StatusBadRequest) || notSent {
 			revoke()
 		}
 	}

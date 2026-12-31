@@ -17,7 +17,9 @@ limitations under the License.
 package execution
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,11 +28,17 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
+	"github.com/go-logr/zapr"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
+	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 const (
@@ -212,21 +220,136 @@ func TestProviderRequestRecipe(t *testing.T) {
 // A recipe deployment the engine rejected revokes its nested record; one
 // whose outcome is unknown may have reached the engine, so it is kept.
 func TestProviderRequestRecipeOutcome(t *testing.T) {
+	t.Parallel()
+
 	for name, tc := range map[string]struct {
-		next recordingTransport
-		want model.RecordStatus
+		next    recordingTransport
+		want    model.RecordStatus
+		outcome string
+		status  int
+		notSent bool
 	}{
-		"rejected":        {next: recordingTransport{status: http.StatusBadRequest}, want: model.RecordRevoked},
-		"unknown outcome": {next: recordingTransport{err: errors.New("connection reset")}, want: model.RecordActive},
+		"engine error":    {next: recordingTransport{status: http.StatusInternalServerError}, want: model.RecordRevoked, outcome: "response", status: http.StatusInternalServerError},
+		"unknown outcome": {next: recordingTransport{err: errors.New("private upstream error")}, want: model.RecordActive, outcome: "unknown"},
+		"not sent":        {want: model.RecordRevoked, outcome: "notSent", notSent: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := newProviderHarness(t)
+			var logs bytes.Buffer
+			encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+			core := zapcore.NewCore(encoder, zapcore.AddSync(&logs), zap.InfoLevel)
+			h.rp = logr.NewContext(h.rp, zapr.NewLogger(zap.New(core)))
 			*h.next = tc.next
-			out, status, code := h.send(t, h.recipePut(t, declaration()))
-			require.NotNil(t, out, "%d %s", status, code)
-			require.Equal(t, tc.want, h.nestedRecord(t, routedOp(out)).Status)
+			var out *http.Request
+			middleware.WithLogger(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				bound, denial := bindProxy(h.r, req)
+				require.Nil(t, denial)
+				out = bound
+			})).ServeHTTP(httptest.NewRecorder(), h.recipePut(t, declaration()))
+			require.NotNil(t, out)
+			op := routedOp(out)
+			if tc.notSent {
+				out.URL.Path += "/changed"
+			}
+			resp, err := h.transport.RoundTrip(out)
+			switch {
+			case tc.notSent:
+				require.ErrorIs(t, err, ErrEnvelopeBindingMismatch)
+				require.Zero(t, h.next.calls)
+			case tc.next.err != nil:
+				require.ErrorIs(t, err, tc.next.err)
+				require.Equal(t, 1, h.next.calls)
+			default:
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				require.Equal(t, 1, h.next.calls)
+			}
+			require.Equal(t, tc.want, h.nestedRecord(t, op).Status)
+			logText := logs.String()
+			require.NotContains(t, logText, "private upstream error")
+			require.NotContains(t, logText, h.held.Attempt.Proof)
+			var binding, dispatch map[string]any
+			for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
+				var event map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &event))
+				switch event["msg"] {
+				case "Bound Bicep recipe deployment to engine operation":
+					require.Nil(t, binding)
+					binding = event
+				case "Bicep recipe deployment dispatch finished":
+					require.Nil(t, dispatch)
+					dispatch = event
+				default:
+					continue
+				}
+				require.Equal(t, 1, strings.Count(line, `"resourceId":`), "each event must contain one request resource ID")
+				require.Equal(t, recipeDeploymentPath, event["resourceId"])
+				require.Equal(t, strings.ToLower(authorityTarget), event["recipeResourceId"])
+				require.Equal(t, op.Approval.ResourceID, event["deploymentId"])
+				require.Equal(t, op.RecordID, event["recordId"])
+				require.Equal(t, op.ID, event["operationId"])
+				require.Equal(t, h.held.Envelope.OperationID, event["parentOperationId"])
+			}
+			require.NotNil(t, binding)
+			require.NotNil(t, dispatch)
+			require.Equal(t, tc.outcome, dispatch["outcome"])
+			require.EqualValues(t, tc.status, dispatch["statusCode"])
 		})
 	}
+}
+
+func TestProviderRequestRecipeLeaseDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	h := newProviderHarness(t)
+	var events []map[string]any
+	var lines []string
+	ctx := logr.NewContext(h.submitter, funcr.NewJSON(func(line string) {
+		if strings.Contains(line, "Deployment engine lease result") {
+			var event map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &event))
+			events = append(events, event)
+			lines = append(lines, line)
+		}
+	}, funcr.Options{}))
+	out, status, code := h.send(t, h.recipePut(t, declaration()))
+	require.NotNil(t, out, "%d %s", status, code)
+	op := routedOp(out)
+	env := op.Envelope()
+	input, err := model.InputFromRequest(h.next.req, "", model.MaxRoutedBodyBytes)
+	require.NoError(t, err)
+	claim := claimBody(t, env, model.RoutedWork{ResourceID: op.Approval.ResourceID, Action: op.Approval.Action, Input: input})
+
+	w := serve(t, h.r, ctx, http.MethodPost, "/leases/claim", claim)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var acquired claimResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &acquired))
+	require.NotNil(t, acquired.Attempt)
+	require.NotEmpty(t, acquired.Attempt.Proof)
+
+	w = serve(t, h.r, ctx, http.MethodPost, "/leases/claim", claim)
+	requireHTTPCode(t, w, http.StatusConflict, v1.CodeConflict)
+	w = serve(t, h.r, ctx, http.MethodPost, "/leases/release", leaseBody(t, leaseRequest{Envelope: env, Attempt: *acquired.Attempt}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	require.Len(t, events, 3)
+	for _, ev := range events {
+		require.Equal(t, env.RecordID, ev["recordId"])
+		require.Equal(t, env.OperationID, ev["operationId"])
+	}
+	require.Equal(t, "claim", events[0]["action"])
+	require.Equal(t, "acquired", events[0]["outcome"])
+	require.Equal(t, "failed", events[1]["outcome"])
+	require.Equal(t, ErrLeaseHeld.Error(), events[1]["cause"])
+	require.NotContains(t, events[1], "attemptId")
+	require.Equal(t, "release", events[2]["action"])
+	require.Equal(t, "accepted", events[2]["outcome"])
+	for _, ev := range []map[string]any{events[0], events[2]} {
+		require.Equal(t, acquired.Attempt.ID, ev["attemptId"])
+		require.EqualValues(t, acquired.Attempt.Generation, ev["generation"])
+	}
+	require.NotContains(t, strings.Join(lines, "\n"), acquired.Attempt.Proof)
 }
 
 // The recipe record is scoped to the declared environment and its owner's

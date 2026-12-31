@@ -2,6 +2,7 @@ package execution
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,12 +259,15 @@ func (r *Runtime) claim(_ http.ResponseWriter, req *http.Request, body []byte) (
 	}
 	claim, err := leases.Claim(req.Context(), in.Envelope, in.Work.model())
 	if err != nil {
+		r.logEngineLeaseResult(req.Context(), "claim", in.Envelope, model.Attempt{}, "", err)
 		return nil, 0, err
 	}
 	response := claimResponse{Outcome: claim.Outcome, Operation: claim.Operation}
-	if attempt := claim.Attempt(); attempt.ID != "" {
+	attempt := claim.Attempt()
+	if attempt.ID != "" {
 		response.Attempt = &attempt
 	}
+	r.logEngineLeaseResult(req.Context(), "claim", in.Envelope, attempt, string(claim.Outcome), nil)
 	return response, http.StatusOK, nil
 }
 
@@ -307,7 +311,9 @@ func (r *Runtime) release(_ http.ResponseWriter, req *http.Request, body []byte)
 	if err != nil {
 		return nil, 0, err
 	}
-	return struct{}{}, http.StatusOK, leases.Release(req.Context(), in.Envelope, in.Attempt)
+	err = leases.Release(req.Context(), in.Envelope, in.Attempt)
+	r.logEngineLeaseResult(req.Context(), "release", in.Envelope, in.Attempt, "accepted", err)
+	return struct{}{}, http.StatusOK, err
 }
 
 func (r *Runtime) complete(_ http.ResponseWriter, req *http.Request, body []byte) (any, int, error) {
@@ -332,7 +338,24 @@ func (r *Runtime) complete(_ http.ResponseWriter, req *http.Request, body []byte
 		return nil, 0, err
 	}
 	op, err := leases.Complete(req.Context(), in.Envelope, in.Attempt, in.Status, in.Result)
+	r.logEngineLeaseResult(req.Context(), "complete", in.Envelope, in.Attempt, "accepted", err)
 	return op, http.StatusOK, err
+}
+
+func (r *Runtime) logEngineLeaseResult(ctx context.Context, action string, env model.Envelope, attempt model.Attempt, outcome string, err error) {
+	caller, verified := (model.ContextIdentity{}).VerifiedComponent(ctx)
+	if !verified || caller != r.options.Submitter {
+		return
+	}
+	if err != nil {
+		outcome = "failed"
+	}
+	fields := []any{"action", action, "outcome", outcome, "recordId", env.RecordID, "operationId", env.OperationID}
+	if attempt.ID != "" {
+		fields = append(fields, "attemptId", attempt.ID, "generation", attempt.Generation)
+	}
+	fields = append(fields, causeLogFields(err)...)
+	ucplog.FromContextOrDiscard(ctx).Info("Deployment engine lease result", fields...)
 }
 
 // workHTTPRequest validates the embedded request as routed input and returns

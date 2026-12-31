@@ -144,11 +144,12 @@ func (s *deploymentClientSpy) Get(_ context.Context, deploymentID, _ string) (cl
 func Test_Bicep_Execute_PartialDeploymentCleanup(t *testing.T) {
 	const resourceID = "/subscriptions/test-sub/resourceGroups/test-rg/providers/Microsoft.ContainerInstance/ngroups/test-group"
 	for _, tt := range []struct {
-		name       string
-		properties *armdeployments.DeploymentPropertiesExtended
-		getErr     error
-		pending    bool
-		resources  []string
+		name             string
+		properties       *armdeployments.DeploymentPropertiesExtended
+		getErr           error
+		transportFailure bool
+		pending          bool
+		resources        []string
 	}{
 		{name: "failed PUT retains owned target", properties: &armdeployments.DeploymentPropertiesExtended{
 			ProvisioningState: new(armdeployments.ProvisioningStateFailed),
@@ -160,7 +161,7 @@ func Test_Bicep_Execute_PartialDeploymentCleanup(t *testing.T) {
 		}, resources: []string{resourceID}},
 		{name: "polling transport failure after success", properties: &armdeployments.DeploymentPropertiesExtended{
 			ProvisioningState: new(armdeployments.ProvisioningStateSucceeded), OutputResources: []*armdeployments.ResourceReference{{ID: new(resourceID)}},
-		}, resources: []string{resourceID}},
+		}, transportFailure: true, resources: []string{resourceID}},
 		{name: "explicit empty inventory", properties: &armdeployments.DeploymentPropertiesExtended{
 			ProvisioningState: new(armdeployments.ProvisioningStateFailed), OutputResources: []*armdeployments.ResourceReference{},
 		}, resources: []string{}},
@@ -186,17 +187,31 @@ func Test_Bicep_Execute_PartialDeploymentCleanup(t *testing.T) {
 			t.Parallel()
 			ts := registrytest.NewFakeRegistryServer(t)
 			t.Cleanup(ts.CloseServer)
+			const failureMessage = "container group is transitioning"
+			var pollErr error = &azcore.ResponseError{
+				ErrorCode: "ContainerGroupTransitioning", StatusCode: http.StatusOK,
+				RawResponse: &http.Response{Body: io.NopCloser(strings.NewReader(`{"error":{"code":"ContainerGroupTransitioning","message":"` + failureMessage + `"}}`))},
+			}
+			if tt.transportFailure {
+				pollErr = errors.New(failureMessage)
+			}
 			deploymentClient := &deploymentClientSpy{
-				response: &clients.ClientCreateOrUpdateResponse{},
-				pollErr: &azcore.ResponseError{ErrorCode: "ContainerGroupTransitioning", StatusCode: http.StatusBadRequest,
-					RawResponse: &http.Response{Body: io.NopCloser(strings.NewReader(`{"error":{"code":"ContainerGroupTransitioning","message":"container group is transitioning"}}`))}},
+				response:    &clients.ClientCreateOrUpdateResponse{},
+				pollErr:     pollErr,
 				getResponse: clients.ClientCreateOrUpdateResponse{Properties: tt.properties},
 				getErr:      tt.getErr,
 			}
 			d, resourceClient, _, _ := setupDeleteInputs(t)
 			d.DeploymentClient = deploymentClient
 			d.RegistryClient = ts.TestServer.Client()
-			output, err := d.Execute(t.Context(), driver.ExecuteOptions{
+			var diagnostic map[string]any
+			logger := funcr.NewJSON(func(line string) {
+				if strings.Contains(line, "Bicep recipe deployment failed") {
+					require.NotContains(t, line, failureMessage)
+					require.NoError(t, json.Unmarshal([]byte(line), &diagnostic))
+				}
+			}, funcr.Options{})
+			output, err := d.Execute(logr.NewContext(t.Context(), logger), driver.ExecuteOptions{
 				Recipe: recipes.ResourceMetadata{
 					Name:          "test-resource",
 					ResourceID:    "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource",
@@ -208,7 +223,17 @@ func Test_Bicep_Execute_PartialDeploymentCleanup(t *testing.T) {
 			require.ErrorAs(t, err, &recipeErr)
 			require.Equal(t, recipes.RecipeDeploymentFailed, recipeErr.ErrorDetails.Code)
 			require.Equal(t, recipes_util.ExecutionError, recipeErr.DeploymentStatus)
-			require.Equal(t, "ContainerGroupTransitioning", recipeErr.ErrorDetails.Details[0].Code)
+			require.Equal(t, deploymentClient.deploymentID, diagnostic["deploymentId"])
+			require.Equal(t, "poll", diagnostic["stage"])
+			if tt.transportFailure {
+				require.Empty(t, recipeErr.ErrorDetails.Details)
+				require.EqualValues(t, 0, diagnostic["statusCode"])
+				require.Equal(t, "", diagnostic["errorCode"])
+			} else {
+				require.Equal(t, "ContainerGroupTransitioning", recipeErr.ErrorDetails.Details[0].Code)
+				require.EqualValues(t, http.StatusOK, diagnostic["statusCode"])
+				require.Equal(t, "ContainerGroupTransitioning", diagnostic["errorCode"])
+			}
 			require.NotNil(t, output)
 			require.Equal(t, tt.resources, output.Resources)
 			require.Empty(t, output.Values)
@@ -271,10 +296,20 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 				}
 			}
 			d := &bicepDriver{DeploymentClient: client, RegistryClient: ts.TestServer.Client()}
-			output, err := d.Execute(t.Context(), driver.ExecuteOptions{
+			const recipeResourceID = "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource"
+			var diagnostic map[string]any
+			logger := funcr.NewJSON(func(line string) {
+				if strings.Contains(line, "Bicep recipe deployment failed") {
+					require.NotContains(t, line, "SubmissionError")
+					require.Equal(t, 1, strings.Count(line, `"resourceId":`))
+					require.NoError(t, json.Unmarshal([]byte(line), &diagnostic))
+				}
+			}, funcr.Options{}).WithValues("resourceId", recipeResourceID)
+			ctx := logr.NewContext(t.Context(), logger)
+			output, err := d.Execute(ctx, driver.ExecuteOptions{
 				Recipe: recipes.ResourceMetadata{
 					Name:          "test-resource",
-					ResourceID:    "/planes/radius/local/resourceGroups/test-rg/providers/Test.Resources/resources/test-resource",
+					ResourceID:    recipeResourceID,
 					EnvironmentID: "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/env",
 				},
 				Definition: recipes.EnvironmentDefinition{Name: "test-recipe", TemplatePath: ts.TestImageURL},
@@ -282,6 +317,11 @@ func Test_Bicep_Execute_UncertainSubmission(t *testing.T) {
 			var recipeErr *recipes.RecipeError
 			require.ErrorAs(t, err, &recipeErr)
 			require.Equal(t, recipes.RecipeDeploymentFailed, recipeErr.ErrorDetails.Code)
+			require.Equal(t, client.deploymentID, diagnostic["deploymentId"])
+			require.Equal(t, recipeResourceID, diagnostic["resourceId"])
+			require.Equal(t, recipeResourceID, diagnostic["recipeResourceId"])
+			require.Equal(t, "submit", diagnostic["stage"])
+			require.EqualValues(t, tt.status, diagnostic["statusCode"])
 			if tt.rejected {
 				require.Nil(t, output)
 				require.Zero(t, client.getCalls)
