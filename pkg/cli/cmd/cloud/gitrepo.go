@@ -151,26 +151,3 @@ func (r *InitRunner) setUpRepo(ctx context.Context, displayName string) error {
 	r.Output.LogInfo("\nCreated https://github.com/%s, a private repo, and pushed the first commit. Your AI agent doesn't commit or push unless you ask it to.", r.repoName())
 	return nil
 }
-
-// gitHubSource returns the GitHub repo that the folder's origin remote names, such as
-// https://github.com/contoso/plugin-gcp, or "" for none.
-func gitHubSource(ctx context.Context, dir string) string {
-	origin, err := run(ctx, "git", "-C", dir, "remote", "get-url", "origin")
-	if err != nil {
-		return ""
-	}
-	path := ""
-	switch {
-	case strings.HasPrefix(origin, "https://github.com/"):
-		path = strings.TrimPrefix(origin, "https://github.com/")
-	case strings.HasPrefix(origin, "git@github.com:"):
-		path = strings.TrimPrefix(origin, "git@github.com:")
-	default:
-		return ""
-	}
-	path = strings.TrimSuffix(strings.TrimSuffix(path, "/"), ".git")
-	if strings.Count(path, "/") != 1 {
-		return ""
-	}
-	return "https://github.com/" + path
-}

@@ -158,22 +158,3 @@ func Test_Init_Org_CommitFails(t *testing.T) {
 	require.NotContains(t, calls(t, log), "repo create")
 	require.Contains(t, err.Error(), "gh repo create me/plugin-widgets --private")
 }
-
-// publish links the image to the plugin's GitHub repo, from the folder's origin, unless --label says otherwise.
-func Test_GitHubSource(t *testing.T) {
-	fakeGH(t, nil)
-	dir := t.TempDir()
-	require.Equal(t, "", gitHubSource(t.Context(), dir))
-	_, err := run(t.Context(), "git", "init", "--quiet", dir)
-	require.NoError(t, err)
-	for remote, want := range map[string]string{
-		"https://github.com/contoso/plugin-widgets.git": "https://github.com/contoso/plugin-widgets",
-		"git@github.com:contoso/plugin-widgets.git":     "https://github.com/contoso/plugin-widgets",
-		"https://gitlab.com/contoso/plugin-widgets.git": "",
-	} {
-		_, _ = run(t.Context(), "git", "-C", dir, "remote", "remove", "origin")
-		_, err := run(t.Context(), "git", "-C", dir, "remote", "add", "origin", remote)
-		require.NoError(t, err)
-		require.Equal(t, want, gitHubSource(t.Context(), dir), remote)
-	}
-}
