@@ -18,6 +18,7 @@ package encryption
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -510,6 +511,44 @@ func (h *SensitiveDataHandler) decryptValue(ctx context.Context, value any, fiel
 	}
 
 	return result, nil
+}
+
+// RedactEncryptedValues replaces every encrypted value in data with nil. It finds them by the form they are stored in, so
+// it doesn't need the resource type's schema. Use it before a stored resource leaves its own recipe run.
+func RedactEncryptedValues(data map[string]any) {
+	for key, value := range data {
+		data[key] = redactEncryptedValue(value)
+	}
+}
+
+func redactEncryptedValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		if isStoredEncryptedValue(v) {
+			return nil
+		}
+		RedactEncryptedValues(v)
+	case []any:
+		for i := range v {
+			v[i] = redactEncryptedValue(v[i])
+		}
+	}
+	return value
+}
+
+// isStoredEncryptedValue reports whether value is a marshaled EncryptedData. It checks every field, so that a user's own
+// object that only looks similar doesn't match. Sensitive values always have an AD, and have no version when it's 0.
+func isStoredEncryptedValue(value map[string]any) bool {
+	_, hasEncrypted := value["encrypted"].(string)
+	_, hasAD := value["ad"].(string)
+	encodedNonce, _ := value["nonce"].(string)
+	nonce, err := base64.StdEncoding.DecodeString(encodedNonce)
+
+	fields := 3
+	if _, versioned := value["version"].(float64); versioned {
+		fields++
+	}
+	return hasEncrypted && hasAD && err == nil && len(nonce) == NonceSize && len(value) == fields
 }
 
 // buildAssociatedData constructs the associated data for AEAD encryption from the resource ID and field path.

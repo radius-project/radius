@@ -38,6 +38,7 @@ type encryptionUpdateFilter controller.UpdateFilter[datamodel.DynamicResource]
 // 1. Fetches the schema for the resource type to identify sensitive field paths (marked with x-radius-sensitive)
 // 2. Encrypts values at those paths using the SensitiveDataHandler
 // 3. Uses the resource ID as associated data for context binding (prevents moving encrypted values between resources)
+// 4. Records that the sensitive values are present, so the backend can tell a null set by the user from a redacted value
 //
 // If sensitive fields are not found, the resource passes through unchanged.
 func makeEncryptionFilter(
@@ -125,6 +126,8 @@ func encryptSensitiveFields(
 			},
 		}), nil
 	}
+
+	newResource.SensitiveFieldsState = v1.SensitiveFieldsStateEncrypted
 
 	logger.V(ucplog.LevelDebug).Info("Encrypted sensitive fields",
 		"count", len(sensitiveFieldPaths), "resourceType", resourceType)

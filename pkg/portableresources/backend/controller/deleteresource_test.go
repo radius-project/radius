@@ -372,6 +372,35 @@ func newUCPLoader(t *testing.T, responses map[string]ucpResponse) configloader.C
 // The fallback for a malformed application ID must not change the paths that load configuration as before: a valid
 // application still selects its own namespace, and a failed lookup stops the delete before the processor runs and
 // before the resource is removed from the database.
+// A resource whose deployment failed before its recipe ran still has its encrypted value.
+func TestDeleteResource_Run_EncryptedValueIsNotPassedToRecipe(t *testing.T) {
+	mctrl := gomock.NewController(t)
+	db := database.NewMockClient(mctrl)
+	eng := engine.NewMockEngine(mctrl)
+	cfg := configloader.NewMockConfigurationLoader(mctrl)
+	resource := &TestResource{ID: TestResourceID, Type: TestResourceType}
+	resource.Properties.Environment = TestEnvironmentID
+	encrypted := map[string]any{"version": float64(1), "encrypted": "Y2lwaGVydGV4dA==", "nonce": "MTIzNDU2Nzg5MDEy", "ad": "aGFzaA=="}
+	resource.Properties.Credentials = map[string]any{"username": "admin", "password": encrypted}
+	resource.Properties.Recipe.Parameters = map[string]any{"size": "small", "login": map[string]any{"token": encrypted}}
+	db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: resource, ETag: "etag"}, nil)
+	db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).Return(nil)
+	cfg.EXPECT().LoadConfiguration(gomock.Any(), gomock.Any()).Return(&recipes.Configuration{}, nil)
+	eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
+		require.Equal(t, map[string]any{"username": "admin", "password": nil}, opts.Recipe.Properties["credentials"])
+		require.Equal(t, map[string]any{"size": "small", "login": map[string]any{"token": nil}}, opts.Recipe.Parameters)
+		// The resource can be saved again during the delete, so it keeps its values.
+		require.Equal(t, map[string]any{"token": encrypted}, resource.Properties.Recipe.Parameters["login"])
+		return nil
+	})
+
+	controller, err := NewDeleteResource(ctrl.Options{DatabaseClient: db}, successProcessorReference, eng, cfg)
+	require.NoError(t, err)
+	result, err := controller.Run(t.Context(), &ctrl.Request{ResourceID: TestResourceID})
+	require.NoError(t, err)
+	require.Equal(t, ctrl.Result{}, result)
+}
+
 func TestDeleteResource_Run_RuntimeConfiguration(t *testing.T) {
 	for _, tt := range []struct {
 		name          string

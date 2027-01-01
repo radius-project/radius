@@ -29,6 +29,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/components/database"
+	recipecontroller "github.com/radius-project/radius/pkg/portableresources/backend/controller"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview/fake"
@@ -350,6 +351,19 @@ func Test_DynamicResourceController_Run(t *testing.T) {
 			}),
 		},
 		{
+			// An older version redacted the resource, then stopped. The null isn't the request's fault.
+			name:         "redacted value from an interrupted run",
+			resourceType: recipeResourceType,
+			method:       v1.OperationPut,
+			setupDB: func(db *database.MockClient, resourceID string) {
+				db.EXPECT().Get(gomock.Any(), resourceID).Return(&database.Object{Data: map[string]any{"properties": map[string]any{"password": nil}}}, nil)
+			},
+			want: ctrl.NewFailedResult(v1.ErrorDetails{
+				Code:    recipecontroller.ErrSensitiveValuesRemoved.Code,
+				Message: recipecontroller.ErrSensitiveValuesRemoved.Message,
+			}),
+		},
+		{
 			// A database failure is not the request's fault: it must not come
 			// back as InvalidRequestContent.
 			name:         "dependency failure reading the resource",
@@ -393,7 +407,8 @@ func Test_DynamicResourceController_Run(t *testing.T) {
 								Schema: map[string]any{
 									"type": "object",
 									"properties": map[string]any{
-										"size": map[string]any{"type": "string"},
+										"size":     map[string]any{"type": "string"},
+										"password": map[string]any{"type": "string", "x-radius-sensitive": true},
 									},
 								},
 							},

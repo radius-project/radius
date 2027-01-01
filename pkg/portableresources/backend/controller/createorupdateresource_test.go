@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -34,12 +35,14 @@ import (
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	controllerfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/crypto/encryption"
 	dynamicdm "github.com/radius-project/radius/pkg/dynamicrp/datamodel"
 	"github.com/radius-project/radius/pkg/portableresources"
@@ -1155,6 +1158,172 @@ func TestCreateOrUpdateResource_Run_SensitiveRedaction(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, ctrl.Result{}, res)
+}
+
+// sensitiveTestRun runs the create or update controller for a dynamic resource stored in an in-memory database.
+type sensitiveTestRun struct {
+	store   database.Client
+	handler *encryption.SensitiveDataHandler
+	kube    runtimeclient.Client
+	engine  *engine.MockEngine
+	loader  *configloader.MockConfigurationLoader
+}
+
+func newSensitiveTestRun(t *testing.T) *sensitiveTestRun {
+	t.Helper()
+
+	key, err := encryption.GenerateKey()
+	require.NoError(t, err)
+	provider, err := encryption.NewInMemoryKeyProvider(key)
+	require.NoError(t, err)
+	handler, err := encryption.NewSensitiveDataHandlerFromProvider(t.Context(), provider)
+	require.NoError(t, err)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	secret := &corev1.Secret{
+		Name:      encryption.DefaultEncryptionKeySecretName,
+		Namespace: encryption.RadiusNamespace,
+		Data:      map[string][]byte{encryption.DefaultEncryptionKeySecretKey: mustKeyStoreJSON(t, key)},
+	}
+
+	mctrl := gomock.NewController(t)
+	loader := configloader.NewMockConfigurationLoader(mctrl)
+	loader.EXPECT().LoadConfiguration(gomock.Any(), gomock.Any()).Return(&recipes.Configuration{}, nil).AnyTimes()
+
+	return &sensitiveTestRun{
+		store:   inmemory.NewClient(),
+		handler: handler,
+		kube:    controllerfake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build(),
+		engine:  engine.NewMockEngine(mctrl),
+		loader:  loader,
+	}
+}
+
+// save stores the resource the way the frontend does, with its password encrypted.
+func (r *sensitiveTestRun) save(t *testing.T, state v1.SensitiveFieldsState, properties map[string]any) {
+	t.Helper()
+
+	properties["environment"] = TestEnvironmentID
+	require.NoError(t, r.handler.EncryptSensitiveFields(properties, []string{"password", "token"}, TestResourceID))
+	resource := &dynamicdm.DynamicResource{Properties: properties}
+	resource.ID = TestResourceID
+	resource.Type = TestResourceType
+	resource.UpdatedAPIVersion = "2024-01-01"
+	resource.SensitiveFieldsState = state
+	require.NoError(t, r.store.Save(t.Context(), &database.Object{ID: TestResourceID, Data: resource}))
+}
+
+func (r *sensitiveTestRun) run(t *testing.T, sensitive bool) (ctrl.Result, error) {
+	t.Helper()
+
+	field := map[string]any{"type": "string", "nullable": true, "x-radius-sensitive": sensitive}
+	ucpClient, err := testUCPClientFactory(map[string]any{"properties": map[string]any{"password": field, "token": field}})
+	require.NoError(t, err)
+	controller, err := NewCreateOrUpdateResource(
+		ctrl.Options{DatabaseClient: r.store, UcpClient: ucpClient, KubeClient: r.kube},
+		processors.ResourceProcessor[*dynamicdm.DynamicResource, dynamicdm.DynamicResource](&noopDynamicProcessor{}), r.engine, r.loader)
+	require.NoError(t, err)
+	return controller.Run(t.Context(), &ctrl.Request{OperationID: uuid.New(), ResourceID: TestResourceID})
+}
+
+type noopDynamicProcessor struct{}
+
+func (*noopDynamicProcessor) Process(context.Context, *dynamicdm.DynamicResource, processors.Options) error {
+	return nil
+}
+
+func (*noopDynamicProcessor) Delete(context.Context, *dynamicdm.DynamicResource, processors.Options) error {
+	return nil
+}
+
+var sensitiveValuesRemoved = ctrl.NewFailedResult(v1.ErrorDetails{
+	Code:    v1.CodeInternal,
+	Message: ErrSensitiveValuesRemoved.Message,
+})
+
+// The process stops while the recipe runs, and the operation runs again from the same store.
+func TestCreateOrUpdateResource_Run_InterruptedWithSensitiveFields(t *testing.T) {
+	tests := []struct {
+		name string
+		// properties are the sensitive properties that the user set.
+		properties map[string]any
+		// unmarked reports that the schema no longer marks the fields as sensitive when the operation runs again.
+		unmarked bool
+		// rerun reports that the recipe runs again, with the same input as the first time.
+		rerun bool
+	}{
+		{name: "value set", properties: map[string]any{"password": "p@ss"}},
+		{name: "one of two values set", properties: map[string]any{"password": "p@ss", "token": nil}},
+		{name: "empty value set", properties: map[string]any{"password": ""}},
+		{name: "value set and field no longer sensitive", properties: map[string]any{"password": "p@ss"}, unmarked: true},
+		{name: "no value set", properties: map[string]any{}, rerun: true},
+		{name: "null set", properties: map[string]any{"password": nil}, rerun: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := newSensitiveTestRun(t)
+			want := maps.Clone(tt.properties)
+			want["environment"] = TestEnvironmentID
+			run.save(t, v1.SensitiveFieldsStateEncrypted, tt.properties)
+
+			const stopped = "the process stopped"
+			run.engine.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.ExecuteOptions) (*recipes.RecipeOutput, error) {
+				require.Equal(t, want, opts.Recipe.Properties)
+				panic(stopped)
+			})
+			require.PanicsWithValue(t, stopped, func() { _, _ = run.run(t, true) })
+
+			if !tt.rerun {
+				// The mock fails the test if the recipe runs again.
+				result, err := run.run(t, !tt.unmarked)
+				require.NoError(t, err)
+				require.Equal(t, sensitiveValuesRemoved, result)
+				return
+			}
+
+			run.engine.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.ExecuteOptions) (*recipes.RecipeOutput, error) {
+				require.Equal(t, want, opts.Recipe.Properties)
+				return &recipes.RecipeOutput{}, nil
+			})
+			result, err := run.run(t, true)
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{}, result)
+		})
+	}
+}
+
+// An older version saved the resource, without a sensitive fields state, and its operation runs after an upgrade.
+func TestCreateOrUpdateResource_Run_SensitiveFieldsSavedByOlderVersion(t *testing.T) {
+	t.Run("already redacted", func(t *testing.T) {
+		run := newSensitiveTestRun(t)
+		run.save(t, "", map[string]any{"password": nil})
+
+		result, err := run.run(t, true)
+		require.NoError(t, err)
+		require.Equal(t, sensitiveValuesRemoved, result)
+	})
+
+	for name, properties := range map[string]map[string]any{
+		"not redacted yet": {"password": "p@ss", "token": nil},
+		"no value set":     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := newSensitiveTestRun(t)
+			want := maps.Clone(properties)
+			want["environment"] = TestEnvironmentID
+			run.save(t, "", properties)
+			run.engine.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.ExecuteOptions) (*recipes.RecipeOutput, error) {
+				require.Equal(t, want, opts.Recipe.Properties)
+				return &recipes.RecipeOutput{}, nil
+			})
+
+			result, err := run.run(t, true)
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{}, result)
+		})
+	}
 }
 
 func TestCreateOrUpdateResource_Run_SensitiveMissingKey(t *testing.T) {
