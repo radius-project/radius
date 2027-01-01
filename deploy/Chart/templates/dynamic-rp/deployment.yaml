@@ -50,6 +50,12 @@ spec:
       imagePullSecrets:
         {{- toYaml .Values.global.imagePullSecrets | nindent 6 }}
       {{- end }}
+      {{- with .Values.dynamicrp.seccompProfile }}
+      # The buildkitd sidecar sets its own Unconfined profile, which overrides this one.
+      securityContext:
+        seccompProfile:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
       {{- if or (eq .Values.global.terraform.enabled true) .Values.dynamicrp.buildkit.enabled .Values.global.appendRootCA.cert }}
       initContainers:
       {{- if .Values.global.appendRootCA.cert }}
