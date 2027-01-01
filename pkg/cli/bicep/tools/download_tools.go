@@ -33,7 +33,7 @@ import (
 const (
 	// bicepVersion is the pinned version of the Bicep CLI to download.
 	// Keep synchronized with build/tools.yaml; upgrades require registry compatibility testing.
-	bicepVersion = "v0.49.2"
+	bicepVersion = "v0.50.24"
 
 	// BicepVersion is the version of the Bicep CLI downloaded by rad.
 	BicepVersion = bicepVersion
@@ -57,12 +57,12 @@ var validPlatforms = map[string]string{
 
 // Generated from build/tools.yaml by make update-tools; do not edit these pins.
 var bicepChecksums = map[string]string{
-	"bicep-osx-x64":       "1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e",
-	"bicep-osx-arm64":     "8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68",
-	"bicep-linux-x64":     "0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5",
-	"bicep-linux-arm64":   "48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e",
-	"bicep-win-x64.exe":   "acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3",
-	"bicep-win-arm64.exe": "0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea",
+	"bicep-osx-x64":       "891f97bb29f1d02deae5f8da6b992e56b495cb3d2158fcd7f56b42715d8d5e1d",
+	"bicep-osx-arm64":     "73ad379452de172d53c552efd2c5352bd544fe375c03c4d76e38729646e4cd71",
+	"bicep-linux-x64":     "34ed5bae619f0f3ed2a131ea8b297a4a7236ca848ff31118a36732b52885a01f",
+	"bicep-linux-arm64":   "d14c0eca310fba0e57215b8b36c00f8e7bdd08cff82ed7ab30a749effc971f7d",
+	"bicep-win-x64.exe":   "866f25afc761a77099ca560ce185f07954b588056a6d71b1e7bc973f60275f4f",
+	"bicep-win-arm64.exe": "5ebc52f666dc76435fdccea150970098277eee00c9a78d1b5be376faefa47820",
 }
 
 // GetLocalFilepath returns the local binary file path. It does not verify that the file

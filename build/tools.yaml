@@ -37,7 +37,7 @@ tools:
 
   - name: bicep
     makePrefix: BICEP
-    version: v0.49.2
+    version: v0.50.24
     update: true
     notes: Review registry and extension compatibility when upgrading; local registries and custom clouds require explicit trust.
     source:
@@ -48,22 +48,22 @@ tools:
     platforms:
       linux_amd64:
         asset: bicep-linux-x64
-        checksum: 0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5
+        checksum: 34ed5bae619f0f3ed2a131ea8b297a4a7236ca848ff31118a36732b52885a01f
       linux_arm64:
         asset: bicep-linux-arm64
-        checksum: 48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e
+        checksum: d14c0eca310fba0e57215b8b36c00f8e7bdd08cff82ed7ab30a749effc971f7d
       darwin_amd64:
         asset: bicep-osx-x64
-        checksum: 1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e
+        checksum: 891f97bb29f1d02deae5f8da6b992e56b495cb3d2158fcd7f56b42715d8d5e1d
       darwin_arm64:
         asset: bicep-osx-arm64
-        checksum: 8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68
+        checksum: 73ad379452de172d53c552efd2c5352bd544fe375c03c4d76e38729646e4cd71
       windows_amd64:
         asset: bicep-win-x64.exe
-        checksum: acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3
+        checksum: 866f25afc761a77099ca560ce185f07954b588056a6d71b1e7bc973f60275f4f
       windows_arm64:
         asset: bicep-win-arm64.exe
-        checksum: 0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea
+        checksum: 5ebc52f666dc76435fdccea150970098277eee00c9a78d1b5be376faefa47820
     checksumSource:
       type: download
     versionFiles:
@@ -104,7 +104,7 @@ tools:
 
   - name: kubectl
     makePrefix: KUBECTL
-    version: v1.37.3
+    version: v1.38.0
     source:
       type: stable-text
       repository: kubernetes/kubernetes
@@ -113,16 +113,16 @@ tools:
     platforms:
       linux_amd64:
         asset: kubectl
-        checksum: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+        checksum: 1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd
       linux_arm64:
         asset: kubectl
-        checksum: da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f
+        checksum: 221b7e17e75568a6b65f8c73e8c2db5392784c0083328b83e9c80e603817eee0
       darwin_amd64:
         asset: kubectl
-        checksum: 82db1bc2b466e9f46ed36d609d8c10523a425664e6e648a666df252b9502fe9e
+        checksum: 6794699814a5bb1f461b8ce06b6c4edde128273810d683032be8a2a752496f68
       darwin_arm64:
         asset: kubectl
-        checksum: 7ac1234e7731e902e5ab2153e2ed29bbe7abddd7b0be5ffd94afb7df47da8f27
+        checksum: 6a684d35df8804a63611144380b918cbcc0874a316f0c41917fbb1c167b2b978
     checksumSource:
       type: url-file
       urlTemplate: https://dl.k8s.io/release/{version}/bin/{os}/{arch}/kubectl.sha256
@@ -260,7 +260,7 @@ tools:
 
   - name: syft
     makePrefix: SYFT
-    version: v1.57.2
+    version: v1.58.0
     source:
       type: github-release
       repository: anchore/syft
@@ -269,16 +269,16 @@ tools:
     platforms:
       linux_amd64:
         asset: syft_{version_no_v}_linux_amd64.tar.gz
-        checksum: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        checksum: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
       linux_arm64:
         asset: syft_{version_no_v}_linux_arm64.tar.gz
-        checksum: 8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
+        checksum: 3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2
       darwin_amd64:
         asset: syft_{version_no_v}_darwin_amd64.tar.gz
-        checksum: 73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908
+        checksum: 2c9a9b71cc4437e3cf32a4f1ff05867cb4afc8a8f7fa93ee1dc4dcd6de632cc4
       darwin_arm64:
         asset: syft_{version_no_v}_darwin_arm64.tar.gz
-        checksum: 38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224
+        checksum: 24818be31c9473ad791e80802412e0942da8a2747facb53432b0c3053a699053
     checksumSource:
       type: github-release-file
       fileTemplate: syft_{version_no_v}_checksums.txt
@@ -286,7 +286,7 @@ tools:
 
   - name: copa
     makePrefix: COPA
-    version: v0.15.0
+    version: v0.16.0
     source:
       type: github-release
       repository: project-copacetic/copacetic
@@ -295,16 +295,16 @@ tools:
     platforms:
       linux_amd64:
         asset: copa_{version_no_v}_linux_amd64.tar.gz
-        checksum: cff3fe9320f3bd24bafcfd0ce877ef57e23acad0836da0ac6c253919f71c9cad
+        checksum: 49fcebeaf5456b7aaaf9f9d2d03d89601e87138107d6567dd1e7b19ad81fa196
       linux_arm64:
         asset: copa_{version_no_v}_linux_arm64.tar.gz
-        checksum: 2444b6109c6164beef980641ec5f2813bc42b1703add6dd73591ace23051ca8f
+        checksum: e19d15468226f26c651b34c66a51a941c6edf691261d7022ff55b23677c2cdf6
       darwin_amd64:
         asset: copa_{version_no_v}_darwin_amd64.tar.gz
-        checksum: 47143388c7897e6dc1f73b28d32e6e260c5fa6a9f14e943f040490a373dd21bf
+        checksum: 55bc5f72a51e9c0a289fda2bc9dce34d6de63e9628bf1efda40458b523753fbf
       darwin_arm64:
         asset: copa_{version_no_v}_darwin_arm64.tar.gz
-        checksum: b91309b46360c3294bd723399d06523163b387c46245e6c9f97e65e172f453b5
+        checksum: 97e57060ca2be46b1f6a76e5ff62be5f49b71ae0195fc4a36c329715794158c0
     checksumSource:
       type: github-release-file
       fileTemplate: copacetic_checksums.txt
@@ -425,7 +425,7 @@ tools:
 
   - name: oras
     makePrefix: ORAS
-    version: v1.4.0
+    version: v1.5.0
     source:
       type: github-release
       repository: oras-project/oras
@@ -434,16 +434,16 @@ tools:
     platforms:
       linux_amd64:
         asset: oras_{version_no_v}_linux_amd64.tar.gz
-        checksum: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+        checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
       linux_arm64:
         asset: oras_{version_no_v}_linux_arm64.tar.gz
-        checksum: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
+        checksum: 26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf3eba95
       darwin_amd64:
         asset: oras_{version_no_v}_darwin_amd64.tar.gz
-        checksum: 17d5c1b435023fe86c3a36bfbf048ac352c61484350c5250ce31131f104a2802
+        checksum: 4a3b4f6840243bdcc0b7ec6680daf55fbfa5b925182255901fc5175d65fda2f2
       darwin_arm64:
         asset: oras_{version_no_v}_darwin_arm64.tar.gz
-        checksum: 0a7f499bb28793a97bd0939de8654607e753ff6082fd72697a700868b9cdab53
+        checksum: a863b01fcd45366c9eb203a4a3665675d23201ea50c86c180cfcd66c25d00360
     checksumSource:
       type: github-release-file
       fileTemplate: oras_{version_no_v}_checksums.txt
@@ -502,7 +502,7 @@ tools:
 
   - name: dlv
     makePrefix: DLV
-    version: v1.27.2
+    version: v1.28.0
     source:
       type: github-release
       repository: go-delve/delve
