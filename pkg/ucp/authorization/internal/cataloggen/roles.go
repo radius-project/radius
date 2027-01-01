@@ -86,6 +86,8 @@ func ReleaseRoles() map[string][]string {
 		// New namespaces do not enter applicationResources without a reviewed change.
 		"Radius.Messaging/kafka", "Radius.Messaging/rabbitMQ", "Radius.AI/search",
 		"Radius.AI/models", "Radius.Storage/objectStorage",
+		"Radius.Dapr/configurationStores", "Radius.Dapr/pubSubBrokers",
+		"Radius.Dapr/secretStores", "Radius.Dapr/stateStores",
 	})
 	reader := typePermissions(readerTypes, "read")
 	reader = append(reader, "Radius.Core/applications/getGraph/action", "Applications.Core/applications/getGraph/action",

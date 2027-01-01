@@ -1,0 +1,1379 @@
+[
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "auth",
+    "properties": {
+      "secretStore": {
+        "description": "(Optional) The name of the Dapr secret store component that resolves `secretKeyRef` values. Defaults to the Kubernetes secret store.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/1"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "BooleanType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "connectionsAdditionalProperties",
+    "properties": {
+      "disableDefaultEnvVars": {
+        "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/6"
+        }
+      },
+      "source": {
+        "description": "Resource ID of the source resource for this connection.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/7"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/8"
+    },
+    "name": "connections",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "secretKeyRef",
+    "properties": {
+      "key": {
+        "description": "(Required) The key to select in the secret. If the secret value is a string, use the secret name.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/11"
+        }
+      },
+      "name": {
+        "description": "(Required) The secret name in the Dapr secret store.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/12"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "metadataAdditionalProperties",
+    "properties": {
+      "secretKeyRef": {
+        "description": "(Optional) A reference to a value in the Dapr secret store set in `auth.secretStore`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/13"
+        }
+      },
+      "value": {
+        "description": "(Optional) The plain text value of the metadata entry.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/14"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/15"
+    },
+    "name": "metadata",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/17"
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "configurationStoresProperties",
+    "properties": {
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/0"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/2"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 0,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/4"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `configuration.redis` or `configuration.postgresql`. If not set, the Recipe deploys a default Redis configuration store. See https://docs.dapr.io/reference/components-reference/supported-configuration-stores/ for values.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/9"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/10"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default configuration store, these entries override the default metadata.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/16"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/18"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/19"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "2025-08-01-preview"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "Radius.Dapr/configurationStores"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "Radius.Dapr/configurationStores@2025-08-01-preview",
+    "properties": {
+      "apiVersion": {
+        "description": "The API version.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/23"
+        }
+      },
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/0"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/2"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 2,
+        "type": {
+          "$ref": "#/3"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/4"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `configuration.redis` or `configuration.postgresql`. If not set, the Recipe deploys a default Redis configuration store. See https://docs.dapr.io/reference/components-reference/supported-configuration-stores/ for values.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/5"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/9"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/10"
+        }
+      },
+      "id": {
+        "description": "The resource id.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/25"
+        }
+      },
+      "location": {
+        "description": "The resource location.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/22"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default configuration store, these entries override the default metadata.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/16"
+        }
+      },
+      "name": {
+        "description": "The resource name.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/21"
+        }
+      },
+      "properties": {
+        "description": "The resource properties.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/20"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/18"
+        }
+      },
+      "type": {
+        "description": "The resource type.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/24"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/19"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/26"
+    },
+    "name": "Radius.Dapr/configurationStores@2025-08-01-preview",
+    "readableScopes": 0,
+    "writableScopes": 0
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "auth",
+    "properties": {
+      "secretStore": {
+        "description": "(Optional) The name of the Dapr secret store component that resolves `secretKeyRef` values. Defaults to the Kubernetes secret store.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/29"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "connectionsAdditionalProperties",
+    "properties": {
+      "disableDefaultEnvVars": {
+        "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/6"
+        }
+      },
+      "source": {
+        "description": "Resource ID of the source resource for this connection.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/34"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/35"
+    },
+    "name": "connections",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "secretKeyRef",
+    "properties": {
+      "key": {
+        "description": "(Required) The key to select in the secret. If the secret value is a string, use the secret name.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/38"
+        }
+      },
+      "name": {
+        "description": "(Required) The secret name in the Dapr secret store.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/39"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "metadataAdditionalProperties",
+    "properties": {
+      "secretKeyRef": {
+        "description": "(Optional) A reference to a value in the Dapr secret store set in `auth.secretStore`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/40"
+        }
+      },
+      "value": {
+        "description": "(Optional) The plain text value of the metadata entry.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/41"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/42"
+    },
+    "name": "metadata",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/44"
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "pubSubBrokersProperties",
+    "properties": {
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/28"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/30"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 0,
+        "type": {
+          "$ref": "#/31"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/32"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `pubsub.redis` or `pubsub.kafka`. If not set, the Recipe deploys a default Redis pub/sub broker. See https://docs.dapr.io/reference/components-reference/supported-pubsub/ for values.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/33"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/36"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/37"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default pub/sub broker, these entries override the default metadata.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/43"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/45"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/46"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "2025-08-01-preview"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "Radius.Dapr/pubSubBrokers"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "Radius.Dapr/pubSubBrokers@2025-08-01-preview",
+    "properties": {
+      "apiVersion": {
+        "description": "The API version.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/50"
+        }
+      },
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/28"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/30"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 2,
+        "type": {
+          "$ref": "#/31"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/32"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `pubsub.redis` or `pubsub.kafka`. If not set, the Recipe deploys a default Redis pub/sub broker. See https://docs.dapr.io/reference/components-reference/supported-pubsub/ for values.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/33"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/36"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/37"
+        }
+      },
+      "id": {
+        "description": "The resource id.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/52"
+        }
+      },
+      "location": {
+        "description": "The resource location.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/49"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default pub/sub broker, these entries override the default metadata.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/43"
+        }
+      },
+      "name": {
+        "description": "The resource name.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/48"
+        }
+      },
+      "properties": {
+        "description": "The resource properties.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/47"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/45"
+        }
+      },
+      "type": {
+        "description": "The resource type.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/51"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/46"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/53"
+    },
+    "name": "Radius.Dapr/pubSubBrokers@2025-08-01-preview",
+    "readableScopes": 0,
+    "writableScopes": 0
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "connectionsAdditionalProperties",
+    "properties": {
+      "disableDefaultEnvVars": {
+        "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/6"
+        }
+      },
+      "source": {
+        "description": "Resource ID of the source resource for this connection.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/59"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/60"
+    },
+    "name": "connections",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "secretKeyRef",
+    "properties": {
+      "key": {
+        "description": "(Required) The key to select in the Kubernetes secret.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/63"
+        }
+      },
+      "name": {
+        "description": "(Required) The name of the Kubernetes secret.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/64"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "metadataAdditionalProperties",
+    "properties": {
+      "secretKeyRef": {
+        "description": "(Optional) A reference to a value in a Kubernetes secret in the namespace of the component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/65"
+        }
+      },
+      "value": {
+        "description": "(Optional) The plain text value of the metadata entry.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/66"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/67"
+    },
+    "name": "metadata",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/69"
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "secretStoresProperties",
+    "properties": {
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/55"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 0,
+        "type": {
+          "$ref": "#/56"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client and in `auth.secretStore` of other Dapr components.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/57"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `secretstores.kubernetes` or `secretstores.azure.keyvault`. If not set, the Recipe deploys a `secretstores.kubernetes` component. See https://docs.dapr.io/reference/components-reference/supported-secret-stores/ for values.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/58"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/61"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/62"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. A `secretKeyRef` in a secret store component reads a Kubernetes secret.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/68"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/70"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/71"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "2025-08-01-preview"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "Radius.Dapr/secretStores"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "Radius.Dapr/secretStores@2025-08-01-preview",
+    "properties": {
+      "apiVersion": {
+        "description": "The API version.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/75"
+        }
+      },
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/55"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 2,
+        "type": {
+          "$ref": "#/56"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client and in `auth.secretStore` of other Dapr components.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/57"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `secretstores.kubernetes` or `secretstores.azure.keyvault`. If not set, the Recipe deploys a `secretstores.kubernetes` component. See https://docs.dapr.io/reference/components-reference/supported-secret-stores/ for values.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/58"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/61"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/62"
+        }
+      },
+      "id": {
+        "description": "The resource id.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/77"
+        }
+      },
+      "location": {
+        "description": "The resource location.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/74"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. A `secretKeyRef` in a secret store component reads a Kubernetes secret.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/68"
+        }
+      },
+      "name": {
+        "description": "The resource name.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/73"
+        }
+      },
+      "properties": {
+        "description": "The resource properties.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/72"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/70"
+        }
+      },
+      "type": {
+        "description": "The resource type.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/76"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/71"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/78"
+    },
+    "name": "Radius.Dapr/secretStores@2025-08-01-preview",
+    "readableScopes": 0,
+    "writableScopes": 0
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "auth",
+    "properties": {
+      "secretStore": {
+        "description": "(Optional) The name of the Dapr secret store component that resolves `secretKeyRef` values. Defaults to the Kubernetes secret store.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/81"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "connectionsAdditionalProperties",
+    "properties": {
+      "disableDefaultEnvVars": {
+        "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/6"
+        }
+      },
+      "source": {
+        "description": "Resource ID of the source resource for this connection.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/86"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/87"
+    },
+    "name": "connections",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "secretKeyRef",
+    "properties": {
+      "key": {
+        "description": "(Required) The key to select in the secret. If the secret value is a string, use the secret name.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/90"
+        }
+      },
+      "name": {
+        "description": "(Required) The secret name in the Dapr secret store.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/91"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "metadataAdditionalProperties",
+    "properties": {
+      "secretKeyRef": {
+        "description": "(Optional) A reference to a value in the Dapr secret store set in `auth.secretStore`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/92"
+        }
+      },
+      "value": {
+        "description": "(Optional) The plain text value of the metadata entry.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/93"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ObjectType",
+    "additionalProperties": {
+      "$ref": "#/94"
+    },
+    "name": "metadata",
+    "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ArrayType",
+    "itemType": {
+      "$ref": "#/96"
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "stateStoresProperties",
+    "properties": {
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/80"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/82"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 0,
+        "type": {
+          "$ref": "#/83"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/84"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `state.redis` or `state.postgresql`. If not set, the Recipe deploys a default Redis state store. See https://docs.dapr.io/reference/components-reference/supported-state-stores/ for values.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/85"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/88"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/89"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default state store, these entries override the default metadata.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/95"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/97"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/98"
+        }
+      }
+    }
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "2025-08-01-preview"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "Radius.Dapr/stateStores"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "ObjectType",
+    "name": "Radius.Dapr/stateStores@2025-08-01-preview",
+    "properties": {
+      "apiVersion": {
+        "description": "The API version.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/102"
+        }
+      },
+      "application": {
+        "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/80"
+        }
+      },
+      "auth": {
+        "description": "(Optional) Authentication settings for the Dapr component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/82"
+        }
+      },
+      "codeReference": {
+        "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
+        "flags": 2,
+        "type": {
+          "$ref": "#/83"
+        }
+      },
+      "componentName": {
+        "description": "(Read Only) The name of the Dapr component. Use this value with the Dapr client.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/84"
+        }
+      },
+      "componentType": {
+        "description": "(Optional) The Dapr component type, such as `state.redis` or `state.postgresql`. If not set, the Recipe deploys a default Redis state store. See https://docs.dapr.io/reference/components-reference/supported-state-stores/ for values.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/85"
+        }
+      },
+      "connections": {
+        "description": "Map of connection name to connection data.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/88"
+        }
+      },
+      "environment": {
+        "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/89"
+        }
+      },
+      "id": {
+        "description": "The resource id.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/104"
+        }
+      },
+      "location": {
+        "description": "The resource location.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/101"
+        }
+      },
+      "metadata": {
+        "description": "(Optional) Map of Dapr component metadata names to values. Each entry must set `value` or `secretKeyRef`. Do not put secret material in `value`; use `secretKeyRef`. When the Recipe deploys the default state store, these entries override the default metadata.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/95"
+        }
+      },
+      "name": {
+        "description": "The resource name.",
+        "flags": 17,
+        "type": {
+          "$ref": "#/100"
+        }
+      },
+      "properties": {
+        "description": "The resource properties.",
+        "flags": 1,
+        "type": {
+          "$ref": "#/99"
+        }
+      },
+      "scopes": {
+        "description": "(Optional) The Dapr app IDs that can use this component. Set each value to the `daprSidecar.appId` of a consumer container. A Radius connection does not limit access by itself. If not set, every Dapr app in the namespace can use the component.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/97"
+        }
+      },
+      "type": {
+        "description": "The resource type.",
+        "flags": 10,
+        "type": {
+          "$ref": "#/103"
+        }
+      },
+      "version": {
+        "description": "(Optional) The Dapr component version. Defaults to `v1`.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/98"
+        }
+      }
+    }
+  },
+  {
+    "$type": "ResourceType",
+    "body": {
+      "$ref": "#/105"
+    },
+    "name": "Radius.Dapr/stateStores@2025-08-01-preview",
+    "readableScopes": 0,
+    "writableScopes": 0
+  }
+]

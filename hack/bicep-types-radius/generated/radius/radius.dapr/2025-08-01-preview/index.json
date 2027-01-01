@@ -1,0 +1,21 @@
+{
+  "resources": {
+    "Radius.Dapr/configurationStores@2025-08-01-preview": {
+      "$ref": "types.json#/27"
+    },
+    "Radius.Dapr/pubSubBrokers@2025-08-01-preview": {
+      "$ref": "types.json#/54"
+    },
+    "Radius.Dapr/secretStores@2025-08-01-preview": {
+      "$ref": "types.json#/79"
+    },
+    "Radius.Dapr/stateStores@2025-08-01-preview": {
+      "$ref": "types.json#/106"
+    }
+  },
+  "resourceFunctions": {},
+  "settings": {
+    "name": "radiusradiusdapr",
+    "version": "0.0.1"
+  }
+}

@@ -198,6 +198,85 @@ func Test_registerResourceProviderDirect(t *testing.T) {
 		require.NotNil(t, obj)
 	})
 
+	t.Run("keeps API registrations and drops removed built-in entries on upgrade", func(t *testing.T) {
+		t.Parallel()
+		dbClient := inmemory.NewClient()
+		const rpID = "/planes/radius/local/providers/System.Resources/resourceProviders/MyCompany.Resources"
+		const locationID = rpID + "/locations/global"
+		const summaryID = "/planes/radius/local/providers/System.Resources/resourceProviderSummaries/MyCompany.Resources"
+
+		// An earlier release registered widgets and gadgets from the manifest.
+		previous := createTestResourceProvider()
+		previous.Types["gadgets"] = &manifest.ResourceType{
+			APIVersions: map[string]*manifest.ResourceTypeAPIVersion{
+				"2023-10-01-preview": {Schema: map[string]any{}},
+			},
+		}
+		require.NoError(t, registerResourceProviderDirect(t.Context(), dbClient, "local", previous))
+
+		// A user then registered a new type and a new API version of widgets through the API.
+		userSchema := map[string]any{"type": "object"}
+		apiWritten := func(id, name, typ string) v1.BaseResource {
+			return v1.BaseResource{
+				TrackedResource:  v1.TrackedResource{ID: id, Name: name, Type: typ},
+				InternalMetadata: v1.InternalMetadata{UpdatedAPIVersion: "2023-10-01-preview"},
+			}
+		}
+		require.NoError(t, saveResource(t.Context(), dbClient, rpID+"/resourceTypes/userThings", &datamodel.ResourceType{
+			BaseResource: apiWritten(rpID+"/resourceTypes/userThings", "userThings", datamodel.ResourceTypeResourceType),
+		}))
+		require.NoError(t, saveResource(t.Context(), dbClient, rpID+"/resourceTypes/userThings/apiVersions/2024-01-01", &datamodel.APIVersion{
+			BaseResource: apiWritten(rpID+"/resourceTypes/userThings/apiVersions/2024-01-01", "2024-01-01", datamodel.APIVersionResourceType),
+		}))
+		require.NoError(t, saveResource(t.Context(), dbClient, rpID+"/resourceTypes/widgets/apiVersions/2099-01-01-preview", &datamodel.APIVersion{
+			BaseResource: apiWritten(rpID+"/resourceTypes/widgets/apiVersions/2099-01-01-preview", "2099-01-01-preview", datamodel.APIVersionResourceType),
+		}))
+
+		obj, err := dbClient.Get(t.Context(), locationID)
+		require.NoError(t, err)
+		location := &datamodel.Location{}
+		require.NoError(t, obj.As(location))
+		location.Properties.ResourceTypes["userThings"] = datamodel.LocationResourceTypeConfiguration{
+			APIVersions: map[string]datamodel.LocationAPIVersionConfiguration{"2024-01-01": {}},
+		}
+		location.Properties.ResourceTypes["widgets"].APIVersions["2099-01-01-preview"] = datamodel.LocationAPIVersionConfiguration{}
+		require.NoError(t, saveResource(t.Context(), dbClient, locationID, location))
+
+		obj, err = dbClient.Get(t.Context(), summaryID)
+		require.NoError(t, err)
+		summary := &datamodel.ResourceProviderSummary{}
+		require.NoError(t, obj.As(summary))
+		summary.Properties.ResourceTypes["userThings"] = datamodel.ResourceProviderSummaryPropertiesResourceType{
+			APIVersions: map[string]datamodel.ResourceProviderSummaryPropertiesAPIVersion{"2024-01-01": {Schema: userSchema}},
+		}
+		summary.Properties.ResourceTypes["widgets"].APIVersions["2099-01-01-preview"] = datamodel.ResourceProviderSummaryPropertiesAPIVersion{Schema: userSchema}
+		require.NoError(t, saveResource(t.Context(), dbClient, summaryID, summary))
+
+		// The upgraded release no longer declares gadgets.
+		require.NoError(t, registerResourceProviderDirect(t.Context(), dbClient, "local", createTestResourceProvider()))
+
+		obj, err = dbClient.Get(t.Context(), locationID)
+		require.NoError(t, err)
+		location = &datamodel.Location{}
+		require.NoError(t, obj.As(location))
+		require.Equal(t, map[string]datamodel.LocationResourceTypeConfiguration{
+			"widgets": {APIVersions: map[string]datamodel.LocationAPIVersionConfiguration{
+				"2023-10-01-preview": {},
+				"2099-01-01-preview": {},
+			}},
+			"userThings": {APIVersions: map[string]datamodel.LocationAPIVersionConfiguration{"2024-01-01": {}}},
+		}, location.Properties.ResourceTypes)
+
+		obj, err = dbClient.Get(t.Context(), summaryID)
+		require.NoError(t, err)
+		summary = &datamodel.ResourceProviderSummary{}
+		require.NoError(t, obj.As(summary))
+		require.NotContains(t, summary.Properties.ResourceTypes, "gadgets")
+		require.Equal(t, userSchema, summary.Properties.ResourceTypes["userThings"].APIVersions["2024-01-01"].Schema)
+		require.Contains(t, summary.Properties.ResourceTypes["widgets"].APIVersions, "2023-10-01-preview")
+		require.Equal(t, userSchema, summary.Properties.ResourceTypes["widgets"].APIVersions["2099-01-01-preview"].Schema)
+	})
+
 }
 
 func Test_Run(t *testing.T) {

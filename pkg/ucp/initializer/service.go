@@ -20,10 +20,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -339,12 +341,16 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 		locationModel.Properties.Address = &address
 	}
 
+	summaryID := rootScope + "/providers/System.Resources/resourceProviderSummaries/" + rp.Namespace
+	if err := mergeAPIRegistrations(ctx, dbClient, rpID, locationID, summaryID, locationResourceTypes, summaryResourceTypes); err != nil {
+		return fmt.Errorf("failed to merge existing registrations for %s: %w", rp.Namespace, err)
+	}
+
 	if err := saveResource(ctx, dbClient, locationID, locationModel); err != nil {
 		return fmt.Errorf("failed to save location %s/%s: %w", rp.Namespace, locationName, err)
 	}
 
 	// 4. Save ResourceProviderSummary
-	summaryID := rootScope + "/providers/System.Resources/resourceProviderSummaries/" + rp.Namespace
 	summaryModel := &datamodel.ResourceProviderSummary{
 		ID:   summaryID,
 		Name: rp.Namespace,
@@ -362,6 +368,148 @@ func registerResourceProviderDirect(ctx context.Context, dbClient database.Clien
 	}
 
 	return nil
+}
+
+// mergeAPIRegistrations adds to the location and summary entries the resource types and API
+// versions that a user registered through the API and that the manifest does not declare. Without
+// this, a startup after an upgrade that adds a namespace to the manifest would remove routing for
+// types or API versions that the user registered in that namespace earlier. Entries that an
+// earlier startup wrote from the manifest are not kept, so the manifest stays the source of truth
+// for built-in types.
+func mergeAPIRegistrations(
+	ctx context.Context,
+	dbClient database.Client,
+	rpID, locationID, summaryID string,
+	locationTypes map[string]datamodel.LocationResourceTypeConfiguration,
+	summaryTypes map[string]datamodel.ResourceProviderSummaryPropertiesResourceType,
+) error {
+	existingLocation := &datamodel.Location{}
+	if err := loadResource(ctx, dbClient, locationID, existingLocation); err != nil {
+		return err
+	}
+	existingSummary := &datamodel.ResourceProviderSummary{}
+	if err := loadResource(ctx, dbClient, summaryID, existingSummary); err != nil {
+		return err
+	}
+
+	// Collect the stored type names and their API versions. Type names are case-insensitive.
+	storedTypeNames := map[string]string{}
+	storedVersions := map[string]map[string]struct{}{}
+	addStored := func(typeName string, versions []string) {
+		key := strings.ToLower(typeName)
+		if _, ok := storedTypeNames[key]; !ok {
+			storedTypeNames[key] = typeName
+			storedVersions[key] = map[string]struct{}{}
+		}
+		for _, version := range versions {
+			storedVersions[key][version] = struct{}{}
+		}
+	}
+	for typeName, config := range existingLocation.Properties.ResourceTypes {
+		addStored(typeName, slices.Collect(maps.Keys(config.APIVersions)))
+	}
+	for typeName, entry := range existingSummary.Properties.ResourceTypes {
+		addStored(typeName, slices.Collect(maps.Keys(entry.APIVersions)))
+	}
+
+	for key, storedName := range storedTypeNames {
+		typeID := rpID + "/resourceTypes/" + storedName
+		manifestName, inManifest := lookupFold(locationTypes, storedName)
+		if !inManifest {
+			userAdded, err := writtenThroughAPI(ctx, dbClient, typeID)
+			if err != nil {
+				return err
+			}
+			if !userAdded {
+				continue
+			}
+			if name, ok := lookupFold(existingLocation.Properties.ResourceTypes, storedName); ok {
+				locationTypes[name] = existingLocation.Properties.ResourceTypes[name]
+			}
+			if name, ok := lookupFold(existingSummary.Properties.ResourceTypes, storedName); ok {
+				summaryTypes[name] = existingSummary.Properties.ResourceTypes[name]
+			}
+			continue
+		}
+
+		locationEntry := locationTypes[manifestName]
+		summaryEntry := summaryTypes[manifestName]
+		for version := range storedVersions[key] {
+			if _, ok := lookupFold(locationEntry.APIVersions, version); ok {
+				continue
+			}
+			userAdded, err := writtenThroughAPI(ctx, dbClient, typeID+"/apiVersions/"+version)
+			if err != nil {
+				return err
+			}
+			if !userAdded {
+				continue
+			}
+			if storedLocationName, ok := lookupFold(existingLocation.Properties.ResourceTypes, storedName); ok {
+				if storedVersion, ok := existingLocation.Properties.ResourceTypes[storedLocationName].APIVersions[version]; ok {
+					if locationEntry.APIVersions == nil {
+						locationEntry.APIVersions = map[string]datamodel.LocationAPIVersionConfiguration{}
+					}
+					locationEntry.APIVersions[version] = storedVersion
+				}
+			}
+			if storedSummaryName, ok := lookupFold(existingSummary.Properties.ResourceTypes, storedName); ok {
+				if storedVersion, ok := existingSummary.Properties.ResourceTypes[storedSummaryName].APIVersions[version]; ok {
+					if summaryEntry.APIVersions == nil {
+						summaryEntry.APIVersions = map[string]datamodel.ResourceProviderSummaryPropertiesAPIVersion{}
+					}
+					summaryEntry.APIVersions[version] = storedVersion
+				}
+			}
+		}
+		locationTypes[manifestName] = locationEntry
+		summaryTypes[manifestName] = summaryEntry
+	}
+
+	return nil
+}
+
+// writtenThroughAPI reports whether the record exists and the last write came from the API. API
+// writes set UpdatedAPIVersion; registerResourceProviderDirect leaves it empty.
+func writtenThroughAPI(ctx context.Context, dbClient database.Client, id string) (bool, error) {
+	record := &v1.BaseResource{}
+	obj, err := dbClient.Get(ctx, id)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("failed to read %s: %w", id, err)
+	}
+	if err := obj.As(record); err != nil {
+		return false, fmt.Errorf("failed to decode %s: %w", id, err)
+	}
+	return record.UpdatedAPIVersion != "", nil
+}
+
+// loadResource decodes the record into out. A missing record leaves out unchanged.
+func loadResource(ctx context.Context, dbClient database.Client, id string, out any) error {
+	obj, err := dbClient.Get(ctx, id)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("failed to read %s: %w", id, err)
+	}
+	if err := obj.As(out); err != nil {
+		return fmt.Errorf("failed to decode %s: %w", id, err)
+	}
+	return nil
+}
+
+// lookupFold returns the key in m that matches name without regard to case.
+func lookupFold[V any](m map[string]V, name string) (string, bool) {
+	if _, ok := m[name]; ok {
+		return name, true
+	}
+	for key := range m {
+		if strings.EqualFold(key, name) {
+			return key, true
+		}
+	}
+	return "", false
 }
 
 func saveResource(ctx context.Context, dbClient database.Client, id string, data any) error {

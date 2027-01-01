@@ -381,8 +381,8 @@ dynamicrp:
   # through UCP data access when global.rbac.enabled is true, whether or not they are registered.
   # Not needed for types registered through UCP (for example with `rad resource-type create`):
   # dynamic-rp owns those while they are registered, without a UCP restart. Radius.AI,
-  # Radius.Compute, Radius.Data, Radius.Messaging, Radius.Security and Radius.Storage are always
-  # owned. Wildcards and namespaces are not accepted. See the chart README.
+  # Radius.Compute, Radius.Dapr, Radius.Data, Radius.Messaging, Radius.Security and Radius.Storage
+  # are always owned. Wildcards and namespaces are not accepted. See the chart README.
   ownedResourceTypes: []
   resources:
     requests:
