@@ -217,7 +217,7 @@ func WithLocationServerNoError() ucpfake.LocationsServer {
 					ResourceTypes: map[string]*v20231001preview.LocationResourceType{},
 				},
 			}
-			resp.SetResponse(http.StatusOK, response, nil)
+			resp.SetResponse(http.StatusOK, response, &azfake.SetResponseOptions{Header: http.Header{"Etag": {"test-etag"}}})
 			return
 		},
 	}

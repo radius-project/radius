@@ -939,8 +939,8 @@ func TestStart_SettleReplacedOperation(t *testing.T) {
 }
 
 // TestStart_SettleRacesNewerOperation checks that a newer operation that takes the resource between the worker's
-// ownership check and its save is not overwritten: the save fails on the ETag, and the redelivered message finds the
-// newer owner.
+// ownership check and its save is not overwritten: the save fails on the ETag, and the retry finds the newer
+// owner.
 func TestStart_SettleRacesNewerOperation(t *testing.T) {
 	f := newSettleFixture(t, 50*time.Millisecond, "A")
 	race := &raceDB{Client: f.db, before: func() { f.saveResource(f.opB.String()) }}
@@ -950,6 +950,23 @@ func TestStart_SettleRacesNewerOperation(t *testing.T) {
 	require.Equal(t, v1.ProvisioningStateFailed, status.Status)
 	require.Equal(t, string(v1.ProvisioningStateProvisioning), f.resource()["provisioningState"])
 	require.Equal(t, f.opB.String(), f.resource()["owner"])
+}
+
+// TestUpdateResourceState_Conflict checks that the state is still saved when something else, such as UCP startup, saves
+// the resource in between, and that the other save is kept.
+func TestUpdateResourceState_Conflict(t *testing.T) {
+	f := newSettleFixture(t, time.Minute, "A")
+	db := &raceDB{Client: f.db, before: func() {
+		obj, err := f.db.Get(t.Context(), f.resourceID.String())
+		require.NoError(t, err)
+		obj.Data.(map[string]any)["changed"] = "by startup"
+		require.NoError(t, f.db.Save(t.Context(), obj))
+	}}
+	asyncCtrl := &testAsyncController{BaseController: ctrl.NewBaseAsyncController(ctrl.Options{DatabaseClient: db})}
+
+	require.NoError(t, updateResourceState(t.Context(), asyncCtrl, &ctrl.Request{OperationID: f.opA}, f.resourceID.String(), v1.ProvisioningStateSucceeded))
+	require.Equal(t, string(v1.ProvisioningStateSucceeded), f.resource()["provisioningState"])
+	require.Equal(t, "by startup", f.resource()["changed"])
 }
 
 // TestUpdateResourceState_OwnershipError checks that the resource is not saved when the controller can't tell whether
