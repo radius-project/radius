@@ -149,7 +149,7 @@ jobs:
           echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
 
       - name: Collect live backport records
-        uses: radius-project/.github/.github/actions/release-backport@e551840901d58aea957fd0de14100afbdb84cec2
+        uses: radius-project/.github/.github/actions/release-backport@7cf12613ccc3fd1da34c022658bfb6ba9eafd84d
         with:
           operation: collect
           channel: ${{ steps.channel.outputs.channel }}
@@ -361,7 +361,7 @@ jobs:
 
       - name: Collect live backport records
         if: steps.select.outputs.number != ''
-        uses: radius-project/.github/.github/actions/release-backport@e551840901d58aea957fd0de14100afbdb84cec2
+        uses: radius-project/.github/.github/actions/release-backport@7cf12613ccc3fd1da34c022658bfb6ba9eafd84d
         with:
           operation: collect
           channel: ${{ steps.channel.outputs.channel }}
