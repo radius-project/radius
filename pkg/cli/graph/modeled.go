@@ -17,9 +17,11 @@ limitations under the License.
 package graph
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -53,6 +55,9 @@ const (
 	// eng/design-notes/security/2026-07-static-graph-sensitive-redaction.md.
 	secureStringParameterType = "secureString"
 	secureObjectParameterType = "secureObject"
+
+	// moduleResourceType is the type Bicep gives a module.
+	moduleResourceType = "Microsoft.Resources/deployments"
 )
 
 // dropOnGraph lists top-level property keys that are stripped from the
@@ -93,6 +98,8 @@ var sensitiveKeyBlocklist = map[string]struct{}{
 	"connectionstring": {},
 	"apikey":           {},
 	"secret":           {},
+	"secrets":          {},
+	"initsql":          {},
 	"token":            {},
 	"privatekey":       {},
 	"sastoken":         {},
@@ -110,10 +117,13 @@ var armExpressionPattern = regexp.MustCompile(`^\[.*\]$`)
 //
 //	[resourceId('Applications.Datastores/redisCaches', 'cache')]
 //
-// Only the literal-argument form is supported; expressions that compute
-// types or names dynamically are left unresolved (the connection edge is
-// dropped from the modeled graph).
-var resourceIDExpression = regexp.MustCompile(`^\[resourceId\(([^)]*)\)\]$`)
+// It captures the type and the name. Both must be string literals, in which a
+// quote is escaped by doubling it. Any other form is left unresolved (the
+// connection edge is dropped from the modeled graph).
+//
+// It also matches scopedResourceId('SCOPE', 'TYPE', 'NAME'), which only
+// modeledEntry.resourceIDExpression writes, and captures the scope.
+var resourceIDExpression = regexp.MustCompile(`^\[(?:resourceId\(|scopedResourceId\('((?:[^']|'')+)',)\s*'((?:[^']|'')+)'\s*,\s*'((?:[^']|'')+)'\s*\)\]$`)
 
 // BuildModeledGraph parses an ARM JSON template (typically the output of
 // `bicep build` on an application's app.bicep) and returns the corresponding
@@ -124,7 +134,7 @@ var resourceIDExpression = regexp.MustCompile(`^\[resourceId\(([^)]*)\)\]$`)
 // runtime status — those are only available for planned and deployed
 // graphs.
 //
-// Sensitive values are redacted using two rules applied to every
+// Sensitive values are redacted using three rules applied to every
 // property in the emitted Properties bag:
 //
 //  1. Values that reference a Bicep `@secure() param` (surfaced in the
@@ -134,9 +144,11 @@ var resourceIDExpression = regexp.MustCompile(`^\[resourceId\(([^)]*)\)\]$`)
 //  2. Values whose property key case-insensitively matches a well-known
 //     secret name (`password`, `connectionString`, `apiKey`, etc.) are
 //     nulled regardless of source.
+//  3. Values that only the resource type marks as secret are removed (see
+//     redactByType).
 //
 // See eng/design-notes/security/2026-07-static-graph-sensitive-redaction.md
-// for the full contract.
+// for the reasons behind the first two rules.
 func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv20250801preview.ApplicationGraphResponse, error) {
 	rawResources := collectResources(template["resources"])
 	if rawResources == nil {
@@ -146,6 +158,7 @@ func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv2025
 	secureParams := sensitiveParamNames(template)
 
 	graphResources := make([]*corerpv20250801preview.ApplicationGraphResource, 0, len(rawResources))
+	cloudResources := map[string]*corerpv20250801preview.ApplicationGraphResource{}
 	for _, entry := range rawResources {
 		resource, err := buildModeledResource(entry, secureParams)
 		if err != nil {
@@ -153,6 +166,22 @@ func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv2025
 		}
 		if resource == nil {
 			continue
+		}
+		// A template can declare one cloud resource twice, such as an Azure
+		// resource that it creates under one condition and reads as existing
+		// under the opposite one. The graph shows it once, and its hash covers
+		// both declarations.
+		if !entry.isRadiusType {
+			key := strings.ToLower(*resource.ID)
+			if first, ok := cloudResources[key]; ok {
+				hash, err := ComputeDiffHash(nil, *first.DiffHash, *resource.DiffHash)
+				if err != nil {
+					return nil, err
+				}
+				first.DiffHash = to.Ptr(hash)
+				continue
+			}
+			cloudResources[key] = resource
 		}
 		graphResources = append(graphResources, resource)
 	}
@@ -206,7 +235,9 @@ func BuildModeledGraph(template map[string]any, includeIcons bool) (*corerpv2025
 // entries that resolve to a canonical ID are included regardless of
 // target type; edges.MergeDependencyEdges applies the target-type
 // exclusion server- and CLI-side. Unresolvable entries (dynamic
-// resourceId expressions, non-Radius symbolic references) are dropped.
+// resourceId expressions, references to modules) are dropped. Edges of a
+// cloud's own resources are included, and the merge drops them when the
+// deployed graph has no node with that ID.
 func ExtractDependsOnEdges(template map[string]any, rootScope string) map[string][]*corerpv20250801preview.ApplicationGraphConnection {
 	rawResources := collectResources(template["resources"])
 	if rawResources == nil {
@@ -214,20 +245,17 @@ func ExtractDependsOnEdges(template map[string]any, rootScope string) map[string
 	}
 	out := map[string][]*corerpv20250801preview.ApplicationGraphConnection{}
 	for _, entry := range rawResources {
-		resourceType, _ := entry["type"].(string)
-		name, _ := entry["name"].(string)
-		if resourceType == "" || name == "" {
+		if entry.resourceType == "" || entry.name == "" {
 			continue
 		}
-		if isExcludedResourceType(resourceType) {
+		if isExcludedResourceType(entry.resourceType) {
 			continue
 		}
-		rawDependsOn, _ := entry["dependsOn"].([]any)
-		resolved := resolveDependsOn(rawDependsOn, rootScope)
+		resolved := resolveDependsOn(entry.dependsOn, rootScope)
 		if len(resolved) == 0 {
 			continue
 		}
-		sourceID := buildResourceIDInScope(rootScope, resourceType, name)
+		sourceID := entry.id(rootScope)
 		entries := make([]*corerpv20250801preview.ApplicationGraphConnection, 0, len(resolved))
 		for _, target := range resolved {
 			entries = append(entries, &corerpv20250801preview.ApplicationGraphConnection{
@@ -236,7 +264,7 @@ func ExtractDependsOnEdges(template map[string]any, rootScope string) map[string
 				Kind:      to.Ptr(corerpv20250801preview.ConnectionKindDependency),
 			})
 		}
-		out[sourceID] = entries
+		out[sourceID] = append(out[sourceID], entries...)
 	}
 	if len(out) == 0 {
 		return nil
@@ -332,51 +360,66 @@ func resolveIconHash(resourceType string) *string {
 	return defaults.DefaultIconHash()
 }
 
-// collectResources normalizes the "resources" section of an ARM JSON
-// template into a slice of resource entries in the classic (flat) shape
-// expected by buildModeledResource. Bicep emits two layouts:
+// modeledEntry is one resource of a compiled template, in the same form for
+// both of the layouts Bicep emits.
+type modeledEntry struct {
+	resourceType string
+	name         string
+	properties   map[string]any
+	dependsOn    []any
+
+	// scope is where an Azure resource is, when the template says so: another
+	// resource group, or the resource it extends. Two resources can have the
+	// same type and name in different scopes.
+	scope string
+
+	// hashed is what the diff hash covers.
+	hashed map[string]any
+
+	// isRadiusType is true only for a type that a Bicep extension defines and
+	// that has no alias, which marks a cloud's own type. The graph shows no
+	// properties of any other type: it can't tell which of them are secret, and
+	// the graph can be published where the template is not.
+	isRadiusType bool
+}
+
+// collectResources reads the "resources" section of an ARM JSON template.
+// Bicep emits two layouts:
 //
-//   - languageVersion 1.x: an array of entries, each with top-level
-//     "type", "name", and "properties".
+//   - languageVersion 1.x: an array of entries that refer to each other by
+//     "[resourceId('TYPE', 'NAME')]". Bicep uses it for a template without
+//     extensions, so without Radius types.
 //   - languageVersion 2.0 (symbolic-name codegen): an object keyed by
-//     symbolic name. Each entry's "type" includes the API version suffix
-//     ("Foo/bar@2024-01-01"), the resource's name and authored properties
-//     are nested under "properties.name" / "properties.properties", and
-//     "dependsOn" plus connection "[reference('sym').id]" expressions
-//     refer to other resources by symbolic name.
+//     symbolic name, whose entries refer to each other by that name.
 //
-// In the symbolic case we strip the @version, hoist the inner properties,
-// and rewrite symbolic references to the equivalent
+// In the symbolic case we rewrite symbolic references to the equivalent
 // [resourceId('TYPE', 'NAME')] form so the rest of the pipeline (and the
 // stable diff hash) is independent of codegen mode.
-func collectResources(raw any) []map[string]any {
+func collectResources(raw any) []modeledEntry {
 	switch v := raw.(type) {
 	case []any:
-		out := make([]map[string]any, 0, len(v))
+		out := make([]modeledEntry, 0, len(v))
 		for _, item := range v {
 			if entry, ok := item.(map[string]any); ok {
-				out = append(out, entry)
+				out = append(out, readEntry(entry))
 			}
 		}
 		return out
 	case map[string]any:
-		symbols := buildSymbolTable(v)
 		// Iterate symbolic-name keys in sorted order so the resulting
 		// resource slice (and the stable diff hash derived from it) is
 		// deterministic across runs. Go map iteration is randomized,
 		// which would otherwise produce noisy diffs.
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := make([]map[string]any, 0, len(v))
-		for _, k := range keys {
-			entry, ok := v[k].(map[string]any)
-			if !ok {
-				continue
+		out := make([]modeledEntry, 0, len(v))
+		symbols := make(map[string]modeledEntry, len(v))
+		for _, symbol := range slices.Sorted(maps.Keys(v)) {
+			if entry, ok := v[symbol].(map[string]any); ok {
+				symbols[symbol] = readEntry(entry)
+				out = append(out, symbols[symbol])
 			}
-			out = append(out, normalizeSymbolicEntry(entry, symbols))
+		}
+		for i := range out {
+			resolveSymbols(&out[i], symbols)
 		}
 		return out
 	default:
@@ -384,93 +427,197 @@ func collectResources(raw any) []map[string]any {
 	}
 }
 
-// symbolicReference matches a reference() expression that points to a
-// resource by symbolic name in languageVersion 2.0 templates.
-var symbolicReference = regexp.MustCompile(`^\[reference\('([^']+)'\)\.[^\]]+\]$`)
+// readEntry reads one resource of either layout. The name is empty for an
+// entry that is not a graph node, such as a module.
+func readEntry(entry map[string]any) modeledEntry {
+	out := modeledEntry{
+		resourceType: stripAPIVersion(stringAt(entry, "type")),
+		name:         stringAt(entry, "name"),
+	}
+	if strings.EqualFold(out.resourceType, moduleResourceType) {
+		return modeledEntry{}
+	}
+	out.dependsOn, _ = entry["dependsOn"].([]any)
 
-// symbolEntry holds the version-stripped resource type and authored name
-// for a single symbolic-name entry.
-type symbolEntry struct {
-	resourceType string
-	name         string
+	scope := []string{}
+	for _, key := range []string{"subscriptionId", "resourceGroup", "scope"} {
+		if value := stringAt(entry, key); value != "" {
+			scope = append(scope, value)
+		}
+	}
+	out.scope = strings.Join(scope, ":")
+	if strings.EqualFold(out.scope, defaultResourceGroup) {
+		// Keep it apart from the placeholder group of resources without a scope.
+		out.scope = ":" + out.scope
+	}
+
+	// Clone the properties, because resolveSymbols changes them.
+	body, _ := deepCloneValue(entry["properties"]).(map[string]any)
+
+	// Only a type that no Bicep extension defines has its name on the entry
+	// itself. That is an Azure type, or a custom type missing from its
+	// extension.
+	if out.name != "" {
+		out.properties = body
+		out.hashed = hashableSettings(entry)
+		return out
+	}
+
+	// A resource of a Bicep extension has its name and properties one level
+	// down, in body. AWS.S3/Bucket and other cloud types are named by their
+	// alias, which ends the ID of the resource in UCP. Their optional name is
+	// the cloud's own identifier for the resource, so it does not name the node.
+	out.properties, _ = body["properties"].(map[string]any)
+	out.name = cmp.Or(stringAt(body, "alias"), stringAt(body, "name"))
+	if _, isCloudType := body["alias"]; isCloudType {
+		out.hashed = hashableSettings(entry)
+		out.hashed["properties"] = hashableSettings(body)
+		return out
+	}
+
+	out.hashed = out.properties
+	out.isRadiusType = true
+	return out
 }
 
-func buildSymbolTable(resources map[string]any) map[string]symbolEntry {
-	table := make(map[string]symbolEntry, len(resources))
-	for symbol, item := range resources {
-		entry, ok := item.(map[string]any)
+// hashableSettings returns the settings of a resource that is not known to be
+// a Radius type, for its diff hash. Any text in them can be a secret, so text
+// is masked except in the settings that never hold one. A change to masked text
+// does not change the hash.
+func hashableSettings(settings map[string]any) map[string]any {
+	out := make(map[string]any, len(settings))
+	for key, value := range settings {
+		switch key {
+		case "dependsOn", "apiVersion", "import":
+			// The hash gets the resolved dependsOn separately. The API version
+			// and the extension's local name don't change the resource.
+		case "type", "name", "alias", "kind", "location", "sku":
+			out[key] = value
+		default:
+			out[key] = maskText(value)
+		}
+	}
+	return out
+}
+
+// maskText returns a copy of v in which every string is replaced.
+func maskText(v any) any {
+	switch typed := v.(type) {
+	case string:
+		return "<text>"
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, item := range typed {
+			out[k] = maskText(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = maskText(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// indexedSymbol matches the expression for one item of a resource loop, such
+// as format('caches[{0}]', 0), and captures the loop's symbolic name. The
+// graph has one node for the whole loop.
+const indexedSymbol = `format\('([^'\[]+)\[\{0\}\]', .+\)`
+
+var (
+	// symbolicReference matches a reference() expression that points to a
+	// resource by symbolic name in languageVersion 2.0 templates.
+	symbolicReference = regexp.MustCompile(`^\[reference\((?:'([^']+)'|` + indexedSymbol + `)\)\.[^\]]+\]$`)
+
+	// indexedDependency matches a dependsOn item that points to one item of a
+	// resource loop.
+	indexedDependency = regexp.MustCompile(`^\[` + indexedSymbol + `\]$`)
+
+	// childName matches the name Bicep gives a child of an Azure resource, such
+	// as [format('{0}/{1}', 'photos', 'default')], and captures its parts.
+	childName = regexp.MustCompile(`^\[format\('\{0\}(?:/\{\d+\})+', (.+)\)\]$`)
+)
+
+// id returns the entry's resource ID under rootScope, or under its own scope
+// when it has one.
+func (e modeledEntry) id(rootScope string) string {
+	if e.scope != "" {
+		rootScope = fmt.Sprintf("/planes/radius/%s/resourcegroups/%s", defaultPlane, e.scope)
+	}
+	return buildResourceIDInScope(rootScope, e.resourceType, e.name)
+}
+
+// resourceIDExpression returns the expression that the rest of the pipeline
+// reads the entry's ID from. The name can itself be an expression with quotes,
+// such as [parameters('cacheName')], so quotes are escaped.
+func (e modeledEntry) resourceIDExpression() string {
+	escape := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	if e.scope != "" {
+		return fmt.Sprintf("[scopedResourceId('%s', '%s', '%s')]", escape(e.scope), e.resourceType, escape(e.name))
+	}
+	return fmt.Sprintf("[resourceId('%s', '%s')]", e.resourceType, escape(e.name))
+}
+
+// computedIDExpression returns the expression Bicep writes for the ID of an
+// Azure resource whose name is an expression. It returns "" when the name is
+// plain text or the resource is in another scope. Bicep repeats the name's own expression in it, so comparing the text finds
+// the resource without evaluating anything.
+func (e modeledEntry) computedIDExpression() string {
+	if e.isRadiusType || e.scope != "" || !armExpressionPattern.MatchString(e.name) {
+		return ""
+	}
+	args := e.name[1 : len(e.name)-1]
+	if parts := childName.FindStringSubmatch(e.name); parts != nil {
+		args = parts[1]
+	}
+	return fmt.Sprintf("[resourceId('%s', %s)]", e.resourceType, args)
+}
+
+// resolveSymbols rewrites the entry's dependsOn and connection sources that
+// point to another entry of the template to that entry's resourceId()
+// expression. Anything else is left as it is.
+func resolveSymbols(entry *modeledEntry, symbols map[string]modeledEntry) {
+	resolved := make([]any, 0, len(entry.dependsOn))
+	for _, item := range entry.dependsOn {
+		symbol, ok := item.(string)
 		if !ok {
 			continue
 		}
-		typeWithVersion, _ := entry["type"].(string)
-		wrapper, _ := entry["properties"].(map[string]any)
-		name, _ := wrapper["name"].(string)
-		table[symbol] = symbolEntry{
-			resourceType: stripAPIVersion(typeWithVersion),
-			name:         name,
+		if matches := indexedDependency.FindStringSubmatch(symbol); matches != nil {
+			symbol = matches[1]
 		}
-	}
-	return table
-}
-
-func normalizeSymbolicEntry(entry map[string]any, symbols map[string]symbolEntry) map[string]any {
-	resourceType := stripAPIVersion(stringAt(entry, "type"))
-	wrapper, _ := entry["properties"].(map[string]any)
-	name, _ := wrapper["name"].(string)
-	innerProps, _ := wrapper["properties"].(map[string]any)
-	rewriteSymbolicConnections(innerProps, symbols)
-
-	rawDeps, _ := entry["dependsOn"].([]any)
-	newDeps := make([]any, 0, len(rawDeps))
-	for _, d := range rawDeps {
-		s, ok := d.(string)
-		if !ok {
-			continue
+		if target, ok := symbols[symbol]; ok && target.name != "" {
+			item = target.resourceIDExpression()
 		}
-		if sym, ok := symbols[s]; ok && sym.resourceType != "" && sym.name != "" {
-			newDeps = append(newDeps, fmt.Sprintf("[resourceId('%s', '%s')]", sym.resourceType, sym.name))
-			continue
-		}
-		newDeps = append(newDeps, s)
+		resolved = append(resolved, item)
 	}
+	entry.dependsOn = resolved
 
-	return map[string]any{
-		"type":       resourceType,
-		"name":       name,
-		"properties": innerProps,
-		"dependsOn":  newDeps,
-	}
-}
-
-// rewriteSymbolicConnections rewrites each connection's "source" expression
-// from [reference('sym').id] (or .properties.id) to the equivalent
-// [resourceId('TYPE','NAME')] form, in place.
-func rewriteSymbolicConnections(properties map[string]any, symbols map[string]symbolEntry) {
-	if properties == nil {
-		return
-	}
-	connections, ok := properties["connections"].(map[string]any)
-	if !ok {
-		return
-	}
+	connections, _ := entry.properties["connections"].(map[string]any)
 	for _, raw := range connections {
-		entry, ok := raw.(map[string]any)
-		if !ok {
+		connection, _ := raw.(map[string]any)
+		source := stringAt(connection, "source")
+		if source == "" {
 			continue
 		}
-		source, ok := entry["source"].(string)
-		if !ok {
+		if matches := symbolicReference.FindStringSubmatch(source); matches != nil {
+			// Another property of a cloud resource can be the ID of something
+			// else, such as the serverFarmId of a web app.
+			target := symbols[matches[1]+matches[2]]
+			if target.name != "" && (target.isRadiusType || strings.HasSuffix(source, ").id]")) {
+				connection["source"] = target.resourceIDExpression()
+			}
 			continue
 		}
-		matches := symbolicReference.FindStringSubmatch(source)
-		if len(matches) != 2 {
-			continue
+		for _, target := range symbols {
+			if target.computedIDExpression() == source {
+				connection["source"] = target.resourceIDExpression()
+				break
+			}
 		}
-		sym, ok := symbols[matches[1]]
-		if !ok || sym.resourceType == "" || sym.name == "" {
-			continue
-		}
-		entry["source"] = fmt.Sprintf("[resourceId('%s', '%s')]", sym.resourceType, sym.name)
 	}
 }
 
@@ -503,10 +650,10 @@ func stringAt(m map[string]any, key string) string {
 // authored properties (minus the well-known runtime keys enumerated in
 // dropOnGraph) and then walked to null out any value that either
 // references a secureString parameter or is stored under a sensitive
-// property name (see resolveGraphProperties).
-func buildModeledResource(entry map[string]any, secureParams map[string]struct{}) (*corerpv20250801preview.ApplicationGraphResource, error) {
-	resourceType, _ := entry["type"].(string)
-	name, _ := entry["name"].(string)
+// property name (see resolveGraphProperties). It is empty for a resource that
+// is not known to be a Radius type.
+func buildModeledResource(entry modeledEntry, secureParams map[string]struct{}) (*corerpv20250801preview.ApplicationGraphResource, error) {
+	resourceType, name := entry.resourceType, entry.name
 	if resourceType == "" || name == "" {
 		return nil, nil
 	}
@@ -514,30 +661,38 @@ func buildModeledResource(entry map[string]any, secureParams map[string]struct{}
 		return nil, nil
 	}
 
-	properties, _ := entry["properties"].(map[string]any)
-	rawDependsOn, _ := entry["dependsOn"].([]any)
-	dependsOn := resolveDependsOn(rawDependsOn, "")
+	dependsOn := resolveDependsOn(entry.dependsOn, "")
 
-	// DiffHash is computed over the authored properties (pre-redaction)
-	// so the hash detects authored changes — including changes to
-	// sensitive values that never leave the local machine. The hash
-	// itself is one-way and does not surface plaintext. See the design
-	// note's `DiffHash` section.
-	hash, err := ComputeDiffHash(properties, dependsOn...)
+	var graphProperties map[string]any
+	if entry.isRadiusType {
+		graphProperties = sanitization.OmitContainerEnvironment(resourceType, resolveGraphProperties(entry.properties, secureParams))
+		redactByType(resourceType, graphProperties)
+	}
+
+	// For most Radius types, DiffHash is computed over the authored properties
+	// (pre-redaction) so the hash detects authored changes, including changes
+	// to sensitive values that never leave the local machine. See the design
+	// note's `DiffHash` section. For a secret resource, the hash covers the
+	// redacted properties instead. For any other type, see hashableSettings.
+	hashed := entry.hashed
+	if entry.isRadiusType && isSecretType(resourceType) {
+		hashed = graphProperties
+	}
+	hash, err := ComputeDiffHash(hashed, dependsOn...)
 	if err != nil {
 		return nil, fmt.Errorf("compute diffHash for %s/%s: %w", resourceType, name, err)
 	}
 
 	return &corerpv20250801preview.ApplicationGraphResource{
-		ID:                to.Ptr(buildResourceID(resourceType, name)),
+		ID:                to.Ptr(entry.id("")),
 		Name:              to.Ptr(name),
 		Type:              to.Ptr(resourceType),
 		ProvisioningState: to.Ptr(string(v1.ProvisioningStateNotSpecified)),
-		Connections:       outboundConnections(properties),
+		Connections:       outboundConnections(entry.properties),
 		OutputResources:   []*corerpv20250801preview.ApplicationGraphOutputResource{},
 		DiffHash:          to.Ptr(hash),
 		IconHash:          resolveIconHash(resourceType),
-		Properties:        sanitization.OmitContainerEnvironment(resourceType, resolveGraphProperties(properties, secureParams)),
+		Properties:        graphProperties,
 	}, nil
 }
 
@@ -569,6 +724,44 @@ func resolveGraphProperties(authoredProperties map[string]any, secureParams map[
 	}
 	redactSensitive(clonedProperties, secureParams)
 	return clonedProperties
+}
+
+// isSecretType reports whether the type holds secrets in data, under names the
+// author chooses.
+func isSecretType(resourceType string) bool {
+	return strings.EqualFold(resourceType, "Radius.Security/secrets") || strings.EqualFold(resourceType, "Applications.Core/secretStores")
+}
+
+// redactByType removes the secrets in a Radius resource's properties that only
+// its type tells apart: the values in the data of a secret, of which the names
+// stay, and the environment of a container.
+func redactByType(resourceType string, properties map[string]any) {
+	switch {
+	case isSecretType(resourceType):
+		data := objectOrNull(properties, "data")
+		for name := range data {
+			data[name] = nil
+		}
+	case strings.EqualFold(resourceType, "Applications.Core/containers"):
+		delete(objectOrNull(properties, "container"), "env")
+	case strings.EqualFold(resourceType, "Radius.Compute/containers"):
+		// OmitContainerEnvironment removed env from each container object.
+		containers := objectOrNull(properties, "containers")
+		for name := range containers {
+			objectOrNull(containers, name)
+		}
+	}
+}
+
+// objectOrNull returns the object at key. Any other value there is replaced by
+// null, because an expression that builds the object, such as union(), has the
+// object's secrets in its text.
+func objectOrNull(properties map[string]any, key string) map[string]any {
+	object, ok := properties[key].(map[string]any)
+	if _, found := properties[key]; found && !ok {
+		properties[key] = nil
+	}
+	return object
 }
 
 // redactSensitive walks m recursively, nulling any value that either
@@ -677,8 +870,8 @@ func deepCloneValue(v any) any {
 // entries directly with Kind: Connection.
 
 // outboundConnections extracts the resource's `connections` map and
-// emits one outbound Kind: Connection edge per entry whose source can
-// be resolved to a Radius resource ID. The reciprocal inbound entries
+// emits one outbound Kind: Connection edge per resource that a source can
+// be resolved to. The reciprocal inbound entries
 // on the target resources are added by addInboundConnections after all
 // resources have been built.
 func outboundConnections(properties map[string]any) []*corerpv20250801preview.ApplicationGraphConnection {
@@ -690,16 +883,18 @@ func outboundConnections(properties map[string]any) []*corerpv20250801preview.Ap
 		return []*corerpv20250801preview.ApplicationGraphConnection{}
 	}
 	result := make([]*corerpv20250801preview.ApplicationGraphConnection, 0, len(connections))
-	for _, raw := range connections {
-		entry, ok := raw.(map[string]any)
+	seen := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(connections)) {
+		entry, ok := connections[name].(map[string]any)
 		if !ok {
 			continue
 		}
 		source, _ := entry["source"].(string)
 		resolved := resolveResourceIDExpression(source, "")
-		if resolved == "" {
+		if resolved == "" || seen[strings.ToLower(resolved)] {
 			continue
 		}
+		seen[strings.ToLower(resolved)] = true
 		result = append(result, &corerpv20250801preview.ApplicationGraphConnection{
 			ID:        to.Ptr(resolved),
 			Direction: to.Ptr(corerpv20250801preview.DirectionOutbound),
@@ -715,11 +910,15 @@ func outboundConnections(properties map[string]any) []*corerpv20250801preview.Ap
 // author-declared connections. Only Kind: Connection edges are
 // mirrored here — Kind: Dependency edges are added later by
 // edges.MergeDependencyEdges which does its own mirroring.
+//
+// Like that function, it finds the destination ignoring case, and gives the
+// outbound entry the destination's own ID, so a consumer can look it up by an
+// exact match.
 func addInboundConnections(graph *corerpv20250801preview.ApplicationGraphResponse) {
 	byID := make(map[string]*corerpv20250801preview.ApplicationGraphResource, len(graph.Resources))
 	for _, r := range graph.Resources {
 		if r != nil && r.ID != nil {
-			byID[*r.ID] = r
+			byID[strings.ToLower(*r.ID)] = r
 		}
 	}
 	for _, src := range graph.Resources {
@@ -733,10 +932,11 @@ func addInboundConnections(graph *corerpv20250801preview.ApplicationGraphRespons
 			if *conn.Direction != corerpv20250801preview.DirectionOutbound {
 				continue
 			}
-			dest, ok := byID[*conn.ID]
+			dest, ok := byID[strings.ToLower(*conn.ID)]
 			if !ok {
 				continue
 			}
+			conn.ID = dest.ID
 			dest.Connections = append(dest.Connections, &corerpv20250801preview.ApplicationGraphConnection{
 				ID:        src.ID,
 				Direction: to.Ptr(corerpv20250801preview.DirectionInbound),
@@ -769,56 +969,13 @@ func resolveDependsOn(in []any, rootScope string) []string {
 // under rootScope. Returns an empty string if the input is not a
 // recognised literal-argument resourceId expression.
 func resolveResourceIDExpression(expr string, rootScope string) string {
-	if expr == "" {
-		return ""
-	}
 	matches := resourceIDExpression.FindStringSubmatch(expr)
-	if len(matches) != 2 {
+	if matches == nil {
 		return ""
 	}
-	args := splitResourceIDArgs(matches[1])
-	if len(args) < 2 {
-		return ""
-	}
-	resourceType := strings.Trim(strings.TrimSpace(args[0]), "'")
-	name := strings.Trim(strings.TrimSpace(args[1]), "'")
-	if resourceType == "" || name == "" {
-		return ""
-	}
-	return buildResourceIDInScope(rootScope, resourceType, name)
-}
-
-// splitResourceIDArgs splits the comma-separated argument list of an ARM
-// resourceId() expression, treating commas inside single-quoted strings as
-// literal characters.
-func splitResourceIDArgs(s string) []string {
-	parts := []string{}
-	var current strings.Builder
-	inQuote := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '\'' {
-			inQuote = !inQuote
-			current.WriteByte(c)
-			continue
-		}
-		if c == ',' && !inQuote {
-			parts = append(parts, current.String())
-			current.Reset()
-			continue
-		}
-		current.WriteByte(c)
-	}
-	if current.Len() > 0 {
-		parts = append(parts, current.String())
-	}
-	return parts
-}
-
-// buildResourceID returns the fully-qualified Radius resource ID under the
-// default plane and resource group used for modeled graphs.
-func buildResourceID(resourceType, name string) string {
-	return buildResourceIDInScope("", resourceType, name)
+	unescape := func(s string) string { return strings.ReplaceAll(s, "''", "'") }
+	target := modeledEntry{scope: unescape(matches[1]), resourceType: matches[2], name: unescape(matches[3])}
+	return target.id(rootScope)
 }
 
 // buildResourceIDInScope returns the fully-qualified Radius resource ID

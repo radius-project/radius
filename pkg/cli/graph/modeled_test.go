@@ -18,6 +18,9 @@ package graph
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -316,6 +319,554 @@ func TestBuildModeledGraph_DependencyEdgeSurfacesWithoutConnectionsBlock(t *test
 		"mirrored inbound must preserve the source Kind")
 }
 
+// TestBuildModeledGraph_CloudResourcesNamedByAlias uses the shapes Bicep emits
+// for AWS types, which have an alias in place of a name.
+func TestBuildModeledGraph_CloudResourcesNamedByAlias(t *testing.T) {
+	t.Parallel()
+
+	template := map[string]any{
+		"languageVersion": "2.0",
+		"resources": map[string]any{
+			"bucket": map[string]any{
+				"import": "aws",
+				"type":   "AWS.S3/Bucket@default",
+				"properties": map[string]any{
+					"alias":      "uploads",
+					"properties": map[string]any{"BucketName": "photo-share-uploads"},
+				},
+			},
+			// The name is the AWS identifier of a bucket to take over. The
+			// resource ID still ends in the alias.
+			"takenOver": map[string]any{
+				"import": "aws",
+				"type":   "AWS.S3/Bucket@default",
+				"properties": map[string]any{
+					"alias":      "archive",
+					"name":       "photo-share-archive-2019",
+					"properties": map[string]any{},
+				},
+			},
+			"logs": map[string]any{
+				"existing": true,
+				"import":   "aws",
+				"type":     "AWS.Logs/LogGroup@default",
+				"properties": map[string]any{
+					"alias":      "shared-logs",
+					"properties": map[string]any{"LogGroupName": "shared-logs"},
+				},
+			},
+			"module": map[string]any{
+				"type": "Microsoft.Resources/deployments",
+				"name": "nested",
+				"properties": map[string]any{
+					"template": map[string]any{
+						"resources": map[string]any{
+							"inner": map[string]any{
+								"import":     "aws",
+								"type":       "AWS.SQS/Queue@default",
+								"properties": map[string]any{"alias": "in-module"},
+							},
+						},
+					},
+				},
+			},
+			"web": map[string]any{
+				"import": "radius",
+				"type":   "Radius.Compute/containers@2025-08-01-preview",
+				"properties": map[string]any{
+					"name":       "web",
+					"properties": map[string]any{},
+				},
+				"dependsOn": []any{"bucket", "logs", "module"},
+			},
+		},
+	}
+
+	graph, err := BuildModeledGraph(template, false)
+	require.NoError(t, err)
+
+	const providers = "/planes/radius/local/resourcegroups/default/providers/"
+	ids := []string{}
+	for _, r := range graph.Resources {
+		ids = append(ids, *r.ID)
+	}
+	require.ElementsMatch(t, []string{
+		providers + "AWS.S3/Bucket/uploads",
+		providers + "AWS.S3/Bucket/archive",
+		providers + "AWS.Logs/LogGroup/shared-logs",
+		providers + "Radius.Compute/containers/web",
+	}, ids)
+
+	targets := []string{}
+	for _, c := range findResource(t, graph, "web").Connections {
+		require.Equal(t, corerpv20250801preview.DirectionOutbound, *c.Direction)
+		require.Equal(t, corerpv20250801preview.ConnectionKindDependency, *c.Kind)
+		targets = append(targets, *c.ID)
+	}
+	require.ElementsMatch(t, []string{
+		providers + "AWS.S3/Bucket/uploads",
+		providers + "AWS.Logs/LogGroup/shared-logs",
+	}, targets)
+
+	uploads := findResource(t, graph, "uploads")
+	require.Equal(t, "AWS.S3/Bucket", *uploads.Type)
+	require.Len(t, uploads.Connections, 1)
+	require.Equal(t, corerpv20250801preview.DirectionInbound, *uploads.Connections[0].Direction)
+}
+
+// TestBuildModeledGraph_TypesWithoutExtension uses the shape Bicep emits for
+// types that no extension defines: the name and properties are on the entry
+// itself.
+func TestBuildModeledGraph_TypesWithoutExtension(t *testing.T) {
+	t.Parallel()
+
+	template := map[string]any{
+		"languageVersion": "2.0",
+		"resources": map[string]any{
+			"storage": map[string]any{
+				"type":       "Microsoft.Storage/storageAccounts",
+				"apiVersion": "2023-01-01",
+				"name":       "photos",
+				"properties": map[string]any{"minimumTlsVersion": "TLS1_2"},
+			},
+			"vault": map[string]any{
+				"existing":   true,
+				"type":       "Microsoft.KeyVault/vaults",
+				"apiVersion": "2023-07-01",
+				"name":       "shared",
+			},
+			"custom": map[string]any{
+				"type":       "Contoso.Data/ledgers",
+				"apiVersion": "2025-01-01-preview",
+				"name":       "ledger",
+				"properties": map[string]any{"adminPassword": "p"},
+			},
+			"web": map[string]any{
+				"import": "radius",
+				"type":   "Radius.Compute/containers@2025-08-01-preview",
+				"properties": map[string]any{
+					"name": "web",
+					"properties": map[string]any{
+						"connections": map[string]any{
+							"storage": map[string]any{"source": "[resourceId('Microsoft.Storage/storageAccounts', 'photos')]"},
+						},
+					},
+				},
+				"dependsOn": []any{"storage"},
+			},
+		},
+	}
+
+	graph, err := BuildModeledGraph(template, false)
+	require.NoError(t, err)
+	require.Len(t, graph.Resources, 4)
+	require.Equal(t, "Microsoft.KeyVault/vaults", *findResource(t, graph, "shared").Type)
+
+	// The type isn't known to be a Radius type, so none of its properties show.
+	require.Nil(t, findResource(t, graph, "ledger").Properties)
+
+	photos, web := findResource(t, graph, "photos"), findResource(t, graph, "web")
+	require.Equal(t, "Microsoft.Storage/storageAccounts", *photos.Type)
+	require.Nil(t, photos.Properties)
+	require.Len(t, web.Connections, 1)
+	require.Equal(t, *photos.ID, *web.Connections[0].ID)
+	require.Equal(t, corerpv20250801preview.ConnectionKindConnection, *web.Connections[0].Kind)
+	require.Len(t, photos.Connections, 1)
+	require.Equal(t, *web.ID, *photos.Connections[0].ID)
+}
+
+// TestBuildModeledGraph_ArrayLayout checks the layout Bicep emits for a template
+// with no extensions, and so with no Radius types.
+func TestBuildModeledGraph_ArrayLayout(t *testing.T) {
+	t.Parallel()
+
+	graph, err := BuildModeledGraph(map[string]any{
+		"resources": []any{
+			map[string]any{
+				"type":       "Microsoft.DBforPostgreSQL/flexibleServers",
+				"name":       "db",
+				"properties": map[string]any{"administratorLoginPassword": "p"},
+			},
+			map[string]any{
+				"type":       "Microsoft.Resources/deployments",
+				"name":       "nested",
+				"properties": map[string]any{"parameters": map[string]any{"password": map[string]any{"value": "p"}}},
+			},
+		},
+	}, false)
+	require.NoError(t, err)
+	require.Len(t, graph.Resources, 1)
+	require.Equal(t, "db", *graph.Resources[0].Name)
+	require.Nil(t, graph.Resources[0].Properties)
+}
+
+// TestBuildModeledGraph_CloudResourceHash checks that a cloud resource shows no
+// properties, that its diff hash leaves out text that can be a secret, and that
+// the hash still changes with the settings that are safe to cover.
+func TestBuildModeledGraph_CloudResourceHash(t *testing.T) {
+	t.Parallel()
+
+	const awsEntry = `{"import": "aws", "type": "AWS.RDS/DBInstance@default", "properties": {
+		"alias": "db", "name": "db-1", "properties": {"AllocatedStorage": 20, "MasterUserPassword": "first", "Users": [{"Password": "nested"}]}}}`
+	const azureEntry = `{"type": "Microsoft.KeyVault/vaults/secrets", "apiVersion": "2023-07-01", "name": "db",
+		"sku": {"name": "small"}, "properties": {"value": "first"}}`
+
+	tests := []struct {
+		name        string
+		entry       string
+		old, new    string
+		wantChanged bool
+	}{
+		{"AWS secret", awsEntry, `"first"`, `"second"`, false},
+		{"AWS secret, empty alias", strings.Replace(awsEntry, `"alias": "db", "name": "db-1"`, `"alias": "", "name": "db"`, 1), `"first"`, `"second"`, false},
+		{"AWS nested secret", awsEntry, `"nested"`, `"other"`, false},
+		{"AWS name", awsEntry, `"db-1"`, `"db-2"`, true},
+		{"AWS number", awsEntry, `20`, `40`, true},
+		{"AWS added property", awsEntry, `"AllocatedStorage"`, `"Iops": 1, "AllocatedStorage"`, true},
+		{"AWS existing", awsEntry, `"import"`, `"existing": true, "import"`, true},
+		{"Azure secret", azureEntry, `"first"`, `"second"`, false},
+		{"Azure sku", azureEntry, `"small"`, `"large"`, true},
+		{"Azure API version", azureEntry, `2023-07-01`, `2024-11-01`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func(entry string) *corerpv20250801preview.ApplicationGraphResource {
+				template := map[string]any{}
+				require.NoError(t, json.Unmarshal([]byte(`{"languageVersion": "2.0", "resources": {"db": `+entry+`}}`), &template))
+				graph, err := BuildModeledGraph(template, false)
+				require.NoError(t, err)
+				return findResource(t, graph, "db")
+			}
+
+			before, after := build(tc.entry), build(strings.Replace(tc.entry, tc.old, tc.new, 1))
+			require.Nil(t, before.Properties)
+			require.Equal(t, tc.wantChanged, *before.DiffHash != *after.DiffHash)
+		})
+	}
+}
+
+// TestBuildModeledGraph_EdgesToComputedNames uses the expressions Bicep emits
+// for resources whose name isn't a plain string, and for items of a loop. An
+// edge that can't be resolved for certain must be left out.
+func TestBuildModeledGraph_EdgesToComputedNames(t *testing.T) {
+	t.Parallel()
+
+	const template = `{
+		"languageVersion": "2.0",
+		"resources": {
+			"cache": {"import": "radius", "type": "Radius.Data/redisCaches@2025-08-01-preview",
+				"properties": {"name": "[parameters('cacheName')]"}},
+			"caches": {"import": "radius", "type": "Radius.Data/redisCaches@2025-08-01-preview",
+				"properties": {"name": "[format('cache{0}', range(0, 2)[copyIndex()])]"}},
+			"queue": {"import": "aws", "type": "AWS.SQS/Queue@default",
+				"properties": {"alias": "[format('{0}-{1}', parameters('app'), 'jobs')]"}},
+			"topics": {"import": "aws", "type": "AWS.SNS/Topic@default",
+				"properties": {"alias": "[format('topic{0}', range(0, 2)[copyIndex()])]"}},
+			"vault": {"existing": true, "type": "Microsoft.KeyVault/vaults", "name": "[parameters('vaultName')]"},
+			"blobs": {"type": "Microsoft.Storage/storageAccounts/blobServices",
+				"name": "[format('{0}/{1}', format('st{0}', parameters('app')), 'default')]"},
+			"web": {
+				"import": "radius",
+				"type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "web", "properties": {"connections": {%s}}},
+				"dependsOn": [%s]
+			}
+		}
+	}`
+	const providers = "/planes/radius/local/resourcegroups/default/providers/"
+
+	tests := []struct {
+		name       string
+		connection string
+		dependsOn  string
+		want       string
+	}{
+		{name: "connection to a Radius resource", connection: "[reference('cache').id]", want: "Radius.Data/redisCaches/[parameters('cacheName')]"},
+		{name: "connection to a loop item", connection: "[reference(format('caches[{0}]', 1)).id]", want: "Radius.Data/redisCaches/[format('cache{0}', range(0, 2)[copyIndex()])]"},
+		{name: "connection to an Azure resource", connection: "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]", want: "Microsoft.KeyVault/vaults/[parameters('vaultName')]"},
+		{name: "connection to an Azure child", connection: "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('st{0}', parameters('app')), 'default')]", want: "Microsoft.Storage/storageAccounts/blobServices/[format('{0}/{1}', format('st{0}', parameters('app')), 'default')]"},
+		{name: "dependency on an AWS resource", dependsOn: "queue", want: "AWS.SQS/Queue/[format('{0}-{1}', parameters('app'), 'jobs')]"},
+		{name: "dependency on a loop item", dependsOn: "[format('topics[{0}]', 0)]", want: "AWS.SNS/Topic/[format('topic{0}', range(0, 2)[copyIndex()])]"},
+		{name: "another property of an Azure resource", connection: "[reference('vault').privateEndpointId]"},
+		{name: "another Azure name", connection: "[resourceId('Microsoft.KeyVault/vaults', parameters('otherName'))]"},
+		{name: "another Azure child", connection: "[resourceId('Microsoft.Storage/storageAccounts/blobServices', 'other', 'default')]"},
+		{name: "another resource group", connection: "[resourceId('shared', 'Microsoft.KeyVault/vaults', parameters('vaultName'))]"},
+		{name: "unknown symbol", dependsOn: "[format('missing[{0}]', 0)]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			connections, dependsOn := "", ""
+			wantKind := corerpv20250801preview.ConnectionKindDependency
+			if tc.connection != "" {
+				connections = fmt.Sprintf(`"c": {"source": %q}`, tc.connection)
+				wantKind = corerpv20250801preview.ConnectionKindConnection
+			} else {
+				dependsOn = strconv.Quote(tc.dependsOn)
+			}
+			parsed := map[string]any{}
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, template, connections, dependsOn), &parsed))
+
+			graph, err := BuildModeledGraph(parsed, false)
+			require.NoError(t, err)
+			require.Len(t, graph.Resources, 7)
+
+			edges := findResource(t, graph, "web").Connections
+			if tc.want == "" {
+				require.Empty(t, edges)
+				return
+			}
+			require.Len(t, edges, 1)
+			require.Equal(t, providers+tc.want, *edges[0].ID)
+			require.Equal(t, wantKind, *edges[0].Kind)
+			target := findResource(t, graph, tc.want[strings.Index(tc.want, "["):])
+			require.Len(t, target.Connections, 1)
+		})
+	}
+}
+
+// TestBuildModeledGraph_ResourceDeclaredTwice checks a resource that a template
+// declares once for each side of a condition: it is one node with all the edges.
+func TestBuildModeledGraph_ResourceDeclaredTwice(t *testing.T) {
+	t.Parallel()
+
+	resource := func(resourceType, name, sku string, dependsOn ...any) map[string]any {
+		return map[string]any{"type": resourceType, "name": name, "sku": sku, "dependsOn": dependsOn}
+	}
+	vault := func(privateSKU, publicSKU string) *corerpv20250801preview.ApplicationGraphResource {
+		graph, err := BuildModeledGraph(map[string]any{
+			"languageVersion": "2.0",
+			"resources": map[string]any{
+				"privateVault": resource("Microsoft.KeyVault/vaults", "vault", privateSKU, "network"),
+				"publicVault":  resource("Microsoft.KeyVault/vaults", "vault", publicSKU, "firewall"),
+				"network":      resource("Microsoft.Network/virtualNetworks", "network", ""),
+				"firewall":     resource("Microsoft.Network/azureFirewalls", "firewall", ""),
+			},
+		}, false)
+		require.NoError(t, err)
+		require.Len(t, graph.Resources, 3)
+		return findResource(t, graph, "vault")
+	}
+
+	before := vault("standard", "standard")
+	require.Len(t, before.Connections, 2)
+	require.NotEqual(t, *before.DiffHash, *vault("premium", "standard").DiffHash)
+	require.NotEqual(t, *before.DiffHash, *vault("standard", "premium").DiffHash)
+}
+
+// TestBuildModeledGraph_IDsIgnoreCase checks a cloud resource that the template
+// writes in different casing: resource IDs are not case-sensitive.
+func TestBuildModeledGraph_IDsIgnoreCase(t *testing.T) {
+	t.Parallel()
+
+	const template = `{
+		"languageVersion": "2.0",
+		"resources": {
+			"created": {"type": "Microsoft.KeyVault/vaults", "name": "Shared", "dependsOn": ["network"]},
+			"found": {"existing": true, "type": "microsoft.keyvault/vaults", "name": "SHARED", "dependsOn": ["firewall"]},
+			"network": {"type": "Microsoft.Network/virtualNetworks", "name": "network"},
+			"firewall": {"type": "Microsoft.Network/azureFirewalls", "name": "firewall"},
+			"api": {"import": "radius", "type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "api", "properties": {"connections": {
+					"a": {"source": "[resourceId('Microsoft.KeyVault/vaults', 'SHARED')]"},
+					"b": {"source": "[resourceId('Microsoft.KeyVault/vaults', 'Shared')]"}}}}},
+			"web": {"import": "radius", "type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "web", "properties": {}},
+				"dependsOn": ["found"]}
+		}
+	}`
+	parsed := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(template), &parsed))
+	graph, err := BuildModeledGraph(parsed, false)
+	require.NoError(t, err)
+	require.Len(t, graph.Resources, 5)
+
+	vault := findResource(t, graph, "Shared")
+	inbound, outbound := []string{}, []string{}
+	for _, c := range vault.Connections {
+		if *c.Direction == corerpv20250801preview.DirectionInbound {
+			inbound = append(inbound, *c.ID)
+		} else {
+			outbound = append(outbound, *c.ID)
+		}
+	}
+	api, web := findResource(t, graph, "api"), findResource(t, graph, "web")
+	require.ElementsMatch(t, []string{*api.ID, *web.ID}, inbound)
+	require.ElementsMatch(t, []string{*findResource(t, graph, "network").ID, *findResource(t, graph, "firewall").ID}, outbound)
+
+	// Consumers find the target by its exact ID.
+	for _, source := range []*corerpv20250801preview.ApplicationGraphResource{api, web} {
+		require.Len(t, source.Connections, 1)
+		require.Equal(t, *vault.ID, *source.Connections[0].ID)
+	}
+}
+
+// TestBuildModeledGraph_SameNameInDifferentScopes checks Azure resources with
+// one type and name that are different resources.
+func TestBuildModeledGraph_SameNameInDifferentScopes(t *testing.T) {
+	t.Parallel()
+
+	const template = `{
+		"languageVersion": "2.0",
+		"resources": {
+			"here": {"existing": true, "type": "Microsoft.OperationalInsights/workspaces", "name": "logs"},
+			"east": {"existing": true, "type": "Microsoft.OperationalInsights/workspaces", "name": "logs", "resourceGroup": "east"},
+			"namedDefault": {"existing": true, "type": "Microsoft.OperationalInsights/workspaces", "name": "logs", "resourceGroup": "default"},
+			"west": {"existing": true, "type": "Microsoft.OperationalInsights/workspaces", "name": "logs",
+				"subscriptionId": "0000", "resourceGroup": "[parameters('rg')]"},
+			"api": {"import": "radius", "type": "Radius.Compute/containers@2025-08-01-preview",
+				"properties": {"name": "api", "properties": {"connections": {
+					"logs": {"source": "[resourceId('Microsoft.OperationalInsights/workspaces', 'logs')]"}}}},
+				"dependsOn": ["east", "west"]}
+		}
+	}`
+	parsed := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(template), &parsed))
+	graph, err := BuildModeledGraph(parsed, false)
+	require.NoError(t, err)
+
+	got := map[string]int{}
+	for _, r := range graph.Resources {
+		got[*r.ID] = len(r.Connections)
+	}
+	const suffix = "/providers/Microsoft.OperationalInsights/workspaces/logs"
+	require.Equal(t, map[string]int{
+		"/planes/radius/local/resourcegroups/:default" + suffix:                               0,
+		"/planes/radius/local/resourcegroups/default" + suffix:                                1,
+		"/planes/radius/local/resourcegroups/east" + suffix:                                   1,
+		"/planes/radius/local/resourcegroups/0000:[parameters('rg')]" + suffix:                1,
+		"/planes/radius/local/resourcegroups/default/providers/Radius.Compute/containers/api": 3,
+	}, got)
+}
+
+// TestBuildModeledGraph_ConnectionOrder checks that connections come out in the
+// same order every time when the template has no dependsOn, once per target.
+func TestBuildModeledGraph_ConnectionOrder(t *testing.T) {
+	t.Parallel()
+
+	connections := map[string]any{}
+	want := []string{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		source := map[string]any{"source": "[resourceId('Microsoft.KeyVault/vaults', '" + name + "')]"}
+		connections[name] = source
+		connections[name+"-again"] = map[string]any{"source": "[resourceId('microsoft.keyvault/vaults', '" + strings.ToUpper(name) + "')]"}
+		want = append(want, buildResourceIDInScope("", "Microsoft.KeyVault/vaults", name))
+	}
+	graph, err := BuildModeledGraph(asRadiusTypes(map[string]any{
+		"resources": []any{map[string]any{
+			"type":       "Radius.Compute/containers",
+			"name":       "web",
+			"properties": map[string]any{"connections": connections},
+		}},
+	}), false)
+	require.NoError(t, err)
+
+	got := []string{}
+	for _, c := range graph.Resources[0].Connections {
+		got = append(got, *c.ID)
+	}
+	require.Equal(t, want, got)
+}
+
+// TestBuildModeledGraph_RedactsSecretsByType checks secrets written in the
+// template where no list of secret names can find them.
+func TestBuildModeledGraph_RedactsSecretsByType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		resourceType string
+		properties   string
+		want         string
+	}{
+		{
+			name:         "secret data",
+			resourceType: "Radius.Security/secrets",
+			properties:   `{"kind": "generic", "data": {"DB_LOGIN": {"value": "p"}}}`,
+			want:         `{"kind": "generic", "data": {"DB_LOGIN": null}}`,
+		},
+		{
+			name:         "secret store data, other casing",
+			resourceType: "applications.core/secretStores",
+			properties:   `{"data": {"DB_LOGIN": {"value": "p"}}}`,
+			want:         `{"data": {"DB_LOGIN": null}}`,
+		},
+		{
+			name:         "secret data built by a function",
+			resourceType: "Radius.Security/secrets",
+			properties:   `{"data": "[union(createObject('DB_LOGIN', createObject('value', 'p')), parameters('more'))]"}`,
+			want:         `{"data": null}`,
+		},
+		{
+			name:         "secrets",
+			resourceType: "Applications.Messaging/rabbitMQQueues",
+			properties:   `{"queue": "jobs", "secrets": {"uri": "amqp://user:p@host"}}`,
+			want:         `{"queue": "jobs", "secrets": null}`,
+		},
+		{
+			name:         "initSql",
+			resourceType: "Radius.Data/postgreSqlDatabases",
+			properties:   `{"size": "S", "initSql": "CREATE USER app PASSWORD 'p'"}`,
+			want:         `{"size": "S", "initSql": null}`,
+		},
+		{
+			name:         "container environment",
+			resourceType: "Applications.Core/containers",
+			properties:   `{"container": {"image": "nginx", "env": {"DB_LOGIN": {"value": "p"}}}}`,
+			want:         `{"container": {"image": "nginx"}}`,
+		},
+		{
+			name:         "container built by a function",
+			resourceType: "Applications.Core/containers",
+			properties:   `{"container": "[union(parameters('base'), createObject('env', createObject('DB_LOGIN', createObject('value', 'p'))))]"}`,
+			want:         `{"container": null}`,
+		},
+		{
+			name:         "one of the containers built by a function",
+			resourceType: "Radius.Compute/containers",
+			properties:   `{"containers": {"web": {"image": "nginx"}, "job": "[union(parameters('base'), createObject('env', createObject('DB_LOGIN', createObject('value', 'p'))))]"}}`,
+			want:         `{"containers": {"web": {"image": "nginx"}, "job": null}}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var properties, want map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.properties), &properties))
+			require.NoError(t, json.Unmarshal([]byte(tc.want), &want))
+			graph, err := BuildModeledGraph(asRadiusTypes(map[string]any{
+				"resources": []any{map[string]any{"type": tc.resourceType, "name": "x", "properties": properties}},
+			}), false)
+			require.NoError(t, err)
+			require.Equal(t, want, graph.Resources[0].Properties)
+		})
+	}
+}
+
+// TestBuildModeledGraph_SecretDataHash checks that the diff hash of a secret
+// leaves out its values and still covers the rest.
+func TestBuildModeledGraph_SecretDataHash(t *testing.T) {
+	t.Parallel()
+
+	hash := func(name, value, kind string) string {
+		graph, err := BuildModeledGraph(asRadiusTypes(map[string]any{
+			"resources": []any{map[string]any{
+				"type": "Radius.Security/secrets",
+				"name": "creds",
+				"properties": map[string]any{
+					"kind": kind,
+					"data": map[string]any{name: map[string]any{"value": value}},
+				},
+			}},
+		}), false)
+		require.NoError(t, err)
+		return *graph.Resources[0].DiffHash
+	}
+
+	before := hash("DB_LOGIN", "first", "generic")
+	require.Equal(t, before, hash("DB_LOGIN", "second", "generic"))
+	require.NotEqual(t, before, hash("API_LOGIN", "first", "generic"))
+	require.NotEqual(t, before, hash("DB_LOGIN", "first", "basicAuthentication"))
+}
+
 func TestBuildModeledGraph_DropsUnresolvableConnections(t *testing.T) {
 	t.Parallel()
 
@@ -382,11 +933,35 @@ func TestResolveResourceIDExpression(t *testing.T) {
 		{"empty", "", ""},
 		{"non-resourceid", "[parameters('foo')]", ""},
 		{"missing args", "[resourceId('only-one')]", ""},
+		{"empty name", "[resourceId('Applications.Core/containers', '')]", ""},
+		{"computed name", "[resourceId('Applications.Core/containers', parameters('name'))]", ""},
+		{"escaped quotes and parentheses", "[resourceId('Applications.Core/containers', '[parameters(''name'')]')]",
+			"/planes/radius/local/resourcegroups/default/providers/Applications.Core/containers/[parameters('name')]"},
+		{"more than one name", "[resourceId('Applications.Core/containers', 'web', 'child')]", ""},
 	}
 	for _, tc := range cases {
 		got := resolveResourceIDExpression(tc.in, "")
 		require.Equal(t, tc.want, got, tc.name)
 	}
+}
+
+// asRadiusTypes returns template with its resources in the layout Bicep emits
+// for Radius types, which come from a Bicep extension.
+func asRadiusTypes(template map[string]any) map[string]any {
+	resources := map[string]any{}
+	for i, item := range template["resources"].([]any) {
+		entry := item.(map[string]any)
+		resources[fmt.Sprintf("resource%d", i)] = map[string]any{
+			"import":     "radius",
+			"type":       entry["type"],
+			"properties": map[string]any{"name": entry["name"], "properties": entry["properties"]},
+			"dependsOn":  entry["dependsOn"],
+		}
+	}
+	out := maps.Clone(template)
+	out["languageVersion"] = "2.0"
+	out["resources"] = resources
+	return out
 }
 
 func findResource(t *testing.T, g *corerpv20250801preview.ApplicationGraphResponse, name string) *corerpv20250801preview.ApplicationGraphResource {
@@ -425,7 +1000,7 @@ func TestBuildModeledGraph_PopulatesPropertiesAndDropsRuntimeKeys(t *testing.T) 
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	require.Len(t, graph.Resources, 1)
 	props := graph.Resources[0].Properties
@@ -454,7 +1029,7 @@ func TestBuildModeledGraph_NilPropertiesWhenAuthoredIsEmpty(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	require.Nil(t, graph.Resources[0].Properties)
 }
@@ -498,7 +1073,7 @@ func TestBuildModeledGraph_OmitsContainerEnvironment(t *testing.T) {
 				},
 			}
 
-			graph, err := BuildModeledGraph(template, false)
+			graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 			require.NoError(t, err)
 			require.Len(t, graph.Resources, 1)
 			payload, err := json.Marshal(graph)
@@ -536,7 +1111,7 @@ func TestBuildModeledGraph_SecureStringDirectReference(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	props := graph.Resources[0].Properties
 	require.Nil(t, props["credentials"], "secureString-derived value must be nulled")
@@ -567,7 +1142,7 @@ func TestBuildModeledGraph_SecureStringNestedInsideExpression(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	require.Nil(t, graph.Resources[0].Properties["connectionURL"])
 }
@@ -601,7 +1176,7 @@ func TestBuildModeledGraph_SecureStringInNestedObjectAndArray(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	auth := graph.Resources[0].Properties["auth"].(map[string]any)
 	headers := auth["headers"].([]any)
@@ -640,7 +1215,7 @@ func TestBuildModeledGraph_SecureObjectReferenceAndFieldAccess(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	props := graph.Resources[0].Properties
 	require.Nil(t, props["credentials"], "whole secureObject reference must be nulled")
@@ -681,7 +1256,7 @@ func TestBuildModeledGraph_NameBlocklistTopLevelAndNested(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	props := graph.Resources[0].Properties
 	require.Nil(t, props["password"])
@@ -721,7 +1296,7 @@ func TestBuildModeledGraph_NameBlocklistIsExactMatch(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	props := graph.Resources[0].Properties
 	require.Equal(t, "argon2-hash", props["passwordHash"])
@@ -749,7 +1324,7 @@ func TestBuildModeledGraph_NameBlocklistNullsAnyValueType(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	props := graph.Resources[0].Properties
 	require.Nil(t, props["secret"])
@@ -783,9 +1358,9 @@ func TestBuildModeledGraph_DiffHashIndependentOfRedaction(t *testing.T) {
 		"resources":  []any{baseResource},
 	}
 
-	g1, err := BuildModeledGraph(withSecure, false)
+	g1, err := BuildModeledGraph(asRadiusTypes(withSecure), false)
 	require.NoError(t, err)
-	g2, err := BuildModeledGraph(withoutSecure, false)
+	g2, err := BuildModeledGraph(asRadiusTypes(withoutSecure), false)
 	require.NoError(t, err)
 
 	require.Equal(t, *g1.Resources[0].DiffHash, *g2.Resources[0].DiffHash,
@@ -810,6 +1385,9 @@ func TestBuildModeledGraph_AuthoredMapNotMutated(t *testing.T) {
 		"database": "app",
 		"password": "hunter2",
 		"nested":   map[string]any{"secret": "kept"},
+		"connections": map[string]any{
+			"self": map[string]any{"source": "[reference('resource0').id]"},
+		},
 	}
 	template := map[string]any{
 		"resources": []any{
@@ -821,7 +1399,7 @@ func TestBuildModeledGraph_AuthoredMapNotMutated(t *testing.T) {
 		},
 	}
 
-	graph, err := BuildModeledGraph(template, false)
+	graph, err := BuildModeledGraph(asRadiusTypes(template), false)
 	require.NoError(t, err)
 	// Graph copy is redacted...
 	require.Nil(t, graph.Resources[0].Properties["password"])
@@ -829,6 +1407,7 @@ func TestBuildModeledGraph_AuthoredMapNotMutated(t *testing.T) {
 	// ...but the caller's original map is intact.
 	require.Equal(t, "hunter2", authored["password"])
 	require.Equal(t, "kept", authored["nested"].(map[string]any)["secret"])
+	require.Equal(t, "[reference('resource0').id]", authored["connections"].(map[string]any)["self"].(map[string]any)["source"])
 }
 
 // TestSensitiveParamNames covers the compiled-template scanner in
