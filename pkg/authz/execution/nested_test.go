@@ -90,18 +90,19 @@ func TestValidateNarrowing(t *testing.T) {
 		"property reference": func(a *Approval) {
 			a.PropertyReferences = []PropertyReference{{Source: testPath, Path: "properties.environment", Target: "/env2"}}
 		},
-		"no property references": func(a *Approval) { a.PropertyReferences = nil },
-		"recipe":                 func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
-		"no recipe":              func(a *Approval) { a.Recipe = nil },
-		"kubernetes namespaces":  func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
-		"no bounds":              func(a *Approval) { a.Bounds = nil },
-		"widened bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
-		"widened route":          func(a *Approval) { a.Routes = append(a.Routes, ActionTarget{Action: readAction, Target: testPath}) },
-		"cross product bound":    func(a *Approval) { a.Bounds[0] = ActionTarget{Action: writeAction, Target: otherPath} },
-		"extra action":           func(a *Approval) { a.Actions = append(a.Actions, readAction) },
-		"extra target":           func(a *Approval) { a.Targets = append(a.Targets, otherPath) },
-		"duplicate action":       func(a *Approval) { a.Actions = append(a.Actions, writeAction) },
-		"missing action":         func(a *Approval) { a.Actions = nil },
+		"no property references":     func(a *Approval) { a.PropertyReferences = nil },
+		"recipe":                     func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
+		"no recipe":                  func(a *Approval) { a.Recipe = nil },
+		"kubernetes namespaces":      func(a *Approval) { a.KubernetesNamespaces = []string{"dev"} },
+		"planned azure environments": func(a *Approval) { a.PlannedAzureEnvironments = []string{"/env2"} },
+		"no bounds":                  func(a *Approval) { a.Bounds = nil },
+		"widened bound":              func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
+		"widened route":              func(a *Approval) { a.Routes = append(a.Routes, ActionTarget{Action: readAction, Target: testPath}) },
+		"cross product bound":        func(a *Approval) { a.Bounds[0] = ActionTarget{Action: writeAction, Target: otherPath} },
+		"extra action":               func(a *Approval) { a.Actions = append(a.Actions, readAction) },
+		"extra target":               func(a *Approval) { a.Targets = append(a.Targets, otherPath) },
+		"duplicate action":           func(a *Approval) { a.Actions = append(a.Actions, writeAction) },
+		"missing action":             func(a *Approval) { a.Actions = nil },
 		"case-changed target": func(a *Approval) {
 			a.Bounds[0].Target = "/PLANES" + testPath[7:]
 			a.Targets = []string{a.Bounds[0].Target}

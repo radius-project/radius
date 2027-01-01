@@ -82,7 +82,8 @@ func recipeOwnerScope(p, child Approval) bool {
 
 // ValidateNarrowing reports whether child, expiring at expiresAt, is a narrowed
 // copy of parent. The child must name parent, keep the parent's subject,
-// submitter, application, environment, Kubernetes namespaces, template and expansion digests, property
+// submitter, application, environment, the parent's planned Azure environments
+// within its own environments, Kubernetes namespaces, template and expansion digests, property
 // references, bodies, recipe, provenance and delete-only restriction exactly, carry
 // exact parent bounds whose actions and targets are exactly its summaries and
 // routes that are parent routes, expire no later than the parent, and wait no longer in the queue. A
@@ -101,6 +102,7 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 		return narrowing("a direct record has no nested records")
 	}
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.CloudEnvironment != p.CloudEnvironment ||
+		!slices.Equal(child.PlannedAzureEnvironments, PlannedWithin(p.PlannedAzureEnvironments, child.EnvironmentIDs())) ||
 		(!sameScope(p, child) && !recipeOwnerScope(p, child)) {
 		return narrowing("nested record must keep its parent's subject, submitter, applications and environments")
 	}
@@ -154,6 +156,19 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 		return narrowing("nested record actions and targets must summarize its bounds")
 	}
 	return checkLifetime(parent, child, expiresAt)
+}
+
+// PlannedWithin returns the planned Azure environments in environments, in
+// order. A nested record keeps exactly its parent's planned environments that
+// remain in its scope: all of them unless a recipe narrowed it to one.
+func PlannedWithin(planned, environments []string) []string {
+	var within []string
+	for _, environment := range planned {
+		if slices.Contains(environments, environment) {
+			within = append(within, environment)
+		}
+	}
+	return within
 }
 
 // checkLifetime requires child, expiring at expiresAt, to expire no later

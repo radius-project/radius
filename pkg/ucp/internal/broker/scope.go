@@ -126,9 +126,25 @@ func parseAWSScope(scope string) (awsScope, error) {
 // checkAzureProvider requires the record's environment to have an Azure
 // provider, so the registered Azure credential belongs to it. It does not limit
 // the target's subscription or resource group: the token carries the registered
-// identity's permissions, and Azure decides what it can reach.
-func (b *Broker) checkAzureProvider(ctx context.Context, approval execution.Approval) error {
+// identity's permissions, and Azure decides what it can reach. An environment
+// that is not saved yet passes only when record's own deployment writes it
+// with an Azure provider, which UCP checked when it approved that write. The
+// deployment's own operation passes when the deployment names at most one
+// environment and plans no cloud work, whatever that environment declares:
+// under it the engine reads only its providerConfig scope's subscription and
+// resource group, the lookup UCP already made with this credential to
+// preflight it. A resource's work, such as a recipe's, deploys with the
+// credential, so its environment must declare Azure.
+func (b *Broker) checkAzureProvider(ctx context.Context, read *execution.OperationRead, approval execution.Approval) error {
+	record := read.Record.Approval
+	if !record.Direct && read.Operation != nil && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
+		len(record.EnvironmentIDs()) <= 1 && !plansCloudWork(record) {
+		return nil
+	}
 	providers, err := b.environmentProviders(ctx, approval.Environment)
+	if errors.Is(err, &database.ErrNotFound{}) && execution.ContainsID(record.PlannedAzureEnvironments, approval.Environment) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -136,6 +152,17 @@ func (b *Broker) checkAzureProvider(ctx context.Context, approval execution.Appr
 		return errors.New("environment has no Azure provider")
 	}
 	return nil
+}
+
+// plansCloudWork reports whether record approves an action on an AWS or Azure
+// resource. Credential use on a cloud plane is a catalog permission, not cloud
+// work, as the planner classifies it. Targets carry no action and derive from
+// the bounds, so the bounds and routes decide.
+func plansCloudWork(record execution.Approval) bool {
+	cloudWork := func(p execution.ActionTarget) bool {
+		return isCloudTarget(p.Target) && !execution.IsCredentialUse(p.Action)
+	}
+	return slices.ContainsFunc(record.Bounds, cloudWork) || slices.ContainsFunc(record.Routes, cloudWork)
 }
 
 func (b *Broker) environmentProviders(ctx context.Context, environmentID string) (environmentProviders, error) {

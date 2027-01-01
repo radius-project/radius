@@ -33,6 +33,8 @@ import (
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/frontend/controller/resourcegroups"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -198,6 +200,32 @@ func Test_registerResourceProviderDirect(t *testing.T) {
 		require.NotNil(t, obj)
 	})
 
+}
+
+// Bicep sends a module with the Microsoft.Resources/deployments API version its author declares, and Azure
+// Verified Modules declare 2024-03-01 for their telemetry module. UCP must route every dated version the
+// deployment engine accepts (RadiusDeploymentSettings.AllowedApiVersions) to the engine.
+func Test_Run_DeploymentsAPIVersions(t *testing.T) {
+	t.Parallel()
+	versions := []string{
+		"2025-08-01-preview", "2025-04-01", "2025-03-01", "2024-11-01", "2024-07-01", "2024-03-01",
+		"2023-07-01", "2023-10-01-preview", "2023-01-01", "2022-09-01", "2021-04-01", "2021-02-01-preview",
+		"2020-10-01", "2020-06-01", "2020-05-01", "2020-04-01", "2019-10-01", "2019-06-01", "2017-04-01",
+	}
+	for _, dir := range []string{"dev", "self-hosted"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			svc := newTestService(filepath.Join("..", "..", "..", "deploy", "manifest", "built-in-providers", dir))
+			require.NoError(t, svc.Run(t.Context()))
+			db, err := svc.options.DatabaseProvider.GetClient(t.Context())
+			require.NoError(t, err)
+			id := resources.MustParse("/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/module")
+			for _, version := range versions {
+				_, err := resourcegroups.ValidateResourceType(t.Context(), db, id, "global", version)
+				assert.NoError(t, err, version)
+			}
+		})
+	}
 }
 
 func Test_Run(t *testing.T) {

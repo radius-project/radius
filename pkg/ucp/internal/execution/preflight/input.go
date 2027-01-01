@@ -285,9 +285,9 @@ func parameterNames() func(string) error {
 
 // maskTemplate returns a copy of template in which each secure parameter's
 // defaultValue is replaced, and the secure parameter names. Every declared
-// parameter must have a string type, so a secure type cannot hide behind an
-// expression that UCP does not evaluate. The rest of each declaration is
-// digested as written.
+// parameter must have a string type, directly or through user-defined type
+// references, so a secure type cannot hide behind an expression that UCP does
+// not evaluate. The rest of each declaration is digested as written.
 func maskTemplate(template *node) (*node, []string, error) {
 	secure := []string{}
 	at, err := template.index("parameters")
@@ -301,6 +301,21 @@ func maskTemplate(template *node) (*node, []string, error) {
 	if declared.kind != 'o' {
 		return nil, nil, errors.New("template parameters must be an object")
 	}
+	definitions, err := template.field("definitions")
+	if err != nil {
+		return nil, nil, err
+	}
+	if definitions != nil {
+		if definitions.kind != 'o' {
+			return nil, nil, errors.New("template definitions must be an object")
+		}
+		checkDefinition := parameterNames()
+		for _, name := range definitions.keys {
+			if err := checkDefinition(name); err != nil {
+				return nil, nil, fmt.Errorf("template definition: %w", err)
+			}
+		}
+	}
 	masked := &node{kind: 'o', keys: declared.keys, items: slices.Clone(declared.items)}
 	checkName := parameterNames()
 	for i, name := range declared.keys {
@@ -311,7 +326,11 @@ func maskTemplate(template *node) (*node, []string, error) {
 		if definition.kind != 'o' {
 			return nil, nil, fmt.Errorf("template parameter %q must be an object", name)
 		}
-		typ, err := definition.field("type")
+		resolved, err := resolveParameterType(name, definition, definitions)
+		if err != nil {
+			return nil, nil, err
+		}
+		typ, err := resolved.field("type")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -336,6 +355,55 @@ func maskTemplate(template *node) (*node, []string, error) {
 	copied := &node{kind: 'o', keys: template.keys, items: slices.Clone(template.items)}
 	copied.items[at] = masked
 	return copied, secure, nil
+}
+
+const (
+	definitionReferencePrefix      = "#/definitions/"
+	maxParameterTypeReferenceDepth = 32
+)
+
+// resolveParameterType follows a parameter's user-defined type references
+// ({"$ref":"#/definitions/<name>"}, as Bicep emits) to the declaration that
+// carries its type, as the deployment engine does, so both mask the same
+// values. A reference that does not resolve to exactly one definition is an
+// error: guessing could miss a secure type.
+func resolveParameterType(name string, declaration, definitions *node) (*node, error) {
+	visited := map[string]struct{}{}
+	for depth := 0; ; depth++ {
+		if declaration.kind != 'o' {
+			return nil, fmt.Errorf("template parameter %q must reference an object definition", name)
+		}
+		reference, err := declaration.field("$ref")
+		if err != nil {
+			return nil, err
+		}
+		if reference == nil {
+			return declaration, nil
+		}
+		typ, err := declaration.field("type")
+		if err != nil {
+			return nil, err
+		}
+		invalid := fmt.Errorf("template parameter %q must reference a template definition as %q", name, definitionReferencePrefix+"<name>")
+		if typ != nil || depth >= maxParameterTypeReferenceDepth || reference.kind != 's' ||
+			!strings.HasPrefix(reference.text, definitionReferencePrefix) {
+			return nil, invalid
+		}
+		target := strings.TrimPrefix(reference.text, definitionReferencePrefix)
+		if target == "" || strings.Contains(target, "/") || definitions == nil {
+			return nil, invalid
+		}
+		if _, ok := visited[target]; ok {
+			return nil, invalid
+		}
+		visited[target] = struct{}{}
+		// The engine matches definition names exactly.
+		i := slices.Index(definitions.keys, target)
+		if i < 0 {
+			return nil, invalid
+		}
+		declaration = definitions.items[i]
+	}
 }
 
 // maskParameters returns parameters with every secure value replaced. Each

@@ -123,6 +123,19 @@ func TestParseInput(t *testing.T) {
 			`"template":{"parameters":{"p":{"type":"securestring"},"q":{"type":"string"}}}}`), tagged.Digest, tag)
 	}
 
+	// Bicep emits user-defined types as {"$ref":"#/definitions/<name>"}. The
+	// engine classifies a parameter by the type its reference chain resolves
+	// to, so a secure alias is masked; the declaration is digested as written.
+	typed, err := preflight.ParseInput([]byte(`{"properties":{"mode":"Incremental","template":{"definitions":{"secret":{"type":"securestring"},` +
+		`"alias":{"$ref":"#/definitions/secret"},"cfg":{"type":"object","properties":{"k":{"type":"string"}}}},` +
+		`"parameters":{"pw":{"$Ref":"#/definitions/alias","defaultValue":"d"},"cfg":{"$ref":"#/definitions/cfg"}}},` +
+		`"parameters":{"pw":{"value":"s"},"cfg":{"value":{"k":"v"}}}}}`))
+	require.NoError(t, err)
+	require.Equal(t, sha(`{"mode":"Incremental","parameters":{"cfg":{"value":{"k":"v"}},"pw":{"value":{"$secure":true}}},"providerConfig":null,`+
+		`"template":{"definitions":{"alias":{"$ref":"#/definitions/secret"},"cfg":{"properties":{"k":{"type":"string"}},"type":"object"},"secret":{"type":"securestring"}},`+
+		`"parameters":{"cfg":{"$ref":"#/definitions/cfg"},"pw":{"$Ref":"#/definitions/alias","defaultValue":{"$secure":true}}}}}`), typed.Digest)
+	require.Equal(t, []string{"pw"}, typed.SecureParameterNames)
+
 	minimal, err := preflight.ParseInput([]byte(`{"properties":{"mode":"Incremental","template":{}}}`))
 	require.NoError(t, err)
 	require.Equal(t, sha(`{"mode":"Incremental","parameters":null,"providerConfig":null,"template":{}}`), minimal.Digest)
@@ -142,7 +155,17 @@ func TestParseInputRejects(t *testing.T) {
 		"debug setting":         `{"properties":{"mode":"Incremental","template":{},"debugSetting":{"detailLevel":"none"}}}`,
 		"string template":       `{"properties":{"mode":"Incremental","template":"{}"}}`,
 		"duplicate property":    `{"properties":{"mode":"Incremental","template":{},"Template":{}}}`,
-		"untyped parameter":     `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
+		"untyped parameter":     `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"metadata":{}}}}}}`,
+		"missing definition":    `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
+		"external reference":    `{"properties":{"mode":"Incremental","template":{"definitions":{"s":{"type":"string"}},"parameters":{"p":{"$ref":"other.json#/definitions/s"}}}}}`,
+		"nested reference":      `{"properties":{"mode":"Incremental","template":{"definitions":{"s":{"type":"string"}},"parameters":{"p":{"$ref":"#/definitions/s/properties"}}}}}`,
+		"empty reference":       `{"properties":{"mode":"Incremental","template":{"definitions":{"":{"type":"string"}},"parameters":{"p":{"$ref":"#/definitions/"}}}}}`,
+		"reference case":        `{"properties":{"mode":"Incremental","template":{"definitions":{"S":{"type":"securestring"}},"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
+		"non-string reference":  `{"properties":{"mode":"Incremental","template":{"definitions":{"s":{"type":"string"}},"parameters":{"p":{"$ref":1}}}}}`,
+		"reference and type":    `{"properties":{"mode":"Incremental","template":{"definitions":{"s":{"type":"securestring"}},"parameters":{"p":{"type":"string","$ref":"#/definitions/s"}}}}}`,
+		"reference cycle":       `{"properties":{"mode":"Incremental","template":{"definitions":{"a":{"$ref":"#/definitions/b"},"b":{"$ref":"#/definitions/a"}},"parameters":{"p":{"$ref":"#/definitions/a"}}}}}`,
+		"definition variants":   `{"properties":{"mode":"Incremental","template":{"definitions":{"s":{"type":"string"},"S":{"type":"securestring"}},"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
+		"definitions variants":  `{"properties":{"mode":"Incremental","template":{"definitions":{},"Definitions":{},"parameters":{}}}}`,
 		"key vault reference":   `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"securestring"}}},"parameters":{"p":{"reference":{"keyVault":{"id":"x"},"secretName":"s"}}}}}`,
 		"duplicate parameter":   `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"value":1},"P":{"value":2}}}}`,
 		"duplicate key":         `{"properties":{"mode":"Incremental","template":{"a":1,"a":2}}}`,
@@ -173,6 +196,25 @@ func TestParseInputRejects(t *testing.T) {
 		require.Error(t, err, name)
 	}
 
+}
+
+func TestParseInputReferenceDepth(t *testing.T) {
+	t.Parallel()
+	// chain returns a body whose parameter reaches a securestring after n references.
+	chain := func(n int) []byte {
+		definitions := []string{`"d0":{"type":"securestring"}`}
+		for i := 1; i < n; i++ {
+			definitions = append(definitions, fmt.Sprintf(`"d%d":{"$ref":"#/definitions/d%d"}`, i, i-1))
+		}
+		return []byte(fmt.Sprintf(`{"properties":{"mode":"Incremental","template":{"definitions":{%s},"parameters":{"p":{"$ref":"#/definitions/d%d"}}}}}`,
+			strings.Join(definitions, ","), n-1))
+	}
+	// The engine follows at most 32 references, counting the parameter's own.
+	input, err := preflight.ParseInput(chain(32))
+	require.NoError(t, err)
+	require.Equal(t, []string{"p"}, input.SecureParameterNames)
+	_, err = preflight.ParseInput(chain(33))
+	require.Error(t, err)
 }
 
 // result returns the engine's response to body as a generic JSON object.
@@ -701,6 +743,12 @@ type deVectors struct {
 		Canonical string `json:"canonical"`
 		Digest    string `json:"digest"`
 	} `json:"digests"`
+	TypedInputs []struct {
+		Name                 string   `json:"name"`
+		Body                 string   `json:"body"`
+		InputDigest          string   `json:"inputDigest"`
+		SecureParameterNames []string `json:"secureParameterNames"`
+	} `json:"typedInputs"`
 	Response   string `json:"response"`
 	Properties []struct {
 		Name     string `json:"name"`
@@ -743,6 +791,15 @@ func TestDeploymentEngineVectors(t *testing.T) {
 			require.Equal(t, v.ExpansionDigest, result.ExpansionDigest, v.Name)
 		}
 		digests[v.Name] = input.Digest
+	}
+	// The engine resolves user-defined type references before classifying a
+	// parameter, so a secure type behind a reference is masked on both sides.
+	require.NotEmpty(t, vectors.TypedInputs)
+	for _, v := range vectors.TypedInputs {
+		input, err := preflight.ParseInput([]byte(v.Body))
+		require.NoError(t, err, v.Name)
+		require.Equal(t, v.InputDigest, input.Digest, v.Name)
+		require.Equal(t, v.SecureParameterNames, input.SecureParameterNames, v.Name)
 	}
 	// rad's lowercase providerconfig is bound: it digests as providerConfig
 	// does, and changing it changes the digest.

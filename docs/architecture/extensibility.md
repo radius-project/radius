@@ -603,6 +603,8 @@ sequenceDiagram
 
 `DeleteResource` skips driver deletion after a recipe setup failure only when no stored output resources or pending deployments remain. Otherwise it passes both cleanup fields to the driver. Before deleting infrastructure, the Bicep driver must recover final, explicit inventory for pending deployments and save the recovered IDs through the controller. Unknown inventory blocks deletion; a missing list is not an empty inventory. A forced delete skips pending deployments it can't recover and reports them in the operation status as `properties.skippedRecipeDeployments`. The Radius resource record is removed only after cleanup succeeds. See [failed deployment inventory](deployment-engine.md) for how redeploys and forced deletes handle pending deployments.
 
+The Terraform driver skips destroy, before it configures providers, when the resource uses the Kubernetes state backend and neither its current nor its legacy state Secret exists. A deploy that failed before `terraform apply`, such as an azurerm recipe in enforce, which has no azurerm credentials, therefore stays deletable.
+
 ## Invariants
 
 - The contract between UCP and any RP (built-in or dynamic) is `Location`

@@ -518,6 +518,118 @@ func TestAzureToken(t *testing.T) {
 	}
 }
 
+// TestAzureTokenUnsavedEnvironment checks that the registered Azure identity is
+// issued for an environment the record's own deployment writes with an Azure
+// provider when the engine asks before that write is saved, and that any other
+// unsaved environment is denied.
+func TestAzureTokenUnsavedEnvironment(t *testing.T) {
+	planned := func(environments ...string) fixtureConfig {
+		return fixtureConfig{target: azureTarget, approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.PlannedAzureEnvironments = environments
+		}}
+	}
+	t.Run("issues for a planned Azure environment", func(t *testing.T) {
+		f := newFixture(t, planned(environmentID))
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		token, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		require.NoError(t, err)
+		require.Equal(t, "arm-token", token.Token)
+		require.Len(t, f.azure.requests, 1)
+	})
+	t.Run("a saved environment's providers decide", func(t *testing.T) {
+		f := newFixture(t, fixtureConfig{target: azureTarget, environment: awsEnv(awsEnvScope), approval: planned(environmentID).approval})
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.ErrorContains(t, err, "no Azure provider")
+		require.Empty(t, f.azure.requests)
+	})
+	t.Run("denies an unsaved environment the deployment does not write with Azure", func(t *testing.T) {
+		f := newFixture(t, planned())
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.ErrorContains(t, err, "environment not found")
+		require.Empty(t, f.azure.requests)
+	})
+}
+
+// TestAzureTokenNoEnvironment checks that a deployment planning no cloud work
+// gets the Azure credential the engine reads its providerConfig scope's
+// metadata with under the deployment's own operation, whatever its one
+// environment declares, and that cloud work or a resource's work, such as a
+// recipe's, still requires an environment with an Azure provider.
+func TestAzureTokenNoEnvironment(t *testing.T) {
+	const deploymentTarget = "/planes/radius/local/resourceGroups/team/providers/Microsoft.Resources/deployments/d"
+	// deploymentWork plans target and makes the grant's work the deployment's
+	// own operation, which the engine holds while it plans.
+	deploymentWork := func(target string, environment map[string]any, noEnvironment bool) fixtureConfig {
+		return fixtureConfig{target: target, environment: environment, approval: func(a *model.Approval, w *model.RoutedWork) {
+			if noEnvironment {
+				a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+			}
+			bound := model.ActionTarget{Action: model.NestedDeploymentAction, Target: strings.ToLower(deploymentTarget)}
+			a.Actions = append(a.Actions, bound.Action)
+			a.Targets = append(a.Targets, bound.Target)
+			a.Bounds, a.Routes = append(a.Bounds, bound), append(a.Routes, bound)
+			w.ResourceID, w.Action, w.Input.Path = deploymentTarget, model.NestedDeploymentAction, deploymentTarget
+		}}
+	}
+	issued := func(t *testing.T, f *brokerFixture) {
+		token, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		require.NoError(t, err)
+		require.Equal(t, "arm-token", token.Token)
+		require.Len(t, f.azure.requests, 1)
+	}
+	denied := func(t *testing.T, f *brokerFixture) {
+		_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
+		denialCode(t, err, v1.CodeCredentialIssuanceDenied)
+		require.Empty(t, f.azure.requests)
+	}
+	t.Run("issues for a deployment without an environment or cloud work", func(t *testing.T) {
+		issued(t, newFixture(t, deploymentWork(radiusTarget, nil, true)))
+	})
+	t.Run("denies a deployment without an environment with cloud work", func(t *testing.T) {
+		denied(t, newFixture(t, deploymentWork(azureTarget, nil, true)))
+	})
+	// The CLI sends the workspace environment's Azure scope even when the
+	// deployment's own environment has no Azure provider or is not saved yet.
+	t.Run("issues for an environment without Azure and no cloud work", func(t *testing.T) {
+		issued(t, newFixture(t, deploymentWork(radiusTarget, awsEnv(awsEnvScope), false)))
+	})
+	t.Run("issues for an unsaved environment and no cloud work", func(t *testing.T) {
+		f := newFixture(t, deploymentWork(radiusTarget, nil, false))
+		require.NoError(t, f.db.Delete(t.Context(), environmentID))
+		issued(t, f)
+	})
+	// A deployment with an AWS environment approves credential use on the AWS
+	// plane; that is a catalog permission, not cloud work.
+	t.Run("issues for an environment without Azure and only credential use", func(t *testing.T) {
+		config := deploymentWork(radiusTarget, awsEnv(awsEnvScope), false)
+		plan := config.approval
+		config.approval = func(a *model.Approval, w *model.RoutedWork) {
+			plan(a, w)
+			use := model.ActionTarget{Action: "System.AWS/credentials/use/action", Target: "/planes/aws/aws"}
+			a.Actions = append(a.Actions, use.Action)
+			a.Targets = append(a.Targets, use.Target)
+			a.Bounds = append(a.Bounds, use)
+		}
+		issued(t, newFixture(t, config))
+	})
+	t.Run("denies an environment without Azure with cloud work", func(t *testing.T) {
+		denied(t, newFixture(t, deploymentWork(azureTarget, awsEnv(awsEnvScope), false)))
+	})
+	// A resource's work item, such as a recipe a provider runs, uses the
+	// credential to deploy, so its environment must declare Azure.
+	t.Run("denies a resource's work in an environment without Azure", func(t *testing.T) {
+		denied(t, newFixture(t, fixtureConfig{target: radiusTarget, environment: awsEnv(awsEnvScope)}))
+	})
+	t.Run("denies a resource's work without an environment", func(t *testing.T) {
+		denied(t, newFixture(t, fixtureConfig{target: radiusTarget, approval: func(a *model.Approval, _ *model.RoutedWork) {
+			a.Application, a.Environment, a.Applications, a.Environments = "", "", nil, nil
+		}}))
+	})
+}
+
 // useDirect replaces f's grant with one for a direct record, which names no
 // environment or application, that routes method on radiusTarget with body.
 // stored, if non-nil, is saved as the target's resource.

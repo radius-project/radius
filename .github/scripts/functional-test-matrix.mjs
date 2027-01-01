@@ -62,33 +62,36 @@ function leg(name, authzMode, tlsProvider = "") {
   };
 }
 
+// Pull requests and merge queues for main and feature branches run the PR profile; every
+// other event runs the full profile.
+function baseProfile(eventName, payload, pullRequestEvent) {
+  if (!eventName) {
+    throw new Error("GitHub event name is required");
+  }
+  if (eventName === pullRequestEvent) {
+    const base = payload.pull_request?.base?.ref;
+    if (!base) {
+      throw new Error("Pull request base branch is required");
+    }
+    return base === "main" || /^features\/[^/]+$/.test(base) ? "pr" : "full";
+  }
+  if (eventName === "merge_group") {
+    const base = payload.merge_group?.base_ref;
+    if (!base) {
+      throw new Error("Merge group base branch is required");
+    }
+    return base === "refs/heads/main" ? "pr" : "full";
+  }
+  return "full";
+}
+
 export function selectNonCloudTests({
   eventName,
   payload = {},
   authzChanged = true
 }) {
-  if (!eventName) {
-    throw new Error("GitHub event name is required");
-  }
-
-  let profile = "full";
-  if (eventName === "pull_request") {
-    const base = payload.pull_request?.base?.ref;
-    if (!base) {
-      throw new Error("Pull request base branch is required");
-    }
-    if (base === "main" || /^features\/[^/]+$/.test(base)) {
-      profile = "pr";
-    }
-  } else if (eventName === "merge_group") {
-    const base = payload.merge_group?.base_ref;
-    if (!base) {
-      throw new Error("Merge group base branch is required");
-    }
-    if (base === "refs/heads/main") {
-      profile = "pr";
-    }
-  } else if (eventName === "workflow_dispatch") {
+  let profile = baseProfile(eventName, payload, "pull_request");
+  if (eventName === "workflow_dispatch") {
     profile = payload.inputs?.["test-profile"] ?? "full";
     if (profile !== "full" && profile !== "pr") {
       throw new Error(`Invalid functional test profile: ${profile}`);
@@ -112,5 +115,28 @@ export function selectNonCloudTests({
     include.push(...suites.map((name) => leg(name, "enforce", "radius")));
     include.push(leg("authz-noncloud", "enforce", "external"));
   }
+  return { profile, authzModes: includeAuthzModes, matrix: { include } };
+}
+
+const cloudSuites = ["corerp-cloud", "ucp-cloud"];
+
+// The cloud suites follow the same rules: every suite always runs with authorization off, and
+// also in enforce on its own cluster when authorization changes or on full runs; full runs
+// (scheduled and dispatched) also run every suite in dryRun. The cloud workflow runs pull
+// requests through pull_request_target.
+export function selectCloudTests({
+  eventName,
+  payload = {},
+  authzChanged = true
+}) {
+  const profile = baseProfile(eventName, payload, "pull_request_target");
+  const includeAuthzModes = profile === "full" || authzChanged !== false;
+  const modes =
+    profile === "full" ? ["off", "dryRun", "enforce"]
+    : includeAuthzModes ? ["off", "enforce"]
+    : ["off"];
+  const include = modes.flatMap((authzMode) =>
+    cloudSuites.map((name) => ({ os: "ubuntu-24.04", name, authzMode }))
+  );
   return { profile, authzModes: includeAuthzModes, matrix: { include } };
 }
