@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -632,17 +633,43 @@ func (c *verifiedClient) requireAllowed(t *testing.T) {
 }
 
 // serviceAccountToken requests a 10-minute token for a ServiceAccount in the Radius namespace
-// with the given audience, as the kubelet does for the projected token volumes.
+// with the given audience, bound to a running pod of that ServiceAccount, as the kubelet does
+// for the projected token volumes. Components reject tokens that are not bound to a live pod.
 func serviceAccountToken(t *testing.T, client k8s.Interface, account, audience string) string {
 	t.Helper()
+	pod := serviceAccountPod(t, client, account)
 	request, err := client.CoreV1().ServiceAccounts(radiusNamespace).CreateToken(t.Context(), account, &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
 			Audiences:         []string{audience},
 			ExpirationSeconds: to.Ptr(int64(600)),
+			BoundObjectRef: &authenticationv1.BoundObjectReference{
+				Kind:       "Pod",
+				APIVersion: "v1",
+				Name:       pod.Name,
+				UID:        pod.UID,
+			},
 		},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	return request.Status.Token
+}
+
+// serviceAccountPod returns a running pod in the Radius namespace that runs as account.
+func serviceAccountPod(t *testing.T, client k8s.Interface, account string) corev1.Pod {
+	t.Helper()
+	var found corev1.Pod
+	require.EventuallyWithTf(t, func(c *assert.CollectT) {
+		pods, err := client.CoreV1().Pods(radiusNamespace).List(t.Context(), metav1.ListOptions{})
+		require.NoError(c, err)
+		for _, pod := range pods.Items {
+			if pod.Spec.ServiceAccountName == account && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+				found = pod
+				return
+			}
+		}
+		require.Failf(c, "no running pod", "no running pod in %s runs as ServiceAccount %s", radiusNamespace, account)
+	}, time.Minute, 2*time.Second, "no running pod for ServiceAccount %s", account)
+	return found
 }
 
 // requireRejected checks that enforce rejected the request with status and an ARM error

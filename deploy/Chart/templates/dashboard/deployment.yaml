@@ -32,7 +32,12 @@ spec:
         imagePullPolicy: Always
         env:
         - name: NODE_ENV
-          value: {{ .Values.dashboard.nodeEnv | default "development" | quote }}
+          value: {{ .Values.dashboard.nodeEnv | default "production" | quote }}
+        {{- if .Values.dashboard.guestSignIn }}
+        # Backstage disables the guest provider outside development unless it is allowed explicitly.
+        - name: APP_CONFIG_auth_providers_guest_dangerouslyAllowOutsideDevelopment
+          value: "true"
+        {{- end }}
         ports:
         - name: http
           containerPort: {{ .Values.dashboard.containerPort }}

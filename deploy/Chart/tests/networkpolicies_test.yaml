@@ -57,6 +57,33 @@ tests:
           value: radius-system
         documentIndex: 1
 
+  - it: leaves the dashboard out of the internal allow policy so its own policy decides
+    set:
+      networkPolicies.enabled: true
+      networkPolicies.controlPlaneCIDRs:
+        - 172.18.0.0/16
+    asserts:
+      - equal:
+          path: spec.podSelector
+          value:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: NotIn
+                values:
+                  - dashboard
+        documentIndex: 1
+
+  - it: keeps the dashboard in the internal allow policy when its own policy is disabled
+    set:
+      networkPolicies.enabled: true
+      networkPolicies.controlPlaneCIDRs:
+        - 172.18.0.0/16
+      dashboard.networkPolicy.enabled: false
+    asserts:
+      - isEmpty:
+          path: spec.podSelector
+        documentIndex: 1
+
   - it: renders the control-plane allow policy scoped to UCP port 9443 with one ipBlock per CIDR
     set:
       networkPolicies.enabled: true

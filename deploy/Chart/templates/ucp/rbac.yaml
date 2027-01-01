@@ -233,3 +233,43 @@ subjects:
     name: ucp
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- if ne (include "radius.authz.mode" .) "off" }}
+---
+# UCP rejects a component token once the pod it is bound to is gone. It keeps an informer on the pods in its own
+# namespace, and reads a pod the informer has not seen yet. Pod names are generated, so these reads cannot be limited by
+# resourceNames. applications-rp and dynamic-rp already read pods through their ClusterRoles.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ucp-token-pods
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ucp-token-pods
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ucp-token-pods
+subjects:
+  - kind: ServiceAccount
+    name: ucp
+    namespace: {{ .Release.Namespace }}
+{{- end }}

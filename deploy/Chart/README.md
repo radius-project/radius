@@ -477,6 +477,8 @@ When the authorization mode is not off, the chart renders the sources into the c
 
 A UCP that ran Off or DryRun logs a latch token, and UCP in Enforce rejects execution requests until an operator confirms it. Stop every Off or DryRun UCP and wait for all work it forwarded to resource providers and workers to finish; stopping UCP does not retract already-dispatched mutations. Revoke the resource providers' direct write access to the store and verify the revocation, then set `ucp.executionModeFence.confirmNonEnforceStopped` to the latest logged token in a supported change that switches to Enforce.
 
+`rad install kubernetes` and `rad upgrade kubernetes` confirm the latch for you when the change puts UCP in Enforce and you did not set `ucp.executionModeFence.confirmNonEnforceStopped` in that command. After the release is applied, rad waits until the UCP rollout finishes and no pod of an earlier UCP rollout remains, including terminating pods. It then reads the latch from UCP's store and, if UCP is still latched, applies the release again with the current token, which restarts UCP. rad never prints the token. Automatic confirmation trusts that work an Off or DryRun UCP already dispatched, and writes the resource providers made directly to the store, stopped when the old UCP pods did; if you cannot rely on that, wait for that work to finish before switching, or pass the token yourself once it has. A value you set wins. rad cannot read the latch when UCP stores its data in PostgreSQL (`database.enabled`), so confirm by hand in that case.
+
 The token is not proof of backend isolation. UCP also requires the live [provider revocation check](#store-queue-and-database-isolation) to pass before starting or reusing an enforce epoch; until it does, execution mutation APIs return `503 AuthorizationUnavailable` even with a correct confirmation token. `GET /status` remains available for inspection.
 
 ### Dynamic RP resource type ownership
@@ -760,6 +762,39 @@ rad install kubernetes \
   --set networkPolicies.enabled=true \
   --set 'networkPolicies.controlPlaneCIDRs={10.0.0.0/16}'
 ```
+
+### Dashboard access
+
+The dashboard signs users in as a Backstage guest without credentials and sends
+every Radius API request through its Kubernetes proxy as the `dashboard`
+ServiceAccount, in every authorization mode. Anyone who can reach the dashboard
+can therefore act with that ServiceAccount's permissions, until the dashboard
+supports real user sign-in
+([radius-project/dashboard#492](https://github.com/radius-project/dashboard/issues/492)).
+The chart limits that exposure:
+
+- The `dashboard` ClusterRole grants only `get` and `list` on the `radius`
+  plane, plus `create` on `planes/local`, which the application graph's `POST`
+  needs. Kubernetes cannot scope `create` to one action, so it also allows other
+  `POST` actions on the plane, but no resource writes or deletes.
+- The dashboard runs with `NODE_ENV=production` (`dashboard.nodeEnv`).
+  `dashboard.guestSignIn` (default `true`) sets Backstage's
+  `auth.providers.guest.dangerouslyAllowOutsideDevelopment` so guest sign-in
+  keeps working; set it to `false` to turn guest sign-in off.
+- The `dashboard` NetworkPolicy, enabled by default with
+  `dashboard.networkPolicy.enabled`, denies all pod-network ingress to the
+  dashboard, independently of `networkPolicies.enabled`. `rad dashboard` and
+  `kubectl port-forward` still work because the kubelet delivers port-forwarded
+  traffic inside the pod's network namespace. To serve the dashboard through an
+  ingress controller, list its pods in `dashboard.networkPolicy.ingressFrom`:
+
+```console
+rad install kubernetes \
+  --set 'dashboard.networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=ingress-nginx'
+```
+
+As with the other policies, enforcement requires a CNI that implements
+NetworkPolicy.
 
 ## Verify the installation
 

@@ -102,6 +102,12 @@ type Config struct {
 
 	// Leeway defaults to DefaultLeeway. Use a negative value for no leeway.
 	Leeway time.Duration
+
+	// Pods, if set, looks up the pod a token is bound to. Every token must then be a
+	// pod-bound projected token, and it is rejected once its pod no longer exists, has a
+	// different UID, or was deleted more than Leeway ago, as the Kubernetes API server does
+	// for TokenReview. If Pods also has a Run(context.Context) method, Run starts it.
+	Pods PodLookup
 }
 
 // Verifier verifies Kubernetes ServiceAccount tokens sent by Radius components. Call Run
@@ -118,6 +124,7 @@ type Verifier struct {
 	maxKeyAge          time.Duration
 	fetchTimeout       time.Duration
 	leeway             time.Duration
+	pods               PodLookup
 
 	// fetchMu serializes fetches and guards lastUnknownKeyFetch.
 	fetchMu             sync.Mutex
@@ -162,6 +169,7 @@ func New(config Config) (*Verifier, error) {
 		maxKeyAge:          orDefault(config.MaxKeyAge, DefaultMaxKeyAge),
 		fetchTimeout:       orDefault(config.FetchTimeout, DefaultFetchTimeout),
 		leeway:             orDefault(config.Leeway, DefaultLeeway),
+		pods:               config.Pods,
 		noKeys:             make(chan struct{}, 1),
 	}
 	if v.now == nil {
@@ -186,6 +194,9 @@ func orDefault(d, def time.Duration) time.Duration {
 // fetch leaves no usable keys, it retries every UnknownKeyInterval.
 func (v *Verifier) Run(ctx context.Context) {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	if runner, ok := v.pods.(interface{ Run(context.Context) }); ok {
+		go runner.Run(ctx)
+	}
 	// Run fetches at once unless a fetch already ran. It waits the refresh interval only
 	// when that fetch left usable keys, and the retry interval otherwise.
 	v.mu.RLock()
@@ -325,14 +336,28 @@ func (v *Verifier) VerifyRequest(r *http.Request) (authz.Identity, error) {
 
 // Verify checks token's signature, issuer, audience (exactly one, this receiver), expiry,
 // not-before time, namespace, and ServiceAccount, and returns the calling component's
-// identity. Failures are *Error values: AuthorizationUnavailable if the signing keys are
-// not fresh or none are usable, otherwise InvalidAuthenticationInfo.
+// identity. If Config.Pods is set, it also checks that the token's pod still exists.
+// Failures are *Error values: AuthorizationUnavailable if the signing keys are not fresh,
+// none are usable, or the pod cannot be looked up, otherwise InvalidAuthenticationInfo.
 func (v *Verifier) Verify(ctx context.Context, token string) (authz.Identity, error) {
 	claims, err := v.verifiedClaims(ctx, token)
 	if err != nil {
 		return authz.Identity{}, err
 	}
-	return v.identity(claims)
+	id, err := v.identity(claims)
+	if err != nil {
+		return authz.Identity{}, err
+	}
+	if v.pods != nil {
+		pod, err := podBinding(claims.Kubernetes.Pod)
+		if err != nil {
+			return authz.Identity{}, err
+		}
+		if err := v.checkPod(ctx, pod); err != nil {
+			return authz.Identity{}, err
+		}
+	}
+	return id, nil
 }
 
 func (v *Verifier) verifiedClaims(ctx context.Context, token string) (*serviceAccountClaims, error) {

@@ -351,6 +351,13 @@ type Impl struct {
 	validateCompletedProviderJournal func(*corev1.ConfigMap) error
 	ucpMutationGuard                 ucpMutationGuard
 	observeUCPServing                func(context.Context, string, string, kubernetes.Interface) error
+
+	// readExecutionModeFence reads the UCP execution mode fence. Nil reads it from the cluster that the Kubernetes
+	// context selects. fenceConfirmTimeout and fenceConfirmPoll bound the wait for the UCP rollout before the fence is
+	// confirmed; zero uses the defaults.
+	readExecutionModeFence executionModeFenceReader
+	fenceConfirmTimeout    time.Duration
+	fenceConfirmPoll       time.Duration
 	observeUCPOffServing             func(context.Context, string, string, kubernetes.Interface) error
 	// observeLoadedTrust reads the components' loaded trust for CA lifecycle barriers. Nil reads the
 	// UCP observer that the Kubernetes context selects.
@@ -579,6 +586,15 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		// there is no APIService change to wait for or reconcile.
 		if applied {
 			if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, rel, radiusHelmChart.Values, stored, radiusValues); err != nil {
+				return err
+			}
+			if err := i.confirmExecutionModeFence(ctx, kubeContext, clusterOptions.Radius.Namespace, rel, radiusValues, func(ctx context.Context, values map[string]any) error {
+				confirmed, err := i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, values, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, true, clusterOptions.Radius.Timeout)
+				if err != nil {
+					return err
+				}
+				return i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, confirmed, radiusHelmChart.Values, rel.Config, values)
+			}); err != nil {
 				return err
 			}
 		}
@@ -921,6 +937,17 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 			}
 		}
 		if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, rel, radiusHelmChart.Values, stored, radiusValues); err != nil {
+			return nil, err
+		}
+		upgraded := rel
+		if err := i.confirmExecutionModeFence(ctx, kubeContext, clusterOptions.Radius.Namespace, upgraded, radiusValues, func(ctx context.Context, values map[string]any) error {
+			confirmed, err := i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, values, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, true, clusterOptions.Radius.Timeout)
+			if err != nil {
+				return err
+			}
+			rel = confirmed
+			return i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, confirmed, radiusHelmChart.Values, upgraded.Config, values)
+		}); err != nil {
 			return nil, err
 		}
 		return rel, nil

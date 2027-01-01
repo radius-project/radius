@@ -121,13 +121,6 @@ if [[ "$3" == "deployment/${MOCK_UNREADY:-}" ]]; then
     echo "deployment ${MOCK_UNREADY} did not become ready" >&2
     exit 42
 fi
-if [[ "$1" == logs ]]; then
-    if [[ -z "${MOCK_NO_LATCH:-}" ]]; then
-        echo '{"msg":"Published the non-enforce execution mode latch; enforce mode stays closed","epoch":1,"token":"00000000-0000-4000-8000-000000000001"}'
-        echo '{"msg":"Published the non-enforce execution mode latch; enforce mode stays closed","epoch":2,"token":"3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f"}'
-    fi
-    exit 0
-fi
 if [[ "$1" == get ]]; then
     if [[ "$3" == "${MOCK_GET_FAILURE:-}" ]]; then
         echo "deployment read failed" >&2
@@ -244,8 +237,7 @@ cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
 set -euo pipefail
 expected=(install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}"
     --set global.rbac.dryRun=false --set global.rbac.enabled=true
-    --set de.internalAuth.enabled=true
-    --set ucp.executionModeFence.confirmNonEnforceStopped=3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f)
+    --set de.internalAuth.enabled=true)
 [[ "$#" == "${#expected[@]}" ]]
 for arg in "${expected[@]}"; do
     [[ "$1" == "${arg}" ]]
@@ -266,7 +258,6 @@ bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
     fail "the switch to enforce should reinstall with rad and run the switch-path checks"
 }
 cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
-kubectl logs deployment/ucp -n radius-system --tail=-1
 rad-enforce
 kubectl rollout status deployment/ucp -n radius-system --timeout=5m
 kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
@@ -337,18 +328,10 @@ regression_entries="$(grep -rl --include='*_test.go' 'corerp\.RunRegression' "${
 [[ "${regression_entries}" == "${REPO_ROOT}/test/functional-portable/corerp/noncloud/regression_test.go" ]] \
     || fail "corerp.RunRegression must have one test entry point, found: ${regression_entries}"
 
-for scenario in latch install rollout tests; do
+for scenario in install rollout tests; do
     : >"${MOCK_CALLS}"
     result=0
     case "${scenario}" in
-        latch)
-            MOCK_NO_LATCH=1 bash "${WORK_DIR}/enforce.sh" \
-                >"${WORK_DIR}/enforce.log" 2>&1 || result=$?
-            [[ "${result}" == 1 ]] || fail "a missing latch token was not rejected"
-            if grep -q '^rad-enforce' "${MOCK_CALLS}"; then
-                fail "enforce reinstalled without a latch token"
-            fi
-            ;;
         install)
             MOCK_INSTALL_EXIT=46 bash "${WORK_DIR}/enforce.sh" \
                 >"${WORK_DIR}/enforce.log" 2>&1 || result=$?

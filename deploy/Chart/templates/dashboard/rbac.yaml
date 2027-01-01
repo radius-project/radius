@@ -7,11 +7,19 @@ metadata:
   labels:
     app.kubernetes.io/name: dashboard
     app.kubernetes.io/part-of: radius
+# The dashboard reads Radius resources through the Kubernetes API aggregation layer, which authorizes every UCP path
+# /apis/api.ucp.dev/v1alpha3/planes/radius/local/... as resource "planes", name "radius" and subresource "local".
+# Its views GET those paths, which needs "get" on planes/local. The application graph is a POST to .../getGraph,
+# which Kubernetes authorizes as "create". Kubernetes RBAC cannot scope "create" to one action, so it also permits
+# other UCP POST actions. update, patch, and delete stay denied, so the dashboard cannot create, change, or delete
+# Radius resources.
 rules:
   - apiGroups: ['api.ucp.dev']
-    resources: ['*']
-    # dashboard needs get, list, and post privileges for api.ucp.dev
-    verbs: ['*']
+    resources: ['planes', 'planes/local']
+    verbs: ['get', 'list']
+  - apiGroups: ['api.ucp.dev']
+    resources: ['planes/local']
+    verbs: ['create']
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
