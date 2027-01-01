@@ -2,6 +2,10 @@
 {{- $image := include "radius.image" (dict "image" .Values.de.image "tag" (.Values.de.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}
 {{- $auth := eq (include "radius.de.internalAuth.enabled" .) "true" }}
 {{- $provider := include "radius.authz.tls.provider" . }}
+{{- $persistenceMode := include "radius.de.persistence.mode" . }}
+{{- $persistenceEnabled := eq $persistenceMode "Kubernetes" }}
+{{- $persistenceStateSecret := include "radius.de.persistence.stateSecretName" . }}
+{{- $persistenceKeySecret := include "radius.de.persistence.encryptionKeySecretName" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,6 +17,10 @@ metadata:
     app.kubernetes.io/part-of: radius
 spec:
   replicas: 1
+  {{- if $persistenceEnabled }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: bicep-de
@@ -36,6 +44,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: bicep-de
+      {{- if $persistenceEnabled }}
+      automountServiceAccountToken: true
+      {{- end }}
       {{- if and $auth (eq $provider "radius") }}
       securityContext:
         fsGroup: 65532
@@ -65,6 +76,15 @@ spec:
         - name: appsettings-vol
           configMap:
             name: bicep-de-config
+        {{- if $persistenceEnabled }}
+        - name: persistence-encryption-key
+          secret:
+            secretName: {{ $persistenceKeySecret }}
+            defaultMode: 0444
+            items:
+            - key: key
+              path: key
+        {{- end }}
         {{- if $auth }}
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "bicep-de") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
@@ -92,6 +112,12 @@ spec:
         - name: appsettings-vol
           mountPath: /app/appsettings.Production.json
           subPath: appsettings.Production.json
+        {{- if $persistenceEnabled }}
+        - name: persistence-encryption-key
+          mountPath: /var/run/deployment-engine-persistence/key
+          subPath: key
+          readOnly: true
+        {{- end }}
         {{- if $auth }}
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
@@ -129,6 +155,18 @@ spec:
         {{- end }}
         - name: kubernetes
           value: "true"
+        {{- if $persistenceEnabled }}
+        - name: Persistence__Mode
+          value: Kubernetes
+        - name: Persistence__Namespace
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: Persistence__SecretName
+          value: {{ $persistenceStateSecret | quote }}
+        - name: Persistence__EncryptionKeyFile
+          value: /var/run/deployment-engine-persistence/key
+        {{- end }}
         - name: RADIUSBACKENDURL
         {{- if $auth }}
           value: {{ if eq $provider "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3
@@ -172,6 +210,17 @@ spec:
         - containerPort: 6443
           name: bicep-de-api
           protocol: TCP
+        {{- if $persistenceEnabled }}
+        readinessProbe:
+          httpGet:
+            path: /healthz/persistence
+            port: bicep-de-api
+            scheme: {{ if and $auth (eq $provider "radius") }}HTTPS{{ else }}HTTP{{ end }}
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 3
+        {{- end }}
         securityContext:
           allowPrivilegeEscalation: false
         {{- if .Values.de.resources }}

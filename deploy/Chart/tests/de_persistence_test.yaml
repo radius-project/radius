@@ -1,0 +1,249 @@
+suite: test deployment engine Kubernetes persistence
+templates:
+  - de/deployment.yaml
+  - de/persistence.yaml
+  - de/rbac.yaml
+tests:
+  - it: preserves volatile defaults without persistence resources
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: de/persistence.yaml
+      - isNull:
+          path: spec.strategy
+        template: de/deployment.yaml
+      - isNull:
+          path: spec.template.spec.containers[0].readinessProbe
+        template: de/deployment.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: Persistence__Mode
+        template: de/deployment.yaml
+
+  - it: requires an existing encryption key Secret
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Kubernetes
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.encryptionKeySecretName is required when de.persistence.mode=Kubernetes
+        template: de/persistence.yaml
+
+  - it: rejects unsupported persistence modes
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Database
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.mode must be Volatile or Kubernetes
+        template: de/persistence.yaml
+
+  - it: requires an explicitly selected compatible engine image
+    set:
+      de.persistence.mode: Kubernetes
+      de.persistence.encryptionKeySecretName: operator-de-key
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.mode=Kubernetes requires an explicitly selected compatible engine image via de.image or de.tag
+        template: de/persistence.yaml
+
+  - it: rejects invalid state Secret names
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Kubernetes
+      de.persistence.stateSecretName: bad..state
+      de.persistence.encryptionKeySecretName: operator-de-key
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.stateSecretName must be a valid Kubernetes Secret name
+        template: de/persistence.yaml
+
+  - it: rejects invalid encryption key Secret names
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Kubernetes
+      de.persistence.encryptionKeySecretName: Bad_Key
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.encryptionKeySecretName must be a valid Kubernetes Secret name
+        template: de/persistence.yaml
+
+  - it: rejects using the state Secret as the encryption key Secret
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Kubernetes
+      de.persistence.stateSecretName: shared-secret
+      de.persistence.encryptionKeySecretName: shared-secret
+    asserts:
+      - failedTemplate:
+          errorMessage: de.persistence.encryptionKeySecretName must differ from de.persistence.stateSecretName
+        template: de/persistence.yaml
+
+  - it: renders the exact persistence contract without managing key bytes
+    release:
+      namespace: radius-test
+    set:
+      de.tag: persistence-poc
+      de.persistence.mode: Kubernetes
+      de.persistence.stateSecretName: custom-de-state
+      de.persistence.encryptionKeySecretName: operator-de-key
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+        template: de/deployment.yaml
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+        template: de/deployment.yaml
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: persistence-encryption-key
+            secret:
+              secretName: operator-de-key
+              defaultMode: 292
+              items:
+                - key: key
+                  path: key
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: persistence-encryption-key
+            mountPath: /var/run/deployment-engine-persistence/key
+            subPath: key
+            readOnly: true
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: Persistence__Mode
+            value: Kubernetes
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: Persistence__Namespace
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: Persistence__SecretName
+            value: custom-de-state
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: Persistence__EncryptionKeyFile
+            value: /var/run/deployment-engine-persistence/key
+        template: de/deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe
+          value:
+            httpGet:
+              path: /healthz/persistence
+              port: bicep-de-api
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+        template: de/deployment.yaml
+      - hasDocuments:
+          count: 3
+        template: de/persistence.yaml
+      - equal:
+          path: kind
+          value: Secret
+        documentIndex: 0
+        template: de/persistence.yaml
+      - equal:
+          path: metadata.name
+          value: custom-de-state
+        documentIndex: 0
+        template: de/persistence.yaml
+      - equal:
+          path: metadata.namespace
+          value: radius-test
+        documentIndex: 0
+        template: de/persistence.yaml
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+        documentIndex: 0
+        template: de/persistence.yaml
+      - equal:
+          path: type
+          value: Opaque
+        documentIndex: 0
+        template: de/persistence.yaml
+      - isNull:
+          path: data
+        documentIndex: 0
+        template: de/persistence.yaml
+      - equal:
+          path: kind
+          value: Role
+        documentIndex: 1
+        template: de/persistence.yaml
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - secrets
+              resourceNames:
+                - custom-de-state
+              verbs:
+                - get
+                - update
+        documentIndex: 1
+        template: de/persistence.yaml
+      - equal:
+          path: kind
+          value: RoleBinding
+        documentIndex: 2
+        template: de/persistence.yaml
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: bicep-de
+            namespace: radius-test
+        documentIndex: 2
+        template: de/persistence.yaml
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: bicep-de-persistence
+        documentIndex: 2
+        template: de/persistence.yaml
+      - equal:
+          path: roleRef.name
+          value: cluster-admin
+        template: de/rbac.yaml
+
+  - it: uses HTTPS for persistence readiness with Radius-managed internal TLS
+    set:
+      global.rbac.enabled: true
+      de.tag: persistence-poc
+      de.internalAuth.enabled: true
+      de.persistence.mode: Kubernetes
+      de.persistence.encryptionKeySecretName: operator-de-key
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.scheme
+          value: HTTPS
+        template: de/deployment.yaml

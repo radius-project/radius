@@ -112,6 +112,14 @@ In both non-Off modes, the chart removes the engine's legacy anonymous/plain-HTT
 
 In Off, the engine mounts no internal component credentials and calls `https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` without an internal token. Non-Off modes never use this anonymous callback path. See [UCP ingress authentication](../../docs/architecture/ucp.md#internal-endpoint) for the forwarded-user identity boundary. These settings alone do not complete execution authorization or qualify a trust/provider transition.
 
+### Deployment Engine Kubernetes persistence
+
+`de.persistence.mode` defaults to `Volatile`. The experimental `Kubernetes` mode requires an explicitly selected compatible engine image and an operator-managed Secret named by `de.persistence.encryptionKeySecretName`. That Secret must contain key `key`; after Kubernetes base64-decodes the Secret data, the mounted file must be exactly 32 random bytes. Do not put key bytes in Helm values: the chart never creates, reads, or rotates this Secret, so upgrades and rollbacks keep the same external key and do not write it to Helm release history.
+
+Kubernetes mode creates a stable Opaque state Secret named by `de.persistence.stateSecretName` (`deployment-engine-state` by default). The manifest intentionally omits `data`, has no pod owner reference, and carries `helm.sh/resource-policy: keep`. Runtime-populated encrypted state is therefore outside the rendered Helm fields and is not reset by an ordinary upgrade or rollback. The engine is constrained to one replica with `Recreate`, mounts the key read-only at `/var/run/deployment-engine-persistence/key`, and becomes Ready only when `/healthz/persistence` reports that it owns and can read compatible state. This POC stores one bounded encrypted document and is not an active-active or scalable backend.
+
+The chart also renders a namespace-scoped Role granting the existing `bicep-de` ServiceAccount only `get` and `update` on the configured state Secret. This is the persistence API minimum, not the effective permission boundary: the chart's existing `bicep-de` ClusterRoleBinding to `cluster-admin` remains unchanged for current provider behavior. Enabling persistence does not grant Secret access to another identity and does not add create, list, watch, delete, CRD, ConfigMap, Lease, PVC, or database permissions.
+
 ### Namespace authority configuration
 
 Administrator-owned service configuration defines namespace authority under `authorization.namespaceMappings`, which the chart renders from [`global.rbac.namespaceMappings`](#controller-namespace-mappings); that section covers revisions and withdrawal. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
